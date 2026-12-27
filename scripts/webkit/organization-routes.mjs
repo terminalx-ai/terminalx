@@ -83,7 +83,7 @@ try {
       "each row keeps its title, badge and menu inside it, apart": rows.rows.length === 2 && rows.rows.every(Boolean),
       "the rows tell the forks apart by owner": rows.text[0].includes("acme/terminalx") && rows.text[1].includes("fork/terminalx"),
       "the remove dialog's buttons stay inside it, apart": removeFits,
-      "the remove dialog names the repository in full and says running workspaces keep the route": removeText.includes("fork/terminalx") && removeText.includes("Running workspaces keep this route until they restart."),
+      "the remove dialog names the repository in full and says running VMs keep the route": removeText.includes("fork/terminalx") && removeText.includes("Running VMs keep this route until they restart."),
       "the add dialog's footer and buttons stay inside it, apart": addFits,
     }, { rows, removeFits, addFits });
     await page.close();

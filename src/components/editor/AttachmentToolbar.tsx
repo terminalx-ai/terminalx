@@ -91,7 +91,7 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
             <span className="min-w-0 max-w-full shrink-0 truncate">{shown.slice(slash)}</span>
           </span>
           {sent && (
-            <span className="hidden shrink-0 rounded-full bg-veil-raised px-1.5 py-px text-2xs whitespace-nowrap text-muted-foreground @min-[480px]/editor-toolbar:inline" data-testid="attachment-sent">
+            <span className="hidden shrink-0 rounded-[10px] bg-veil-raised px-1.5 py-px text-xs whitespace-nowrap text-muted-foreground @min-[600px]/editor-toolbar:inline" data-testid="attachment-sent">
               {sent}
             </span>
           )}
@@ -102,8 +102,8 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
                 value={viewMode}
                 onChange={onViewModeChange}
                 options={[
-                  { value: "preview", "aria-label": "Preview", title: "Preview", label: <><Eye aria-hidden className="size-3.5 @min-[520px]/editor-toolbar:hidden" /><span className="hidden @min-[520px]/editor-toolbar:inline">Preview</span></> },
-                  { value: "source", "aria-label": "Source", title: "Source", label: <><Code aria-hidden className="size-3.5 @min-[520px]/editor-toolbar:hidden" /><span className="hidden @min-[520px]/editor-toolbar:inline">Source</span></> },
+                  { value: "preview", "aria-label": "Preview", title: "Preview", label: <><Eye aria-hidden className="size-3.5 @min-[680px]/editor-toolbar:hidden" /><span className="hidden @min-[680px]/editor-toolbar:inline">Preview</span></> },
+                  { value: "source", "aria-label": "Source", title: "Source", label: <><Code aria-hidden className="size-3.5 @min-[680px]/editor-toolbar:hidden" /><span className="hidden @min-[680px]/editor-toolbar:inline">Source</span></> },
                 ]}
               />
             )}

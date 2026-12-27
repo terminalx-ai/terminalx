@@ -96,7 +96,7 @@ try {
         [drawer, duties, duties.getByTestId("duties-table-scroll"), duties.getByTestId("duties-aside"), duties.getByTestId("duty-wakes"), duties.getByTestId("duty-add")].map(box),
       );
       const tileBoxes = await Promise.all((await duties.getByTestId("duty-wake").all()).map(box));
-      const statBoxes = await Promise.all((await duties.getByTestId("duties-stat").all()).map(box));
+      const todayBox = await box(duties.getByTestId("duties-today"));
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
       const tableChecks = {
         "the drawer fits the window": inside(drawerBox, window_) && !overflow,
@@ -104,7 +104,7 @@ try {
         "the table stands left of Today, the log and quiet hours": tableBox.right <= asideBox.left + 0.5 && !overlaps(tableBox, asideBox),
         "Add a duty is above the table, inside the duties view": addBox.bottom <= tableBox.top + 0.5 && inside(addBox, dutiesBox),
         "the seven tiles sit below the table and do not overlap each other or Today": tileBoxes.length === 7 && tilesBox.top >= tableBox.bottom - 0.5 && disjoint(tileBoxes) && !overlaps(tilesBox, asideBox),
-        "the three counts stand side by side inside the right column": statBoxes.length === 3 && disjoint(statBoxes) && statBoxes.every((stat) => inside(stat, asideBox)),
+        "today's counts are a line inside the right column": inside(todayBox, asideBox),
         "a long duty name stays in its cell": await cellsFit(table),
         "the table needs no sideways scroll": await duties.getByTestId("duties-table-scroll").evaluate((scroll) => scroll.scrollWidth <= scroll.clientWidth + 1),
         "the right column is inside the duties view": asideBox.right <= dutiesBox.right + 0.5,
@@ -129,7 +129,7 @@ try {
         "Back and the actions share one band above the title": !overlaps(backBox, actionsBox) && backBox.bottom <= headingBox.top + 0.5 && actionsBox.bottom <= headingBox.top + 0.5,
         "the actions do not overlap each other and stay inside the page": disjoint(buttons) && buttons.every((button) => button.right <= pageBox.right + 0.5),
         "Pause, Duplicate and Run now are there": (await dutyPage.getByRole("button", { name: "Pause" }).count()) === 1 && (await dutyPage.getByRole("button", { name: "Duplicate" }).count()) === 1 && (await dutyPage.getByTestId("duty-run").count()) === 1,
-        "the title stays on one line inside the page": headingBox.height < 32 && headingBox.right <= pageBox.right + 0.5,
+        "the title stays on one line inside the page": headingBox.height < 36 && headingBox.right <= pageBox.right + 0.5,
         "the four stat cards sit below the title without overlapping": cardBoxes.length === 4 && disjoint(cardBoxes) && cardBoxes.every((card) => card.top >= headingBox.bottom - 0.5 && card.right <= pageBox.right + 0.5),
         "the four steps stack, left of the right column": stepBoxes.length === 4 && disjoint(stepBoxes) && stepsBox.right <= sideBox.left + 0.5,
         "the runs are below the steps, left of the right column": runsBox.top >= stepsBox.bottom - 0.5 && runsBox.right <= sideBox.left + 0.5,

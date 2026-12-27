@@ -1,10 +1,26 @@
 import { useSyncExternalStore } from "react";
 import { agent, type ModelInfo } from "@/lib/api";
-import { prettyModelId } from "@terminalx/portable/agentSettings";
+import { prettyModelId, upgradeHint } from "@terminalx/portable/agentSettings";
 
 // The pickers' models, efforts, modes and pending note are shared with the
 // phone, which offers the same choices.
 export * from "@terminalx/portable/agentSettings";
+
+/** How many models a menu shows of an agent that has no aliases, before the rest folds away. */
+const SHOWN_MODELS = 5;
+
+/**
+ * The models a menu shows at once, and the ones it folds away: first the aliases, which follow the latest release,
+ * or the first few of an agent without them. A model being retired, and the pinned versions, wait in the rest. The
+ * chosen one is always in view, and a fold of one is not worth its own row.
+ */
+export function foldedModels(models: ModelInfo[], chosen: string | null): { main: ModelInfo[]; rest: ModelInfo[] } {
+  const latest = models.filter((m) => m.alias);
+  const first = latest.length ? latest : models.filter((m) => !upgradeHint(m, models)).slice(0, SHOWN_MODELS);
+  const main = models.filter((m) => first.includes(m) || m.id === chosen);
+  const rest = models.filter((m) => !main.includes(m));
+  return rest.length > 1 ? { main, rest } : { main: models, rest: [] };
+}
 
 const MODELS_CACHE_KEY = "terminalx.models.cache.v1";
 
@@ -131,7 +147,7 @@ if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());
 
 const agentSettingsListeners = new Set<() => void>();
 
-/** Ask the app shell to open Settings › Agents, where an agent's sign-in is checked (the empty model picker's way out). */
+/** Ask the app shell to open Settings → Agents, where an agent's sign-in is checked (the empty model picker's way out). */
 export function requestAgentSettings() {
   for (const listener of [...agentSettingsListeners]) listener();
 }

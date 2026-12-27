@@ -67,11 +67,11 @@ describe("the new-session chip shows the permission mode (PRO-162)", () => {
     localStorage.setItem("raccoon.prefs", JSON.stringify({ lastMode: "bypassPermissions" }));
     const chip = await renderChip();
     const shown = screen.getByTestId("agent-mode");
-    expect(shown.textContent).toBe("·Bypass permissions");
+    expect(shown.textContent).toBe("·Full access");
     expect(shown.className).toContain("text-warning");
     expect(shown.querySelector("[data-icon]")).not.toBeNull();
     expect(shown.getAttribute("title")).toBe("The agent runs commands and edits files without asking");
-    expect(chip.getAttribute("aria-label")).toBe("Opus High, Bypass permissions");
+    expect(chip.getAttribute("aria-label")).toBe("Opus High, Full access");
   });
 });
 
@@ -99,14 +99,14 @@ describe("split in two chips, as the new-session box shows them (PRO-396)", () =
     localStorage.setItem("raccoon.prefs", JSON.stringify({ lastMode: "bypassPermissions" }));
     await renderChip(true);
     const mode = screen.getByTestId("agent-mode");
-    expect(mode.textContent).toBe("Bypass permissions");
+    expect(mode.textContent).toBe("Full access");
     expect(mode.className).toContain("text-warning");
     expect(mode.getAttribute("title")).toBe("The agent runs commands and edits files without asking");
   });
 });
 
-describe("the picker's 3-pane layout", () => {
-  it("shows Agent rail, Model list, and Effort list inline alongside the Permissions submenu", async () => {
+describe("the picker's layout", () => {
+  it("shows the agents, the models and the effort inline alongside the Permissions submenu", async () => {
     fireEvent.click(await renderChip());
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByTestId("model-picker-agent-claude")).toBeTruthy();
@@ -120,7 +120,7 @@ describe("the picker's 3-pane layout", () => {
     expect(screen.getByTestId("agent-effort").textContent).toBe("Low");
   });
 
-  it("clamps long Agent and Model panes to bounded height with scrollbars", async () => {
+  it("keeps a long list of models to a bounded height, folded to the first few", async () => {
     const manyHarnesses = Array.from({ length: 22 }, (_, i) => ({
       id: i === 0 ? "claude" : `agent-${i}`,
       name: i === 0 ? "Claude Code" : `Agent ${i}`,
@@ -149,9 +149,6 @@ describe("the picker's 3-pane layout", () => {
     const menu = await screen.findByRole("menu");
 
     const agentRail = within(menu).getByTestId("model-picker-agent");
-    expect(agentRail.className).toContain("overflow-y-auto");
-    expect(agentRail.className).toContain("overscroll-contain");
-    expect(agentRail.className).toContain("scrollbar-thin");
     expect(within(agentRail).getAllByRole("menuitem").length).toBe(1);
 
     const modelPane = within(menu).getByTestId("model-picker-model");
@@ -159,6 +156,9 @@ describe("the picker's 3-pane layout", () => {
     expect(modelScroll).toBeTruthy();
     expect(modelScroll?.className).toContain("overscroll-contain");
     expect(modelScroll?.className).toContain("scrollbar-thin");
+    // The first few, and the rest behind one row.
+    expect(within(modelPane).getAllByRole("menuitemradio").length).toBe(5);
+    fireEvent.click(within(modelPane).getByRole("menuitem", { name: "Other versions (19)" }));
     expect(within(modelPane).getAllByRole("menuitemradio").length).toBe(24);
   });
 });

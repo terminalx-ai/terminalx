@@ -32,7 +32,7 @@ export function OperationStages({ stages, current, status, detail, durations, te
       const under = index === current && status !== "finished" ? detail : undefined;
       const duration = durations?.[index] ?? null;
       return <View key={index} testID={`operation-stage-${index}`} accessible accessibilityLabel={`${name}, ${SAID[state]}${under ? `: ${under}` : ""}`} style={[styles.row, under ? styles.tall : null]}>
-        <View style={[styles.mark, state === "done" ? { backgroundColor: `${palette.success}29` } : state === "failed" ? { backgroundColor: `${palette.danger}29` } : state === "todo" ? { borderWidth: StyleSheet.hairlineWidth, borderColor: palette.border } : null]}>
+        <View style={[styles.mark, state === "done" ? { backgroundColor: "transparent" } : state === "failed" ? { backgroundColor: `${palette.danger}29` } : state === "todo" ? { borderWidth: StyleSheet.hairlineWidth, borderColor: palette.border } : null]}>
           {state === "done" ? <Check size={13} color={palette.success} /> : state === "failed" ? <X size={13} color={palette.danger} /> : state === "current" ? <Spinner size={18} color={palette.info} /> : null}
         </View>
         <View style={styles.body}>

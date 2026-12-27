@@ -145,21 +145,21 @@ function ChoiceCard({ icon: Icon, title, note, checked, focusable = false, disab
       aria-disabled={busy || undefined}
       onClick={checked || busy ? undefined : onSelect}
       className={cn(
-        "flex min-w-0 flex-1 basis-[200px] flex-col rounded-md border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-        checked ? "border-accent/55 bg-accent/[.06]" : "border-hairline-strong hover:bg-muted/40",
+        "flex min-w-0 flex-1 basis-[200px] flex-col rounded-xl border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        checked ? "border-foreground/50" : "border-hairline-strong hover:bg-(--control)",
         (disabled || busy) && "cursor-not-allowed opacity-60 hover:bg-transparent",
       )}
       data-testid={testId}
     >
       <span className="flex min-w-0 items-center gap-2">
         <Icon className={cn("size-3.5 shrink-0", checked ? "text-accent" : "text-muted-foreground")} />
-        <span className="min-w-0 truncate text-xs font-medium text-foreground">{title}</span>
+        <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
         <span aria-hidden className={cn("ml-auto grid size-3.5 shrink-0 place-items-center rounded-full border", checked ? "border-accent" : "border-hairline-strong")}>
           {checked && <span className="size-1.5 rounded-full bg-accent" />}
         </span>
       </span>
       <span className="mt-1 text-xs leading-4 text-faint">{note}</span>
-      {badge && <span className="mt-1.5 text-2xs text-muted-foreground">{badge}</span>}
+      {badge && <span className="mt-1.5 text-xs text-muted-foreground">{badge}</span>}
     </button>
   );
 }
@@ -176,7 +176,7 @@ const MOVE_STEPS: Record<MoveStep, string> = {
  * Where the bot lives (PRO-482): this Mac, a cloud workspace or a paired machine. Moving it takes its role, memory,
  * duties and items with it; on a cloud workspace its duties wake the workspace, which sleeps two idle minutes later.
  */
-function RunsOn({ bot }: { bot: Bot }) {
+export function RunsOn({ bot }: { bot: Bot }) {
   const place = runsOnPlace(bot.runsOn);
   const here = usePlaceName(bot.runsOn);
   const [choosing, setChoosing] = useState<"cloud" | "machine" | "back" | null>(null);
@@ -196,7 +196,7 @@ function RunsOn({ bot }: { bot: Bot }) {
     <div className="flex min-w-0 flex-col gap-2">
       <div role="radiogroup" aria-label="Runs on" aria-busy={busy} onKeyDown={moveBetweenRadios} className="flex min-w-0 flex-wrap gap-2.5">
         <ChoiceCard icon={Laptop} title={ThisComputer} note={`Works while ${thisComputer} is awake. Uses your local agent logins. No compute cost.`} checked={place.kind === "thisMac"} busy={busy} disabled={place.kind === "other"} onSelect={() => setChoosing("back")} testId="bot-runs-on-this-mac" />
-        <ChoiceCard icon={Cloud} title="Cloud workspace" note={`Always on. Keeps working when ${thisComputer} is off or asleep. Billed per hour of work.`} checked={place.kind === "cloud"} busy={busy} disabled={place.kind === "other" || place.kind === "machine"} badge={place.kind === "cloud" ? here : undefined} onSelect={() => setChoosing("cloud")} testId="bot-runs-on-cloud" />
+        <ChoiceCard icon={Cloud} title="Cloud VM" note={`Always on. Keeps working when ${thisComputer} is off or asleep. Billed per hour of work.`} checked={place.kind === "cloud"} busy={busy} disabled={place.kind === "other" || place.kind === "machine"} badge={place.kind === "cloud" ? here : undefined} onSelect={() => setChoosing("cloud")} testId="bot-runs-on-cloud" />
         <ChoiceCard icon={Server} title="Another machine" note="A paired computer or a headless server you own." checked={place.kind === "machine"} busy={busy} disabled={place.kind === "other" || place.kind === "cloud"} badge={place.kind === "machine" ? here : undefined} onSelect={() => setChoosing("machine")} testId="bot-runs-on-machine" />
       </div>
       {place.kind === "other" && (
@@ -207,7 +207,7 @@ function RunsOn({ bot }: { bot: Bot }) {
       {elsewhere && !busy && (
         <p className="text-xs text-faint" data-testid="bot-runs-on-elsewhere">
           {place.kind === "cloud"
-            ? `${bot.name} lives on ${here}: its duties run there on the workspace's schedule, and the workspace sleeps after ${BOT_IDLE_SUSPEND_MINUTES} idle minutes. Its questions reach you on the phone. To move it to another place, bring it back to ${thisComputer} first.`
+            ? `${bot.name} lives on ${here}: its duties run there on the VM's schedule, and the VM sleeps after ${BOT_IDLE_SUSPEND_MINUTES} idle minutes. Its questions reach you on the phone. To move it to another place, bring it back to ${thisComputer} first.`
             : `${bot.name} lives on ${here}: its duties run there. To move it to another place, bring it back to ${thisComputer} first.`}
         </p>
       )}
@@ -227,7 +227,7 @@ function RunsOn({ bot }: { bot: Bot }) {
       )}
       {choosing === "back" && elsewhere && (
         <Dialog open onOpenChange={(next) => { if (!next) setChoosing(null); }}>
-          <DialogContent width="max-w-[26rem]" className="rounded-[20px] p-5" data-testid="bot-bring-back">
+          <DialogContent width="max-w-[26rem]" className="p-5" data-testid="bot-bring-back">
             <DialogTitle className="mr-8 truncate text-sm font-semibold">Bring {bot.name} back to {thisComputer}?</DialogTitle>
             <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
               {`Its role, memory, duties and items come back from ${here}, with what it learned there. Its duties then run only while ${thisComputer} is awake. Its sessions there stay there.`}
@@ -249,19 +249,19 @@ function MoveDialog({ bot, kind, onClose, onMove }: { bot: Bot; kind: "cloud" | 
   const choices = kind === "cloud" ? clouds : machines;
   const [picked, setPicked] = useState<string | null>(() => choices.find((choice) => !choice.unavailable)?.place.key ?? null);
   const chosen = choices.find((choice) => choice.place.key === picked && !choice.unavailable);
-  const what = kind === "cloud" ? "cloud workspace" : "machine";
+  const what = kind === "cloud" ? "cloud VM" : "machine";
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent width="max-w-[28rem]" className="rounded-[20px] p-5" data-testid="bot-move-dialog">
+      <DialogContent width="max-w-[28rem]" className="p-5" data-testid="bot-move-dialog">
         <DialogTitle className="mr-8 truncate text-sm font-semibold">Move {bot.name} to a {what}</DialogTitle>
         <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
           {kind === "cloud"
-            ? `${bot.name} takes its role, memory, duties and items there and keeps working when ${thisComputer} is off. Its duties wake the workspace on their schedule; it sleeps after ${BOT_IDLE_SUSPEND_MINUTES} idle minutes, so you pay only while it works.`
+            ? `${bot.name} takes its role, memory, duties and items there and keeps working when ${thisComputer} is off. Its duties wake the VM on their schedule; it sleeps after ${BOT_IDLE_SUSPEND_MINUTES} idle minutes, so you pay only while it works.`
             : `${bot.name} takes its role, memory, duties and items there and works while that machine is on.`}
         </DialogDescription>
         {choices.length === 0 ? (
           <p className="mt-3 text-xs text-muted-foreground" data-testid="bot-move-none">
-            {kind === "cloud" ? "You have no cloud workspace yet. Create one under Cloud in the sidebar, then move the bot." : `No machine is paired with ${thisComputer}. Pair one in Settings → Machines, then move the bot.`}
+            {kind === "cloud" ? "You have no cloud VM yet. Create one under Cloud in the sidebar, then move the bot." : `No machine is paired with ${thisComputer}. Pair one in Settings → Machines, then move the bot.`}
           </p>
         ) : (
           <div role="radiogroup" aria-label={`Choose a ${what}`} onKeyDown={moveBetweenRadios} className="mt-3 flex max-h-64 min-w-0 flex-col gap-1.5 overflow-y-auto">
@@ -541,13 +541,14 @@ function initials(name: string): string {
 
 function PersonMark({ name, owner = false }: { name: string; owner?: boolean }) {
   return (
-    <span aria-hidden className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-2xs font-medium", owner ? "bg-accent/15 text-accent" : "bg-merge/15 text-merge")}>
+    <span aria-hidden className={cn("grid size-[22px] shrink-0 place-items-center rounded-full text-xs font-medium", owner ? "bg-accent/15 text-accent" : "bg-merge/15 text-merge")}>
       {initials(name)}
     </span>
   );
 }
 
-function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange: (whoCanAsk: BotAsker[]) => void }) {
+/** Who may give the bot work, and what each may do. */
+export function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange: (whoCanAsk: BotAsker[]) => void }) {
   const { status } = useAccount();
   const store = useBotStore();
   const askers = bot.whoCanAsk ?? [];
@@ -570,7 +571,7 @@ function WhoCanAsk({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange:
         }}
       />
     )}
-    <ul aria-label="Who can ask" className="min-w-0 rounded-lg border border-hairline bg-card/60 px-3.5" data-testid="bot-who-can-ask">
+    <ul aria-label="Who can ask" className="min-w-0" data-testid="bot-who-can-ask">
       <AskerRow mark={<PersonMark name={ownerName} owner />} name={ownerName} role="Owner" testId="bot-asker-owner">
         <span className="text-xs text-muted-foreground">{MAY_LABEL.askApprove}</span>
       </AskerRow>
@@ -622,7 +623,7 @@ function GithubLoginDialog({ bot, asker, onClose, onSave }: { bot: Bot; asker: B
   const name = asker.name || asker.id;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent width="max-w-[26rem]" className="rounded-[20px] p-5">
+      <DialogContent width="max-w-[26rem]" className="p-5">
         <DialogTitle className="mr-8 truncate text-sm font-semibold" title={`${name}'s GitHub login`}>{name}'s GitHub login</DialogTitle>
         <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
           {`When ${name} mentions @${bot.slug} on a pull request or issue, ${bot.name} takes it as theirs. On Linear they are known by their email.`}
@@ -642,9 +643,9 @@ function GithubLoginDialog({ bot, asker, onClose, onSave }: { bot: Bot; asker: B
 
 function AskerRow({ mark, name, role, inactive = false, children, testId }: { mark: ReactNode; name: string; role: string; inactive?: boolean; children: ReactNode; testId: string }) {
   return (
-    <li className={cn("flex min-h-9 min-w-0 items-center gap-3 border-t border-hairline py-1.5 first:border-t-0", inactive && "opacity-60")} data-inactive={inactive || undefined} data-testid={testId}>
+    <li className={cn("flex min-h-9 min-w-0 items-center gap-3 py-1.5", inactive && "opacity-60")} data-inactive={inactive || undefined} data-testid={testId}>
       {mark}
-      <span className="w-[160px] min-w-0 truncate text-xs text-foreground" title={name}>{name}</span>
+      <span className="w-40 min-w-0 truncate text-sm text-foreground" title={name}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-faint">{role}</span>
       <span className="ml-auto shrink-0">{children}</span>
     </li>
@@ -661,7 +662,7 @@ function AddAsker({ bot, busy, onAdd }: { bot: Bot; busy: boolean; onAdd: (asker
   // People come from the organisations the bot works in.
   const places = orgs.filter((org) => bot.worksIn.includes(org.id));
   return (
-    <li className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline py-1.5 first:border-t-0">
+    <li className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60" data-testid="bot-asker-add">

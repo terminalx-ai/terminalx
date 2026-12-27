@@ -25,8 +25,8 @@ beforeEach(() => { mocks.paste.mockReset().mockResolvedValue(""); });
 it("draws the label, a quiet hint beside it and the helper under the field", async () => {
   await page.show(<TextField label="Whose account this is" hint="optional" helper="A name or email, shown to admins" placeholder="alex@example.com" value="" onChangeText={noop} />);
   expect(page.byText("Whose account this is")).not.toBeNull();
-  expect(page.styleOf(page.byText("optional")).color).toBe("#7a6a70");
-  expect(page.styleOf(page.byText("A name or email, shown to admins")).color).toBe("#ab9aa0");
+  expect(page.styleOf(page.byText("optional")).color).toBe("#8c8c8c");
+  expect(page.styleOf(page.byText("A name or email, shown to admins")).color).toBe("#ababab");
   expect(input()!.placeholder).toBe("alex@example.com");
   expect(input()!.getAttribute("aria-label")).toBe("Whose account this is");
   expect(page.container.querySelector("[role='alert']")).toBeNull();
@@ -34,32 +34,32 @@ it("draws the label, a quiet hint beside it and the helper under the field", asy
 
 it("is the board's field in dark and in light: 44 high, a hairline, the raised fill", async () => {
   await page.show(<TextField label="Name" value="Northwind" onChangeText={noop} />);
-  expect(page.styleOf(field())).toMatchObject({ minHeight: 44, borderRadius: 10, paddingHorizontal: 12, borderWidth: 1, backgroundColor: "#20181b", borderColor: "#ffffff1a" });
-  expect(page.styleOf(input())).toMatchObject({ fontSize: 16, color: "#f4ecee" });
+  expect(page.styleOf(field())).toMatchObject({ minHeight: 44, borderRadius: 10, paddingHorizontal: 12, borderWidth: 1, backgroundColor: "#1a1a1a", borderColor: "#ffffff26" });
+  expect(page.styleOf(input())).toMatchObject({ fontSize: 16, color: "#ffffff" });
   appearance.scheme = "light";
   await page.show(<TextField label="Name" value="Northwind" onChangeText={noop} />);
-  expect(page.styleOf(field())).toMatchObject({ backgroundColor: "#f2f0ec", borderColor: "#706d7035" });
-  expect(page.styleOf(input()).color).toBe("#29282b");
+  expect(page.styleOf(field())).toMatchObject({ backgroundColor: "#f0f0f0", borderColor: "#0000001f" });
+  expect(page.styleOf(input()).color).toBe("#0a0a0a");
 });
 
 it("takes the accent on its border while it has the focus", async () => {
   await page.show(<TextField label="Name" value="" onChangeText={noop} />);
   await act(async () => input()!.focus());
-  expect(page.styleOf(field()).borderColor).toBe("#e7806d");
+  expect(page.styleOf(field()).borderColor).toBe("#f0907e");
   await act(async () => input()!.blur());
-  expect(page.styleOf(field()).borderColor).toBe("#ffffff1a");
+  expect(page.styleOf(field()).borderColor).toBe("#ffffff26");
 });
 
 it("can keep its hairline and full strength, as the organization delete field always has", async () => {
   await page.show(<TextField accessibilityLabel="Organization name to delete" steady value="" onChangeText={noop} />);
   const box = () => input()!.parentElement;
   await act(async () => input()!.focus());
-  expect(page.styleOf(box()).borderColor).toBe("#ffffff1a");
+  expect(page.styleOf(box()).borderColor).toBe("#ffffff26");
   await act(async () => input()!.blur());
   await page.show(<TextField accessibilityLabel="Organization name to delete" steady disabled value="Test organization" onChangeText={noop} />);
   expect(input()!.disabled).toBe(true);
   expect(page.styleOf(box()).opacity).toBeUndefined();
-  expect(page.styleOf(box())).toMatchObject({ minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, borderColor: "#ffffff1a", backgroundColor: "#20181b" });
+  expect(page.styleOf(box())).toMatchObject({ minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, borderColor: "#ffffff26", backgroundColor: "#1a1a1a" });
   expect(page.styleOf(input()).fontSize).toBe(16);
 });
 
@@ -67,8 +67,8 @@ it("shows an error in place of the helper, in red, and announces it", async () =
   await page.show(<TextField label="Organization name" helper="2 to 60 characters." error="Use 2 to 60 characters." value="N" onChangeText={noop} />);
   const alert = page.container.querySelector("[role='alert']")!;
   expect(alert.textContent).toBe("Use 2 to 60 characters.");
-  expect(page.styleOf(alert).color).toBe("#db695f");
-  expect(page.styleOf(field()).borderColor).toBe("#db695f");
+  expect(page.styleOf(alert).color).toBe("#ff7a7a");
+  expect(page.styleOf(field()).borderColor).toBe("#ff7a7a");
   expect(page.byText("2 to 60 characters.")).toBeNull();
 });
 
@@ -97,7 +97,7 @@ it("has a multi-line mode (25.09's first task): 96 high, growing to 180, with th
   const change = vi.fn();
   await page.show(<TextField label="Task" multiline value="" onChangeText={change} placeholder="What should the agent work on?" error="The first task is longer than 32 KB." />);
   expect(input()!.getAttribute("data-multiline")).toBe("true");
-  expect(page.styleOf(field())).toMatchObject({ minHeight: 96, alignItems: "flex-start", paddingVertical: 11, borderColor: "#db695f" });
+  expect(page.styleOf(field())).toMatchObject({ minHeight: 96, alignItems: "flex-start", paddingVertical: 11, borderColor: "#ff7a7a" });
   expect(page.styleOf(input())).toMatchObject({ minHeight: 74, maxHeight: 158, lineHeight: 22, fontSize: 16 });
   expect(page.byText("The first task is longer than 32 KB.")!.getAttribute("role")).toBe("alert");
   await page.type(input(), "Fix the checkout test, then open a pull request.");
@@ -112,7 +112,7 @@ it("pastes the clipboard into an empty field without its stray spaces, and offer
   const change = vi.fn();
   mocks.paste.mockResolvedValue("  https://github.com/acme/app\n");
   await page.show(<TextField label="GitHub repository URL" paste value="" onChangeText={change} />);
-  expect(page.styleOf(page.byText("Paste"))).toMatchObject({ color: "#e7806d", fontSize: 14, fontWeight: "600" });
+  expect(page.styleOf(page.byText("Paste"))).toMatchObject({ color: "#f0907e", fontSize: 15, fontWeight: "600" });
   await page.press(page.byLabel("Paste GitHub repository URL"));
   expect(change).toHaveBeenCalledExactlyOnceWith("https://github.com/acme/app");
   await page.show(<TextField label="GitHub repository URL" paste value="https://github.com/acme/app" onChangeText={change} />);

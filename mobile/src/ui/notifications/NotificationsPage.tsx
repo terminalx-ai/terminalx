@@ -24,6 +24,7 @@ import { Button, Card, Screen, SectionTitle } from "../primitives";
 import { useTheme, type Palette } from "../theme";
 import { ChoiceSheet, type Choice } from "./ChoiceSheet";
 import { QUARTER_HOURS, quietSpan, timeOfDay } from "./time";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 /** The phone’s own settings, by the name its system gives them. */
 const SYSTEM_SETTINGS = () => Platform.OS === "ios" ? "iOS Settings" : "Settings";
@@ -184,7 +185,7 @@ function ValueRow({ label, value, disabled, first, onPress }: { label: string; v
 
 function Toggle({ label, value, disabled, onChange }: { label: string; value: boolean; disabled?: boolean; onChange(on: boolean): void }) {
   const { palette } = useTheme();
-  return <Switch accessibilityLabel={label} value={value} disabled={disabled} onValueChange={onChange} trackColor={{ true: palette.accent }} />;
+  return <Switch accessibilityLabel={label} value={value} disabled={disabled} onValueChange={onChange} {...switchColors(palette, value)} />;
 }
 
 // 22.07's sizes: 56 pt rows of 16 pt words with a 20 pt mark, 48 pt rows for a choice or a value.

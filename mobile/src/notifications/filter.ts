@@ -222,8 +222,8 @@ const GENERIC_OTHER = { title: "TerminalX", body: "Open TerminalX to see what ha
 
 const GENERIC_BOT = { title: "A bot needs your answer", body: "Open TerminalX to see the question." };
 const GENERIC_PHASE3: Record<Phase3NotificationKind, { title: string; body: string }> = {
-  swarm_needs_you: { title: "A swarm needs your input", body: "Open TerminalX to see the swarm board." },
-  run_approval_gate: { title: "An orchestrator run needs approval", body: "Open TerminalX to review the plan." },
+  swarm_needs_you: { title: "A team needs your input", body: "Open TerminalX to see the team." },
+  run_approval_gate: { title: "A run needs approval", body: "Open TerminalX to review the plan." },
   automation_failed: { title: "An automation failed", body: "Open TerminalX to see the run log." },
 };
 

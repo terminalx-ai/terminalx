@@ -151,7 +151,7 @@ function checkCheckoutLayout(directory: string): void {
   if (!directory.startsWith("/")) return;
   const normalized = "/" + parts.join("/");
   if (!SESSION_CHECKOUT_ROOTS.some((root) => normalized === root || normalized.startsWith(root + "/")))
-    throw new Error("cloud_repository_checkout_scope_unsupported: Environment checkout paths outside the standard workspace scope are not supported for new sessions.");
+    throw new Error("cloud_repository_checkout_scope_unsupported: Environment checkout paths outside the standard VM scope are not supported for new sessions.");
 }
 
 function worktreeRefused(error: unknown): boolean {

@@ -191,7 +191,7 @@ export function asSharedSlots(value: unknown): (FavouriteSlot | null)[] | null {
 
 /**
  * Your slots as they may be shared: only those fields, and a mode the server
- * takes (a slot in Bypass permissions is shared without its mode). A slot the
+ * takes (a slot in Full access is shared without its mode). A slot the
  * server would refuse outright is left empty.
  */
 export function shareableSlots(slots: readonly (FavouriteSlot | null)[]): (FavouriteSlot | null)[] {

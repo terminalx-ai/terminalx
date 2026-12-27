@@ -90,6 +90,7 @@ describe("ProjectContextFiles", () => {
     render(<ProjectContextFiles path="/repos/web" />);
 
     const section = await screen.findByTestId("project-context-files");
+    fireEvent.click(screen.getByRole("button", { name: /^Context files/ }));
     expect(section).toBeTruthy();
     expect(screen.getByText("DESIGN.md")).toBeTruthy();
     expect(screen.getByText("Design system")).toBeTruthy();
@@ -97,7 +98,8 @@ describe("ProjectContextFiles", () => {
     expect(screen.getByText("AGENTS.md")).toBeTruthy();
 
     const designButton = screen.getByRole("button", { name: /DESIGN\.md/i });
-    expect(designButton.className).toContain("focus-visible:ring-2");
+    // The row's own target, which carries the focus ring (craft.css).
+    expect(designButton.className).toContain("tx-row-target");
     expect(designButton.className).toContain("outline-none");
 
     fireEvent.click(designButton);
@@ -137,6 +139,7 @@ describe("ProjectContextFiles", () => {
 
     render(<ProjectContextFiles path="/repos/web" />);
     await screen.findByTestId("project-context-files");
+    fireEvent.click(screen.getByRole("button", { name: /^Context files/ }));
 
     const designBtn = screen.getByRole("button", { name: /DESIGN\.md/i });
     const claudeBtn = screen.getByRole("button", { name: /CLAUDE\.md/i });

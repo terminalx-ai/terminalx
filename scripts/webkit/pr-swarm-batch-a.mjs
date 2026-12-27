@@ -284,7 +284,7 @@ try {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
         check((await trigger.count()) === 0, "expected swarm-config-trigger to stay removed from Composer toolbar (#1965)");
         const opt = page.locator('[data-testid="composer-option-swarm"]');
-        check((await opt.getAttribute("aria-checked")) === "true", "expected Composer + menu Swarm mode hydrated with server sticky enabled=true");
+        check((await opt.getAttribute("aria-checked")) === "true", "expected Composer + menu Team mode hydrated with server sticky enabled=true");
         const label = await opt.textContent();
         check(label?.includes("4w") && label?.includes("branch"), `expected synced '4w · branch' summary, got '${label}'`);
       },

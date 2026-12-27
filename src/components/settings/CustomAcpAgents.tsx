@@ -285,14 +285,14 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
   return (
     <>
       <Button size="xs" variant="ghost" className="text-xs" onClick={() => setOpen(true)}>
-        <Globe /> ACP Registry
+        <Globe /> Find an agent
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent width="max-w-[38rem]" className="p-0">
           <div className="px-5 pt-5">
-            <DialogTitle className="text-sm font-semibold">ACP Harness Registry</DialogTitle>
+            <DialogTitle className="text-sm font-semibold">Find an agent</DialogTitle>
             <DialogDescription className="mt-1 text-xs text-muted-foreground">
-              Built-in Multi-harness dialects (Antigravity, OpenCode, Pi, Grok, Gemini CLI, Copilot, Hermes, Goose, Cline, Devin) and official ACP Registry agents.
+              Agents TerminalX knows how to run, and others from the public registry of agents that speak ACP.
             </DialogDescription>
             <div className="relative mt-3">
               <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
@@ -308,7 +308,7 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
           <div className="mt-3 max-h-[24rem] overflow-y-auto scrollbar-thin border-t border-hairline px-5 py-2">
             {loading && (
               <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-                <ProcessingMark tone="current" decorative className="size-3.5" /> Loading ACP Registry…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the registry…
               </div>
             )}
             {error && <p className="py-2 text-xs text-destructive">{error}</p>}
@@ -321,18 +321,18 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium">{entry.name}</span>
-                      <span className="font-mono text-2xs text-muted-foreground">
+                      <span className="font-mono text-xs text-muted-foreground">
                         {entry.command} {entry.args.join(" ")}
                       </span>
                       {entry.supportsOpenrouter && (
-                        <span className="rounded bg-accent/12 px-1.5 py-0.5 text-2xs font-medium text-accent">
+                        <span className="rounded bg-accent/12 px-1.5 py-0.5 text-xs font-medium text-accent">
                           OpenRouter
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-2xs text-muted-foreground">{entry.description}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{entry.description}</p>
                     {entry.installHint && (
-                      <p className="mt-1 truncate font-mono text-2xs text-faint">{entry.installHint}</p>
+                      <p className="mt-1 truncate font-mono text-xs text-faint">{entry.installHint}</p>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">

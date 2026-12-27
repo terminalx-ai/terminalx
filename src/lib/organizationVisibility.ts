@@ -96,7 +96,7 @@ export async function setOrganizationHidden(orgId: string, hidden: boolean): Pro
   if (running > 0) {
     const confirmed = await confirmInApp({
       title: `Hide ${organizationName(org)}?`,
-      body: `It has ${running} running workspace${running === 1 ? "" : "s"}. ${running === 1 ? "It keeps" : "They keep"} running and costing money while this organization is hidden from the sidebar on this desktop.`,
+      body: `It has ${running} running VM${running === 1 ? "" : "s"}. ${running === 1 ? "It keeps" : "They keep"} running and costing money while this organization is hidden from the sidebar on this desktop.`,
       action: "Hide organization",
     });
     if (!confirmed) return false;

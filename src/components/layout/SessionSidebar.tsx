@@ -10,12 +10,13 @@ import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X, PanelsTopLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
 import { FoldBody } from "@/components/ui/Fold";
 import { UnreadDot } from "@/components/ui/UnreadDot";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -110,6 +111,7 @@ import { helperActivity, legacyReviewerSessions, useIssuePipelines } from "@/lib
 
 import { bySavedOrder, customSessionOrder, useSidebarOrder, type SidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarSortList, SidebarSortGroup, SidebarOrderError, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
+import { NeedsYouLine } from "./NeedsYouLine";
 import { SidebarRowShapeContext, StatusGroupContext, statusGroupOfMark } from "./StatusGroups";
 import { SessionHoverCard, sessionCardFacts } from "./SessionHoverCard";
 import { RowSignal, useRowSignal } from "@/components/ui/StatusSignal";
@@ -371,6 +373,9 @@ function hasRowDiffStats(
   return rowMeta(status, { additions, deletions }).kind === "lines";
 }
 
+/** What the row says, in the colours every state word has. */
+const PILL_TONE = { working: "working", waiting: "attention", error: "failed" } as const;
+
 /**
  * High-signal compact status pill for active/attention/failing sidebar rows.
  * Idle and completed states — and rows already showing git diff stats (`+N -M`) —
@@ -379,17 +384,17 @@ function hasRowDiffStats(
 export function rowStatusPill(
   status: StatusDescription,
   options?: { hasDiffStats?: boolean },
-): { tone: "working" | "waiting" | "error"; label: string; className: string } | null {
+): { tone: "working" | "waiting" | "error"; label: string } | null {
   if (options?.hasDiffStats) return null;
   switch (status.icon) {
     case "working":
-      return { tone: "working", label: "Working", className: "tx-pill-working" };
+      return { tone: "working", label: "Working" };
     case "approval":
-      return { tone: "waiting", label: "Approval", className: "tx-pill-waiting" };
+      return { tone: "waiting", label: "Approval" };
     case "attention":
-      return { tone: "waiting", label: "Waiting", className: "tx-pill-waiting" };
+      return { tone: "waiting", label: "Waiting" };
     case "failing":
-      return { tone: "error", label: "Error", className: "tx-pill-error" };
+      return { tone: "error", label: "Error" };
     default:
       return null;
   }
@@ -657,7 +662,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
  * that belong to none. Workspaces and tabs are not levels here; a row names
  * its branch, and the full tree is one click away as the detailed sidebar.
  */
-export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
+export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, footerStatus, visibility: visibilityOverrides }: RailProps) {
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
@@ -948,7 +953,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         />
       </div>
 
-      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
+      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
 
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
@@ -981,6 +986,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         )}
         {showArchived ? null : (
         <>
+        {showLocal && <NeedsYouLine />}
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading
@@ -1072,7 +1078,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
 
       <AnnouncementCard />
-      <SidebarBulkBar sessions={store.sessions} listRef={navRef} showLocal={showLocal} />
+      <SidebarBulkBar sessions={store.sessions} listRef={navRef} />
       {!showArchived && showLocal && (
         <ArchivedFooterEntry count={archivedList.length} onOpen={openArchivedSubView} />
       )}
@@ -1080,7 +1086,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
-        onOpenIssues={onOpenIssues}
+        status={footerStatus}
       />
     </div>
   );
@@ -1103,7 +1109,7 @@ export function ArchivedFooterEntry({ count, onOpen }: { count: number; onOpen: 
       <span className="min-w-0 flex-1 truncate text-left">Archived</span>
       <span
         data-testid="sidebar-archived-count"
-        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-veil-raised px-1.5 font-mono text-xs tabular-nums text-muted-foreground"
+        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[8px] bg-veil-raised px-1.5 font-mono text-xs tabular-nums text-muted-foreground"
       >
         {count}
       </span>
@@ -1309,7 +1315,7 @@ export function ArchivedSidebarView({
               <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-muted-foreground">
                 {section.emoji ? <span aria-hidden className="max-w-6 truncate text-xs leading-none">{section.emoji}</span> : <Layers aria-hidden className="size-3.5 shrink-0 text-accent" />}
                 <span className="min-w-0 flex-1 truncate">{section.name}</span>
-                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{items.length}</span>
+                <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{items.length}</span>
               </div>
               <ul className="flex flex-col [--indent:10px]">
                 {groupByStatus ? (
@@ -1329,7 +1335,7 @@ export function ArchivedSidebarView({
               <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-muted-foreground" title={group.path}>
                 {group.project ? <ProjectGlyph project={group.project} size={14} /> : <Folder className="size-3.5 shrink-0 text-faint" />}
                 <span className="min-w-0 flex-1 truncate">{group.name}</span>
-                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{group.sessions.length}</span>
+                <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{group.sessions.length}</span>
               </div>
               <ul className="flex flex-col [--indent:10px]">
                 {groupByStatus ? (
@@ -1348,7 +1354,7 @@ export function ArchivedSidebarView({
             <section aria-label="Chats" className="mb-2.5 last:mb-0">
               <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-faint">
                 <span className="min-w-0 flex-1 truncate">Chats</span>
-                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{grouped.chats.length}</span>
+                <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{grouped.chats.length}</span>
               </div>
               <ul className="flex flex-col">
                 {groupByStatus ? (
@@ -1375,19 +1381,20 @@ const FOOTER_ICON =
   "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:size-6";
 
 /**
- * The sidebar's footer: one quiet row of icons. Settings, Pull requests and Issues lead; Update and the account
- * sit at the far end. The full account bar stays behind `showAccountFooter`.
+ * The sidebar's footer: one quiet row. Settings leads, then Pull requests where there are any, then usage; Update and the
+ * account sit at the far end. The full account bar stays behind `showAccountFooter`.
  */
 export function SidebarFooter({
   showAccountFooter,
   onOpenAccount,
   onOpenSettings,
-  onOpenIssues,
+  status,
 }: {
   showAccountFooter: boolean;
   onOpenAccount: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  onOpenIssues: () => void;
+  /** Usage and resources: what the status bar says while the sidebar is closed. */
+  status?: ReactNode;
 }) {
   if (showAccountFooter) {
     return (
@@ -1405,30 +1412,23 @@ export function SidebarFooter({
       </div>
     );
   }
-  return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} onOpenIssues={onOpenIssues} />;
+  return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} status={status} />;
 }
-
-/** Why Pull requests waits: the panel it opens belongs to a session, and shows that session's repository. */
-const PRS_NEED_SESSION = "Open a session to see pull requests";
-const PRS_NEED_REPOSITORY = "This session has no Git repository, so it has no pull requests";
 
 function SidebarIconFooter({
   onOpenAccount,
   onOpenSettings,
-  onOpenIssues,
+  status,
 }: {
   onOpenAccount: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  onOpenIssues: () => void;
+  status?: ReactNode;
 }) {
   const store = useSessionStore();
   const openSession = store.selectedSessionId != null ? store.sessions.find((entry) => entry.id === store.selectedSessionId) : undefined;
-  const hasSession = !!openSession;
   // A chat or a plain folder has no repository: nothing for the Pull requests panel to show.
   const openProject = openSession ? store.projects.find((project) => canon(project.path) === canon(openSession.projectPath)) : undefined;
   const hasRepository = !!openSession && (!!openSession.branch || (!!openProject && openProject.kind !== "folder"));
-  const prsReason = !hasSession ? PRS_NEED_SESSION : !hasRepository ? PRS_NEED_REPOSITORY : null;
-  const prsReasonId = useId();
   const settingsBinding = useKeymap()["app.settings"][0];
   // A pointer click drops focus so the tooltip does not linger; the keyboard keeps it for the next Tab.
   const run = (action: () => void) => (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1455,29 +1455,15 @@ function SidebarIconFooter({
           <Settings aria-hidden />
         </Button>
       </WithTooltip>
-      <WithTooltip label={prsReason ?? "Pull requests"} shortcut={prsReason ? undefined : "panel.repository"} side="top">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          // aria-disabled rather than disabled: it stays focusable, so its tooltip says why it waits.
-          className={cn(FOOTER_ICON, "aria-disabled:cursor-default aria-disabled:text-faint aria-disabled:hover:bg-transparent aria-disabled:hover:text-faint")}
-          aria-label="Pull requests"
-          aria-disabled={prsReason ? true : undefined}
-          aria-describedby={prsReason ? prsReasonId : undefined}
-          data-testid="sidebar-footer-prs"
-          onClick={run(() => {
-            if (!prsReason) showPanelTab("branch");
-          })}
-        >
-          <GitPullRequest aria-hidden />
-        </Button>
-      </WithTooltip>
-      {prsReason && <span id={prsReasonId} hidden>{prsReason}</span>}
-      <WithTooltip label="Issues" shortcut="app.issues" side="top">
-        <Button variant="ghost" size="icon-sm" className={FOOTER_ICON} aria-label="Issues" data-testid="sidebar-footer-issues" onClick={run(onOpenIssues)}>
-          <CircleDot aria-hidden />
-        </Button>
-      </WithTooltip>
+      {/* Only where there is a repository to show: a button that can do nothing is not drawn (its place is the panel's too). */}
+      {hasRepository && (
+        <WithTooltip label="Pull requests" shortcut="panel.repository" side="top">
+          <Button variant="ghost" size="icon-sm" className={FOOTER_ICON} aria-label="Pull requests" data-testid="sidebar-footer-prs" onClick={run(() => showPanelTab("branch"))}>
+            <GitPullRequest aria-hidden />
+          </Button>
+        </WithTooltip>
+      )}
+      {status}
       <span aria-hidden className="min-w-0 flex-1" data-testid="sidebar-footer-spacer" />
       <UpdateButton compact />
       {/* The account menu (who is signed in, Log out), or Sign in, as one quiet icon at the far end. */}
@@ -1904,6 +1890,9 @@ function ProjectGroup({
           <DropdownMenuSeparator />
           {group.project && (
             <>
+              <DropdownMenuItem onSelect={() => openProjectOverview(group.path)}>
+                <PanelsTopLeft /> Project page
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => requestProjectSettings(group.path, "general")}>
                 <Settings /> Project settings
               </DropdownMenuItem>
@@ -2000,7 +1989,7 @@ function ProjectGroup({
               onClick={expandAllRows}
               className="flex h-8 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 text-left text-sm text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
-              Show {hiddenRowCount} More
+              Show {hiddenRowCount} more
             </button>
           </li>
         )}
@@ -2336,7 +2325,7 @@ type ConversationMenuProps = {
   branch: string | null;
   rename: (() => void) | null;
   renameBranch?: (() => void) | null;
-  /** Start another session on the row's branch (nested under More >). */
+  /** Start another session on the row's branch. */
   onNewSession?: NewSessionAction | null;
   /** The sessions the row stands for, which Select picks for the bulk bar. */
   ids?: string[];
@@ -2345,7 +2334,11 @@ type ConversationMenuProps = {
   standing?: boolean;
 };
 
-/** One grouped 3-section action menu for a conversation's ⋮, right-click and keyboard menus. */
+/**
+ * The menu of a conversation, for its ⋮, a right click and the keyboard: what it is called and where it stands in the
+ * list; what can be done with it; and last, what takes it away. Never more than one menu inside another. Pinning the
+ * project is in the project's own menu.
+ */
 export function ConversationMenuItems({ session, branch, rename, renameBranch, onNewSession = null, ids = [session.id], linkTo, standing = false, contextMenu = false }: ConversationMenuProps & { contextMenu?: boolean }) {
   const Item = contextMenu ? ContextMenuItem : DropdownMenuItem;
   const Separator = contextMenu ? ContextMenuSeparator : DropdownMenuSeparator;
@@ -2363,12 +2356,13 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
     const targetPath = canon(session.link?.path ?? session.projectPath);
     return store.projects.find((entry) => canon(entry.path) === targetPath) ?? null;
   }, [store.projects, session.link?.path, session.projectPath]);
-  const projectName = project?.name ?? null;
   const activeTabId = session.activeTab ?? session.tabs[0]?.id ?? null;
   const runningTabs = session.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting");
   const isRunning = runningTabs.length > 0;
-  const pinShortcut = isMac ? ["⌥", "⌘", "P"] : ["Ctrl", "Alt", "P"];
-  const archiveShortcut = archiveKeys.length ? archiveKeys : (isMac ? ["⌥", "⌘", "A"] : ["Ctrl", "Alt", "A"]);
+  const split = (direction: "horizontal" | "vertical") => {
+    selectSession(session.id);
+    openWorkspaceSplitPane(session.cwd, { direction, newKind: "chat", initialTitle: title, newTitle: "Chat" });
+  };
 
   const stopRunning = async () => {
     for (const tab of runningTabs) {
@@ -2383,7 +2377,6 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
 
   return (
     <>
-      {/* Group 1: Rename, Pin This Conversation, Pin Entire Project, Mark Unread */}
       {rename && (
         <Item data-row-key="n" aria-keyshortcuts="N" onSelect={rename}>
           <Pencil /> Rename
@@ -2394,18 +2387,8 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
         aria-keyshortcuts="P"
         onSelect={() => void pinSession(session.id, !session.pinned).catch(reportError(`Couldn't ${session.pinned ? "unpin" : "pin"} “${title}”`))}
       >
-        <Pin />
-        <span className="min-w-0 flex-1 truncate">{session.pinned ? "Unpin This Conversation" : "Pin This Conversation"}</span>
-        <MenuShortcut keys={pinShortcut} />
+        <Pin /> {session.pinned ? "Unpin" : "Pin"}
       </Item>
-      {project && (
-        <Item
-          onSelect={() => void updateProject(project.path, { pinned: !project.pinned }).catch(reportError(`Couldn't ${project.pinned ? "unpin" : "pin"} “${project.name}”`))}
-        >
-          <Pin />
-          <span className="min-w-0 flex-1 truncate">{project.pinned ? "Unpin Entire Project" : "Pin Entire Project"}</span>
-        </Item>
-      )}
       {session.tabs.length > 0 && (
         <Item
           data-row-key="r"
@@ -2416,185 +2399,122 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
             void setSessionUnread(ids, !unread).catch((cause) => setError(errorMessage(cause)));
           }}
         >
-          <CommentDot /> {unread ? "Mark Read" : "Mark Unread"}
+          <CommentDot /> {unread ? "Mark as read" : "Mark as unread"}
         </Item>
       )}
       {error && <span role="alert" className="block px-2 text-xs text-destructive">{error}</span>}
 
       <Separator />
 
-      {/* Group 2: Copy >, Fork >, Split >, More > */}
+      {onNewSession && (
+        <Item onSelect={onNewSession.run}>
+          <Plus /> {onNewSession.label}
+        </Item>
+      )}
+      {activeTabId && (
+        <Item onSelect={() => void forkSession(session.id, activeTabId).catch(reportError(`Couldn't fork “${title}”`))}>
+          <GitFork /> Fork into a new session
+        </Item>
+      )}
+      <Item onSelect={() => openSessionShare(session.id)}>
+        <Share2 /> Share…
+      </Item>
+      <MoveToLocalSectionItems sessionIds={ids} home={project?.name} contextMenu={contextMenu} />
+      <Sub>
+        <SubTrigger>
+          <ExternalLink /> Open
+        </SubTrigger>
+        <SubContent className="w-56">
+          <Item onSelect={() => split("horizontal")}>
+            <Columns2 /> In a split on the right
+          </Item>
+          <Item onSelect={() => split("vertical")}>
+            <Rows2 /> In a split below
+          </Item>
+          {session.tabs.length > 0 && (
+            <Item onSelect={() => void showFloatingWindow(session.id, session.activeTab).catch(reportError(`Couldn't open “${title}” in a floating window`))}>
+              <PictureInPicture2 /> In a floating window
+            </Item>
+          )}
+          <Separator />
+          <Item onSelect={() => void Promise.resolve().then(() => revealItemInDir(session.cwd)).catch(reportError(`Couldn't reveal “${title}” in ${fileManager}`))}>
+            <FolderOpen /> Its folder in {fileManager}
+          </Item>
+        </SubContent>
+      </Sub>
       <Sub>
         <SubTrigger>
           <Copy /> Copy
         </SubTrigger>
-        <SubContent className="w-48 rounded-xl p-1.5">
-          <Item onSelect={() => copy(title, `the name of “${title}”`)}>
-            Conversation Name
-          </Item>
-          <Item onSelect={() => copy(session.id, `the ID of “${title}”`)}>
-            Conversation ID
-          </Item>
-          {projectName && (
-            <Item onSelect={() => copy(projectName, `the project name “${projectName}”`)}>
-              Project Name
-            </Item>
-          )}
-          <Item onSelect={() => void copyShareLink(session.id).catch(reportError(`Couldn't copy a link to “${title}”`))}>
-            <Link /> Copy link
-          </Item>
+        <SubContent className="w-48">
+          <Item onSelect={() => void copyShareLink(session.id).catch(reportError(`Couldn't copy a link to “${title}”`))}>Link</Item>
+          <Item onSelect={() => copy(title, `the name of “${title}”`)}>Name</Item>
+          {branch && <Item onSelect={() => copy(branch, `the branch name “${branch}”`)}>Branch name</Item>}
+          <Item onSelect={() => copy(session.cwd, `the path of “${title}”`)}>Folder path</Item>
+          {project && <Item onSelect={() => copy(project.name, `the project name “${project.name}”`)}>Project name</Item>}
+          <Item onSelect={() => copy(session.id, `the ID of “${title}”`)}>Session ID</Item>
         </SubContent>
       </Sub>
-
-      <Sub>
-        <SubTrigger disabled={!activeTabId}>
-          <GitFork /> Fork
-        </SubTrigger>
-        <SubContent className="w-48 rounded-xl p-1.5">
-          <Item
-            disabled={!activeTabId}
-            onSelect={() => activeTabId && void forkSession(session.id, activeTabId).catch(reportError(`Couldn't fork “${title}”`))}
-          >
-            <GitFork /> Fork to New Session
-          </Item>
-        </SubContent>
-      </Sub>
-
-      <Sub>
-        <SubTrigger>
-          <Columns2 /> Split
-        </SubTrigger>
-        <SubContent className="w-52 rounded-xl p-1.5">
-          <Item
-            onSelect={() => {
-              selectSession(session.id);
-              openWorkspaceSplitPane(session.cwd, { direction: "horizontal", newKind: "chat", initialTitle: title, newTitle: "Chat" });
-            }}
-          >
-            <Columns2 /> Split Right
-          </Item>
-          <Item
-            onSelect={() => {
-              selectSession(session.id);
-              openWorkspaceSplitPane(session.cwd, { direction: "vertical", newKind: "chat", initialTitle: title, newTitle: "Chat" });
-            }}
-          >
-            <Rows2 /> Split Down
-          </Item>
-          {session.tabs.length > 0 && (
-            <Item onSelect={() => void showFloatingWindow(session.id, session.activeTab).catch(reportError(`Couldn't open “${title}” in a floating window`))}>
-              <PictureInPicture2 /> Floating Window
-            </Item>
-          )}
-        </SubContent>
-      </Sub>
-
-      <Sub>
-        <SubTrigger>
-          <EllipsisVertical /> More
-        </SubTrigger>
-        <SubContent className="w-56 rounded-xl p-1.5">
-          <MoveToLocalSectionItems sessionIds={ids} home={projectName ?? undefined} contextMenu={contextMenu} />
-          {onNewSession && (
-            <Item onSelect={onNewSession.run}>
-              <Plus /> {onNewSession.label}
-            </Item>
-          )}
-          {linkTo && (
-            <Sub>
-              <SubTrigger>
-                <FolderInput /> Link to a project
-              </SubTrigger>
-              <SubContent className="w-60 rounded-xl p-1.5">
-                {linkTo.projects.map((candidate) =>
-                  candidate.kind === "folder" ? (
-                    <Item key={candidate.path} onSelect={() => linkTo.onMove(candidate, false)}>
-                      <ProjectGlyph project={candidate} /> <span className="truncate">{candidate.name}</span>
-                    </Item>
-                  ) : (
-                    <Sub key={candidate.path}>
-                      <SubTrigger>
-                        <ProjectGlyph project={candidate} /> <span className="truncate">{candidate.name}</span>
-                      </SubTrigger>
-                      <SubContent className="rounded-xl p-1.5">
-                        <Item onSelect={() => linkTo.onMove(candidate, true)}>
-                          <GitBranch /> On a new branch (worktree)
-                        </Item>
-                        <Item onSelect={() => linkTo.onMove(candidate, false)}>
-                          <FolderOpen /> In its main checkout
-                        </Item>
-                      </SubContent>
-                    </Sub>
-                  ),
-                )}
-                {linkTo.projects.length > 0 && <Separator />}
-                <Item onSelect={() => linkTo.onAddProject(false)}>
-                  <FolderPlus /> Choose a folder…
-                </Item>
-                <Item onSelect={() => linkTo.onAddProject(true)}>
-                  <GitBranch /> Choose a repo, new branch…
-                </Item>
-              </SubContent>
-            </Sub>
-          )}
-          <Sub>
-            <SubTrigger>
-              <ExternalLink /> Open in
-            </SubTrigger>
-            <SubContent className="w-56 rounded-xl p-1.5">
-              <Item onSelect={() => void Promise.resolve().then(() => revealItemInDir(session.cwd)).catch(reportError(`Couldn't reveal “${title}” in ${fileManager}`))}>
-                <FolderOpen /> {fileManager}
+      {/* Two menus rather than a third level: the first choice is where the work goes on, the second which project. */}
+      {linkTo && linkTo.projects.some((candidate) => candidate.kind !== "folder") && (
+        <Sub>
+          <SubTrigger><GitBranch /> Link to a new branch of</SubTrigger>
+          <SubContent className="w-60">
+            {linkTo.projects.filter((candidate) => candidate.kind !== "folder").map((candidate) => (
+              <Item key={candidate.path} onSelect={() => linkTo.onMove(candidate, true)}>
+                <ProjectGlyph project={candidate} /> <span className="truncate">{candidate.name}</span>
               </Item>
-              {session.tabs.length > 0 && (
-                <Item onSelect={() => void showFloatingWindow(session.id, session.activeTab).catch(reportError(`Couldn't open “${title}” in a floating window`))}>
-                  <PictureInPicture2 /> Floating window
-                </Item>
-              )}
-              <Separator />
-              <Item onSelect={() => copy(session.cwd, `the path of “${title}”`)}>
-                <Copy /> Copy path
+            ))}
+            <Separator />
+            <Item onSelect={() => linkTo.onAddProject(true)}>
+              <FolderPlus /> Choose a repository…
+            </Item>
+          </SubContent>
+        </Sub>
+      )}
+      {linkTo && (
+        <Sub>
+          <SubTrigger><FolderInput /> Link to the folder of</SubTrigger>
+          <SubContent className="w-60">
+            {linkTo.projects.map((candidate) => (
+              <Item key={candidate.path} onSelect={() => linkTo.onMove(candidate, false)}>
+                <ProjectGlyph project={candidate} /> <span className="truncate">{candidate.name}</span>
               </Item>
-              {branch && (
-                <Item onSelect={() => copy(branch, `the branch name “${branch}”`)}>
-                  <GitBranch /> Copy branch name
-                </Item>
-              )}
-            </SubContent>
-          </Sub>
-          {renameBranch && (
-            <Item onSelect={renameBranch}>
-              <GitBranch /> Rename branch…
+            ))}
+            {linkTo.projects.length > 0 && <Separator />}
+            <Item onSelect={() => linkTo.onAddProject(false)}>
+              <FolderPlus /> Choose a folder…
             </Item>
-          )}
-          <Item onSelect={() => openSessionShare(session.id)}>
-            <Share2 /> Share session…
-          </Item>
-          {!isQuickChat(session) && (
-            <Sub>
-              <SubTrigger>
-                <CircleDot /> Issue and pull request
-              </SubTrigger>
-              <SubContent className="w-60 rounded-xl p-1.5">
-                <IssueItems session={session} />
-              </SubContent>
-            </Sub>
-          )}
-          {(session.worktreeRemoved || !!session.worktreeName) && <Separator />}
-          {session.worktreeRemoved && (
-            <Item onSelect={() => openWorkspaceRestore(session.id)}>
-              <FolderInput /> Restore workspace…
-            </Item>
-          )}
-          {session.worktreeName && !session.worktreeRemoved && (
-            <Item className="items-start" onSelect={() => openSettle(session)}>
-              <Folder className="mt-0.5" /> <MenuItemText label="Remove workspace…" hint="The conversations are kept" />
-            </Item>
-          )}
-        </SubContent>
-      </Sub>
+          </SubContent>
+        </Sub>
+      )}
+      {!isQuickChat(session) && (
+        <Sub>
+          <SubTrigger>
+            <CircleDot /> Issue and pull request
+          </SubTrigger>
+          <SubContent className="w-60">
+            <IssueItems session={session} />
+          </SubContent>
+        </Sub>
+      )}
+      {renameBranch && (
+        <Item onSelect={renameBranch}>
+          <GitBranch /> Rename branch…
+        </Item>
+      )}
 
-      {/* Group 3: Stop (when active), Archive, Delete */}
-      {(!standing || isRunning) && <Separator />}
+      {(!standing || isRunning || session.worktreeRemoved || !!session.worktreeName) && <Separator />}
+      {session.worktreeRemoved && (
+        <Item onSelect={() => openWorkspaceRestore(session.id)}>
+          <FolderInput /> Restore workspace…
+        </Item>
+      )}
+      {session.worktreeName && !session.worktreeRemoved && (
+        <Item className="items-start" onSelect={() => openSettle(session)}>
+          <Folder className="mt-0.5" /> <MenuItemText label="Remove workspace…" hint="The conversations are kept" />
+        </Item>
+      )}
       {isRunning && (
         <Item onSelect={() => void stopRunning().catch(reportError(`Couldn't stop “${title}”`))}>
           <CircleStop /> Stop
@@ -2608,12 +2528,12 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
         >
           <Archive />
           <span className="min-w-0 flex-1 truncate">{session.archived ? "Unarchive" : "Archive"}</span>
-          <MenuShortcut keys={archiveShortcut} />
+          {archiveKeys.length > 0 && <MenuShortcut keys={archiveKeys} />}
         </Item>
       )}
       {!standing && (
         <Item destructive onSelect={() => void confirmDeleteSession(session)}>
-          <Trash2 /> Delete
+          <Trash2 /> Delete…
         </Item>
       )}
     </>
@@ -2633,7 +2553,7 @@ export function rowMenuKeys(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 export function RowContextMenu(props: ConversationMenuProps) {
-  return <ContextMenuContent className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
+  return <ContextMenuContent className="w-60" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
 }
 
 /**
@@ -2789,13 +2709,15 @@ export function ConversationRow({
   const trailing = showJumpBadge ? (
     <kbd
       data-testid="quick-jump-badge"
-      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-2xs font-medium text-muted-foreground tabular-nums hairline"
+      className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-xs font-medium text-muted-foreground tabular-nums hairline"
     >
       {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
     </kbd>
   ) : runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />} />
     : worker ? <WorkerTier piece={piece} found={found} session={session} />
     : <SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />;
+  // A row that is working, waiting or unread says that instead of its age, which then tells nothing new.
+  const statusSaysIt = !shape && !showJumpBadge && !worker && !runLead && (unread || (!!calmMark && quietSignal?.state !== "offline"));
   // Unread is the title in the foreground colour and this dot, never bold: bold widens the text and re-truncates it.
   const unreadDot = unread ? <UnreadDot className={yieldsToRowActions} /> : null;
   // Without marks or pills, one quiet pinwheel says the row works, needs you or failed.
@@ -2833,8 +2755,8 @@ export function ConversationRow({
           className={cn(
             actionRow,
             // Clean single-line session row indented under its project folder, with soft rounded selection fill.
-            "relative flex items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 transition-colors duration-150",
-            shape === "two" ? "h-11.5" : "min-h-8 py-1",
+            "relative flex items-center gap-2 rounded-[9px] pl-[calc(0.75rem+var(--indent,0px))] pr-2",
+            shape === "two" ? "h-11.5" : "min-h-8 py-1.5",
             highlightRow ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
             picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",
           )}
@@ -2856,7 +2778,7 @@ export function ConversationRow({
               type="button"
               onClick={toggleLead}
               aria-expanded={leadExpanded}
-              aria-label={leadExpanded ? `Fold the workers of ${title}` : `Unfold the workers of ${title}`}
+              aria-label={leadExpanded ? `Fold the agents of ${title}` : `Unfold the agents of ${title}`}
               data-testid="lead-fold"
               className="absolute inset-y-0 left-[calc(var(--indent,0px)+1px)] flex w-3.5 items-center justify-center rounded-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
@@ -2902,7 +2824,7 @@ export function ConversationRow({
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks && !repeatsGroup ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
+              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
               {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
               {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-xs text-faint">{suffix}</span>}
               {!shape && unreadDot}
@@ -2913,9 +2835,9 @@ export function ConversationRow({
                   aria-hidden
                   data-testid="row-status-pill"
                   data-status-tone={statusPill.tone}
-                  className={cn("tx-status-pill shrink-0 text-xs", statusPill.className, yieldsToRowActions)}
+                  className={cn("shrink-0", yieldsToRowActions)}
                 >
-                  {statusPill.label}
+                  <StateWord tone={PILL_TONE[statusPill.tone]}>{statusPill.label}</StateWord>
                 </span>
               )}
               {!shape && calmDot}
@@ -2924,8 +2846,8 @@ export function ConversationRow({
                   <RowSignal signal={quietSignal} />
                 </span>
               )}
-              {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
-              {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
+              {removed && <span className={cn("shrink-0 text-xs text-faint", yieldsToRowActions)}>removed</span>}
+              {session.archived && !inArchive && <span className={cn("shrink-0 text-xs text-faint", yieldsToRowActions)}>archived</span>}
               {showPrDecoration && !showJumpBadge && (
                 <span
                   data-testid="row-pr-decoration"
@@ -2950,7 +2872,7 @@ export function ConversationRow({
                   )}
                 </span>
               )}
-              {shape === "two" ? null : shape ? slotted : trailing}
+              {shape === "two" ? null : shape ? slotted : statusSaysIt && extrasMode === "age" ? null : trailing}
             </span>
             {/* The second line: where it is, or, with draft previews on, the unsent draft in its place (the height stays). */}
             {shape === "two" && (visibility.showDraftPreview && draft
@@ -2980,12 +2902,12 @@ export function ConversationRow({
         </ContextMenuTrigger>
         <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </AsyncContextMenu>
-        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
           <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>
       {family && leadExpanded && family.rows.length > 0 && (
-        <ul aria-label={`Workers of ${title}`} data-testid="lead-workers" className="flex flex-col [--lead-indent:var(--own-indent,0px)] [--indent:calc(var(--own-indent,0px)+16px)]">
+        <ul aria-label={`Agents of ${title}`} data-testid="lead-workers" className="flex flex-col [--lead-indent:var(--own-indent,0px)] [--indent:calc(var(--own-indent,0px)+16px)]">
           {family.rows.map((row) => row.kind === "worker"
             ? <ConversationRow key={row.session.id} session={row.session} selected={row.session.id === selectedSessionId} branch={null} linkTo={null} worker />
             : <QueuedPieceRow key={`queued:${row.piece.id}`} piece={row.piece} run={family.run!} />)}

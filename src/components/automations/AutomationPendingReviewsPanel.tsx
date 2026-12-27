@@ -1,18 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  Clock3,
-  ExternalLink,
-  FileCode2,
-  Globe,
-  RefreshCw,
-  ShieldAlert,
-  UserRound,
-  X,
-} from "@/icons";
+import { ChevronRight, CircleAlert, ExternalLink, RefreshCw, X } from "@/icons";
+import { FoldBody } from "@/components/ui/Fold";
+import { Notice, StateWord } from "@/components/ui/page";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
@@ -38,7 +28,7 @@ import {
 } from "@/lib/automationReviews";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { relativeTime } from "@/lib/time";
+import { ago } from "@/lib/time";
 
 export type PendingReviewActionState = "approving" | "rejecting";
 
@@ -408,14 +398,15 @@ export interface AutomationPendingReviewsPanelProps {
   agentOf?: (automationId: string) => { id: string; name: string } | null;
   /** When set, omits redundant per-card automation switcher links because the view is already scoped. */
   scopedAutomationId?: string | null;
-  defaultExpanded?: boolean;
   className?: string;
 }
 
+/** How many stand on the page before one asks for the rest. */
+const SHOWN = 4;
+
 /**
- * High-signal Onyx amber/warning approval queue for untrusted automation events
- * held by `ExecutionGate::ReviewBeforeSend`. Renders nothing when no unapproved
- * reviews are queued AND no queue/action errors need user attention.
+ * Events from outside that wait for a person before anything starts (`ExecutionGate::ReviewBeforeSend`). Nothing is
+ * drawn while none waits and nothing failed.
  */
 export function AutomationPendingReviewsPanel({
   items,
@@ -432,11 +423,10 @@ export function AutomationPendingReviewsPanel({
   onSelectAutomation,
   agentOf,
   scopedAutomationId = null,
-  defaultExpanded = true,
   className,
 }: AutomationPendingReviewsPanelProps) {
   const pendingItems = useMemo(() => filterAndSortPendingReviews(items), [items]);
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [all, setAll] = useState(false);
 
   const busyAutomationIds = useMemo(() => {
     const busy = new Set<string>();
@@ -454,158 +444,55 @@ export function AutomationPendingReviewsPanel({
   if (pendingItems.length === 0 && !error && !loadError) return null;
 
   const count = pendingItems.length;
+  const shown = all || count <= SHOWN + 1 ? pendingItems : pendingItems.slice(0, SHOWN);
 
   return (
-    <section
-      aria-label="Automation approval queue"
-      data-testid="automation-pending-reviews-panel"
-      className={cn(
-        "overflow-hidden rounded-2xl border border-warning/35 bg-warning/10",
-        className,
-      )}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          data-testid="pending-reviews-toggle"
-          onClick={() => setExpanded((current) => !current)}
-          className="flex min-w-[min(100%,15rem)] flex-1 items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-warning/30 bg-warning/15 text-warning">
-            <ShieldAlert aria-hidden className="size-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                Pending approvals
-              </h2>
-              {count > 0 ? (
-                <span
-                  data-testid="pending-reviews-count"
-                  className="tx-status-pill tx-pill-waiting whitespace-nowrap text-2xs tabular-nums"
-                >
-                  {count} {count === 1 ? "event awaiting review" : "events awaiting review"}
-                </span>
-              ) : (
-                <span
-                  data-testid="pending-reviews-count"
-                  className="tx-status-pill tx-pill-error whitespace-nowrap text-2xs"
-                >
-                  Queue status unavailable
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              TerminalX can’t tell that these came from you, so nothing starts until you approve it.
-            </p>
-          </div>
-        </button>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onRefresh && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="rounded-full"
-              aria-label="Refresh pending reviews"
-              disabled={refreshing}
-              onClick={onRefresh}
-            >
-              {refreshing ? (
-                <ProcessingMark size="icon" tone="current" decorative />
-              ) : (
-                <RefreshCw className="size-3.5" />
-              )}
-            </Button>
-          )}
-          {count > 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="rounded-full px-3"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((current) => !current)}
-            >
-              {expanded ? (
-                <>
-                  <ChevronDown className="size-3.5 text-muted-foreground" /> Hide queue
-                </>
-              ) : (
-                <>
-                  <ChevronRight className="size-3.5 text-muted-foreground" /> Review ({count})
-                </>
-              )}
-            </Button>
-          )}
+    <section aria-label="Waiting for your approval" data-testid="automation-pending-reviews-panel" className={cn("tx-needs-you rounded-xl", className)}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 px-4 pt-3 pb-1">
+        <div className="min-w-0 flex-1 basis-60">
+          <h2 className="flex items-center gap-2 text-xs font-medium text-warning">
+            <span aria-hidden className="size-1.5 rounded-full bg-warning" />Waiting for your approval
+            {count > 0 && <span data-testid="pending-reviews-count" className="tabular-nums">{count}</span>}
+          </h2>
+          {count > 0 && <p className="mt-0.5 text-xs text-muted-foreground">TerminalX can’t tell that {count === 1 ? "this" : "these"} came from you, so nothing starts until you approve it.</p>}
         </div>
+        {onRefresh && !loadError && (
+          <WithTooltip label="Look again">
+            <Button variant="ghost" size="icon-xs" aria-label="Refresh pending reviews" disabled={refreshing} onClick={onRefresh}>
+              {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
+            </Button>
+          </WithTooltip>
+        )}
       </div>
 
-      {loadError && (
-        <div
-          role="alert"
-          data-testid="pending-reviews-load-error"
-          className="mx-4 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
-          <CircleAlert aria-hidden className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 break-words">{loadError}</span>
-          {onRefresh && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-6 rounded-full px-2.5 text-2xs"
-              disabled={refreshing}
-              onClick={onRefresh}
-            >
-              Retry
-            </Button>
+      {(loadError || error) && (
+        <div className="flex flex-col gap-2 px-3 py-2">
+          {loadError && (
+            <div data-testid="pending-reviews-load-error">
+              <Notice tone="failed" action={onRefresh && <Button variant="secondary" size="sm" busy={refreshing} onClick={onRefresh}>Try again</Button>}><span className="break-words text-foreground">{loadError}</span></Notice>
+            </div>
+          )}
+          {error && (
+            <div role="alert" data-testid="pending-reviews-error" className="tx-notice flex items-start gap-2 rounded-xl px-4 py-3 text-xs" data-tone="failed">
+              <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+              <span className="min-w-0 flex-1 break-words text-foreground">{error}</span>
+              {onDismissError && <Button variant="ghost" size="icon-xs" aria-label="Dismiss approval queue error" onClick={onDismissError}><X /></Button>}
+            </div>
           )}
         </div>
       )}
 
-      {error && (
-        <div
-          role="alert"
-          data-testid="pending-reviews-error"
-          className="mx-4 mb-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
-          <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 break-words">{error}</span>
-          {onDismissError && (
-            <button
-              type="button"
-              aria-label="Dismiss approval queue error"
-              onClick={onDismissError}
-              className="shrink-0 rounded-full p-0.5 text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
-      )}
-
-      {expanded && count > 0 && (
-        <div
-          data-testid="pending-reviews-list"
-          className="divide-y divide-hairline border-t border-warning/25 bg-card/90"
-        >
-          {pendingItems.map((item) => {
-            const versionKey = pendingReviewVersionKey(
-              item.automationId,
-              item.review.reviewId,
-              item.review.version,
-            );
-            const legacyKey = pendingReviewKey(item.automationId, item.review.reviewId);
-            const busyAction = busyByKey[versionKey] ?? busyByKey[legacyKey] ?? null;
-            const automationBusy = busyAutomationIds.has(item.automationId);
-            const versionUpdated = updatedVersionKeys?.has(versionKey) ?? false;
+      {count > 0 && (
+        <div data-testid="pending-reviews-list" className="divide-y divide-hairline px-4">
+          {shown.map((item) => {
+            const versionKey = pendingReviewVersionKey(item.automationId, item.review.reviewId, item.review.version);
             return (
               <PendingReviewCard
                 key={versionKey}
                 item={item}
-                busyAction={busyAction}
-                automationBusy={automationBusy}
-                versionUpdated={versionUpdated}
+                busyAction={busyByKey[versionKey] ?? busyByKey[pendingReviewKey(item.automationId, item.review.reviewId)] ?? null}
+                automationBusy={busyAutomationIds.has(item.automationId)}
+                versionUpdated={updatedVersionKeys?.has(versionKey) ?? false}
                 showAutomationLink={scopedAutomationId !== item.automationId}
                 onSelectAutomation={onSelectAutomation}
                 agent={agentOf?.(item.automationId) ?? null}
@@ -616,6 +503,7 @@ export function AutomationPendingReviewsPanel({
           })}
         </div>
       )}
+      {shown.length < count && <Button variant="ghost" size="sm" className="mx-1.5 mb-1.5" onClick={() => setAll(true)}>Show {count - shown.length} more</Button>}
     </section>
   );
 }
@@ -648,6 +536,7 @@ function PendingReviewCard({
 
   const subject = useMemo(() => pendingReviewSubject(review), [review]);
   const safeSubject = subject.title;
+  const author = provenance.actorLabel ?? subject.author;
   const isBusy = busyAction !== null || automationBusy;
   const isApproving = busyAction === "approving";
   const isRejecting = busyAction === "rejecting";
@@ -660,190 +549,58 @@ function PendingReviewCard({
       data-review-id={review.reviewId}
       data-review-version={review.version}
       data-automation-id={item.automationId}
-      className="px-4 py-3.5"
+      className="py-3.5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-[min(100%,18rem)] flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-2xs">
-            {showAutomationLink && (
-              onSelectAutomation ? (
-                <button
-                  type="button"
-                  onClick={() => onSelectAutomation(item.automationId)}
-                  className="max-w-full truncate rounded font-semibold text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
-                >
-                  {item.automationName}
-                </button>
-              ) : (
-                <span className="max-w-full truncate font-semibold text-foreground">
-                  {item.automationName}
-                </span>
-              )
-            )}
-            <span className="inline-flex items-center rounded-full border border-hairline bg-well/80 px-2 py-0.5 font-medium text-muted-foreground">
-              {provenance.sourceLabel}
-            </span>
-            <span className="tx-status-pill tx-pill-waiting text-2xs">
-              {provenance.gateLabel}
-            </span>
-            {versionUpdated && (
-              <span
-                data-testid="pending-review-version-updated"
-                className="inline-flex items-center rounded-full border border-warning/35 bg-warning/15 px-2 py-0.5 font-medium text-warning"
-              >
-                Updated — re-inspect
-              </span>
-            )}
-            <span
-              title={review.queuedAt}
-              className="inline-flex items-center gap-1 whitespace-nowrap text-faint"
-            >
-              <Clock3 aria-hidden className="size-3 shrink-0" />
-              Queued {relativeTime(review.queuedAt)}
-            </span>
-          </div>
-
-          <h3 className="break-words text-sm font-medium text-foreground">
-            {safeSubject}
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div className="min-w-0 flex-1 basis-72">
+          <h3 className="flex min-w-0 items-start gap-1 text-sm font-medium text-foreground">
+            <span className="min-w-0 break-words">{safeSubject}</span>
             {subject.url && (
-              <button
-                type="button"
-                aria-label={`Open ${safeSubject} in the browser`}
-                title="Open in the browser"
-                onClick={() => void openExternalWebUrl(subject.url!)}
-                className="ml-1.5 inline-grid size-6 place-items-center rounded-md align-middle text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-              >
-                <ExternalLink aria-hidden className="size-3.5" />
-              </button>
+              <WithTooltip label="Open in the browser">
+                <Button variant="ghost" size="icon-xs" className="-my-0.5 shrink-0" aria-label={`Open ${safeSubject} in the browser`} onClick={() => void openExternalWebUrl(subject.url!)}><ExternalLink aria-hidden /></Button>
+              </WithTooltip>
             )}
           </h3>
-
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            {!provenance.actorLabel && subject.author && (
-              <span className="inline-flex min-w-0 items-center gap-1">
-                <UserRound aria-hidden className="size-3 shrink-0 text-faint" />
-                <span className="text-faint">Opened by:</span>
-                <span className="truncate font-medium text-foreground">{subject.author}</span>
-              </span>
-            )}
-            {provenance.actorLabel && (
-              <span className="inline-flex min-w-0 items-center gap-1">
-                <UserRound aria-hidden className="size-3 shrink-0 text-faint" />
-                <span className="text-faint">Actor:</span>
-                <span className="truncate font-medium text-foreground">{provenance.actorLabel}</span>
-              </span>
-            )}
-            {provenance.originLabel && (
-              <span className="inline-flex min-w-0 items-center gap-1">
-                <Globe aria-hidden className="size-3 shrink-0 text-faint" />
-                <span className="text-faint">Origin:</span>
-                <span className="truncate font-mono text-2xs text-foreground">{provenance.originLabel}</span>
-              </span>
-            )}
-          </div>
-
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {provenance.reason}
+          <p className="mt-0.5 flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
+            {showAutomationLink && <>
+              {onSelectAutomation
+                ? <button type="button" onClick={() => onSelectAutomation(item.automationId)} className="max-w-full truncate rounded text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">{item.automationName}</button>
+                : <span className="max-w-full truncate text-foreground">{item.automationName}</span>}
+              <span aria-hidden>·</span>
+            </>}
+            <span>{provenance.sourceLabel}</span>
+            {author && <><span aria-hidden>·</span><span className="truncate">by {author}</span></>}
+            {provenance.originLabel && <><span aria-hidden>·</span><span className="truncate font-mono">{provenance.originLabel}</span></>}
+            <span aria-hidden>·</span><span title={review.queuedAt}>{ago(Date.parse(review.queuedAt))}</span>
           </p>
-
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {provenance.tags.length > 0 && <span aria-label="Taint tags">{provenance.tags.map((tag) => <span key={tag.raw}><span title={tag.raw} className={tag.tone === "warning" ? "text-warning" : undefined}>{tag.label}</span>{" · "}</span>)}</span>}
+            <span>{provenance.reason}</span>
+          </p>
+          {versionUpdated && <p className="mt-1.5" data-testid="pending-review-version-updated"><StateWord tone="attention">It changed since you last saw it. Read it again.</StateWord></p>}
           {keepsTools && (
-            <p id={keepsToolsId} data-testid="pending-review-keeps-tools" className="flex items-start gap-1.5 text-xs leading-relaxed text-foreground">
+            <p id={keepsToolsId} data-testid="pending-review-keeps-tools" className="mt-1.5 flex items-start gap-1.5 text-xs text-foreground">
               <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <span className="min-w-0 break-words">{agent.name} keeps all its tools and connections in this run.</span>
             </p>
           )}
-
-          {provenance.tags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5" aria-label="Taint tags">
-              {provenance.tags.map((tag) => (
-                <span
-                  key={tag.raw}
-                  title={tag.raw}
-                  className={cn(
-                    "inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-medium",
-                    tag.tone === "warning"
-                      ? "border border-warning/30 bg-warning/15 text-warning"
-                      : "border border-hairline bg-well text-muted-foreground",
-                  )}
-                >
-                  {tag.label}
-                </span>
-              ))}
-            </div>
-          )}
         </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <Button
-            variant="secondary"
-            size="sm"
-            className="rounded-full px-3"
-            disabled={isBusy}
-            aria-label={`Reject ${safeSubject}`}
-            onClick={() => onReject(item)}
-          >
-            {isRejecting ? (
-              <>
-                <ProcessingMark size="icon" tone="current" decorative /> Rejecting…
-              </>
-            ) : (
-              <>
-                <X className="size-3.5" /> Reject
-              </>
-            )}
-          </Button>
-          <Button
-            variant="accent"
-            size="sm"
-            className="rounded-full px-3.5"
-            disabled={isBusy}
-            aria-label={`Approve and run ${safeSubject}`}
-            aria-describedby={keepsTools ? keepsToolsId : undefined}
-            onClick={() => onApprove(item)}
-          >
-            {isApproving ? (
-              <>
-                <ProcessingMark size="icon" tone="current" decorative /> Approving…
-              </>
-            ) : (
-              <>
-                <Check className="size-3.5" /> Approve &amp; Run
-              </>
-            )}
-          </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button variant="ghost" size="sm" busy={isRejecting} disabled={isBusy} aria-label={`Reject ${safeSubject}`} onClick={() => onReject(item)}>Reject</Button>
+          <Button variant="secondary" size="sm" busy={isApproving} disabled={isBusy} aria-label={`Approve and run ${safeSubject}`} aria-describedby={keepsTools ? keepsToolsId : undefined} onClick={() => onApprove(item)}>Approve and run</Button>
         </div>
       </div>
 
-      <div className="mt-3">
-        <button
-          type="button"
-          aria-expanded={payloadOpen}
-          data-testid="pending-review-payload-toggle"
-          onClick={() => setPayloadOpen((open) => !open)}
-          className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-well/80 px-2.5 py-1 text-2xs font-medium text-muted-foreground outline-none transition-colors hover:border-hairline-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          {payloadOpen ? (
-            <ChevronDown className="size-3 text-faint" />
-          ) : (
-            <ChevronRight className="size-3 text-faint" />
-          )}
-          <FileCode2 aria-hidden className="size-3 text-faint" />
-          <span>{payloadOpen ? "Hide payload preview" : "Inspect payload preview"}</span>
-          {preview.truncated && (
-            <span className="rounded-full border border-hairline bg-card px-1.5 py-0.5 text-2xs text-faint">
-              bounded
-            </span>
-          )}
-        </button>
-
-        {payloadOpen && (
-          <div className="mt-2" data-testid="pending-review-payload-preview">
-            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-hairline bg-well px-3 py-2.5 font-mono text-2xs leading-relaxed text-foreground scrollbar-thin">
-              {preview.text}
-            </pre>
-          </div>
-        )}
-      </div>
+      <button type="button" aria-expanded={payloadOpen} data-testid="pending-review-payload-toggle" onClick={() => setPayloadOpen((open) => !open)} className="mt-1.5 inline-flex items-center gap-1 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+        <ChevronRight aria-hidden className={cn("size-3.5 text-faint transition-transform duration-150", payloadOpen && "rotate-90")} />
+        What the agent would get
+      </button>
+      <FoldBody open={payloadOpen} lazy>
+        <div className="pt-2" data-testid="pending-review-payload-preview">
+          <pre className="tx-notice max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground scrollbar-thin">{preview.text}</pre>
+          {preview.truncated && <p className="mt-1 text-xs text-faint">This is its start; the rest was cut off.</p>}
+        </div>
+      </FoldBody>
     </article>
   );
 }

@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from "react-native";
 import type { CloudProvider } from "@mobile/cloud/api";
 import { useTheme } from "./theme";
 
-/** What a provider or an agent login can be said to be, in one small pill. */
+/** What a provider or an agent login can be said to be, in one word with its dot. */
 export type BadgeState = "connected" | "not-connected" | "attention-required" | "sign-in-required" | "revoked" | "ready" | "available" | "not-offered";
 
 const WORDS: Record<BadgeState, string> = {
@@ -29,12 +29,13 @@ const TONES: Record<BadgeState, Tone> = {
 
 export const badgeLabel = (state: BadgeState): string => WORDS[state];
 
-/** The small state pill of 25.03 and 25.04: green when it works, amber or red when it needs someone, grey at rest. */
+/** The state word of 25.03 and 25.04, with its dot rather than a filled pill (docs/DESIGN.md): green when it works, amber or red when it needs someone, grey at rest. */
 export function StateBadge({ state, testID }: { state: BadgeState; testID?: string }) {
   const { palette } = useTheme();
   const tone = TONES[state];
   const color = tone === "success" ? palette.success : tone === "warning" ? palette.warning : tone === "danger" ? palette.danger : palette.muted;
-  return <View testID={testID} style={[styles.pill, { backgroundColor: tone === "muted" ? palette.raised : `${color}24` }]}>
+  return <View testID={testID} style={styles.pill}>
+    <View style={[styles.dot, { backgroundColor: tone === "muted" ? palette.faint : color }]} />
     <Text style={[styles.text, { color }]}>{WORDS[state]}</Text>
   </View>;
 }
@@ -68,6 +69,7 @@ export function credentialBadge(state: string): BadgeState | null {
 
 const styles = StyleSheet.create({
   // As tall as its words: a fixed 22 cut "Not connected" in half at the accessibility sizes (PRO-563).
-  pill: { minHeight: 22, maxWidth: "100%", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7, flexDirection: "row", alignItems: "center", flexShrink: 0 },
-  text: { flexShrink: 1, fontSize: 12, fontWeight: "600" },
+  pill: { maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  text: { flexShrink: 1, fontSize: 13, fontWeight: "500" },
 });

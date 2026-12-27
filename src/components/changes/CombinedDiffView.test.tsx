@@ -44,7 +44,7 @@ describe("CombinedDiffView", () => {
       />,
     );
 
-    expect(screen.getByText("2 files")).toBeTruthy();
+    expect(screen.getByText("0 of 2 viewed")).toBeTruthy();
     expect(screen.getByTestId("unified-diff-src/alpha.ts")).toBeTruthy();
     expect(screen.getByTestId("unified-diff-src/beta.ts")).toBeTruthy();
 
@@ -57,7 +57,8 @@ describe("CombinedDiffView", () => {
     expect(screen.getByTestId("combined-file-src/alpha.ts").getAttribute("data-active")).toBe("true");
 
     // Toggle to Split view.
-    fireEvent.click(screen.getByRole("radio", { name: "Split" }));
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Side by side" }));
     expect(screen.getByTestId("split-diff-src/alpha.ts")).toBeTruthy();
     expect(screen.getByTestId("split-diff-src/beta.ts")).toBeTruthy();
   });
@@ -78,7 +79,7 @@ describe("CombinedDiffView", () => {
     const alphaBox = screen.getByRole("checkbox", { name: "Mark src/alpha.ts as reviewed" });
     fireEvent.click(alphaBox);
     expect(alphaBox).toHaveProperty("checked", true);
-    expect(screen.getByText("1 / 2 reviewed")).toBeTruthy();
+    expect(screen.getByText("1 of 2 viewed")).toBeTruthy();
 
     // Agent edits src/alpha.ts again -> content hash changes -> auto-resets!
     const updatedFiles: CombinedDiffFileInput[] = [
@@ -99,7 +100,7 @@ describe("CombinedDiffView", () => {
       false,
     );
     expect(screen.getByTestId("stale-badge-src/alpha.ts")).toBeTruthy();
-    expect(screen.getByText("0 / 2 reviewed")).toBeTruthy();
+    expect(screen.getByText("0 of 2 viewed")).toBeTruthy();
   });
 
   it("supports multi-line gutter range commenting and sends review comments into chat composer", () => {
@@ -211,19 +212,22 @@ describe("CombinedDiffView", () => {
     );
 
     // Collapse all then expand all
-    const toggleAll = screen.getByTestId("combined-toggle-all");
-    expect(toggleAll.textContent).toContain("Collapse all");
-    fireEvent.click(toggleAll);
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    expect(screen.getByTestId("combined-toggle-all").textContent).toBe("Collapse all files");
+    fireEvent.click(screen.getByTestId("combined-toggle-all"));
     expect(screen.queryByTestId("unified-diff-src/alpha.ts")).toBeNull();
     expect(screen.queryByTestId("unified-diff-src/beta.ts")).toBeNull();
-    expect(toggleAll.textContent).toContain("Expand all");
-
-    fireEvent.click(toggleAll);
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    expect(screen.getByTestId("combined-toggle-all").textContent).toBe("Expand all files");
+    fireEvent.click(screen.getByTestId("combined-toggle-all"));
     expect(screen.getByTestId("unified-diff-src/alpha.ts")).toBeTruthy();
 
     // Mark alpha reviewed, then filter to unreviewed -> only beta remains.
     fireEvent.click(screen.getByRole("checkbox", { name: "Mark src/alpha.ts as reviewed" }));
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
     fireEvent.click(screen.getByTestId("reviewed-filter-unreviewed"));
+    // What narrows the list is said on the bar, where it can be taken off.
+    expect(screen.getByRole("button", { name: "Remove filter: Not viewed yet" })).toBeTruthy();
     expect(screen.queryByTestId("combined-file-src/alpha.ts")).toBeNull();
     expect(screen.getByTestId("combined-file-src/beta.ts")).toBeTruthy();
 
@@ -270,7 +274,7 @@ describe("CombinedDiffView", () => {
     // Compact turn-review layout hides the secondary toolbar and shows the Agent Edits rail.
     expect(screen.queryByTestId("combined-sticky-header")).toBeNull();
     const rail = screen.getByTestId("agent-edits-rail");
-    expect(rail.textContent).toContain("Agent Edits");
+    expect(rail.textContent).toContain("Agent edits");
     expect(rail.textContent).toContain("session.rs");
     expect(rail.textContent).toContain("TurnBlock.tsx");
 

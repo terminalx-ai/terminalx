@@ -358,7 +358,7 @@ export function BrowserImportDialog({
                         type="button"
                         aria-label="Clear domain filter"
                         onClick={() => setDomainQuery("")}
-                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-faint outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[8px] text-faint outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                       >
                         <X className="size-3" />
                       </button>
@@ -369,7 +369,7 @@ export function BrowserImportDialog({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="rounded-full"
+                      className="rounded-[8px]"
                       onClick={() => setSelectedDomains(new Set())}
                     >
                       Clear ({selectedDomains.size})
@@ -399,21 +399,21 @@ export function BrowserImportDialog({
                             data-testid={`import-domain-${item.domain}`}
                             onClick={() => toggleDomain(item.domain)}
                             className={cn(
-                              "inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                              "inline-flex h-6 max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                               picked
                                 ? "border-accent/70 bg-accent/15 text-foreground"
                                 : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
                             )}
                           >
                             {picked && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
-                            <span className="max-w-[14rem] truncate font-mono text-2xs">{item.domain}</span>
-                            <span className="shrink-0 text-2xs text-faint tabular-nums">{item.count}</span>
+                            <span className="max-w-[14rem] truncate font-mono text-xs">{item.domain}</span>
+                            <span className="shrink-0 text-xs text-faint tabular-nums">{item.count}</span>
                           </button>
                         );
                       })}
                     </div>
                     {matchingDomains.length > 80 && (
-                      <div className="flex items-center justify-between gap-2 text-2xs text-faint" data-testid="import-domain-truncated">
+                      <div className="flex items-center justify-between gap-2 text-xs text-faint" data-testid="import-domain-truncated">
                         <span>
                           Showing {filteredDomains.length} of {matchingDomains.length} sites
                         </span>
@@ -423,7 +423,7 @@ export function BrowserImportDialog({
                           variant="ghost"
                           data-testid="import-domain-show-all"
                           onClick={() => setShowAllDomains((prev) => !prev)}
-                          className="h-6 rounded-full px-2 text-2xs text-muted-foreground hover:text-foreground"
+                          className="h-6 rounded-[8px] px-2 text-xs text-muted-foreground hover:text-foreground"
                         >
                           {showAllDomains ? "Show top 80" : `Show all (${matchingDomains.length})`}
                         </Button>
@@ -445,7 +445,7 @@ export function BrowserImportDialog({
                 type="button"
                 size="xs"
                 variant="ghost"
-                className="rounded-full"
+                className="rounded-[9px]"
                 onClick={() => setCreatingProfile(true)}
               >
                 <Plus className="size-3" />
@@ -470,7 +470,7 @@ export function BrowserImportDialog({
                   aria-checked={active}
                   onClick={() => setTargetProfile(profile.id)}
                   className={cn(
-                    "inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border px-3 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                    "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[9px] border px-3 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     active
                       ? "border-accent/70 bg-selected font-medium text-foreground"
                       : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
@@ -502,7 +502,7 @@ export function BrowserImportDialog({
               <Button
                 type="button"
                 size="xs"
-                className="rounded-full"
+                className="rounded-[9px]"
                 disabled={!newProfileLabel.trim() || creatingBusy}
                 onClick={() => void handleCreateProfile()}
               >
@@ -512,7 +512,7 @@ export function BrowserImportDialog({
                 type="button"
                 size="xs"
                 variant="ghost"
-                className="rounded-full"
+                className="rounded-[9px]"
                 onClick={() => {
                   setCreatingProfile(false);
                   setNewProfileLabel("");
@@ -525,7 +525,7 @@ export function BrowserImportDialog({
         </section>
 
         {/* Privacy note */}
-        <p className="text-2xs leading-relaxed text-muted-foreground">
+        <p className="text-xs leading-relaxed text-muted-foreground">
           Reads a temporary snapshot copy so your browser can stay open.
           {selectedSource?.requiresKeychain
             ? " Encrypted Chromium cookies are decrypted locally using your OS credential store (macOS Keychain, Windows DPAPI, or Linux keyring)."
@@ -533,7 +533,7 @@ export function BrowserImportDialog({
         </p>
 
         {error && (
-          <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <p role="alert" className="rounded-lg border border-destructive/40 px-3 py-2 text-xs text-destructive">
             {error}
           </p>
         )}
@@ -543,7 +543,7 @@ export function BrowserImportDialog({
             <div
               role="status"
               data-testid="browser-import-result"
-              className="flex items-center gap-2 rounded-lg border border-add/40 bg-add/10 px-3 py-2 text-xs text-foreground"
+              className="flex items-center gap-2 rounded-lg border border-add/40 px-3 py-2 text-xs text-foreground"
             >
               <CheckCircle2 aria-hidden className="size-4 shrink-0 text-add" />
               <span>
@@ -558,7 +558,7 @@ export function BrowserImportDialog({
               <div
                 role="status"
                 data-testid="browser-import-v20-warning"
-                className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                className="flex items-start gap-2 rounded-lg border border-warning/40 px-3 py-2 text-xs text-foreground"
               >
                 {(result.skippedV20 ?? 0) > 0 ? (
                   <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />

@@ -202,7 +202,7 @@ describe("buildTranscript", () => {
 
   // #775: why a card is up is the app's to say, apart from the agent's words; a call an agent's safety check held keeps a row that says so.
   it("keeps why a card is up apart from the agent's description, and a call its safety check held on a row of its own", () => {
-    const reason = "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify.";
+    const reason = "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify.";
     const command = 'a=("${(@f)$(printf "x\\ny")}"); echo ${#a}';
     const asked = buildTranscript([
       ev({ type: "user_message", text: "go", queued: false }),

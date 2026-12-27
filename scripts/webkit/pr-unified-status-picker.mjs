@@ -304,7 +304,7 @@ export function mount(root) {
   root.render(<TooltipProvider><div className="h-dvh bg-background p-10 text-foreground"><Menu /></div></TooltipProvider>);
 }
 `,
-  // 08: Settings › General, where the Writing group is. The tab is long, so it scrolls in a box of the window's height.
+  // 08: Settings → General, where the Writing group is. The tab is long, so it scrolls in a box of the window's height.
   writing: String.raw`
 import { GeneralTab } from '/src/components/settings/SettingsSections.tsx';
 import { Frame } from '/proof-shared.tsx';
@@ -1002,10 +1002,10 @@ try {
         await settings.waitForTimeout(300);
         await shot(settings, "08", "settings-writing", theme);
         check(await group.getByRole("switch", { name: "Spell check while typing" }).count() === 1, "spell check switch in Writing");
-        check(await group.getByRole("switch", { name: "AI Editor" }).count() === 1, "AI Editor switch in Writing");
-        check(await group.getByRole("combobox", { name: "AI Editor model" }).count() === 1, "AI Editor model in Writing");
+        check(await group.getByRole("switch", { name: "AI editor" }).count() === 1, "AI editor switch in Writing");
+        check(await group.getByRole("combobox", { name: "AI editor model" }).count() === 1, "AI editor model in Writing");
         check(await group.getByRole("radiogroup", { name: "English variant" }).count() === 1, "English variant in Writing");
-        const ai = group.getByRole("switch", { name: "AI Editor" });
+        const ai = group.getByRole("switch", { name: "AI editor" });
         await ai.hover();
         await shot(settings, "08", "settings-writing-switch-hover", theme, { clip: await around(settings, ai, 160) });
         await settings.mouse.move(5, 5);
@@ -1019,7 +1019,7 @@ try {
     const page = await mountScene(browser, "aieditor", theme, { viewport: { width: 1000, height: 760 } });
     try {
       const panel = page.getByTestId("ai-editor-panel");
-      await need(panel, "AI Editor panel");
+      await need(panel, "AI editor panel");
       check(await page.getByTestId("ai-editor-diff").count() === 0, "nothing is checked on open");
       const run = page.getByTestId("ai-editor-run");
       await need(run, "Check my text");
@@ -1078,8 +1078,8 @@ try {
         await shot(page, "09", "permission-menu", theme);
         const text = await menu.innerText();
         check(/Ask every time/.test(text), `"Ask every time" in the menu: ${text.replace(/\s+/g, " ")}`);
-        check(/Bypass permissions/.test(text), `"Bypass permissions" in the menu: ${text.replace(/\s+/g, " ")}`);
-        const bypass = menu.getByText("Bypass permissions").first();
+        check(/Full access/.test(text), `"Full access" in the menu: ${text.replace(/\s+/g, " ")}`);
+        const bypass = menu.getByText("Full access").first();
         if (await bypass.count()) {
           await bypass.hover();
           await page.waitForTimeout(200);
@@ -1106,7 +1106,7 @@ try {
         await shot(busy, "09", "follow-up-send-now-hover", theme);
         await sendNow.click();
         await busy.waitForTimeout(300);
-        check(await track.getAttribute("aria-label") === "Follow-up mode: Send now" && (await track.innerText()).trim() === "Send now", `the track then reads Send now: ${await track.innerText()}`);
+        check(await track.getAttribute("aria-label") === "Follow-up mode: Send right away" && (await track.innerText()).trim() === "Send now", `the track then reads Send now: ${await track.innerText()}`);
         check(await busy.getByText("Interrupt", { exact: true }).count() === 0, "no Interrupt wording once picked");
         await shot(busy, "09", "follow-up-send-now-picked", theme);
       }

@@ -113,7 +113,7 @@ it("lists no machines and has no one-tap delete", async () => {
 it("puts the machine's own options under its name, with one line on what they do", async () => {
   await show(<SettingsScreen />);
   const headings = [...container.querySelectorAll("h2")].map((h) => h.textContent);
-  expect(headings).toEqual(["Notifications", "Appearance", "Data", "Studio MacBook", "Privacy and help"]);
+  expect(headings).toEqual(["Studio MacBook", "Appearance", "On this phone", "Privacy and help"]);
   expect(container.textContent).toContain("Native CodexExperimental. A more reliable chat for new Codex sessions.");
 });
 

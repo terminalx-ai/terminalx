@@ -67,7 +67,7 @@ const saved = () => mocks.createAutomation.mock.calls[0]![0] as AutomationInput;
 
 it("offers tickets, upkeep and preparing a project, and starts that one as an ordinary session", () => {
   const onChoose = vi.fn();
-  render(<AutomationStarters heading="Start with one of these" onChoose={onChoose} />);
+  render(<AutomationStarters onChoose={onChoose} />);
   fireEvent.click(screen.getByRole("button", { name: "Set up: Work on tickets" }));
   fireEvent.click(screen.getByRole("button", { name: "Set up: Look for upkeep" }));
   expect(onChoose.mock.calls).toEqual([["tickets"], ["upkeep"]]);

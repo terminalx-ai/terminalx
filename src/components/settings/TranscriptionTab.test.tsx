@@ -29,7 +29,7 @@ const { TooltipProvider } = await import("@/components/ui/tooltip");
 afterEach(cleanup);
 
 /** The card a model's name heads. */
-const card = (name: string) => screen.getByText(name).closest(".rounded-lg") as HTMLElement;
+const card = (name: string) => screen.getByText(name).closest(".px-4") as HTMLElement;
 
 it("says on each model's card whether its words appear while you speak (#754)", async () => {
   render(

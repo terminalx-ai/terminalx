@@ -246,18 +246,18 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     render(<VoiceHarness onSubmitTranscript={onSubmit} />);
 
     // Tray is hidden until toggled on.
-    expect(screen.queryByRole("region", { name: "Full-duplex voice mode" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Voice mode" })).toBeNull();
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
     });
 
-    expect(screen.getByRole("region", { name: "Full-duplex voice mode" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Voice mode" })).toBeTruthy();
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Listening");
 
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("voice_model_status", { modelsDir: null });
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("On this computer");
     });
 
     // Browser SpeechRecognition stopped once Local ONNX mic capture took over.
@@ -331,7 +331,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("On this computer");
     });
 
     // Switch to push-to-talk mode.
@@ -490,7 +490,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     // OS speech is active because local models are not installed.
     expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
     expect(FakeDesktopMicCapture.lastInstance).toBeNull();
-    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("System speech");
 
     // Click Setup ONNX to prepare the local models directory and see honest fallback status.
     const setupBtn = await screen.findByTestId("voice-setup-models");
@@ -503,7 +503,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
         modelsDir: null,
       });
       expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
-        "using OS speech fallback",
+        "The system’s speech is used until then",
       );
     });
 
@@ -519,7 +519,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
         agentSpeaking: false,
         modelsDir: null,
       });
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("System speech");
       expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
     });
     expect(onSubmit).not.toHaveBeenCalled();
@@ -553,7 +553,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("System speech");
       expect(screen.getByTestId("voice-live-subtitle").textContent).toContain("Permission denied");
       expect(FakeSpeechRecognition.lastInstance?.started).toBe(true);
     });
@@ -595,7 +595,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("On this computer");
     });
 
     // Click Refresh to re-verify local ONNX model status.
@@ -663,7 +663,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
       fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
     });
     await waitFor(() => {
-      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("On this computer");
     });
     const gen1Capture = FakeDesktopMicCapture.lastInstance!;
     expect(gen1Capture.active).toBe(true);
@@ -701,7 +701,7 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
     });
     expect(gen2Capture.active).toBe(true);
     expect(gen2Capture.stopped).toBe(false);
-    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("On this computer");
     expect(FakeSpeechRecognition.lastInstance?.started).toBe(false);
 
     // Emit two back-to-back utterances in gen 2 -> must execute strictly in FIFO serial order.

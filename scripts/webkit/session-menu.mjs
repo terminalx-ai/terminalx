@@ -2,10 +2,10 @@
 // PRO-397: the title bar's '…' menu (design 02.12, "Session more menu ·
 // target branch") in real WebKit, 1440 wide, in light and dark:
 //
-// - the menu lists the designed rows in order: Target branch, Rename
-//   session…, Rename branch…, Link issue, Copy link, Share session…, Mirror
-//   into repo root (with its description line), Open in terminal view,
-//   Archive session;
+// - the menu lists the designed rows in order: Rename session…, Link issue,
+//   Copy link, Share…, Mirror into repo root (with its description line),
+//   Branch, Split pane and View (each a menu of its own), Open in terminal
+//   view, Archive session; Branch holds Rename branch… and Target branch;
 // - the target branch keeps its case, in the mono face, and nothing in the
 //   menu is drawn uppercase (the old menu's DropdownMenuLabel header);
 // - each row's name is clear of what is at its end, on one line (the mirror
@@ -49,13 +49,14 @@ function setup({ mode, branch, target }) {
   window.__VIEW_REQUESTS__ = [];
 }
 
-const DESIGNED = ["target", "rename-session", "rename-branch", "link-issue", "copy-link", "share", "mirror", "terminal-view", "archive"];
+const DESIGNED = ["rename-session", "link-issue", "copy-link", "share", "mirror", "branch", "split", "view", "terminal-view", "archive"];
+const BRANCH_ROWS = ["rename-branch", "target"];
 
 /** The menu's rows: their order and names, what is at their end, and what the menu draws uppercase. */
-const measureMenu = (page) =>
-  page.evaluate(() => {
+const measureMenu = (page, selector) =>
+  page.evaluate((selector) => {
     const SLACK = 0.5;
-    const menu = document.querySelector('[data-testid="session-menu"]');
+    const menu = document.querySelector(selector);
     const rect = menu.getBoundingClientRect();
     const rows = [...menu.querySelectorAll("[data-row]")].map((row) => {
       const end = row.querySelector('[data-testid="session-menu-target"], [data-shortcut] > span');
@@ -78,17 +79,17 @@ const measureMenu = (page) =>
       };
     });
     const target = menu.querySelector('[data-testid="session-menu-target"]');
-    const style = getComputedStyle(target);
+    const style = target && getComputedStyle(target);
     const uppercased = [...menu.querySelectorAll("*")].filter((node) => getComputedStyle(node).textTransform === "uppercase").map((node) => node.textContent);
     return {
       inside: rect.left >= -SLACK && rect.right <= innerWidth + SLACK && rect.top >= -SLACK && rect.bottom <= innerHeight + SLACK,
       scroll: menu.scrollWidth - menu.clientWidth,
       rows,
-      target: { text: target.textContent, shown: target.innerText, transform: style.textTransform, font: style.fontFamily, mono: style.fontFamily === getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || /mono/i.test(style.fontFamily) },
+      target: target && { text: target.textContent, shown: target.innerText, transform: style.textTransform, font: style.fontFamily, mono: style.fontFamily === getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || /mono/i.test(style.fontFamily) },
       uppercased,
       background: getComputedStyle(menu).backgroundColor,
     };
-  });
+  }, selector);
 
 const server = await serve();
 const browser = await launch();
@@ -106,10 +107,15 @@ try {
     await trigger.click();
     const menu = page.getByTestId("session-menu");
     await menu.waitFor();
-    // The target is read from the repository when the menu opens.
+    await page.waitForTimeout(250);
+    const measured = await measureMenu(page, '[data-testid="session-menu"]');
+    if (shots) await page.screenshot({ path: join(shots, `session-menu-${mode}-1440.png`) });
+    // What concerns the branch is one step in. The target is read from the repository when the menu opens.
+    await menu.locator('[data-row="branch"]').click();
     await page.waitForFunction((target) => document.querySelector('[data-testid="session-menu-target"]')?.textContent === target, TARGET);
     await page.waitForTimeout(250);
-    const measured = await measureMenu(page);
+    const branchMenu = await measureMenu(page, '[role="menu"]:has([data-row="target"])');
+    const branchTexts = await page.getByRole("menuitem", { name: "Copy branch name", exact: true }).count();
     backgrounds[mode] = measured.background;
     const byRow = Object.fromEntries(measured.rows.map((row) => [row.row, row]));
     const keymap = await page.evaluate(() => {
@@ -118,24 +124,26 @@ try {
     });
     failed += report(`${name} rows`, {
       "the designed rows in the designed order": JSON.stringify(measured.rows.map((row) => row.row)) === JSON.stringify(DESIGNED),
-      "the designed names": JSON.stringify(measured.rows.map((row) => row.name)) === JSON.stringify(["Target branch", "Rename session…", "Rename branch…", "Link issue", "Copy link", "Share session…", "Mirror into repo rootTest these changes from the main checkout", "Open in terminal view", "Archive session"]),
-      "existing actions remain available": (await menu.getByText(/Copy branch name|Reveal in Finder|Continue in New Session|Pair a phone/).count()) === 4,
+      "the designed names": JSON.stringify(measured.rows.map((row) => row.name)) === JSON.stringify(["Rename session…", "Link issue", "Copy link", "Share…", "Mirror into repo rootTest these changes from the main checkout", "Branch", "Split pane", "View", "Open in terminal view", "Archive session"]),
+      "the branch's rows are one step in, under Branch": JSON.stringify(branchMenu.rows.map((row) => row.row)) === JSON.stringify(BRANCH_ROWS) && JSON.stringify(branchMenu.rows.map((row) => row.name)) === JSON.stringify(["Rename branch…", "Target branch"]),
+      "existing actions remain available": (await menu.getByText(/Reveal in Finder|Continue in a new session|Pair a phone/).count()) === 3 && branchTexts === 1,
       "Open in terminal view shows its keys": byRow["terminal-view"]?.shortcut === "session.toggleTerminalView" && !!byRow["terminal-view"].end,
       "only registered actions show keys": measured.rows.every((row) => !row.shortcut || row.shortcut === "session.toggleTerminalView"),
       "no stored overrides change the keys shown": Object.keys(keymap).length === 0,
-      "names clear of what is at their end": measured.rows.every((row) => row.clear && row.endInside),
+      "names clear of what is at their end": [measured, branchMenu].every((shown) => shown.rows.every((row) => row.clear && row.endInside)),
       "rows on one line, the mirror row with its description": measured.rows.every((row) => (row.row === "mirror" ? row.height <= 52 : row.height <= 34)),
-      "menu inside the window": measured.inside && measured.scroll <= 1,
-    }, measured);
+      "menus inside the window": [measured, branchMenu].every((shown) => shown.inside && shown.scroll <= 1),
+    }, { measured, branchMenu });
     failed += report(`${name} case`, {
-      "target branch keeps its case": measured.target.text === TARGET && measured.target.shown === TARGET && measured.target.transform === "none",
-      "target branch is in the mono face": measured.target.mono,
-      "nothing in the menu is uppercased": measured.uppercased.length === 0,
-    }, measured.target);
-    if (shots) await page.screenshot({ path: join(shots, `session-menu-${mode}-1440.png`) });
+      "target branch keeps its case": branchMenu.target.text === TARGET && branchMenu.target.shown === TARGET && branchMenu.target.transform === "none",
+      "target branch is in the mono face": branchMenu.target.mono,
+      "nothing in the menu is uppercased": measured.uppercased.length === 0 && branchMenu.uppercased.length === 0,
+    }, branchMenu.target);
+    if (shots) await page.screenshot({ path: join(shots, `session-menu-branch-${mode}-1440.png`) });
 
     // The keys shown are the keys that work: the switch puts the tab in its terminal view.
     await page.keyboard.press("Escape");
+    if (await menu.isVisible()) await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     const keys = await page.evaluate(() => [...document.querySelectorAll("[data-shortcut]")].length);
     await trigger.click();

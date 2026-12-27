@@ -22,17 +22,17 @@ export interface TurnTrackOption {
 export const TURN_TRACK_OPTIONS: readonly TurnTrackOption[] = [
   {
     id: "queue",
-    label: "Queue",
-    description: "Hold this follow-up until the current turn finishes",
+    label: "Send after this turn",
+    description: "Waits until the agent has finished",
   },
   {
     id: "steer",
-    label: "Steer",
-    description: "Inject guidance into the running turn without stopping it",
+    label: "Send at the next pause",
+    description: "The agent reads it between two steps",
   },
   {
     id: "interrupt",
-    label: "Send now",
+    label: "Send right away",
     description: "Stop the current turn and send this now",
   },
 ] as const;
@@ -147,7 +147,7 @@ export function TurnTrackPill({
           option.id === "interrupt"
             ? "bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border shadow-xs"
             : option.id === "steer"
-              ? "bg-accent/15 text-accent ring-1 ring-inset ring-accent/30 shadow-xs"
+              ? "bg-(--surface-thumb) text-foreground shadow-button"
               : "bg-composer text-foreground ring-1 ring-inset ring-border-control shadow-xs";
 
         return (
@@ -165,7 +165,7 @@ export function TurnTrackPill({
             }}
             onKeyDown={(event) => handleKeyDown(event, option.id)}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+              "inline-flex items-center gap-1 rounded-[6px] px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
               checked ? activeTone : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
               isDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground",
             )}
@@ -175,7 +175,7 @@ export function TurnTrackPill({
             {option.id === "queue" && queuedCount > 0 && (
               <span
                 data-testid="turn-track-queue-count"
-                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-xs leading-tight text-foreground tabular-nums"
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-[6px] bg-veil-strong px-1 font-mono text-xs leading-tight text-foreground tabular-nums"
               >
                 {queuedCount}
               </span>
@@ -215,31 +215,31 @@ export function TurnTrackChip({
           data-testid="turn-track-chip"
           data-track={effectiveValue}
           className={cn(
-            "h-7 shrink-0 gap-1 rounded-full border px-2 text-xs",
+            "h-8 shrink-0 gap-1.5 border px-2",
             effectiveValue === "interrupt"
               ? "border-pill-waiting-border bg-pill-waiting-bg text-pill-waiting-fg"
               : effectiveValue === "steer"
-                ? "border-accent/30 bg-accent/12 text-accent"
-                : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                ? "border-transparent text-muted-foreground"
+                : "border-transparent text-muted-foreground",
           )}
         >
           <Icon aria-hidden className="size-3.5 shrink-0" />
           <span>{current.label}</span>
           {effectiveValue === "queue" && queuedCount > 0 && (
-            <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground tabular-nums">{queuedCount}</span>
+            <span className="inline-flex min-w-4 items-center justify-center rounded-[9px] bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground tabular-nums">{queuedCount}</span>
           )}
           <ChevronDown aria-hidden className="size-3 text-faint" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-[min(16rem,calc(100vw-2rem))]">
-        <DropdownMenuLabel>Follow-up mode</DropdownMenuLabel>
+        <DropdownMenuLabel>When the agent gets your message</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={effectiveValue} onValueChange={(next) => onChange(next as TurnTrackMode)}>
           {TURN_TRACK_OPTIONS.map((option) => {
             const blocked = option.id === "steer" && !canSteer;
             return (
               <DropdownMenuRadioItem key={option.id} value={option.id} disabled={blocked} className="flex-col items-start gap-0" data-testid={`turn-track-chip-${option.id}`}>
                 <span>{option.label}</span>
-                <span className="text-2xs text-faint">{blocked ? steerDisabledReason : option.description}</span>
+                <span className="text-2xs text-muted-foreground">{blocked ? steerDisabledReason : option.description}</span>
               </DropdownMenuRadioItem>
             );
           })}

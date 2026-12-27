@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { ChevronRight } from "@/icons";
 import { Switch } from "@/components/ui/controls";
 import { NotificationSettingsStatusCard } from "@/components/ui/NotificationsOffCard";
 import { errorMessage } from "@/lib/api";
@@ -11,57 +10,24 @@ import {
   useMobilePushSettings,
   type MobilePushKindKey,
 } from "@/lib/mobilePushNotifications";
+import { thisComputer } from "@/lib/platform";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { CompletionSoundControl } from "./GeneralBehaviorSettings";
 import { SettingsCardGroup, SettingsCardRow } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
-const MOBILE_PUSH_KIND_ROWS: {
-  key: MobilePushKindKey;
-  label: string;
-  description: string;
-}[] = [
-  {
-    key: "question",
-    label: "Agent asks a question",
-    description: "Questions from agents or bots waiting on your answer.",
-  },
-  {
-    key: "approval",
-    label: "Agent needs approval",
-    description: "Permission prompts and orchestrator plan approval gates.",
-  },
-  {
-    key: "finished",
-    label: "Agent finishes its turn",
-    description: "Turn completions. Disable on busy Macs to cut down push volume.",
-  },
-  {
-    key: "failed",
-    label: "Agent fails or stops on an error",
-    description: "Errors that stop an active turn.",
-  },
-  {
-    key: "usageLimit",
-    label: "Agent reaches a usage limit",
-    description: "Plan or account rate-limit warnings.",
-  },
-  {
-    key: "prChecksFailed",
-    label: "Pull request checks fail",
-    description: "Failing CI checks on a tracked pull request.",
-  },
-  {
-    key: "prMerged",
-    label: "Pull request merged",
-    description: "When a tracked pull request is merged.",
-  },
+/** What a phone can be told about, in the order of how much it needs the person. */
+const MOBILE_PUSH_KIND_ROWS: { key: MobilePushKindKey; label: string }[] = [
+  { key: "question", label: "An agent asks a question" },
+  { key: "approval", label: "An agent needs your approval" },
+  { key: "failed", label: "An agent stops on an error" },
+  { key: "usageLimit", label: "An agent reaches its usage limit" },
+  { key: "finished", label: "An agent finishes its turn" },
+  { key: "prChecksFailed", label: "A pull request’s checks fail" },
+  { key: "prMerged", label: "A pull request is merged" },
 ];
 
-/**
- * Settings → Notifications: system notifications, mobile push notification
- * controls, agent sound controls, and @mention notifications.
- */
+/** Settings → Notifications: what this computer says, the sounds it makes, and what goes to the phone. */
 export function NotificationsSettingsTab() {
   const prefs = usePrefs();
   const notificationsEnabled = useDesktopNotifications();
@@ -115,25 +81,21 @@ export function NotificationsSettingsTab() {
 
   return (
     <div className="flex flex-col gap-6" data-testid="notifications-settings-tab">
-      <SettingsCardGroup title="General">
+      <SettingsCardGroup title={`On ${thisComputer}`}>
+        {/* Only while the system keeps TerminalX quiet: it says so before the switches that then do nothing. */}
+        <NotificationSettingsStatusCard />
         <RegisteredSetting
           setting="general.notifications"
-          label="Enable notifications for agent"
-          description="Show system notifications when your action is needed or the agent finishes."
           control={
             <Switch
-              aria-label="Enable notifications for agent"
+              aria-label={`Notifications on ${thisComputer}`}
               checked={notificationsEnabled}
               disabled={busy}
               onCheckedChange={(next) => void toggleNotifications(next)}
             />
           }
         />
-        {error && (
-          <div role="alert" className="px-4 py-2.5 text-xs text-pill-error-fg">
-            {error}
-          </div>
-        )}
+        {error && <p role="alert" className="px-4 py-2.5 text-xs text-destructive">{error}</p>}
         <RegisteredSetting
           setting="notifications.readyToMerge"
           control={
@@ -144,66 +106,27 @@ export function NotificationsSettingsTab() {
             />
           }
         />
-        <NotificationSettingsStatusCard />
-      </SettingsCardGroup>
-
-      <SettingsCardGroup title="Mobile push" data-testid="mobile-push-settings-group">
         <RegisteredSetting
-          setting="notifications.mobilePush"
-          label="Send push notifications to mobile"
-          description="Allow this Mac to send APNs/FCM push notifications when your phone is closed. Each paired phone can further restrict what it receives."
+          setting="general.mentionNotifications"
           control={
             <Switch
-              aria-label="Send push notifications to mobile"
-              checked={mobilePush.enabled}
-              disabled={mobilePushBusy}
-              onCheckedChange={(enabled) => void toggleMobilePush({ enabled })}
+              aria-label="Mentions"
+              checked={prefs.mentionNotifications}
+              onCheckedChange={(mentionNotifications) => setPrefs({ mentionNotifications })}
             />
           }
         />
-        {mobilePushError && (
-          <div role="alert" className="px-4 py-2.5 text-xs text-pill-error-fg">
-            {mobilePushError}
-          </div>
-        )}
-        {MOBILE_PUSH_KIND_ROWS.map((row) => (
-          <RegisteredSetting key={row.key} setting={`notifications.mobilePush.${row.key}`}>
-            <SettingsCardRow
-              disabled={!mobilePush.enabled}
-              label={row.label}
-              description={row.description}
-              control={
-                <Switch
-                  aria-label={`Mobile push: ${row.label}`}
-                  checked={mobilePush[row.key]}
-                  disabled={mobilePushBusy || !mobilePush.enabled}
-                  onCheckedChange={(checked) => void toggleMobilePush({ [row.key]: checked })}
-                />
-              }
-            />
-          </RegisteredSetting>
-        ))}
       </SettingsCardGroup>
 
-      <SettingsCardGroup title="Sound">
+      <SettingsCardGroup title="Sounds">
         <RegisteredSetting
           setting="general.sounds"
-          label="Enable sounds for agent"
-          description="Play a sound when your action is needed or the agent finishes."
-          control={
-            <Switch
-              aria-label="Enable sounds for agent"
-              checked={prefs.sounds}
-              onCheckedChange={toggleSounds}
-            />
-          }
+          control={<Switch aria-label="Sounds" checked={prefs.sounds} onCheckedChange={toggleSounds} />}
         />
-
-        <SettingsCardRow
-          wrap
+        <RegisteredSetting setting="notifications.completionSound" disabled={!prefs.sounds} control={<CompletionSoundControl />} />
+        <RegisteredSetting
+          setting="notifications.volume"
           disabled={!prefs.sounds}
-          label="Volume"
-          description="Set the volume of agent sounds."
           control={
             <div className="flex items-center gap-3" data-testid="notification-volume-control">
               <input
@@ -215,46 +138,45 @@ export function NotificationsSettingsTab() {
                 disabled={!prefs.sounds}
                 value={volume}
                 onChange={(event) => setPrefs({ soundVolume: Number(event.target.value) })}
-                style={{
-                  background: `linear-gradient(to right, var(--color-accent) ${volume}%, var(--color-border) ${volume}%)`,
-                }}
-                className="h-1.5 w-36 cursor-pointer appearance-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-accent [&::-webkit-slider-thumb]:shadow-sm [&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-accent"
+                className="h-1.5 w-36 cursor-pointer accent-accent outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
               />
-              <span
-                data-testid="notification-volume-value"
-                className="w-10 text-right text-xs font-medium tabular-nums text-foreground"
-              >
-                {volume}%
-              </span>
+              <span data-testid="notification-volume-value" className="w-10 text-right text-xs tabular-nums text-muted-foreground">{volume}%</span>
             </div>
           }
         />
       </SettingsCardGroup>
 
-      <details data-testid="notifications-advanced-settings" className="group">
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
-          <span>Advanced Settings</span>
-          <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
-        </summary>
-        <div className="mt-4">
-          <SettingsCardGroup title="Sound & Mentions">
-            <SettingsCardRow
-              label="Completion sound"
-              description="Choose the chime played when an agent finishes a turn."
-              control={<CompletionSoundControl />}
+      <SettingsCardGroup title="On your phone" data-testid="mobile-push-settings-group">
+        <RegisteredSetting
+          setting="notifications.mobilePush"
+          control={
+            <Switch
+              aria-label="Notifications on your phone"
+              checked={mobilePush.enabled}
+              disabled={mobilePushBusy}
+              onCheckedChange={(enabled) => void toggleMobilePush({ enabled })}
             />
-            <RegisteredSetting
-              setting="general.mentionNotifications"
+          }
+        />
+        {mobilePushError && <p role="alert" className="px-4 py-2.5 text-xs text-destructive">{mobilePushError}</p>}
+        {MOBILE_PUSH_KIND_ROWS.map((row) => (
+          <RegisteredSetting key={row.key} setting={`notifications.mobilePush.${row.key}`}>
+            <SettingsCardRow
+              className="py-2.5 ps-8"
+              disabled={!mobilePush.enabled}
+              label={<span className="font-normal">{row.label}</span>}
               control={
                 <Switch
-                  checked={prefs.mentionNotifications}
-                  onCheckedChange={(mentionNotifications) => setPrefs({ mentionNotifications })}
+                  aria-label={`On your phone: ${row.label}`}
+                  checked={mobilePush[row.key]}
+                  disabled={mobilePushBusy || !mobilePush.enabled}
+                  onCheckedChange={(checked) => void toggleMobilePush({ [row.key]: checked })}
                 />
               }
             />
-          </SettingsCardGroup>
-        </div>
-      </details>
+          </RegisteredSetting>
+        ))}
+      </SettingsCardGroup>
     </div>
   );
 }

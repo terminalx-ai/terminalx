@@ -175,8 +175,8 @@ describe("the line under a waiting message (#1291)", () => {
   const message = (fields: Partial<OutboxEntry> = {}, phase: "waiting" | "held" = "waiting") => ({ id: "c", kind: "send" as const, text: "hi", images: 0, files: 0, actorId: null, phase, entry: entry("c", fields) });
 
   it("follows the workspace while the message is in the mailbox", () => {
-    expect(waitingLine(message(), "starting")).toBe("Starting the workspace…");
-    expect(waitingLine(message(), "resuming")).toBe("Resuming the workspace…");
+    expect(waitingLine(message(), "starting")).toBe("Starting the VM…");
+    expect(waitingLine(message(), "resuming")).toBe("Waking the VM…");
     expect(waitingLine(message(), "connecting")).toBe("Connecting…");
     expect(waitingLine(message(), "live")).toBe("Delivering to the agent…");
   });
@@ -189,10 +189,10 @@ describe("the line under a waiting message (#1291)", () => {
   });
 
   it("falls back to what the server did for the message where the view has no chip", () => {
-    expect(waitingLine(message({ wake: "queued" }), "stopped")).toBe("Starting the workspace…");
-    expect(waitingLine(message({ wake: "in-progress" }), null)).toBe("Starting the workspace…");
-    expect(waitingLine(message({ wake: "unavailable" }), "stopped")).toBe("Waiting for the workspace: it could not be started now");
-    expect(waitingLine(message({ wake: "not-requested" }), null)).toBe("Queued for the workspace");
+    expect(waitingLine(message({ wake: "queued" }), "stopped")).toBe("Waking the VM…");
+    expect(waitingLine(message({ wake: "in-progress" }), null)).toBe("Waking the VM…");
+    expect(waitingLine(message({ wake: "unavailable" }), "stopped")).toBe("Waiting for the VM: it could not be started now");
+    expect(waitingLine(message({ wake: "not-requested" }), null)).toBe("Queued for the VM");
   });
 
   // #1582: a workspace whose machine is gone never takes it; the card says so, and nothing spins.

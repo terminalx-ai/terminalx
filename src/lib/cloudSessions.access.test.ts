@@ -282,7 +282,7 @@ describe("a workspace's agent tabs that cannot be read (3.7)", () => {
       await retainCloudConnection({ orgId: ORG, workspaceId: WS }, "connect");
       await vi.advanceTimersByTimeAsync(15_000);
       expect(held.client.listAgentTabs).toHaveBeenCalledTimes(4);
-      const toast = getErrorToasts().find((entry) => entry.action.includes("Couldn’t read this workspace’s agent tabs"));
+      const toast = getErrorToasts().find((entry) => entry.action.includes("Couldn’t read this VM’s agent tabs"));
       expect(toast?.cause).toContain("runtime busy");
       held.client.listAgentTabs.mockResolvedValue([]);
       await toast!.actions![0]!.run();

@@ -354,7 +354,7 @@ const DEFAULTS: Prefs = {
   linkActions: true,
   shareOnboarded: false,
   sidebarOpen: true,
-  sidebarWidth: 268,
+  sidebarWidth: 280,
   zenMode: false,
   colourLineCounts: false,
   panelOpen: false,

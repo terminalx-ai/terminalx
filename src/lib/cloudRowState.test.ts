@@ -58,7 +58,7 @@ describe("deriveCloudActivity", () => {
   });
 
   it("3 and 4: operations, then starting phases", () => {
-    expect(deriveCloudActivity(item({ state: "suspended" }, running("resume"))).label).toBe("Resuming");
+    expect(deriveCloudActivity(item({ state: "suspended" }, running("resume"))).label).toBe("Waking");
     expect(deriveCloudActivity(item({}, running("suspend"))).label).toBe("Stopping");
     expect(deriveCloudActivity(item({ state: "provisioning", launch: { phase: "booting", state: "pending" } })).label).toBe("Starting: booting");
   });

@@ -188,7 +188,7 @@ describe("rendered chat links", () => {
     expect(after).toBe(before);
     expect(screen.getByRole("menuitem", { name: "Checking destination…" })).toBeTruthy();
     resolve({ path: "/workspace/README.md", root: "/workspace", rel: "README.md", kind: "file", text: true });
-    expect(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open in right panel" })).toBeTruthy();
   });
 
   it("routes keyboard-generated and middle-click activations exactly once each", async () => {

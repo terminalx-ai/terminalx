@@ -1,10 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ariaKeyShortcut, bindingText } from "@/lib/shortcuts";
 import { Button } from "@/components/ui/button";
-import { MessageSquarePlus } from "@/icons";
+import { ChevronRight, MessageSquarePlus } from "@/icons";
 import { useAccount } from "@/lib/account";
-import { api } from "@/lib/api";
-import { addReviewsToChat, onReviewsChanged, orderedComments, reviewComments, reviewLocation, reviewVersion, reviewDraft, type ReviewAction, type ReviewAnchor, type ReviewComment } from "@/lib/reviewComments";
+import { agent, api, errorMessage } from "@/lib/api";
+import { applyEvent } from "@/lib/agentEvents";
+import { cn } from "@/lib/cn";
+import { getDraft, subscribeDrafts } from "@/lib/drafts";
+import { patchTab, useSessionStore } from "@/lib/sessions";
+import { addReviewsToChat, onReviewsChanged, orderedComments, pendingReviewCount, reviewComments, reviewLocation, reviewVersion, reviewDraft, type ReviewAction, type ReviewAnchor, type ReviewComment } from "@/lib/reviewComments";
 import { threadInitials } from "@/lib/reviewThreads";
 import type { GitSource } from "@/lib/gitSource";
 import { GitHubThreadComment } from "./ReviewThreads";
@@ -54,8 +58,10 @@ export function reviewLines(anchor: Pick<ReviewAnchor, "startLine" | "endLine" |
   return anchor.side === "before" ? `${lines} (before)` : lines;
 }
 
-export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, chrome = true, children }: {
+export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, sendRemote, chrome = true, children }: {
   source: GitSource; tabId?: string | null; active?: boolean; onAdd?: () => void;
+  /** How a cloud or machine session's agent is reached; without it those notes go through the composer. */
+  sendRemote?: (prompt: string) => Promise<{ queued: boolean }>;
   /** The Changes panel's header (count, Add all, every comment). The review tab draws none of it (PRO-392). */
   chrome?: boolean;
   children: ReactNode;
@@ -185,6 +191,30 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, ch
     requestAnimationFrame(() => [...document.querySelectorAll<HTMLTextAreaElement>("[data-composer]")].find((el) => el.getClientRects().length)?.focus({ preventScroll: true }));
   };
   const unsent = comments.filter((c) => !c.sent);
+  // Straight to the agent as one message: this computer's, or through `sendRemote` one in a cloud workspace or on a
+  // machine. Where neither is there, the notes go into the composer, which knows how to reach its agent.
+  const session = useSessionStore()?.sessions?.find((s) => s.tabs?.some((tab) => tab.id === tabId));
+  const inDraft = useSyncExternalStore(subscribeDrafts, () => tabId ? pendingReviewCount(tabId, getDraft(tabId)) : 0);
+  const canSend = !!tabId && inDraft === 0 && (source.cloud ? !!sendRemote : !!session && session.tabs.find((tab) => tab.id === tabId)?.front !== "terminal");
+  const [sending, setSending] = useState(false);
+  const sendAll = async () => {
+    if (!canSend || !tabId || writing.current || !unsent.length) return;
+    writing.current = true;
+    setSending(true); setError(null); setNotice(null);
+    try {
+      let queued: boolean;
+      if (source.cloud) ({ queued } = await sendRemote!(reviewDraft(unsent)));
+      else {
+        const result = await agent.send(session!.id, tabId, reviewDraft(unsent));
+        for (const event of result.events) applyEvent(event);
+        if (!result.queued) patchTab(session!.id, tabId, { status: "in_progress" });
+        queued = result.queued;
+      }
+      await reviewComments(source.key, { type: "sent", comments: unsent.map(({ id, revision }) => ({ id, revision })) });
+      if (mounted.current) setNotice(queued ? "Queued. The agent gets them after this turn." : "Sent to the agent.");
+    } catch (e) { if (mounted.current) setError(errorMessage(e)); }
+    finally { writing.current = false; if (mounted.current) { setSending(false); void latestLoad.current(); } }
+  };
   const ownsDraft = draft?.owner === owner;
   const value: ReviewContext = {
     comments, unsent, draft, ownsDraft, placeDraft, refresh, canAdd: !!tabId, busy: busy || !ready,
@@ -214,27 +244,32 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, ch
     const timer = window.setTimeout(() => setFallback(true), 120);
     return () => window.clearTimeout(timer);
   }, [ownsDraft, placed, draft?.anchor]);
-  const header = (chrome && comments.length > 0) || error || notice || (ownsDraft && fallback);
+  const top = ownsDraft && fallback;
+  const inventory = chrome && comments.length > 0;
   return <Context.Provider value={value}>
     <div ref={container} className="flex h-full min-h-0 flex-col">
-      {/* No bar at all until there is something to say: an empty "0 review comments" would take the top of Changes. */}
-      {header && <div className="shrink-0 border-b border-hairline px-3 py-2 text-xs">
-        {chrome && comments.length > 0 && <div className="flex items-center gap-2">
-          <span>{comments.length} review {comments.length === 1 ? "comment" : "comments"}</span>
-          <Button className="ml-auto" size="sm" variant="secondary" disabled={!tabId || !unsent.length || busy} onClick={() => add(unsent)}>Add all to chat{unsent.length ? ` (${unsent.length})` : ""}</Button>
-        </div>}
-        {error && <div role="alert" className="mt-1 text-destructive first:mt-0">Review comments: {error} <button type="button" onClick={() => { setError(null); void load(); }}>Retry</button></div>}
-        {notice && <p role="status" className="mt-1 text-muted-foreground">{notice}</p>}
-        {ownsDraft && fallback && <div className="mt-2"><ReviewDraftCard /></div>}
-        {chrome && !!comments.length && <details className="mt-1" onToggle={(e) => setShowAll(e.currentTarget.open)}><summary className="cursor-pointer text-muted-foreground">All review comments</summary><div className="max-h-64 overflow-auto">{showAll && comments.map((c) => <ReviewCommentCard key={c.id} comment={c} />)}</div></details>}
-      </div>}
+      {top && <div className="shrink-0 border-b border-hairline px-3 py-2 text-xs"><ReviewDraftCard /></div>}
       <div className="min-h-0 flex-1">{children}</div>
+      {/* The notes gather under the files they are about. Nothing is here until there is one, or something to say. */}
+      {(inventory || error || notice) && <section aria-label="Review comments" data-testid="review-comments-bar" className="shrink-0 border-t border-hairline text-xs">
+        {inventory && showAll && <div className="max-h-64 overflow-auto border-b border-hairline py-1 scrollbar-thin">{comments.map((c) => <ReviewCommentCard key={c.id} comment={c} />)}</div>}
+        {inventory && <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 px-3 py-2">
+          <button type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)} className="me-auto flex items-center gap-1.5 rounded-md py-1 pe-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
+            <ChevronRight aria-hidden className={cn("size-3 text-faint transition-transform", showAll && "-rotate-90")} />
+            <span>{comments.length} {comments.length === 1 ? "review comment" : "review comments"}</span>{unsent.length < comments.length && <span className="text-muted-foreground">{unsent.length ? `${unsent.length} not sent` : "all sent"}</span>}
+          </button>
+          {unsent.length > 0 && <Button size="sm" variant={canSend ? "ghost" : "secondary"} disabled={!tabId || busy || sending} title={tabId ? undefined : "Open an agent tab to add comments to its chat"} onClick={() => add(unsent)}>Add all to chat</Button>}
+          {unsent.length > 0 && canSend && <Button size="sm" variant="secondary" busy={sending} disabled={busy} onClick={() => void sendAll()}>Send all to the agent</Button>}
+        </div>}
+        {error && <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2 text-destructive">Review comments: {error} <Button size="xs" variant="secondary" onClick={() => { setError(null); void load(); }}>Retry</Button></div>}
+        {notice && <p role="status" className="px-3 pb-2 text-muted-foreground first:pt-2">{notice}</p>}
+      </section>}
     </div>
   </Context.Provider>;
 }
 
 function Avatar({ name, tone = "accent" }: { name: string; tone?: "accent" | "info" }) {
-  return <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-full text-3xs font-semibold ${tone === "accent" ? "bg-accent/15 text-accent" : "bg-info/15 text-info"}`}>{threadInitials(name)}</span>;
+  return <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold ${tone === "accent" ? "bg-accent/15 text-accent" : "bg-info/15 text-info"}`}>{threadInitials(name)}</span>;
 }
 
 // Signed out, a comment's author is the person Git knows: read once, for every card.
@@ -254,7 +289,7 @@ function useYou(): string {
 }
 
 function Kbd({ children }: { children: ReactNode }) {
-  return <kbd aria-hidden className="ml-0.5 rounded border border-current/25 px-1 font-mono text-2xs leading-4 opacity-70">{children}</kbd>;
+  return <kbd aria-hidden className="ml-0.5 rounded border border-current/25 px-1 font-mono text-xs leading-4 opacity-70">{children}</kbd>;
 }
 
 /**
@@ -291,7 +326,7 @@ export function ReviewDraftCard({ inline = false }: { inline?: boolean }) {
       value={d.note} disabled={review.busy} onChange={(e) => review.setNote(e.target.value)} placeholder="What should the agent change?" />
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5">
       <span className="text-xs text-faint">{d.original ? "Editing · not saved" : "Draft · not saved"}</span>
-      <Button className="ml-auto" type="button" size="sm" variant="outline" aria-keyshortcuts="Escape" disabled={review.busy} onClick={() => review.cancel()}>Cancel<Kbd>esc</Kbd></Button>
+      <Button className="ml-auto" type="button" size="sm" variant="ghost" aria-keyshortcuts="Escape" disabled={review.busy} onClick={() => review.cancel()}>Cancel</Button>
       <Button type="submit" size="sm" aria-keyshortcuts={ariaKeyShortcut("mod+enter")} disabled={review.busy || !d.note.trim()}>Comment<Kbd>{bindingText("mod+enter")}</Kbd></Button>
     </div>
     {asking && <div role="alertdialog" aria-modal="false" aria-labelledby="review-discard-title" aria-describedby="review-discard-detail"
@@ -300,7 +335,7 @@ export function ReviewDraftCard({ inline = false }: { inline?: boolean }) {
       <p id="review-discard-detail" className="mt-0.5 text-xs text-muted-foreground">What you wrote on {lines} will be lost. It hasn't been sent to the agent.</p>
       <div className="mt-3 flex justify-end gap-2">
         <Button type="button" size="sm" variant="outline" autoFocus onClick={() => asking(false)}>Keep editing</Button>
-        <Button type="button" size="sm" className="bg-destructive font-semibold text-white hover:opacity-90" onClick={() => asking(true)}>Discard</Button>
+        <Button type="button" size="sm" variant="danger" onClick={() => asking(true)}>Discard</Button>
       </div>
     </div>}
   </form>;
@@ -319,15 +354,15 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
       <Avatar name={name} tone={c.author?.kind === "agent" ? "info" : "accent"} />
       <span className="shrink-0 font-medium text-foreground">{name}</span>
       <span className="min-w-0 truncate text-faint">on {reviewLines(c)}</span>
-      <span className="ml-auto flex shrink-0 gap-1 text-2xs">
-        {c.outdated && <span className="rounded bg-warning/15 px-1.5 text-warning">Outdated</span>}
-        {c.sent ? <span className="rounded bg-add/15 px-1.5 text-add">Sent</span> : <span className="rounded bg-mention/15 px-1.5 text-mention">Draft</span>}
+      <span className="ml-auto flex shrink-0 gap-2 text-xs">
+        {c.outdated && <span className="text-warning">Outdated</span>}
+        <span className="text-muted-foreground">{c.sent ? "Sent" : "Draft"}</span>
       </span>
     </div>
     <p className="whitespace-pre-wrap break-words px-3 py-2 text-xs text-foreground">{c.note}</p>
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5">
-      <Button size="sm" disabled={!review.canAdd} onClick={() => review.add([c])}><MessageSquarePlus />Add to chat</Button>
-      {others > 1 && <Button size="sm" variant="outline" disabled={!review.canAdd || review.busy} onClick={() => review.add(review.unsent)}>Add all {others} comments</Button>}
+      <Button size="sm" variant="secondary" disabled={!review.canAdd} onClick={() => review.add([c])}><MessageSquarePlus />Add to chat</Button>
+      {others > 1 && <Button size="sm" variant="ghost" disabled={!review.canAdd || review.busy} onClick={() => review.add(review.unsent)}>Add all {others} comments</Button>}
       <span className="ml-auto flex items-center gap-1 text-faint">
         <button type="button" className="hover:text-foreground disabled:opacity-50" disabled={review.busy} onClick={() => review.start(c, c)}>Edit</button>
         <span aria-hidden>·</span>

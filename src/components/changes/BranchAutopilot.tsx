@@ -36,14 +36,13 @@ export function BranchAutopilot({ sessionId, offer }: { sessionId?: string; offe
   // As the chat box's Auto PR menu has it.
   const waits = !role && auto.on && !auto.refused && !autoPrUnavailable(session, project, { isGit: true });
   return (
-    // A box like the next step's above it: same well, corner and padding, so the two read as one set.
-    // Pulled up to 6px under the next step, so the two boxes read as a pair rather than separate sections.
-    <section aria-label="Autopilot" className="-mt-1.5 flex flex-col rounded-lg bg-well" data-testid="branch-autopilot">
+    // One line under the next step, lit only by the pointer, as every row that opens in place is.
+    <section aria-label="Autopilot" className="-mx-3 -mt-1.5 flex flex-col" data-testid="branch-autopilot">
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setOpen(!expanded)}
-        className="group/autopilot flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="group/autopilot flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-xs outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="shrink-0 text-foreground">Autopilot</span>
         {/* Its state on the right, where the switches will line up beneath it. */}

@@ -79,7 +79,7 @@ try {
       const fits = async (what) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), `${what} overflows sideways at ${width}px in ${mode}`);
       await page.addInitScript(`window.__PW_FIXTURE__={cloud:false,localProjects:1};${stub};${fixture}`);
       await page.goto(`${url}?mode=${mode}`);
-      await page.getByText("Start with one of these").waitFor();
+      await page.getByText("Nothing runs by itself yet").waitFor();
       await fits("the page");
       await shot("starters");
 
@@ -111,7 +111,7 @@ try {
         assert.equal(await page.getByPlaceholder("label:raccoon state:open").inputValue(), 'label:"needs work" state:open');
         await shot("all-settings");
         await page.keyboard.press("Escape");
-        await page.getByText("Start with one of these").waitFor();
+        await page.getByText("Nothing runs by itself yet").waitFor();
 
         await page.getByRole("button", { name: "Set up: Look for upkeep" }).click();
         await page.waitForFunction(() => [...document.querySelectorAll("[role=dialog] button")].some((button) => button.textContent.trim() === "Turn on" && !button.disabled));

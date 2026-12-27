@@ -2798,7 +2798,7 @@ export const automationsApi = {
   tryPrecheck: (input: PrecheckTryInput) => invoke<PrecheckTrial>("automation_precheck_try", { input }),
 };
 
-/** Bots (PRO-466). Every one of these is refused while Settings → Experimental → Bots is off. */
+/** Bots (PRO-466). Every one of these is refused while Settings → Bots is off. */
 export const botsApi = {
   /** Every bot, with the revision they were read at (as `bots_changed` carries it). */
   list: () => invoke<BotList>("bot_list"),
@@ -3738,7 +3738,7 @@ export interface ActiveForwardWorkspace {
   forwardCount: number;
 }
 
-/** The GitLab CLI, for Settings → Integrations while Settings → Experimental → GitLab is on. */
+/** The GitLab CLI, for Settings → Connections while Settings → Experimental → GitLab is on. */
 export const glab = {
   connectionStatus: () => invoke<GitHubConnectionStatus>("glab_connection_status"),
 };
@@ -4578,7 +4578,7 @@ export interface ExperimentalSettings {
   nativeCodex: boolean;
   /** The session header shows the session's estimated cost and its tokens by model (PRO-273). */
   sessionCost?: boolean;
-  /** Show orchestration runs: a session's Run view and Settings → Orchestrator (PRO-274). */
+  /** Show orchestration runs: a session's Run view and Settings → Runs (PRO-274). */
   orchestratorRuns?: boolean;
   /** Show Local VM tasks and chosen computers: Settings → Local VMs, a tab's computer choice, its task cards (PRO-114). */
   localVmTasks?: boolean;

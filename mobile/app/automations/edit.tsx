@@ -50,6 +50,7 @@ import {
   presetToCronPreview,
   toneColors,
 } from "@mobile/components/automations/automation-format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -65,15 +66,15 @@ type FormTriggerKind =
 const LOCAL_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = [
   { key: "schedule", label: "Schedule" },
   { key: "cron", label: "Cron" },
-  { key: "githubIssue", label: "GitHub Issue" },
+  { key: "githubIssue", label: "GitHub issue" },
   { key: "githubPr", label: "GitHub PR" },
-  { key: "linearIssue", label: "Linear Issue" },
-  { key: "jiraIssue", label: "Jira Issue" },
+  { key: "linearIssue", label: "Linear issue" },
+  { key: "jiraIssue", label: "Jira issue" },
 ];
 
 const ORG_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = [
   { key: "schedule", label: "Schedule" },
-  { key: "githubPr", label: "GitHub PR / Issue" },
+  { key: "githubPr", label: "GitHub PR / issue" },
   { key: "webhook", label: "Webhook" },
 ];
 
@@ -225,7 +226,7 @@ function AutomationEditScreen() {
   const [timezone, setTimezone] = useState("UTC");
   const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
 
-  // GitHub Issue / PR / Linear / Jira event trigger fields
+  // GitHub issue / PR / Linear / Jira event trigger fields
   const [githubRepo, setGithubRepo] = useState("");
   const [githubQuery, setGithubQuery] = useState("");
   const [issueEvents, setIssueEvents] = useState<IssueEvent[]>(["created", "updated"]);
@@ -671,7 +672,7 @@ function AutomationEditScreen() {
       // Organization Cloud Schedule create / update
       const targetWorkspaceId = workspaceId.trim();
       if (!targetWorkspaceId) {
-        setError("Select or enter a cloud workspace ID.");
+        setError("Select or enter a cloud VM ID.");
         return;
       }
       const parsedMaxMin = Number.parseInt(orgMaxRunMinutes, 10) || 60;
@@ -808,12 +809,12 @@ function AutomationEditScreen() {
 
   const renderIssueEventChips = (keyPrefix: string, testIdPrefix: string) => (
     <View style={styles.field}>
-      <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
+      <Text style={[styles.label, { color: palette.muted }]}>Issue events</Text>
       <View style={styles.chips}>
         {ISSUE_LIFECYCLE_EVENTS.map((evt) => {
           const active = issueEvents.includes(evt);
           return (
-            <Pressable
+            <Pressable hitSlop={5}
               key={`${keyPrefix}-${evt}`}
               testID={`${testIdPrefix}-${evt}`}
               accessibilityRole="button"
@@ -846,7 +847,7 @@ function AutomationEditScreen() {
       style={[styles.page, { backgroundColor: palette.page }]}
     >
       <Stack.Screen
-        options={{ title: isEditing ? "Edit Automation" : "New Automation", headerShown: false }}
+        options={{ title: isEditing ? "Edit automation" : "New automation", headerShown: false }}
       />
 
       {/* Sticky Form Header */}
@@ -860,7 +861,7 @@ function AutomationEditScreen() {
           },
         ]}
       >
-        <Pressable
+        <Pressable hitSlop={3}
           testID="edit-cancel-button"
           accessibilityRole="button"
           onPress={() => router.back()}
@@ -870,10 +871,10 @@ function AutomationEditScreen() {
         </Pressable>
 
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: palette.ink }]}>
-          {isEditing ? "Edit Automation" : "New Automation"}
+          {isEditing ? "Edit automation" : "New automation"}
         </Text>
 
-        <Pressable
+        <Pressable hitSlop={3}
           testID="edit-save-button"
           accessibilityRole="button"
           disabled={!canSaveForScope || submitting}
@@ -908,7 +909,7 @@ function AutomationEditScreen() {
                 ? state.localOffline
                   ? `${hostName} is offline. Switch to Organization to create a cloud schedule, or reconnect your computer.`
                   : !state.canDriveLocal
-                    ? "Only a Driver device can create or edit local automations."
+                    ? "This phone can only look, so it cannot create or edit automations here."
                     : "Update TerminalX on this computer to manage local automations."
                 : "Organization schedules require an organization admin/owner role and cloud schedule support."
             }
@@ -920,7 +921,7 @@ function AutomationEditScreen() {
 
         {/* Section 1: Automation & Scope */}
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: palette.muted }]}>AUTOMATION &amp; SCOPE</Text>
+          <Text style={[styles.sectionTitle, { color: palette.ink }]}>Name and place</Text>
           <Card style={styles.card}>
             <View style={styles.field}>
               <Text style={[styles.label, { color: palette.muted }]}>Name</Text>
@@ -929,7 +930,7 @@ function AutomationEditScreen() {
                 accessibilityLabel="Automation name"
                 value={name}
                 onChangeText={setName}
-                placeholder="Linear Triage & Fix"
+                placeholder="Linear triage and fix"
                 placeholderTextColor={palette.faint}
                 style={[
                   styles.input,
@@ -939,9 +940,9 @@ function AutomationEditScreen() {
             </View>
 
             <View style={styles.field}>
-              <Text style={[styles.label, { color: palette.muted }]}>Run Location</Text>
+              <Text style={[styles.label, { color: palette.muted }]}>Run location</Text>
               <View style={[styles.segmented, { backgroundColor: palette.raised }]}>
-                <Pressable
+                <Pressable hitSlop={4}
                   testID="edit-scope-local"
                   accessibilityRole="button"
                   accessibilityState={{ selected: source === "local", disabled: isEditing }}
@@ -966,7 +967,7 @@ function AutomationEditScreen() {
                   </Text>
                 </Pressable>
 
-                <Pressable
+                <Pressable hitSlop={4}
                   testID="edit-scope-organization"
                   accessibilityRole="button"
                   accessibilityState={{ selected: source === "organization", disabled: isEditing }}
@@ -1003,7 +1004,7 @@ function AutomationEditScreen() {
                       {sessionOptions.projects.map((proj) => {
                         const active = projectId === proj.id;
                         return (
-                          <Pressable
+                          <Pressable hitSlop={5}
                             key={proj.id}
                             accessibilityRole="button"
                             accessibilityState={{ selected: active }}
@@ -1036,7 +1037,7 @@ function AutomationEditScreen() {
                     ).map((opt) => {
                       const active = workspace === opt.id;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={opt.id}
                           accessibilityRole="button"
                           accessibilityState={{ selected: active }}
@@ -1058,7 +1059,7 @@ function AutomationEditScreen() {
                 </View>
               </>
             ) : (
-              /* Organization Cloud Workspace & Mode */
+              /* Organization Cloud workspace & Mode */
               <>
                 {organizations.length > 1 ? (
                   <View style={styles.field}>
@@ -1067,7 +1068,7 @@ function AutomationEditScreen() {
                       {organizations.map((org) => {
                         const active = org.orgId === selectedOrgId;
                         return (
-                          <Pressable
+                          <Pressable hitSlop={5}
                             key={org.orgId}
                             accessibilityRole="button"
                             accessibilityState={{ selected: active }}
@@ -1090,13 +1091,13 @@ function AutomationEditScreen() {
                 ) : null}
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Cloud Workspace</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Cloud VM</Text>
                   {orgWorkspaces.length > 0 ? (
                     <View style={styles.chips}>
                       {orgWorkspaces.map((ws) => {
                         const active = workspaceId === ws.id;
                         return (
-                          <Pressable
+                          <Pressable hitSlop={5}
                             key={ws.id}
                             accessibilityRole="button"
                             accessibilityState={{ selected: active }}
@@ -1118,7 +1119,7 @@ function AutomationEditScreen() {
                   ) : (
                     <TextInput
                       testID="edit-org-workspace-input"
-                      accessibilityLabel="Cloud workspace ID"
+                      accessibilityLabel="Cloud VM ID"
                       value={workspaceId}
                       onChangeText={setWorkspaceId}
                       autoCapitalize="none"
@@ -1133,12 +1134,12 @@ function AutomationEditScreen() {
                 </View>
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Permission Mode</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Permission mode</Text>
                   <View style={styles.chips}>
                     {ORG_SCHEDULE_MODES.map((m) => {
                       const active = orgMode === m;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={m}
                           accessibilityRole="button"
                           accessibilityState={{ selected: active }}
@@ -1168,7 +1169,7 @@ function AutomationEditScreen() {
                 {agentOptions.map((item) => {
                   const active = agent === item;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={5}
                       key={item}
                       testID={`edit-agent-${item}`}
                       accessibilityRole="button"
@@ -1211,13 +1212,13 @@ function AutomationEditScreen() {
 
         {/* Section 2: Trigger Picker */}
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: palette.muted }]}>TRIGGER</Text>
+          <Text style={[styles.sectionTitle, { color: palette.ink }]}>Trigger</Text>
           <Card style={styles.card}>
             <View style={styles.chips}>
               {triggerOptions.map((opt) => {
                 const active = triggerKind === opt.key;
                 return (
-                  <Pressable
+                  <Pressable hitSlop={5}
                     key={opt.key}
                     testID={`edit-trigger-${opt.key}`}
                     accessibilityRole="button"
@@ -1252,7 +1253,7 @@ function AutomationEditScreen() {
                 ]}
               >
                 <View style={styles.subBoxHeader}>
-                  <Text style={[styles.subBoxTitle, { color: palette.ink }]}>Schedule Preset</Text>
+                  <Text style={[styles.subBoxTitle, { color: palette.ink }]}>Schedule preset</Text>
                   <Text testID="edit-cron-preview" style={[styles.cronPreview, { color: palette.accent }]}>
                     {cronPreview}
                   </Text>
@@ -1262,7 +1263,7 @@ function AutomationEditScreen() {
                   {SCHEDULE_PRESETS.map((preset) => {
                     const active = schedulePreset === preset.key;
                     return (
-                      <Pressable
+                      <Pressable hitSlop={6}
                         key={preset.key}
                         testID={`edit-preset-${preset.key}`}
                         accessibilityRole="button"
@@ -1341,7 +1342,7 @@ function AutomationEditScreen() {
                     {WEEKDAYS.map((day) => {
                       const active = weekdays.includes(day);
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={day}
                           accessibilityRole="button"
                           accessibilityState={{ selected: active }}
@@ -1364,10 +1365,10 @@ function AutomationEditScreen() {
               </View>
             ) : null}
 
-            {/* Custom Cron */}
+            {/* Custom cron */}
             {triggerKind === "cron" ? (
               <View style={styles.field}>
-                <Text style={[styles.label, { color: palette.muted }]}>Cron Expression</Text>
+                <Text style={[styles.label, { color: palette.muted }]}>Cron expression</Text>
                 <TextInput
                   testID="edit-cron-input"
                   accessibilityLabel="Cron expression"
@@ -1388,11 +1389,11 @@ function AutomationEditScreen() {
               </View>
             ) : null}
 
-            {/* GitHub Issue Trigger */}
+            {/* GitHub issue Trigger */}
             {triggerKind === "githubIssue" ? (
               <View style={styles.eventFields}>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>GitHub Repository</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>GitHub repository</Text>
                   <TextInput
                     testID="edit-github-repo-input"
                     accessibilityLabel="GitHub repository"
@@ -1424,7 +1425,7 @@ function AutomationEditScreen() {
                   />
                 </View>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Extra Query (optional)</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Extra query (optional)</Text>
                   <TextInput
                     testID="edit-github-query-input"
                     accessibilityLabel="GitHub issue query"
@@ -1447,7 +1448,7 @@ function AutomationEditScreen() {
               <View style={styles.eventFields}>
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: palette.muted }]}>
-                    {source === "local" ? "GitHub Repository" : "Repository ID"}
+                    {source === "local" ? "GitHub repository" : "Repository ID"}
                   </Text>
                   <TextInput
                     testID="edit-github-pr-repo-input"
@@ -1465,13 +1466,13 @@ function AutomationEditScreen() {
                 </View>
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>PR Events</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>PR events</Text>
                   <View style={styles.chips}>
                     {source === "local"
                       ? LOCAL_PR_EVENTS.map((evt) => {
                           const active = prEvents.includes(evt);
                           return (
-                            <Pressable
+                            <Pressable hitSlop={5}
                               key={evt}
                               accessibilityRole="button"
                               accessibilityState={{ selected: active }}
@@ -1492,7 +1493,7 @@ function AutomationEditScreen() {
                       : ORG_PR_EVENTS.map((evt) => {
                           const active = orgPrEvent === evt;
                           return (
-                            <Pressable
+                            <Pressable hitSlop={5}
                               key={evt}
                               accessibilityRole="button"
                               accessibilityState={{ selected: active }}
@@ -1515,7 +1516,7 @@ function AutomationEditScreen() {
 
                 {source === "local" ? (
                   <View style={styles.field}>
-                    <Text style={[styles.label, { color: palette.muted }]}>Base Branch (optional)</Text>
+                    <Text style={[styles.label, { color: palette.muted }]}>Base branch (optional)</Text>
                     <TextInput
                       accessibilityLabel="PR base branch"
                       value={prBase}
@@ -1536,18 +1537,18 @@ function AutomationEditScreen() {
                       accessibilityLabel="Allow fork pull requests"
                       value={orgAllowForks}
                       onValueChange={setOrgAllowForks}
-                      trackColor={{ false: palette.selected, true: palette.accent }}
+                      {...switchColors(palette, orgAllowForks)}
                     />
                   </View>
                 )}
               </View>
             ) : null}
 
-            {/* Linear Issue Trigger */}
+            {/* Linear issue Trigger */}
             {triggerKind === "linearIssue" ? (
               <View style={styles.eventFields}>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Linear Team ID</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Linear team ID</Text>
                   <TextInput
                     testID="edit-linear-team-input"
                     accessibilityLabel="Linear team ID"
@@ -1563,7 +1564,7 @@ function AutomationEditScreen() {
                   />
                 </View>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Team Name (optional)</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Team name (optional)</Text>
                   <TextInput
                     accessibilityLabel="Linear team name"
                     value={linearTeamName}
@@ -1596,11 +1597,11 @@ function AutomationEditScreen() {
               </View>
             ) : null}
 
-            {/* Jira Issue Trigger */}
+            {/* Jira issue Trigger */}
             {triggerKind === "jiraIssue" ? (
               <View style={styles.eventFields}>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Jira Project Key</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Jira project key</Text>
                   <TextInput
                     testID="edit-jira-project-input"
                     accessibilityLabel="Jira project key"
@@ -1703,7 +1704,7 @@ function AutomationEditScreen() {
 
         {/* Section 3: Prompt */}
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: palette.muted }]}>PROMPT</Text>
+          <Text style={[styles.sectionTitle, { color: palette.ink }]}>Prompt</Text>
           <Card style={styles.card}>
             <TextInput
               testID="edit-prompt-input"
@@ -1728,14 +1729,14 @@ function AutomationEditScreen() {
 
         {/* Section 4: Precheck & Reliability Policy */}
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-            PRECHECK &amp; RELIABILITY POLICY
+          <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+            Precheck and reliability
           </Text>
           <Card style={styles.card}>
             {source === "local" ? (
               <>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Precheck Command (optional)</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Precheck command (optional)</Text>
                   <TextInput
                     testID="edit-precheck-input"
                     accessibilityLabel="Precheck command"
@@ -1756,12 +1757,12 @@ function AutomationEditScreen() {
                 </View>
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Run Timeout</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Run timeout</Text>
                   <View style={styles.chips}>
                     {TIMEOUT_PRESETS.map((mins) => {
                       const active = runTimeoutMinutes === mins;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={String(mins)}
                           testID={`edit-timeout-${mins ?? "none"}`}
                           accessibilityRole="button"
@@ -1784,12 +1785,12 @@ function AutomationEditScreen() {
                 </View>
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Missed-Run Grace Policy</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Missed-run grace</Text>
                   <View style={styles.chips}>
                     {GRACE_PRESETS.map((mins) => {
                       const active = missedRunGraceMinutes === mins;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={mins}
                           testID={`edit-grace-${mins}`}
                           accessibilityRole="button"
@@ -1818,7 +1819,7 @@ function AutomationEditScreen() {
                       accessibilityLabel="Archive completed sessions"
                       value={archiveOnComplete}
                       onValueChange={setArchiveOnComplete}
-                      trackColor={{ false: palette.selected, true: palette.accent }}
+                      {...switchColors(palette, archiveOnComplete)}
                     />
                   </View>
                   <View style={[styles.switchRow, styles.divided, { borderTopColor: palette.border }]}>
@@ -1827,7 +1828,7 @@ function AutomationEditScreen() {
                       accessibilityLabel="Keep latest run visible"
                       value={keepLatestRunVisible}
                       onValueChange={setKeepLatestRunVisible}
-                      trackColor={{ false: palette.selected, true: palette.accent }}
+                      {...switchColors(palette, keepLatestRunVisible)}
                     />
                   </View>
                 </View>
@@ -1835,7 +1836,7 @@ function AutomationEditScreen() {
             ) : (
               <>
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Max Run Duration (5-240 min)</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Max run duration (5-240 min)</Text>
                   <TextInput
                     testID="edit-org-max-minutes-input"
                     accessibilityLabel="Max run minutes"
@@ -1850,12 +1851,12 @@ function AutomationEditScreen() {
                 </View>
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>Missed-Run Policy</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Missed runs</Text>
                   <View style={styles.chips}>
                     {(["skip", "run-once"] as const).map((policy) => {
                       const active = orgMissedPolicy === policy;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={policy}
                           accessibilityRole="button"
                           accessibilityState={{ selected: active }}
@@ -1877,12 +1878,12 @@ function AutomationEditScreen() {
                 </View>
 
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>After Run Completes</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>After run completes</Text>
                   <View style={styles.chips}>
                     {(["suspend", "keep"] as const).map((policy) => {
                       const active = orgCompletionPolicy === policy;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={policy}
                           accessibilityRole="button"
                           accessibilityState={{ selected: active }}
@@ -1913,7 +1914,7 @@ function AutomationEditScreen() {
                       accessibilityLabel="Confirm cloud compute spend"
                       value={confirmSpend}
                       onValueChange={setConfirmSpend}
-                      trackColor={{ false: palette.selected, true: palette.accent }}
+                      {...switchColors(palette, confirmSpend)}
                     />
                   </View>
                 </View>
@@ -1924,7 +1925,7 @@ function AutomationEditScreen() {
           {isEditing && existing ? (
             <Button
               testID="edit-delete-button"
-              label="Delete Automation"
+              label="Delete automation"
               kind="danger"
               disabled={state.mutating}
               icon={(color) => <Trash2 size={16} color={color} />}
@@ -1953,13 +1954,13 @@ const styles = StyleSheet.create({
   headerAction: {
     minHeight: 38,
     paddingHorizontal: 12,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
   cancelText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "500",
   },
   headerTitle: {
@@ -1972,12 +1973,12 @@ const styles = StyleSheet.create({
   saveAction: {
     minHeight: 38,
     paddingHorizontal: 16,
-    borderRadius: 999,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   saveText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   scroll: {
@@ -1991,9 +1992,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
     marginLeft: 4,
   },
   card: {
@@ -2008,7 +2008,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   smallLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
   input: {
@@ -2026,7 +2026,7 @@ const styles = StyleSheet.create({
   promptInput: {
     minHeight: 96,
     textAlignVertical: "top",
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
   helperText: {
@@ -2036,7 +2036,7 @@ const styles = StyleSheet.create({
   segmented: {
     flexDirection: "row",
     padding: 3,
-    borderRadius: 11,
+    borderRadius: 12,
     gap: 4,
   },
   segmentBtn: {
@@ -2062,13 +2062,13 @@ const styles = StyleSheet.create({
     minHeight: 34,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
   chipText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "500",
   },
   subBox: {
@@ -2084,7 +2084,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   subBoxTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   cronPreview: {
@@ -2122,10 +2122,10 @@ const styles = StyleSheet.create({
   },
   smallInput: {
     minHeight: 38,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
-    fontSize: 14,
+    fontSize: 15,
   },
   eventFields: {
     gap: 10,
@@ -2148,7 +2148,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   rowLabel: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "500",
     flex: 1,
   },

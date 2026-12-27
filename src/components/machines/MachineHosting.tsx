@@ -28,7 +28,7 @@ export function MachineHosting({ name, status, runsAs, busy, onChange }: {
   return (
     <div className="grid gap-2.5 text-xs" data-testid="machine-hosting" data-listen={status.choice}>
       {status.askPublic && (
-        <div role="alert" className="grid gap-2 rounded-lg border border-hairline bg-well px-3.5 py-3" data-testid="machine-hosting-ask-public">
+        <div role="alert" className="tx-notice grid gap-2 rounded-xl px-4 py-3" data-testid="machine-hosting-ask-public">
           <p className="text-foreground">
             {name} listens on a public address. Since this update, callers from public addresses are refused until you decide; it stays reachable through the relay and your private networks.
           </p>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { CaseSensitive, Regex, Replace, ReplaceAll, Search, TextSearch as NoHitsIcon, ToggleLeft, WholeWord, X } from "@/icons";
+import { InlineError } from "@/components/ui/SurfaceState";
+import { CaseSensitive, Check, Regex, Replace, ReplaceAll, Search, TextSearch as NoHitsIcon, ToggleLeft, WholeWord, X } from "@/icons";
 import { confirmInApp } from "@/lib/confirm";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -295,12 +296,12 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
         showClose={false}
         width="max-w-[38.5rem]"
         overlayClassName="bg-black/55 backdrop-blur-[2px]"
-        className="bottom-auto top-12 gap-0 overflow-hidden rounded-[16px] border border-card-edge bg-popover/95 p-0 shadow-elevated backdrop-blur-xl"
+        className="bottom-auto top-12 gap-0 overflow-hidden rounded-[16px] border border-card-edge bg-popover p-0 shadow-elevated"
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
         <DialogTitle className="sr-only">Search in project</DialogTitle>
         <div className="border-b border-hairline">
-          <div className="flex h-12 items-center gap-2.5 px-4 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
+          <div className="flex h-12 items-center gap-2.5 px-4">
             <Search className="size-4 shrink-0 text-muted-foreground" />
             <input
               ref={input}
@@ -336,7 +337,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
             <Kbd className="shrink-0 text-xs text-muted-foreground">{keycaps("escape")[0]}</Kbd>
           </div>
           {replaceOpen && (
-            <div className="flex items-center gap-2.5 px-4 pb-2 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
+            <div className="flex h-11 items-center gap-2.5 border-t border-hairline px-4">
               <Replace className="size-4 shrink-0 text-muted-foreground" />
               <input
                 ref={replaceInput}
@@ -351,9 +352,9 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
                 autoComplete="off"
                 className="h-8 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
               />
-              <Button variant="accent" size="xs" disabled={!canReplace || !plan.occurrences || replacing} onClick={replaceSelected}>
+              <Button variant="accent" size="xs" busy={replacing} disabled={!canReplace || !plan.occurrences} onClick={replaceSelected}>
                 <ReplaceAll />
-                {replacing ? "Replacing…" : `Replace ${plan.occurrences}${plus}`}
+                {`Replace ${plan.occurrences}${plus}`}
               </Button>
               <WithTooltip label="Hide replace">
                 <Button
@@ -393,8 +394,8 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
           </div>
         </div>
         <div ref={listRef} id={listId} role="listbox" aria-label="Search matches" className="max-h-[min(26rem,calc(100dvh-14rem))] overflow-auto p-1.5 scrollbar-thin">
-          {error && <div className="px-3 py-2 text-xs text-destructive">{error}</div>}
-          {report && <div className="px-3 py-2 text-xs text-add">{report}</div>}
+          {error && <InlineError className="m-1.5">{error}</InlineError>}
+          {report && <div role="status" className="flex items-center gap-1.5 px-2 py-2 text-xs text-foreground"><Check aria-hidden className="size-3.5 text-add" />{report}</div>}
           {groups.map(([path, hits]) => (
             <div key={path} className="mb-1">
               <div className="group/file sticky top-0 z-10 flex items-center gap-2 bg-popover px-2 py-1 text-xs font-medium text-foreground">
@@ -460,9 +461,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
           ))}
           {noHits && (
             <div className="px-3 py-8 text-center">
-              <div className="mx-auto grid size-10 place-items-center rounded-lg bg-veil-strong">
-                <NoHitsIcon className="size-[18px] text-muted-foreground" />
-              </div>
+              <NoHitsIcon aria-hidden className="mx-auto size-5 text-faint" />
               <div className="mt-3 text-sm font-medium text-foreground">No matches for “{q}”</div>
               {(onNames.length > 0 || near) && (
                 <>
@@ -477,13 +476,13 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
                   </div>
                   <div className="mt-4 flex flex-wrap justify-center gap-2">
                     {onNames.length > 0 && (
-                      <Button variant="outline" size="sm" className="text-muted-foreground" onClick={turnOff}>
+                      <Button variant="secondary" size="sm" onClick={turnOff}>
                         <ToggleLeft />
                         Turn off {joinNames(onNames)}
                       </Button>
                     )}
                     {near && !near.byToggles && (
-                      <Button variant="outline" size="sm" className="max-w-full text-muted-foreground" onClick={() => { setQ(near.text); input.current?.focus(); }}>
+                      <Button variant="secondary" size="sm" className="max-w-full" onClick={() => { setQ(near.text); input.current?.focus(); }}>
                         <Search />
                         <span className="truncate">Search for {near.text}</span>
                       </Button>
@@ -494,14 +493,14 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
             </div>
           )}
           {!q.trim() && (
-            <div className="px-3 py-6 text-center text-xs text-faint">
-              {replaceOpen ? "Type to search, then a replacement to preview it in every file." : "Type to search every file in the checkout."}
+            <div className="px-3 py-8 text-center text-sm text-muted-foreground">
+              {replaceOpen ? "Type what to find, then what to put in its place. You see every change before it is made." : "Find a word or a line in every file of this workspace."}
             </div>
           )}
         </div>
-        <div className="flex h-9 items-center gap-4 border-t border-hairline bg-surface-subtle/60 px-4 text-xs text-faint">
-          <span className="truncate">Searches files in this worktree that git does not ignore</span>
-          <span className="ml-auto shrink-0">Toggles stay on for the next search</span>
+        <div className="flex h-9 items-center gap-4 border-t border-hairline px-4 text-xs text-faint">
+          <span className="truncate">Leaves out the files Git ignores</span>
+          {onNames.length > 0 && <span className="ml-auto shrink-0">{joinNames(onNames)} {onNames.length === 1 ? "stays" : "stay"} on for the next search</span>}
         </div>
       </DialogContent>
     </Dialog>

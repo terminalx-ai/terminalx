@@ -23,7 +23,7 @@ export type RpcMutationResult<T> =
   | { ok: false; message: string; code?: string };
 
 // ---------------------------------------------------------------------------
-// PRO-634 — PRs, CI Checks & Git Sync (`gitNetworkPr: 1`)
+// PRO-634 — PRs, CI checks & Git Sync (`gitNetworkPr: 1`)
 // ---------------------------------------------------------------------------
 
 export type PrForgeKind = "github" | "gitlab" | "none";

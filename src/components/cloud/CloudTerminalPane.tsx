@@ -96,7 +96,7 @@ export function CloudTerminalPane({
 
   let notice: string | null = null;
   if (terminal.gone === "runtime-restarted")
-    notice = machine ? `This terminal ended when TerminalX restarted on ${machine.name}. Input is not sent anywhere.` : "This terminal ended when the workspace runtime restarted. Input is not sent anywhere.";
+    notice = machine ? `This terminal ended when TerminalX restarted on ${machine.name}. Input is not sent anywhere.` : "This terminal ended when the VM runtime restarted. Input is not sent anywhere.";
   else if (terminal.gone === "closed") notice = "This terminal was closed.";
   else if (terminal.exited) notice = `The shell exited${terminal.exitCode === null ? "" : ` with code ${terminal.exitCode}`}.`;
   else if (terminal.inputError) notice = `Input was not delivered: ${inputErrorText(terminal.inputError, false, machine?.name)}`;
@@ -188,13 +188,13 @@ export function inputErrorText(code: string, agent = false, machineName?: string
     case "forbidden":
       return machineName
         ? `your access to ${machineName} does not allow typing in terminals.`
-        : "your access to this workspace does not allow typing in terminals (it needs a workspace admin, or a driver who can approve permissions).";
+        : "your access to this VM does not allow typing in terminals (it needs a VM admin, or a driver who can approve permissions).";
     case "unavailable":
       return "the shell has exited.";
     case "not_found":
       return "the terminal no longer exists.";
     case "not connected":
-      return machineName ? `not connected to ${machineName}.` : "not connected to the workspace.";
+      return machineName ? `not connected to ${machineName}.` : "not connected to the VM.";
     default:
       return code;
   }

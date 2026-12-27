@@ -16,7 +16,6 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
-  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -37,8 +36,6 @@ import {
 } from "@mobile/components/bots/BotInspectorSheet";
 import {
   buildBotSessions,
-  deriveSessionOrigin,
-  sessionOriginLabel,
 } from "@mobile/components/bots/bot-sessions";
 import { BotSessionRow } from "@mobile/components/bots/BotSessionRow";
 import { MONO_FONT } from "@mobile/components/bots/BotToggleSwitch";
@@ -53,7 +50,7 @@ import {
   BotQuestionCard,
   BotSection,
   BotStatusDot,
-  BotStatusPill,
+  botStatusLabel,
   NeedsYouHeading,
   useBotAnswer,
   type BotStatusKind,
@@ -61,9 +58,9 @@ import {
 import { BotQuestionSheet } from "@mobile/ui/BotQuestionSheet";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
-import { Button, Card, EmptyState } from "@mobile/ui/primitives";
+import { PickRow } from "@mobile/ui/PickRow";
+import { Card, EmptyState } from "@mobile/ui/primitives";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
-import { Spinner } from "@mobile/ui/Spinner";
 import { SplitDetailPlaceholder, useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
@@ -367,10 +364,7 @@ export function BotDetailView({
         ) ?? null)
       : null;
 
-  const activeOrigin = activeChat ? deriveSessionOrigin(activeChat) : "home";
-  const otherSessions = botSessions.filter(
-    (s) => !s.synthetic && (!activeChat || s.sessionId !== activeChat.sessionId),
-  );
+  const sessionRows = botSessions.filter((session) => !session.synthetic);
 
   const embedsLiveChat = Boolean(isEmbedded && value && activeChat && host && params.compose !== "1");
   const isCompactFoldable = isEmbedded && split.formFactor === "foldable";
@@ -428,14 +422,14 @@ export function BotDetailView({
               numberOfLines={1}
               style={[styles.sessionMeta, { color: palette.muted }]}
             >
-              {bot?.paused ? `Paused · ${activeSessionLabel}` : activeSessionLabel}
+              {embedsLiveChat ? (bot?.paused ? `Paused · ${activeSessionLabel}` : activeSessionLabel) : botStatusLabel(botStatusKind)}
             </Text>
-            {botSpendUsd !== null ? (
+            {botSpendUsd !== null && botSpendUsd > 0 ? (
               <Text
                 testID="bot-header-spend"
                 style={[styles.spendMeta, { color: palette.faint }]}
               >
-                {`· ${formatSpendUsd(botSpendUsd)}`}
+                {`· ${formatSpendUsd(botSpendUsd)} today`}
               </Text>
             ) : null}
           </View>
@@ -458,48 +452,15 @@ export function BotDetailView({
           />
         ) : null}
 
-        {bot ? (
-          <Pressable
+        {/* Beside a live conversation its work and settings are behind this button; on the phone they are rows on the page. */}
+        {bot && embedsLiveChat ? (
+          <GlassIconButton
             testID="bot-inspector-button"
-            accessibilityRole="button"
-            accessibilityLabel={`Open Inspector for ${bot.name}`}
+            label={inspectorBadgeCount > 0 ? `Work, duties and settings of ${bot.name}, ${inspectorBadgeCount} to review` : `Work, duties and settings of ${bot.name}`}
+            size={isCompactFoldable ? 36 : 40}
+            icon={<SlidersHorizontal size={17} color={palette.ink} strokeWidth={1.9} />}
             onPress={() => openInspector(inspectorTab)}
-            style={({ pressed }) => [
-              styles.inspectorBtn,
-              isCompactFoldable && styles.inspectorBtnCompact,
-              {
-                backgroundColor: inspectorOpen ? palette.accent : palette.raised,
-                borderColor: inspectorOpen ? palette.accent : palette.border,
-                opacity: pressed ? 0.72 : 1,
-              },
-            ]}
-          >
-            <SlidersHorizontal
-              size={14}
-              color={inspectorOpen ? palette.accentInk : palette.ink}
-              strokeWidth={2}
-            />
-            {!isCompactFoldable ? (
-              <Text
-                style={[
-                  styles.inspectorBtnText,
-                  { color: inspectorOpen ? palette.accentInk : palette.ink },
-                ]}
-              >
-                Inspector
-              </Text>
-            ) : null}
-            {inspectorBadgeCount > 0 && !inspectorOpen ? (
-              <View
-                testID="bot-inspector-badge"
-                style={[styles.inspectorBadge, { backgroundColor: palette.info }]}
-              >
-                <Text style={[styles.inspectorBadgeText, { color: "#ffffff" }]}>
-                  {inspectorBadgeCount}
-                </Text>
-              </View>
-            ) : null}
-          </Pressable>
+          />
         ) : null}
       </View>
 
@@ -513,13 +474,13 @@ export function BotDetailView({
                   <Text style={[styles.pausedText, { color: palette.ink }]}>
                     {`Paused ${ago(value.bot.paused.at, now) === "now" ? "just now" : `${ago(value.bot.paused.at, now)} ago`}. Duties do not wake, but ${value.bot.name} still answers you in chat.`}
                   </Text>
-                  <Pressable
+                  <Pressable hitSlop={2}
                     accessibilityRole="button"
                     onPress={togglePause}
                     disabled={!connected}
                     style={styles.resumeLink}
                   >
-                    <Text style={[styles.link, { color: palette.accent }]}>
+                    <Text style={[styles.link, { color: palette.link }]}>
                       {`Resume ${value.bot.name}`}
                     </Text>
                   </Pressable>
@@ -545,8 +506,8 @@ export function BotDetailView({
                         style={[
                           styles.sessionPill,
                           {
-                            backgroundColor: selected ? palette.selected : palette.card,
-                            borderColor: selected ? palette.ink : palette.border,
+                            backgroundColor: selected ? palette.selected : "transparent",
+                            borderColor: "transparent",
                           },
                         ]}
                       >
@@ -578,9 +539,9 @@ export function BotDetailView({
                   style={({ pressed }) => [
                     styles.teaserBanner,
                     {
-                      backgroundColor: `${palette.warning}1c`,
+                      backgroundColor: "transparent",
                       borderColor: `${palette.warning}55`,
-                      opacity: pressed ? 0.72 : 1,
+                      transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
@@ -599,20 +560,20 @@ export function BotDetailView({
                 <Pressable
                   testID="bot-suggestions-teaser"
                   accessibilityRole="button"
-                  accessibilityLabel={`Review ${openSuggestionsCount} Look around suggestions in Inspector`}
+                  accessibilityLabel={`Review ${openSuggestionsCount} suggestions`}
                   onPress={() => openInspector("work")}
                   style={({ pressed }) => [
                     styles.teaserBanner,
                     {
-                      backgroundColor: `${palette.info}18`,
+                      backgroundColor: "transparent",
                       borderColor: `${palette.info}44`,
-                      opacity: pressed ? 0.72 : 1,
+                      transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
                   <Sparkles size={15} color={palette.info} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.teaserText, { color: palette.ink }]}>
-                    {`${openSuggestionsCount} Look around suggestion${openSuggestionsCount === 1 ? "" : "s"} ready`}
+                    {`${openSuggestionsCount} suggestion${openSuggestionsCount === 1 ? "" : "s"} ready`}
                   </Text>
                   <Text style={[styles.teaserAction, { color: palette.info }]}>Review</Text>
                   <ChevronRight size={15} color={palette.info} />
@@ -673,13 +634,13 @@ export function BotDetailView({
                 <Text style={[styles.pausedText, { color: palette.ink }]}>
                   {`Paused ${ago(value.bot.paused.at, now) === "now" ? "just now" : `${ago(value.bot.paused.at, now)} ago`}${value.bot.paused.by === "owner" ? " by you" : ""}. Duties do not wake, but ${value.bot.name} still answers you in chat.`}
                 </Text>
-                <Pressable
+                <Pressable hitSlop={2}
                   accessibilityRole="button"
                   onPress={togglePause}
                   disabled={!connected}
                   style={styles.resumeLink}
                 >
-                  <Text style={[styles.link, { color: palette.accent }]}>
+                  <Text style={[styles.link, { color: palette.link }]}>
                     {`Resume ${value.bot.name}`}
                   </Text>
                 </Pressable>
@@ -707,221 +668,40 @@ export function BotDetailView({
               </View>
             ) : null}
 
-            {/* Session Switcher Pills when multiple sessions exist */}
-            {chats.length > 1 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.sessionPills}
-              >
-                {chats.map((chat) => {
-                  const selected = activeChat?.sessionId === chat.sessionId;
-                  const chipLabel = chat.home ? "Home chat" : chat.title;
-                  return (
-                    <Pressable
-                      key={chat.sessionId}
-                      testID={`bot-session-pill-${chat.sessionId}`}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected }}
-                      onPress={() => setSelectedSessionId(chat.sessionId)}
-                      style={[
-                        styles.sessionPill,
-                        {
-                          backgroundColor: selected ? palette.selected : palette.card,
-                          borderColor: selected ? palette.ink : palette.border,
-                        },
-                      ]}
-                    >
-                      <BotStatusDot
-                        kind={chat.running ? "working" : "quiet"}
-                        size={6}
-                      />
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.sessionPillText,
-                          {
-                            color: selected ? palette.ink : palette.muted,
-                            fontWeight: selected ? "600" : "400",
-                          },
-                        ]}
-                      >
-                        {chipLabel}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : null}
-
-            {/* Active Conversation Card */}
-            {activeChat ? (
-              <Card testID="bot-active-chat-card" style={styles.activeChatCard}>
-                <View style={styles.activeChatHead}>
-                  <View style={styles.activeChatTitleRow}>
-                    {activeChat.running ? (
-                      <Spinner size={16} color={palette.info} />
-                    ) : (
-                      <MessageSquare size={16} color={palette.muted} strokeWidth={1.8} />
-                    )}
-                    <Text numberOfLines={1} style={[styles.activeChatTitle, { color: palette.ink }]}>
-                      {activeChat.home ? "Home chat" : activeChat.title}
-                    </Text>
-                  </View>
-                  <BotStatusPill
-                    kind={
-                      activeChat.home && asking.length > 0
-                        ? "needsYou"
-                        : activeChat.running
-                          ? "working"
-                          : "quiet"
-                    }
-                    label={
-                      activeChat.home && asking.length > 0
-                        ? "Needs you"
-                        : activeChat.running
-                          ? "Running"
-                          : "Idle"
-                    }
-                  />
-                </View>
-
-                <Text style={[styles.activeChatMeta, { color: palette.muted }]}>
-                  {[
-                    sessionOriginLabel(activeOrigin),
-                    activeChat.duty
-                      ? "Duty run"
-                      : activeChat.home
-                        ? "Where your answers and work arrive"
-                        : null,
-                    ago(activeChat.modified, now),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </Text>
-
-                <Button
-                  testID="bot-open-active-chat"
-                  label={activeChat.running ? "Watch live conversation" : "Open conversation"}
-                  kind="primary"
-                  onPress={() =>
-                    openChat(activeChat.sessionId, activeChat.tabId, activeChat.title)
-                  }
-                />
-              </Card>
-            ) : (
-              <Card testID="bot-empty-chat-card" style={styles.emptyChatCard}>
-                <MessageSquare size={22} color={palette.faint} strokeWidth={1.6} />
-                <Text style={[styles.emptyChatTitle, { color: palette.ink }]}>
-                  {`Chat with ${value.bot.name}`}
-                </Text>
-                <Text style={[styles.emptyChatDetail, { color: palette.muted }]}>
-                  {manage.supported && manage.canDrive
-                    ? `Send a message below to start work in ${value.bot.name}'s Home chat, or open Inspector for Work, Duties, and Setup.`
-                    : `Open ${value.bot.name} on ${words.your} to start its home chat.`}
-                </Text>
-              </Card>
-            )}
-
-            {/* Look around proactive Suggestions teaser */}
-            {openSuggestionsCount > 0 ? (
-              <Pressable
-                testID="bot-suggestions-teaser"
-                accessibilityRole="button"
-                accessibilityLabel={`Review ${openSuggestionsCount} Look around suggestions in Inspector`}
-                onPress={() => openInspector("work")}
-                style={({ pressed }) => [
-                  styles.teaserBanner,
-                  {
-                    backgroundColor: `${palette.info}18`,
-                    borderColor: `${palette.info}44`,
-                    opacity: pressed ? 0.72 : 1,
-                  },
-                ]}
-              >
-                <Sparkles size={15} color={palette.info} strokeWidth={2} />
-                <Text numberOfLines={1} style={[styles.teaserText, { color: palette.ink }]}>
-                  {`${openSuggestionsCount} Look around suggestion${openSuggestionsCount === 1 ? "" : "s"} ready`}
-                </Text>
-                <Text style={[styles.teaserAction, { color: palette.info }]}>Review</Text>
-                <ChevronRight size={15} color={palette.info} />
-              </Pressable>
-            ) : null}
-
-            {/* Compact Inspector Quick Jump Strip */}
-            <View style={styles.quickInspectorRow}>
-              <Pressable
-                testID="quick-open-work"
-                accessibilityRole="button"
-                onPress={() => openInspector("work")}
-                style={({ pressed }) => [
-                  styles.quickChip,
-                  {
-                    backgroundColor: palette.card,
-                    borderColor: palette.border,
-                    opacity: pressed ? 0.72 : 1,
-                  },
-                ]}
-              >
-                <Text style={[styles.quickChipLabel, { color: palette.ink }]}>
-                  {openItemsCount > 0 ? `Work · ${openItemsCount}` : "Work"}
-                </Text>
-              </Pressable>
-              <Pressable
-                testID="quick-open-duties"
-                accessibilityRole="button"
-                onPress={() => openInspector("duties")}
-                style={({ pressed }) => [
-                  styles.quickChip,
-                  {
-                    backgroundColor: palette.card,
-                    borderColor: palette.border,
-                    opacity: pressed ? 0.72 : 1,
-                  },
-                ]}
-              >
-                <Text style={[styles.quickChipLabel, { color: palette.ink }]}>
-                  {value.duties.length > 0 ? `Duties · ${value.duties.length}` : "Duties"}
-                </Text>
-              </Pressable>
-              <Pressable
-                testID="quick-open-setup"
-                accessibilityRole="button"
-                onPress={() => openInspector("setup", "settings")}
-                style={({ pressed }) => [
-                  styles.quickChip,
-                  {
-                    backgroundColor: palette.card,
-                    borderColor: palette.border,
-                    opacity: pressed ? 0.72 : 1,
-                  },
-                ]}
-              >
-                <Text style={[styles.quickChipLabel, { color: palette.ink }]}>Setup</Text>
-              </Pressable>
-            </View>
-
-            {/* Other concurrent sessions for this bot */}
-            {otherSessions.length > 0 ? (
-              <View style={styles.otherSessionsSection}>
-                <BotSection>{`Other sessions · ${otherSessions.length}`}</BotSection>
-                <Card>
-                  {otherSessions.map((session, idx) => (
+            {/* Every conversation it has, its home chat first: a press opens one. */}
+            {sessionRows.length > 0 ? (
+              <>
+                <BotSection>Conversations</BotSection>
+                <Card testID="bot-conversations">
+                  {sessionRows.map((session, idx) => (
                     <BotSessionRow
                       key={session.key}
                       session={session}
                       now={now}
                       first={idx === 0}
                       onPress={() => {
-                        if (session.sessionId) {
-                          openChat(session.sessionId, session.tabId, session.title);
-                        }
+                        if (session.sessionId) openChat(session.sessionId, session.tabId, session.title);
                       }}
                     />
                   ))}
                 </Card>
-              </View>
-            ) : null}
+              </>
+            ) : (
+              <EmptyState
+                title={`Give ${value.bot.name} its first task`}
+                detail={manage.supported && manage.canDrive
+                  ? "Write it below. Its conversations and what it asks you show here."
+                  : `Open ${value.bot.name} on ${words.your} to start its home chat.`}
+              />
+            )}
+
+            <BotSection>{`About ${value.bot.name}`}</BotSection>
+            <Card>
+              {openSuggestionsCount > 0 ? <PickRow testID="bot-suggestions-teaser" first label="Suggestions" value={`${openSuggestionsCount} to review`} onPress={() => openInspector("work")} /> : null}
+              <PickRow testID="quick-open-work" first={openSuggestionsCount === 0} label="Work" value={openItemsCount > 0 ? `${openItemsCount} open` : ""} onPress={() => openInspector("work")} />
+              <PickRow testID="quick-open-duties" label="Duties" value={value.duties.length > 0 ? String(value.duties.length) : ""} onPress={() => openInspector("duties")} />
+              <PickRow testID="quick-open-setup" label="Role, memory and settings" value="" onPress={() => openInspector("setup", "settings")} />
+            </Card>
 
             {promptFeedback ? (
               <Text
@@ -962,7 +742,7 @@ export function BotDetailView({
           <View
             style={[
               styles.composerBox,
-              { backgroundColor: palette.card, borderColor: palette.border },
+              { backgroundColor: palette.raised, borderColor: "transparent" },
             ]}
           >
             <TextInput
@@ -982,7 +762,7 @@ export function BotDetailView({
               editable={!manage.mutating}
               style={[styles.composerInput, { color: palette.ink }]}
             />
-            <Pressable
+            <Pressable hitSlop={5}
               testID="bot-quick-prompt-send"
               accessibilityRole="button"
               accessibilityLabel={`Send to ${value.bot.name}`}
@@ -995,7 +775,7 @@ export function BotDetailView({
                     connected && !manage.mutating && quickPrompt.trim()
                       ? palette.accent
                       : palette.raised,
-                  opacity: pressed ? 0.72 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -1086,7 +866,7 @@ const styles = StyleSheet.create({
     paddingBottom: 7,
   },
   titles: { flex: 1, gap: 2 },
-  nameLine: { fontSize: 16, fontWeight: "700" },
+  nameLine: { fontSize: 16, fontWeight: "600" },
   roleInline: { fontSize: 13, fontWeight: "400" },
   subLine: { flexDirection: "row", alignItems: "center", gap: 5 },
   sessionMeta: { flexShrink: 1, fontSize: 12 },
@@ -1096,35 +876,11 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
     flexShrink: 0,
   },
-  inspectorBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    minHeight: 36,
-    paddingHorizontal: 11,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  inspectorBtnCompact: {
-    minWidth: 36,
-    paddingHorizontal: 10,
-    justifyContent: "center",
-  },
-  inspectorBtnText: { fontSize: 13, fontWeight: "600" },
-  inspectorBadge: {
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    paddingHorizontal: 5,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  inspectorBadgeText: { fontSize: 11, fontWeight: "700" },
   content: { paddingHorizontal: 16, paddingTop: 12, gap: 12 },
   sectionStack: { gap: 12 },
   needsYouStack: { gap: 8 },
   paused: { padding: 14, gap: 8 },
-  pausedText: { fontSize: 14, lineHeight: 20 },
+  pausedText: { fontSize: 15, lineHeight: 20 },
   resumeLink: { alignSelf: "flex-start", minHeight: 40, justifyContent: "center" },
   link: { fontSize: 15, fontWeight: "600" },
   sessionPills: { flexDirection: "row", gap: 8, paddingVertical: 2 },
@@ -1134,28 +890,11 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 190,
   },
   sessionPillText: { fontSize: 13 },
-  activeChatCard: { padding: 14, gap: 10 },
-  activeChatHead: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  activeChatTitleRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
-  activeChatTitle: { flex: 1, fontSize: 16, fontWeight: "600" },
-  activeChatMeta: { fontSize: 13 },
-  emptyChatCard: {
-    padding: 20,
-    alignItems: "center",
-    gap: 6,
-  },
-  emptyChatTitle: { fontSize: 16, fontWeight: "600", textAlign: "center" },
-  emptyChatDetail: { fontSize: 13, lineHeight: 19, textAlign: "center" },
   teaserBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -1166,19 +905,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   teaserText: { flex: 1, fontSize: 13, fontWeight: "600" },
-  teaserAction: { fontSize: 13, fontWeight: "700" },
-  quickInspectorRow: { flexDirection: "row", gap: 8 },
-  quickChip: {
-    flex: 1,
-    minHeight: 38,
-    borderRadius: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 10,
-  },
-  quickChipLabel: { fontSize: 13, fontWeight: "600" },
-  otherSessionsSection: { gap: 8 },
+  teaserAction: { fontSize: 13, fontWeight: "600" },
   feedbackText: { fontSize: 13, fontWeight: "500", textAlign: "center" },
   error: { fontSize: 13, textAlign: "center" },
   composerDock: {
@@ -1190,7 +917,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     paddingLeft: 14,
     paddingRight: 6,

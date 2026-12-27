@@ -282,7 +282,7 @@ describe("the page of a session with no tabs", () => {
     backend.emit("tab_state_changed", { workspaces: {}, closed: structuredClone(backend.closed) });
     render(<Main />);
     await openSessionRow("Github preparation");
-    expect((within(screen.getByTestId("empty-session")).getByRole("button", { name: /Reopen closed tab/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(screen.getByTestId("empty-session")).queryByRole("button", { name: /Reopen closed tab/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Closed tabs" })).toBeNull();
   });
 

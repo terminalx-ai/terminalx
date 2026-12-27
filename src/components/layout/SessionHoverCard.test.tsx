@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider, WithTooltip } from "@/components/ui/tooltip";
 import type { SessionEntry } from "@/types/session";
-import { ThisComputer } from "@/lib/platform";
 import type { CloudSessionRow } from "@/lib/cloudSessions";
 import { SessionCardBody, SessionHoverCard, cloudSessionCardFacts, sessionCardFacts } from "./SessionHoverCard";
 
@@ -35,11 +34,10 @@ const context = {
 };
 
 describe("sessionCardFacts", () => {
-  it("lists project, where it runs, branch, agent and status with its last activity", () => {
+  it("lists project, branch, agent and status with its last activity", () => {
     const facts = sessionCardFacts(session(), { ...context, status: "Needs approval", unread: false });
     expect(facts.map((fact) => [fact.key, fact.value])).toEqual([
       ["project", "web"],
-      ["runs", ThisComputer],
       ["branch", "settings-store"],
       ["agent", "Claude"],
       ["status", "Needs approval · 5m ago"],
@@ -84,7 +82,7 @@ describe("cloudSessionCardFacts", () => {
   it("lists the cloud workspace it runs in, its branch, the agent in front and its status, from the row's own data", () => {
     const facts = cloudSessionCardFacts(cloudRow(), { workspace: "One", harnesses: [{ id: "claude", name: "Claude" }], frontTabId: "b", status: "Done", unread: true, now: NOW });
     expect(facts.map((fact) => [fact.key, fact.value])).toEqual([
-      ["runs", "Cloud workspace One"],
+      ["runs", "Cloud VM One"],
       ["branch", "fix-login"],
       ["agent", "Claude"],
       ["status", "Done · Unread · 5m ago"],
@@ -93,21 +91,21 @@ describe("cloudSessionCardFacts", () => {
 
   it("takes the branch from the row's status when the row names none, and omits what it does not know", () => {
     expect(cloudSessionCardFacts(cloudRow({ branch: null, rowStatus: { tabs: [], branch: "fix" } as CloudSessionRow["rowStatus"] }), { workspace: "One", harnesses: [], frontTabId: null, status: "", unread: false, now: NOW })
-      .map((fact) => [fact.key, fact.value])).toEqual([["runs", "Cloud workspace One"], ["branch", "fix"], ["agent", "codex"], ["status", "5m ago"]]);
+      .map((fact) => [fact.key, fact.value])).toEqual([["runs", "Cloud VM One"], ["branch", "fix"], ["agent", "codex"], ["status", "5m ago"]]);
     expect(cloudSessionCardFacts(cloudRow({ branch: null, tabs: [], lastMessageAt: null, created: "" }), { workspace: "", harnesses: [], frontTabId: null, status: "", unread: false, now: NOW })).toEqual([]);
   });
 });
 
 describe("SessionCardBody", () => {
-  it("shows the full title wrapped, each fact, any notes, and the footer hint", () => {
-    render(<SessionCardBody title={session().title} facts={[{ key: "project", label: "Project", value: "web" }]} notes={["Workspace removed · resumes in /repos/web"]} />);
+  it("shows the full title wrapped, each fact and any notes, and how it stands under the title", () => {
+    render(<SessionCardBody title={session().title} facts={[{ key: "project", label: "Project", value: "web" }, { key: "status", label: "Status", value: "Working · 2m ago" }]} notes={["Workspace removed · resumes in /repos/web"]} />);
     const title = screen.getByText(session().title);
     expect(title.className).toContain("break-words");
     expect(title.className).not.toContain("truncate");
     expect(screen.getByText("Project")).toBeTruthy();
     expect(screen.getByText("web")).toBeTruthy();
+    expect(title.nextElementSibling?.textContent).toBe("Working · 2m ago");
     expect(screen.getByText("Workspace removed · resumes in /repos/web")).toBeTruthy();
-    expect(screen.getByText("Click to open · ⋮ for more actions")).toBeTruthy();
   });
 });
 

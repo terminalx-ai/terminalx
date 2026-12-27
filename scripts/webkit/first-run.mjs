@@ -62,10 +62,32 @@ let failures = 0;
 try {
   browser = await launch();
   for (const colorScheme of ["dark", "light"]) {
-    const prefs = { sidebarOpen: false, theme: colorScheme };
+    // The setup guide was skipped: these are about Home. The guide itself comes first, below.
+    const prefs = { sidebarOpen: false, theme: colorScheme, onboardingStatus: "dismissed" };
     const shoot = async (page, name) => {
       if (shots) await page.screenshot({ path: join(shots, `${name}-${colorScheme}.png`), animations: "disabled" });
     };
+
+    // 0. The setup guide, from nothing installed and from an agent that is ready: one step open, one solid button.
+    for (const ready of [false, true]) {
+      const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, { colorScheme, extra: bridge(ready, { ...prefs, onboardingStatus: "pending" }) });
+      const guide = page.getByTestId("setup-guide-page");
+      await guide.getByRole("heading", { level: 1, name: "Set up TerminalX" }).waitFor();
+      await guide.locator("[aria-current='step']").filter({ hasText: ready ? "Add a project" : "Choose an agent" }).waitFor();
+      await page.waitForTimeout(400);
+      failures += report(`${colorScheme} setup guide, ${ready ? "agent ready" : "nothing installed"}`, {
+        "one step is open": (await guide.locator("[aria-current='step']").count()) === 1,
+        "one solid button in it": (await guide.locator("[aria-current='step'] .tx-control-solid").count()) === 1,
+        "no text under 12px": (await small(guide)).length === 0,
+        "no sideways scroll": await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      }, await small(guide));
+      await shoot(page, `00-setup-guide-${ready ? "ready" : "empty"}`);
+      await guide.getByTestId("setup-skip").click();
+      await page.getByTestId("home-emblem").waitFor();
+      await page.getByTestId("start-setup-guide-btn").click();
+      await page.getByTestId("setup-guide-dialog").waitFor();
+      await page.close();
+    }
 
     // 1. Unified first-run Home / Start screen with no agents installed yet.
     {
@@ -89,7 +111,7 @@ try {
       await page.close();
     }
 
-    // 2. Agents ready: permission choice in `+` popover saves and Bypass warns; Create a project dialog opens from project chip.
+    // 2. Agents ready: the permission choice saves and Bypass warns; Create a project dialog opens from project chip.
     {
       const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, { colorScheme, extra: bridge(true, prefs) });
       const start = page.getByTestId("start-screen");
@@ -104,11 +126,11 @@ try {
       }, { probes: await page.evaluate(() => window.__PROBES__), small: await small(start) });
       await shoot(page, "02-agents-ready");
 
-      await start.getByTestId("new-session-add-context").click();
-      const plus = page.getByTestId("new-session-plus-popover");
-      await plus.waitFor();
-      const modeGroup = plus.getByTestId("agent-mode");
-      await modeGroup.getByRole("radio", { name: /^Auto/ }).click();
+      const pickMode = async (name) => {
+        await start.getByTestId("new-session-permission-mode").click();
+        await page.getByRole("menuitemradio", { name }).click();
+      };
+      await pickMode(/^Auto/);
       await page.waitForFunction(() => JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}").lastMode === "auto");
       failures += report(`${colorScheme} permission choice`, {
         "the pick is the mode new chats start in": await page.evaluate(() => JSON.parse(localStorage.getItem("raccoon.prefs")).lastMode === "auto"),
@@ -117,7 +139,7 @@ try {
       // Bypass is warned about in the terms of the agent a new chat starts with. Both agents are ready and
       // the saved one (`lastAgent`, Claude Code by default) is the second in the list, so the warning is
       // Claude Code's and names its flag, not the first-listed Codex's.
-      await modeGroup.getByRole("radio", { name: /^Bypass permissions/ }).click();
+      await pickMode(/^Full access/);
       const warning = page.getByRole("dialog", { name: /run without asking\?/ });
       await warning.waitFor();
       const warned = await warning.textContent();
@@ -138,7 +160,7 @@ try {
       await page.waitForFunction(() => document.querySelector("#start-quick-name")?.value === "tx-review-lab");
       failures += report(`${colorScheme} create a project`, {
         "no text under 12px": (await small(dialog)).length === 0,
-        "the footer names Settings › Projects": (await dialog.getByRole("button", { name: "Add your own templates in Settings › Projects", exact: true }).count()) === 1,
+        "it leads to the templates in Settings": (await dialog.getByRole("button", { name: "Add your own templates in Settings", exact: true }).count()) === 1,
       }, await small(dialog));
       await shoot(page, "04-create-a-project");
       await page.close();

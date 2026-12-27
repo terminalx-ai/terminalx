@@ -60,7 +60,7 @@ export function BotHandoffsPanel({
     <View testID="bot-handoffs-panel" style={styles.section}>
       <View style={styles.headerRow}>
         <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-          {`BOT HANDOFFS · ${counts.openHandoffs} OPEN`}
+          {`Bot handoffs · ${counts.openHandoffs} open`}
         </Text>
         <Text style={[styles.meta, { color: palette.faint }]}>
           {`Max depth ${handoffs.maxDepth}`}
@@ -107,7 +107,7 @@ export function BotHandoffsPanel({
                     {botName(handoff.to)}
                   </Text>
                 </View>
-                <View style={[styles.badge, { backgroundColor: `${badgeColor}22` }]}>
+                <View style={[styles.badge]}>
                   <Text style={[styles.badgeText, { color: badgeColor }]}>{handoff.state}</Text>
                 </View>
               </View>
@@ -157,7 +157,7 @@ export function BotHandoffsPanel({
               ) : null}
 
               <View style={styles.actions}>
-                <Pressable
+                <Pressable hitSlop={4}
                   testID={`handoff-inspect-${handoff.number}`}
                   accessibilityRole="button"
                   onPress={() => setInspected(isExpanded ? null : handoff.number)}
@@ -168,7 +168,7 @@ export function BotHandoffsPanel({
                   </Text>
                 </Pressable>
                 {isOpen && canDrive ? (
-                  <Pressable
+                  <Pressable hitSlop={4}
                     testID={`handoff-stop-${handoff.number}`}
                     accessibilityRole="button"
                     accessibilityLabel={`Stop handoff #${handoff.number}`}
@@ -178,7 +178,7 @@ export function BotHandoffsPanel({
                       styles.btn,
                       {
                         backgroundColor: `${palette.danger}22`,
-                        opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                        opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}
                   >
@@ -201,7 +201,7 @@ export function BotHandoffsPanel({
                 borderTopWidth: StyleSheet.hairlineWidth,
                 borderTopColor: palette.border,
               },
-              { backgroundColor: `${palette.warning}14` },
+              { backgroundColor: "transparent" },
             ]}
           >
             <AlertCircle size={15} color={palette.warning} />
@@ -214,7 +214,7 @@ export function BotHandoffsPanel({
               </Text>
             </View>
             {canDrive ? (
-              <Pressable
+              <Pressable hitSlop={4}
                 testID={`handoff-resend-${msg.id}`}
                 accessibilityRole="button"
                 accessibilityLabel={`Resend message ${msg.id}`}
@@ -224,7 +224,7 @@ export function BotHandoffsPanel({
                   styles.btn,
                   {
                     backgroundColor: palette.card,
-                    opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                    opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -246,15 +246,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  sectionHeader: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7 },
+  sectionHeader: { fontSize: 12, fontWeight: "600" },
   meta: { fontSize: 12, fontFamily: MONO_FONT },
   error: { fontSize: 13, paddingHorizontal: 4 },
   row: { padding: 14, gap: 8 },
   rowHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   routeRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
   routeName: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  badgeText: { fontSize: 11, fontWeight: "600", textTransform: "capitalize" },
+  badge: {  },
+  badgeText: { fontSize: 12, fontWeight: "600", textTransform: "capitalize" },
   title: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   sub: { fontSize: 12 },
   detailBox: {
@@ -271,7 +271,7 @@ const styles = StyleSheet.create({
     gap: 5,
     minHeight: 36,
     paddingHorizontal: 12,
-    borderRadius: 9,
+    borderRadius: 10,
   },
   btnText: { fontSize: 13, fontWeight: "600" },
   undeliveredRow: {

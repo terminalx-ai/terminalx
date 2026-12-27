@@ -75,7 +75,7 @@ export default function AccountScreen() {
       </Card>
       <>
         <SectionTitle>Organizations</SectionTitle>
-        <Text style={[styles.note, { color: palette.muted }]}>All organizations on your account, including those without cloud workspaces.</Text>
+        <Text style={[styles.note, { color: palette.muted }]}>All organizations on your account, including those without cloud VMs.</Text>
         <Button label={snapshot.loading ? "Refreshing organizations…" : "Refresh organizations"} kind="secondary" disabled={!catalog || snapshot.loading} onPress={() => void catalog?.refresh()} />
         {snapshot.error ? <Text accessibilityRole="alert" style={[styles.note, { color: palette.danger }]}>Could not refresh organizations. Check your connection or sign in again, then retry.</Text> : null}
         {snapshot.saved ? <Text style={[styles.note, { color: palette.muted }]}>Showing saved organizations. Refresh to check your current access.</Text> : null}

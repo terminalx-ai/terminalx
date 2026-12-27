@@ -73,10 +73,10 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
   useEffect(() => {
     let live = true;
     setLoaded(null); setError(null); setCopy(null); setLogError(false);
-    if (owner !== scope) { setError("The account changed. Reopen workspace details in the current account."); return; }
+    if (owner !== scope) { setError("The account changed. Reopen VM details in the current account."); return; }
     void loadWorkspaceDetails(item).then((result) => {
       if (live) setLoaded({ scope, result });
-    }).catch(() => { if (live) setError("Workspace details are unavailable. Check your active organization and access, then reopen details."); });
+    }).catch(() => { if (live) setError("VM details are unavailable. Check your active organization and access, then reopen details."); });
     return () => { live = false; };
   }, [w.id, w.orgId, scope, owner]); // eslint-disable-line react-hooks/exhaustive-deps
   const result = loaded?.scope === scope && loaded.result.workspace.id === w.id && loaded.result.workspace.orgId === w.orgId ? loaded.result : null;
@@ -95,10 +95,10 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
     if (!result || loaded?.scope !== detailsScope()) return;
     const text = field === "machine" ? result.details.machineId : workspaceInfo(result);
     if (!text) {
-      if (initial) setCopy({ text: "", message: "Machine ID is unavailable for this workspace.", failed: true });
+      if (initial) setCopy({ text: "", message: "Machine ID is unavailable for this VM.", failed: true });
       return;
     }
-    const message = field === "machine" ? "Copied machine ID" : "Copied workspace info";
+    const message = field === "machine" ? "Copied machine ID" : "Copied VM info";
     try {
       await copyText(text);
       if (scope !== detailsScope() || currentResult.current !== result) return;
@@ -115,7 +115,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
     // One copy for each successfully loaded response.
   }, [result, initialCopy]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <section aria-label="Workspace details" className="min-w-0 space-y-3 text-xs">
+    <section aria-label="VM details" className="min-w-0 space-y-3 text-xs">
       <h3 className="truncate text-sm font-medium">{w.name}</h3>
       {error ? <p role="alert">{error}</p> : !d ? <p role="status">Loading details…</p> : <>
         <dl className="divide-y divide-hairline rounded-lg border border-hairline">
@@ -129,7 +129,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
           {result.workspace.checkout && <DetailsRow label="Setup">{result.workspace.checkout.state === "ready" ? "Checkout ready" : "Checkout failed"}</DetailsRow>}
         </dl>
         <CloudAgentBrowserSwitch item={item} />
-        <section aria-label="Workspace health" className="rounded-lg border border-hairline">
+        <section aria-label="VM health" className="rounded-lg border border-hairline">
           <dl className="divide-y divide-hairline">
             <DetailsRow label="Status">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -141,7 +141,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
             <DetailsRow label="Memory"><ByteReading resource={resources?.memory} /></DetailsRow>
             <DetailsRow label="Disk"><ByteReading resource={resources?.storage} /></DetailsRow>
           </dl>
-          <p className="border-t border-hairline px-3 py-2 text-2xs text-muted-foreground">
+          <p className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
             {resources ? `Sampled at ${new Date(resources.observedAt).toLocaleTimeString()} · Refreshes every 10 seconds` : "Live resources are unavailable"}
           </p>
         </section>
@@ -152,7 +152,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
         </dl>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={!d.machineId} onClick={() => void write("machine")}>Copy machine ID</Button>
-          <Button size="sm" variant="outline" onClick={() => void write("info")}>Copy workspace info</Button>
+          <Button size="sm" variant="outline" onClick={() => void write("info")}>Copy VM info</Button>
           {logUrl && <Button size="sm" variant="link" onClick={() => void openLog()}>Open provisioning log</Button>}
         </div>
         {logError && <p role="alert">Could not open the provisioning log. Try again.</p>}
@@ -173,14 +173,14 @@ function WorkspaceDetailsControl({ item }: { item: CloudWorkspaceListItem }) {
   const [open, setOpen] = useState(false);
   const [restart, setRestart] = useState(false);
   return <>
-    {workspaceRestarting(item) && <span role="status" title="TerminalX will try to reattach open tabs when the workspace is back." data-testid="cloud-workspace-restarting"
-      className="flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
+    {workspaceRestarting(item) && <span role="status" title="TerminalX will try to reattach open tabs when the VM is back." data-testid="cloud-workspace-restarting"
+      className="flex shrink-0 items-center gap-1 rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-xs text-muted-foreground">
       <ProcessingMark tone="current" decorative className="size-3" /> Restarting
     </span>}
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild><button type="button" aria-label="Workspace details" title="Workspace details" className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"><Info className="size-3.5" /></button></Popover.Trigger>
+      <Popover.Trigger asChild><button type="button" aria-label="VM details" title="VM details" className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"><Info className="size-3.5" /></button></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} aria-label="Workspace details" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+        <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} aria-label="VM details" align="start" sideOffset={6} collisionPadding={12} sticky="always"
           className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline">
           {open && <CloudWorkspaceDetailsCard item={item} onRestart={() => { setOpen(false); setRestart(true); }} />}
         </Popover.Content>

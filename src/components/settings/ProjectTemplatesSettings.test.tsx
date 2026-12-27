@@ -46,7 +46,7 @@ it("lists the built-in templates and adds a folder as the reader's own", async (
     "Vite + ReactTypeScript, Tailwind and Vitest",
     "Agent starterCLAUDE.md, AGENTS.md, setup and test scripts",
   ]);
-  expect(screen.getByText("None yet. Add a folder to start new projects with its files.")).toBeTruthy();
+  expect(screen.getByText("None of your own yet. Add a folder to start new projects with its files.")).toBeTruthy();
 
   openDialog.mockResolvedValue("/home/me/templates/house-style");
   fireEvent.click(screen.getByRole("button", { name: "Add a template from a folder…" }));

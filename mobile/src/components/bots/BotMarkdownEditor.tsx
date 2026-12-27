@@ -145,9 +145,9 @@ export function BotMarkdownEditor({
         <Text
           accessibilityRole="header"
           numberOfLines={1}
-          style={[styles.sectionTitle, { color: palette.muted }]}
+          style={[styles.sectionTitle, { color: palette.ink }]}
         >
-          {title.toUpperCase()}
+          {title}
         </Text>
         {metaText ? (
           <Text numberOfLines={1} style={[styles.meta, { color: palette.muted }]}>
@@ -232,7 +232,7 @@ export function BotMarkdownEditor({
 
           {mode === "edit" && editable ? (
             <View style={styles.formatRow}>
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Insert heading"
                 onPress={() => appendSnippet("## ")}
@@ -240,7 +240,7 @@ export function BotMarkdownEditor({
               >
                 <Text style={[styles.fmtGlyph, { color: palette.ink }]}>H</Text>
               </Pressable>
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Insert bold"
                 onPress={() => appendSnippet("**bold**")}
@@ -248,7 +248,7 @@ export function BotMarkdownEditor({
               >
                 <Text style={[styles.fmtGlyphBold, { color: palette.ink }]}>B</Text>
               </Pressable>
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Insert list item"
                 onPress={() => appendSnippet("- ")}
@@ -256,7 +256,7 @@ export function BotMarkdownEditor({
               >
                 <List size={14} color={palette.ink} />
               </Pressable>
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Insert code block"
                 onPress={() => appendSnippet("```\n\n```")}
@@ -265,7 +265,7 @@ export function BotMarkdownEditor({
                 <Code size={14} color={palette.ink} />
               </Pressable>
               {versions && versions.length > 0 ? (
-                <Pressable
+                <Pressable hitSlop={6}
                   testID={`${testIDPrefix}-history-toggle`}
                   accessibilityRole="button"
                   accessibilityLabel="Toggle version history"
@@ -293,7 +293,7 @@ export function BotMarkdownEditor({
             ]}
           >
             <Text style={[styles.historyTitle, { color: palette.muted }]}>
-              {`RECENT VERSIONS (${versions.length})`}
+              {`Recent versions (${versions.length})`}
             </Text>
             {versions.slice(0, 5).map((ver, idx) => (
               <View key={ver.change ?? `${ver.at}-${idx}`} style={styles.historyRow}>
@@ -401,17 +401,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     gap: 8,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, flexShrink: 1 },
+  sectionTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   meta: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   conflictBox: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     padding: 14,
     gap: 10,
   },
   conflictRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   conflictCopy: { flex: 1, gap: 4 },
-  conflictTitle: { fontSize: 14, fontWeight: "700" },
+  conflictTitle: { fontSize: 15, fontWeight: "600" },
   conflictDetail: { fontSize: 13, lineHeight: 18 },
   conflictActions: { flexDirection: "row", gap: 8 },
   grow: { flex: 1 },
@@ -434,18 +434,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  fmtGlyph: { fontSize: 12, fontWeight: "700", fontFamily: MONO_FONT },
-  fmtGlyphBold: { fontSize: 13, fontWeight: "800" },
+  fmtGlyph: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
+  fmtGlyphBold: { fontSize: 13, fontWeight: "600" },
   historyBox: {
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 6,
   },
-  historyTitle: { fontSize: 11, fontWeight: "600", letterSpacing: 0.6 },
+  historyTitle: { fontSize: 12, fontWeight: "600" },
   historyRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   historyLine: { flex: 1, fontSize: 13 },
-  historyAt: { fontSize: 11, fontFamily: MONO_FONT },
+  historyAt: { fontSize: 12, fontFamily: MONO_FONT },
   canvas: { paddingHorizontal: 14, paddingVertical: 12 },
   input: {
     fontFamily: MONO_FONT,
@@ -454,7 +454,7 @@ const styles = StyleSheet.create({
     minHeight: 160,
   },
   previewWrap: { padding: 14 },
-  emptyPreview: { fontSize: 14, fontStyle: "italic" },
+  emptyPreview: { fontSize: 15, fontStyle: "italic" },
   errorText: { fontSize: 13, paddingHorizontal: 14, paddingBottom: 10 },
   footerBar: {
     flexDirection: "row",

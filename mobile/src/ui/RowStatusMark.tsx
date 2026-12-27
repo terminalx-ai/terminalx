@@ -19,8 +19,9 @@ import type { Palette } from "./theme";
 /** Desktop 17.07 status-color mapping (`src/components/ui/SessionStatus.tsx`) for React Native. */
 export function statusDescriptionColor(status: StatusDescription, palette: Palette, unread = false): string {
   switch (status.color) {
+    // Work under way and what waits to be read are blue; amber is kept for what waits on the person.
     case "accent":
-      return palette.warning;
+      return status.icon === "working" ? palette.info : palette.warning;
     case "info":
       return palette.info;
     case "del":
@@ -28,7 +29,7 @@ export function statusDescriptionColor(status: StatusDescription, palette: Palet
     case "add":
       return palette.success;
     case "merged":
-      return palette.accent;
+      return palette.success;
     case "soft":
       return unread ? palette.info : palette.muted;
     case "faint":

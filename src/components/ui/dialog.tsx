@@ -13,8 +13,16 @@ function DeferDialogNotices() {
 export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
-export const DialogTitle = DialogPrimitive.Title;
-export const DialogDescription = DialogPrimitive.Description;
+
+/** A dialog's name and the sentence under it. They carry their own type, so a dialog that styles neither still reads as one. */
+export const DialogTitle = React.forwardRef<React.ComponentRef<typeof DialogPrimitive.Title>, React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>>(({ className, ...props }, ref) => (
+  <DialogPrimitive.Title ref={ref} className={cn("text-base font-semibold text-foreground [overflow-wrap:anywhere]", className)} {...props} />
+));
+DialogTitle.displayName = "DialogTitle";
+export const DialogDescription = React.forwardRef<React.ComponentRef<typeof DialogPrimitive.Description>, React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description>>(({ className, ...props }, ref) => (
+  <DialogPrimitive.Description ref={ref} className={cn("text-sm text-muted-foreground", className)} {...props} />
+));
+DialogDescription.displayName = "DialogDescription";
 
 /**
  * Most dialogs are rendered only while open, so closing one removes it at
@@ -167,7 +175,7 @@ function useConversationPlacement(on: boolean): React.CSSProperties | null {
 }
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("mb-4 flex shrink-0 flex-col gap-1", className)} {...props} />;
+  return <div className={cn("mb-4 flex shrink-0 flex-col gap-1 pe-6", className)} {...props} />;
 }
 
 export function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

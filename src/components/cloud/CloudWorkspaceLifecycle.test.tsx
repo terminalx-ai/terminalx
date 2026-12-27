@@ -116,9 +116,9 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     expect(screen.getByTestId("cloud-lifecycle-summary").textContent).toMatch(/Kept for 30 days, until .*deleted automatically/);
     expect(screen.getByTestId("cloud-lifecycle-summary").textContent).toMatch(/Storage keeps billing/);
 
-    expect(button(/Archive workspace/).disabled).toBe(true);
+    expect(button(/Archive VM/).disabled).toBe(true);
     fireEvent.click(screen.getByLabelText("Stop the running agent work"));
-    fireEvent.click(button(/Archive workspace/));
+    fireEvent.click(button(/Archive VM/));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(mocked.cloudWorkspaceArchive).toHaveBeenCalledWith("ws-1", true, null, null);
   });
@@ -133,7 +133,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     expect(screen.getByRole("radio", { name: "30 days" }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("radio", { name: "90 days" }));
     expect(screen.getByTestId("cloud-lifecycle-summary").textContent).toMatch(/Kept for 90 days, until/);
-    fireEvent.click(button(/Archive workspace/));
+    fireEvent.click(button(/Archive VM/));
     await waitFor(() => expect(mocked.cloudWorkspaceArchive).toHaveBeenCalledWith("ws-1", false, null, 90));
     cleanup();
 
@@ -142,7 +142,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     await screen.findByText(/Everything is committed and pushed/);
     fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
     fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
-    fireEvent.click(button(/Archive workspace/));
+    fireEvent.click(button(/Archive VM/));
     await waitFor(() => expect(mocked.cloudWorkspaceArchive).toHaveBeenLastCalledWith("ws-1", false, null, null));
   });
 
@@ -167,7 +167,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     const idle: RuntimeCheck = { kind: "checked", facts: { ...(dirty as Extract<RuntimeCheck, { kind: "checked" }>).facts, activeTasks: [], runningProcesses: 0 } };
     const { check, push } = renderDialog(workspace, "archive", idle);
     await screen.findByText(/2 unpushed commits/);
-    expect(button(/Archive workspace/).disabled).toBe(false);
+    expect(button(/Archive VM/).disabled).toBe(false);
     // Only a repository with commits to publish offers a push.
     expect(screen.getAllByRole("button", { name: /^Push / })).toHaveLength(1);
     expect(screen.getByTestId("cloud-lifecycle-export").textContent).toMatch(/Uncommitted files need a commit, or a copy/);
@@ -182,14 +182,14 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     let finish = () => {};
     push.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
     fireEvent.click(screen.getByRole("button", { name: "Push site" }));
-    await waitFor(() => expect(button(/Archive workspace/).disabled).toBe(true));
+    await waitFor(() => expect(button(/Archive VM/).disabled).toBe(true));
     finish();
     await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
     expect(push).toHaveBeenLastCalledWith(workspace.workspace, "site");
     // Pushed here: not offered again, even if the facts still count commits (a differently named upstream).
     expect(screen.queryByRole("button", { name: "Push site" })).toBeNull();
     expect(screen.getByText("Pushed")).toBeTruthy();
-    await waitFor(() => expect(button(/Archive workspace/).disabled).toBe(false));
+    await waitFor(() => expect(button(/Archive VM/).disabled).toBe(false));
   });
 
   it("does not offer a push for a detached HEAD, which has no branch to push", async () => {
@@ -201,7 +201,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     renderDialog(item("ready"), "archive", detached);
     await screen.findByText(/2 commits on no remote branch/);
     expect(screen.queryByRole("button", { name: /^Push / })).toBeNull();
-    expect(screen.getByRole("button", { name: "Open workspace" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open VM" })).toBeTruthy();
   });
 
   it("offers to archive instead of deleting unpublished work", async () => {
@@ -242,7 +242,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     renderDialog(item("ready"), "archive", clean);
     await screen.findByText(/Everything is committed and pushed/);
     expect(screen.queryByLabelText("Stop the running agent work")).toBeNull();
-    fireEvent.click(button(/Archive workspace/));
+    fireEvent.click(button(/Archive VM/));
     await waitFor(() => expect(mocked.cloudWorkspaceArchive).toHaveBeenCalledWith("ws-1", false, null, null));
   });
 
@@ -250,12 +250,12 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition());
     mocked.cloudWorkspaceSuspend.mockResolvedValue(snapshot("suspend") as never);
     const { onDone, check } = renderDialog(item("ready"), "stop", clean);
-    expect(screen.getByTestId("cloud-lifecycle-summary").textContent).toMatch(/Kept: the files in the workspace/);
+    expect(screen.getByTestId("cloud-lifecycle-summary").textContent).toMatch(/Kept: the files in the VM/);
     expect(screen.queryByTestId("cloud-lifecycle-facts")).toBeNull();
     // Runtime probe is skipped while on the non-destructive Stop tab.
     await act(async () => undefined);
     expect(check).not.toHaveBeenCalled();
-    fireEvent.click(button(/Stop workspace/));
+    fireEvent.click(button(/Stop VM/));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(mocked.cloudWorkspaceSuspend).toHaveBeenCalledWith("ws-1", null);
   });
@@ -266,8 +266,8 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition({ providerCapabilities: { permanentDelete: true, releaseDisposition: "destroyed", preservesProcessesOnResume: false } }));
     renderDialog(item("ready"), "stop", clean);
     // Nothing is claimed before the server has answered.
-    expect(undo()).toBe("Resume at any time.");
-    await waitFor(() => expect(undo()).toMatch(/Boat starts the machine again \(a cold boot\): the files in the workspace come back.*programs and terminals that are running now do not, and what was installed or written outside the workspace may not/));
+    expect(undo()).toBe("Wake at any time.");
+    await waitFor(() => expect(undo()).toMatch(/Boat starts the machine again \(a cold boot\): the files in the VM come back.*programs and terminals that are running now do not, and what was installed or written outside the VM may not/));
     // Nothing is promised about the whole disk: Boat keeps only part of it.
     expect(undo()).not.toMatch(/repositories and conversations come back|from its disk/);
     cleanup();
@@ -290,7 +290,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     mocked.cloudWorkspaceDisposition.mockRejectedValue({ code: "cloud_workspace_unavailable" });
     renderDialog(item("ready"), "stop", clean);
     await waitFor(() => expect(undo()).toMatch(/may not/));
-    expect(button(/Stop workspace/).hasAttribute("disabled")).toBe(false);
+    expect(button(/Stop VM/).hasAttribute("disabled")).toBe(false);
   });
 
   it("switching to delete says it cannot be undone and needs an explicit acknowledgement", async () => {
@@ -318,7 +318,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     await screen.findByText(/Everything is committed and pushed/);
     fireEvent.click(screen.getByLabelText("I understand this cannot be undone"));
     fireEvent.click(button(/Delete permanently/));
-    await screen.findByText("An agent is still working in this workspace.");
+    await screen.findByText("An agent is still working in this VM.");
     await waitFor(() => expect(mocked.cloudWorkspaceDisposition).toHaveBeenCalledTimes(2));
     expect(button(/Delete permanently/).disabled).toBe(true);
     fireEvent.click(screen.getByLabelText("Stop the running agent work"));
@@ -331,7 +331,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition({ state: "suspended" }));
     const { onExport } = renderDialog(item("suspended"), "archive", { kind: "offline" });
     await screen.findByText(/cannot be checked without waking it/);
-    fireEvent.click(button(/Open workspace/));
+    fireEvent.click(button(/Open VM/));
     expect(onExport).toHaveBeenCalled();
     // Stop is not offered for a workspace that is not running.
     expect(screen.queryByRole("radio", { name: "Stop" })).toBeNull();
@@ -343,10 +343,10 @@ describe("CloudWorkspaceLifecycleDialog", () => {
       disposition({ runtime: { reporting: true, reportedAt: 1, stale: false, activeTurns: 1, pendingApprovals: 0 }, blockers: ["active-turns"] }),
     );
     const { onExport } = renderDialog(item("ready"), "delete", { kind: "unreachable" });
-    await screen.findByText(/Couldn't reach the workspace to check for uncommitted and unpushed work/);
+    await screen.findByText(/Couldn't reach the VM to check for uncommitted and unpushed work/);
     expect(screen.queryByText(/not running/)).toBeNull();
     expect(screen.getByText("1 agent turn is running.")).toBeTruthy();
-    fireEvent.click(button(/Open workspace/));
+    fireEvent.click(button(/Open VM/));
     expect(onExport).toHaveBeenCalled();
   });
 
@@ -354,24 +354,24 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition());
     const check = vi.fn<(...args: unknown[]) => Promise<RuntimeCheck>>().mockResolvedValueOnce({ kind: "unreachable" }).mockResolvedValueOnce(clean);
     render(<CloudWorkspaceLifecycleDialog item={item("ready")} initial="archive" onClose={() => undefined} onDone={() => undefined} onExport={() => undefined} check={check} />);
-    await screen.findByText(/Couldn't reach the workspace/);
+    await screen.findByText(/Couldn't reach the VM/);
     fireEvent.click(button(/Check again/));
     await screen.findByText(/Everything is committed and pushed/);
     expect(check).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(/Couldn't reach the workspace/)).toBeNull();
+    expect(screen.queryByText(/Couldn't reach the VM/)).toBeNull();
   });
 
   it("says a workspace is not running only when the server says so", async () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition({ state: "suspended" }));
     renderDialog(item("suspended"), "delete", { kind: "offline" });
-    await screen.findByText("The workspace is not running, so its uncommitted and unpushed work cannot be checked without waking it.");
+    await screen.findByText("The VM is not running, so its uncommitted and unpushed work cannot be checked without waking it.");
     expect(screen.queryByText(/Couldn't reach/)).toBeNull();
   });
 
   it("refuses a permanent delete the provider connection cannot do", async () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition({ providerCapabilities: { permanentDelete: false, releaseDisposition: "archived" } }));
     renderDialog(item("suspended"), "delete", { kind: "offline" });
-    await screen.findByText(/cannot delete workspaces permanently/);
+    await screen.findByText(/cannot delete VMs permanently/);
     expect(screen.queryByLabelText("I understand this cannot be undone")).toBeNull();
     expect(button(/Delete permanently/).disabled).toBe(true);
   });
@@ -382,7 +382,7 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     renderDialog(item("attention-required", { archivedAt: 1, deleteAfter: Date.now() + 86_400_000 }), "archive", { kind: "offline" });
     await screen.findByText(/cannot be checked/);
     expect(screen.getByTestId("cloud-lifecycle-summary").dataset.action).toBe("archive");
-    fireEvent.click(button(/Archive workspace/));
+    fireEvent.click(button(/Archive VM/));
     await waitFor(() => expect(mocked.cloudWorkspaceArchive).toHaveBeenCalledWith("ws-1", false, null, null));
   });
 
@@ -392,13 +392,13 @@ describe("CloudWorkspaceLifecycleDialog", () => {
     render(<CloudWorkspaceLifecycleDialog item={item("ready")} initial="archive" onClose={() => undefined} onDone={() => undefined} onExport={() => undefined} check={check} />);
     await waitFor(() => expect(check).toHaveBeenCalled());
     expect(screen.getByText(/Checking for running and unpublished work/)).toBeTruthy();
-    expect(button(/Archive workspace/).disabled).toBe(true);
+    expect(button(/Archive VM/).disabled).toBe(true);
   });
 
   it("an archived workspace offers only delete", async () => {
     mocked.cloudWorkspaceDisposition.mockResolvedValue(disposition({ state: "archived" }));
     renderDialog(item("archived", { archivedAt: 1, deleteAfter: Date.now() + 5 * 86_400_000 }), "archive", { kind: "offline" });
-    await screen.findByText(/The workspace is archived, so .* cannot be checked/);
+    await screen.findByText(/The VM is archived, so .* cannot be checked/);
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(screen.getByTestId("cloud-lifecycle-summary").dataset.action).toBe("delete");
   });
@@ -500,7 +500,7 @@ describe("DeletionProgress", () => {
 
     it("says which key scopes are missing when Boat refuses, and names the Retry delete button it shows", () => {
       const view = show(operation({ state: "failed", errorCode: "cloud_provider_permission_denied", providerErrorCode: "forbidden" }));
-      expect(view.textContent).toContain("Boat refused to delete this workspace (forbidden)");
+      expect(view.textContent).toContain("Boat refused to delete this VM (forbidden)");
       expect(view.textContent).toContain("a key with sandbox.read and sandbox.delete that covers all sandboxes");
       expect(view.textContent).toContain("then press Retry delete.");
       expect(screen.getByRole("button", { name: /Retry delete/ })).toBeTruthy();
@@ -544,7 +544,7 @@ describe("DeletionProgress", () => {
 
     it("names no code when Boat sent none", () => {
       const view = show(operation({ state: "failed", errorCode: "cloud_provider_permission_denied" }));
-      expect(view.textContent).toContain("Boat refused to delete this workspace: the connected key is not allowed to read or delete it.");
+      expect(view.textContent).toContain("Boat refused to delete this VM: the connected key is not allowed to read or delete it.");
       expect(view.textContent).not.toContain("permission_denied");
     });
 

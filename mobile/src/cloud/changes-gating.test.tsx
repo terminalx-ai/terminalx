@@ -142,10 +142,10 @@ const renderScreen = async () => {
   });
 };
 
-const changesButton = () => container.querySelector('button[aria-label="Changes / Files"]') as HTMLButtonElement | null;
+const changesButton = () => container.querySelector('button[aria-label="Changes / files"]') as HTMLButtonElement | null;
 
-describe("CloudWorkspaceScreen Changes / Files capability gating (PRO-626)", () => {
-  it("shows Changes / Files and opens SessionChangesModal when fs/1 and git/1 are granted", async () => {
+describe("CloudWorkspaceScreen Changes / files capability gating (PRO-626)", () => {
+  it("shows Changes / files and opens SessionChangesModal when fs/1 and git/1 are granted", async () => {
     const { client } = setup({ capabilities: { hasFiles: true, hasGit: true } });
     await renderScreen();
     const btn = changesButton();
@@ -158,7 +158,7 @@ describe("CloudWorkspaceScreen Changes / Files capability gating (PRO-626)", () 
     expect(mocks.modalProps).toMatchObject({ visible: true, client, initialTab: "changes" });
   });
 
-  it("hides Changes / Files and does not mount SessionChangesModal on older runtimes without fs/1 or git/1", async () => {
+  it("hides Changes / files and does not mount SessionChangesModal on older runtimes without fs/1 or git/1", async () => {
     setup({ capabilities: { hasFiles: false, hasGit: false } });
     await renderScreen();
     expect(changesButton()).toBeNull();
@@ -173,7 +173,7 @@ describe("CloudWorkspaceScreen Changes / Files capability gating (PRO-626)", () 
     expect(mocks.modalProps).toMatchObject({ visible: false, client, initialTab: "files" });
   });
 
-  it("hides Changes / Files when workspace is suspended, unshared, or checking access", async () => {
+  it("hides Changes / files when workspace is suspended, unshared, or checking access", async () => {
     setup({ state: "suspended", connection: "suspended", capabilities: { hasFiles: true, hasGit: true } });
     await renderScreen();
     expect(changesButton()).toBeNull();

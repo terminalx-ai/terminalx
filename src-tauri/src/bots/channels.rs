@@ -51,7 +51,7 @@
 //! from that person: never an approval, never the owner's instruction. A
 //! paused bot's mentions wait until it is resumed; at most [`PER_HOUR`] reach
 //! one bot an hour, and the rest wait their turn. Nothing here runs while
-//! Settings → Experimental → Bots is off.
+//! Settings → Bots is off.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1360,7 +1360,7 @@ pub fn post(bot: &Bot, params: &Value) -> Result<Value> {
     match params["service"].as_str().unwrap_or_default() {
         "github" => {
             if me.github.is_none() {
-                return Err(refused("GitHub is not connected: your owner signs in to the GitHub CLI (`gh auth login`) in Settings → Integrations."));
+                return Err(refused("GitHub is not connected: your owner signs in to the GitHub CLI (`gh auth login`) in Settings → Connections."));
             }
             let body = signed_text("github", bot, &me, text)?;
             let repo = params["repo"].as_str();
@@ -1381,7 +1381,7 @@ pub fn post(bot: &Bot, params: &Value) -> Result<Value> {
             posted(bot, kind, Thread { url: url.clone(), ..thread }, url)
         }
         "linear" => {
-            let key = linear_key().ok_or_else(|| refused("Linear is not connected: your owner adds a Linear API key in Settings → Integrations."))?;
+            let key = linear_key().ok_or_else(|| refused("Linear is not connected: your owner adds a Linear API key in Settings → Connections."))?;
             let issue = params["issue"].as_str().map(str::trim).filter(|issue| !issue.is_empty()).ok_or_else(|| refused("Say which issue with --issue PRO-123."))?;
             let body = signed_text("linear", bot, &me, text)?;
             let found = linear_post(&key, "query($id: String!) { issue(id: $id) { id identifier title url } }", json!({"id": issue}))?;

@@ -68,13 +68,13 @@ export function storageNotice(storage: RuntimeResources["storage"], manage = tru
   const level = storageLevel(storage);
   if (level === "ok" || !storage) return null;
   const reason = storageReason(storage, level);
-  const how = manage ? "delete files or build output from a terminal" : "someone who manages this workspace can delete files or build output";
+  const how = manage ? "delete files or build output from a terminal" : "someone who manages this VM can delete files or build output";
   return level === "full"
     ? {
         level,
-        text: `The workspace's disk is full (${reason}). Saves, commits and agent work fail until space is freed: ${how}. Nothing already on the disk is lost, and a message the workspace could not record is refused, not half-applied.`,
+        text: `The VM's disk is full (${reason}). Saves, commits and agent work fail until space is freed: ${how}. Nothing already on the disk is lost, and a message the VM could not record is refused, not half-applied.`,
       }
-    : { level, text: `The workspace's disk is almost full (${reason}). Saves, commits and agent work will start to fail unless space is freed: ${how}.` };
+    : { level, text: `The VM's disk is almost full (${reason}). Saves, commits and agent work will start to fail unless space is freed: ${how}.` };
 }
 
 /** Whether a reading shows the machine short of memory. Not reported is not low. */
@@ -85,8 +85,8 @@ export function memoryLow(memory: RuntimeResources["memory"]): boolean {
 export function memoryNoticeText(memory: NonNullable<RuntimeResources["memory"]>, manage = true): string {
   const what = manage
     ? "Stop programs you do not need from a terminal; if it keeps happening, the work needs a larger machine."
-    : "Someone who manages this workspace can stop programs it does not need; if it keeps happening, the work needs a larger machine.";
-  return `The workspace's machine is almost out of memory (${bytesText(memory.availableBytes)} free of ${bytesText(memory.totalBytes)}). The agent, or a program it runs, may be stopped by the machine. ${what}`;
+    : "Someone who manages this VM can stop programs it does not need; if it keeps happening, the work needs a larger machine.";
+  return `The VM's machine is almost out of memory (${bytesText(memory.availableBytes)} free of ${bytesText(memory.totalBytes)}). The agent, or a program it runs, may be stopped by the machine. ${what}`;
 }
 
 // ---- sampling

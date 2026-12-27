@@ -1,10 +1,11 @@
 import { useEffect, useMemo } from "react";
-import { Check, Download, RotateCw } from "@/icons";
+import { RotateCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { AgentMark } from "@/components/AgentMark";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
 import type { SetupProblem } from "@/lib/agentSetupFlow";
 import { cn } from "@/lib/cn";
 import { agentRowAction, agentRowLine, machineAgentRows, signInOwner, useMachineAgents, type MachineAgentRow } from "@/lib/machineAgents";
@@ -19,8 +20,9 @@ import {
 } from "@/lib/machineAgentSetup";
 import type { PairedMachine } from "@/types/machines";
 
-export const pageHeading = "text-sm font-semibold";
-export const pageCard = "overflow-hidden rounded-lg border border-hairline";
+export const pageHeading = "text-sm font-medium";
+/** A part of the page has no box of its own: its rows reach out to the heading's edge by their own padding. */
+export const pageCard = "-mx-3.5 min-w-0";
 
 /** Why a step on the machine did not finish, in the words the local flow uses (`AgentSetup.tsx`). */
 export function machineProblemText(problem: SetupProblem, agent: string, machine: string, flow: Pick<Extract<MachineSetupFlow, { phase: "failed" }>, "detail" | "busy">): string {
@@ -69,7 +71,7 @@ export function MachinePageAgents({ machine, client, connected, setupGranted }: 
   else if (!rows.length) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{machine.name} has no agents installed.</p>;
   else
     body = (
-      <ul aria-label={`Agents on ${machine.name}`} className="divide-y divide-hairline">
+      <ul aria-label={`Agents on ${machine.name}`}>
         {rows.map((row) => (
           <AgentRow key={row.id} row={row} machine={machine} client={client} owner={owner} setupGranted={setupGranted} />
         ))}
@@ -77,7 +79,7 @@ export function MachinePageAgents({ machine, client, connected, setupGranted }: 
     );
 
   return (
-    <section className="grid gap-2.5" data-testid="machine-agents" aria-label="Agents">
+    <section className="grid gap-1" data-testid="machine-agents" aria-label="Agents">
       <h3 className={pageHeading}>Agents</h3>
       <div className={pageCard}>{body}</div>
     </section>
@@ -93,22 +95,20 @@ function AgentRow({ row, machine, client, owner, setupGranted }: { row: MachineA
       <div className="flex min-h-12 items-center gap-3 px-3.5 py-2">
         <AgentMark id={row.id} decorative className={cn("size-4", row.installed ? "text-muted-foreground" : "text-faint")} />
         <div className="min-w-0 flex-1">
-          <div className={cn("truncate text-xs font-medium", !row.installed && "text-muted-foreground")}>{row.name}</div>
-          <div className="truncate text-xs text-faint" data-testid="machine-agent-line">
+          <div className={cn("truncate text-sm font-medium", !row.installed && "text-muted-foreground")}>{row.name}</div>
+          <div className="truncate text-xs text-muted-foreground" data-testid="machine-agent-line">
             {agentRowLine(row, owner)}
           </div>
         </div>
         {flow ? null : row.signIn === "signedIn" ? (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-add" data-testid="machine-agent-signed-in">
-            <Check className="size-3.5" aria-hidden /> Signed in
-          </span>
+          <span className="shrink-0" data-testid="machine-agent-signed-in"><StateWord tone="done">Signed in</StateWord></span>
         ) : action === "login" ? (
-          <Button size="sm" variant="outline" className="shrink-0" disabled={!client} aria-label={`Sign in to ${row.name} on ${machine.name}`} onClick={() => start("login")}>
+          <Button size="sm" variant="secondary" className="shrink-0" disabled={!client} aria-label={`Sign in to ${row.name} on ${machine.name}`} onClick={() => start("login")}>
             Sign in
           </Button>
         ) : action === "install" ? (
-          <Button size="sm" variant="outline" className="shrink-0" disabled={!client} aria-label={`Install ${row.name} on ${machine.name}`} onClick={() => start("install")}>
-            <Download /> Install
+          <Button size="sm" variant="secondary" className="shrink-0" disabled={!client} aria-label={`Install ${row.name} on ${machine.name}`} onClick={() => start("install")}>
+            Install
           </Button>
         ) : null}
       </div>
@@ -123,7 +123,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
   return (
     <div className="grid gap-2 px-3.5 pb-3" data-testid="machine-agent-setup" data-phase={flow.phase} data-step={flow.step}>
       {flow.phase === "failed" ? (
-        <div role="alert" className="rounded-md bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+        <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-3 py-2.5 text-xs text-foreground">
           <p>{machineProblemText(flow.problem, row.name, machine.name, flow)}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <Button type="button" size="sm" variant="secondary" disabled={!client} onClick={onRetry}>

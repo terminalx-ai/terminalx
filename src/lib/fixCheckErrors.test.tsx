@@ -115,7 +115,7 @@ it("links a failed Fix errors only to a web page: a provider's file:// check URL
   vi.mocked(gh.fixAttachment).mockRejectedValueOnce(new Error("Logs expired"));
   const hook = renderHook(() => useFixCheckErrors(input));
   await act(async () => { await expect(hook.result.current.fix(local)).rejects.toThrow("Logs expired"); });
-  const toast = getErrorToasts().find((entry) => entry.title === "Couldn't start Fix errors")!;
+  const toast = getErrorToasts().find((entry) => entry.title === "Couldn't start fixing the checks")!;
   const open = toast.actions!.find((action) => action.label === "Open log on GitHub")!;
   await open.run();
   expect(openUrl).toHaveBeenCalledExactlyOnceWith(`${pr.url}/checks`);

@@ -186,7 +186,7 @@ export function useCloudStart(
       setUpdate({ scope, operation, error: canceled ? undefined : "This start can no longer be canceled." });
     } catch {
       if (canUseCancel()) {
-        setUpdate({ scope, error: "Couldn’t confirm cancellation. Check the workspace’s status." });
+        setUpdate({ scope, error: "Couldn’t confirm cancellation. Check the VM’s status." });
       }
     } finally {
       scope.cancelInFlight = false;

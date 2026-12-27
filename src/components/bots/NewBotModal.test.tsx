@@ -196,6 +196,7 @@ describe("NewBotModal menus and functionality", () => {
     fireEvent.click(screen.getByTestId("new-bot-avatar-current"));
     expect(screen.queryByTestId("new-bot-avatar-picker")).toBeNull();
 
+    fireEvent.change(screen.getByTestId("new-bot-description"), { target: { value: "Water the plants" } });
     fireEvent.change(screen.getByTestId("bots-hire-name"), { target: { value: "Nova" } });
     fireEvent.click(screen.getByTestId("bots-hire-submit"));
 
@@ -210,7 +211,7 @@ describe("NewBotModal menus and functionality", () => {
     });
   });
 
-  it("shows full model lists, Antigravity rail tab, Fast mode, and real Permissions dropdown", async () => {
+  it("shows full model lists, Antigravity rail tab and Fast mode, with what it may do asked once in the dialog itself", async () => {
     const created = makeBot("b-agent", "Atlas", { harness: "claude", model: "claude-opus-4-6", access: "askOutward" });
     mocks.createBot.mockResolvedValue(created);
 
@@ -226,17 +227,15 @@ describe("NewBotModal menus and functionality", () => {
     fireEvent.click(within(menu).getByTestId("new-bot-agent-tab-antigravity"));
     expect(within(menu).getByTestId("new-bot-model-antigravity-gemini-2.5-pro")).toBeTruthy();
 
-    // Switch back to Claude, pick Opus + High effort + Fast mode + Ask outward via permissions dropdown.
+    // Switch back to Claude, pick Opus + High effort + Fast mode .
     fireEvent.click(within(menu).getByTestId("new-bot-agent-tab-claude"));
     fireEvent.click(within(menu).getByTestId("new-bot-model-claude-claude-opus-4-6"));
     fireEvent.click(within(menu).getByTestId("new-bot-effort-high"));
     fireEvent.click(within(menu).getByRole("switch", { name: "Fast mode" }));
 
-    fireEvent.click(within(menu).getByTestId("new-bot-permissions-trigger"));
-    const permMenu = screen.getByTestId("new-bot-permissions-menu");
-    fireEvent.click(within(permMenu).getByTestId("new-bot-permission-askOutward"));
-    expect(screen.queryByTestId("new-bot-permissions-menu")).toBeNull();
+    fireEvent.click(screen.getByTestId("bots-hire-access-askOutward"));
 
+    fireEvent.change(screen.getByTestId("new-bot-description"), { target: { value: "Water the plants" } });
     fireEvent.change(screen.getByTestId("bots-hire-name"), { target: { value: "Atlas" } });
     fireEvent.click(screen.getByTestId("bots-hire-submit"));
 
@@ -246,6 +245,7 @@ describe("NewBotModal menus and functionality", () => {
         harness: "claude",
         model: "claude-opus-4-6",
         effort: "high",
+        roleText: "# Atlas\n\n## What you do\n\nWater the plants\n",
       }),
     );
     expect(readBotPrefs("b-agent").fastMode).toBe(true);
@@ -279,6 +279,7 @@ describe("NewBotModal menus and functionality", () => {
     fireEvent.click(within(menu).getByTestId("new-bot-host-option-cloud:org1:ws1"));
     expect(screen.queryByTestId("new-bot-host-menu")).toBeNull();
 
+    fireEvent.change(screen.getByTestId("new-bot-description"), { target: { value: "Water the plants" } });
     fireEvent.change(screen.getByTestId("bots-hire-name"), { target: { value: "CloudBot" } });
     fireEvent.click(screen.getByTestId("bots-hire-submit"));
 
@@ -307,6 +308,7 @@ describe("NewBotModal menus and functionality", () => {
     expect(within(menu).queryByTestId("new-bot-project-option-alpha")).toBeNull();
     fireEvent.click(within(menu).getByTestId("new-bot-project-option-beta-api"));
 
+    fireEvent.change(screen.getByTestId("new-bot-description"), { target: { value: "Water the plants" } });
     fireEvent.change(screen.getByTestId("bots-hire-name"), { target: { value: "RepoBot" } });
     fireEvent.click(screen.getByTestId("bots-hire-submit"));
 
@@ -315,7 +317,7 @@ describe("NewBotModal menus and functionality", () => {
     expect(readBotPrefs("b-proj").boundProject).toBe("/repos/beta-api");
   });
 
-  it("opens split-pane Bot Templates modal, filters templates, and applies selected template", async () => {
+  it("opens every role with what each does, filters them, and takes the picked one", async () => {
     render(<NewBotModal open onClose={vi.fn()} onCreated={vi.fn()} />);
 
     fireEvent.click(screen.getByTestId("new-bot-template-trigger"));
@@ -361,5 +363,81 @@ describe("NewBotModal menus and functionality", () => {
     fireEvent.click(screen.getByTestId("new-bot-name-suggestion"));
     expect(nameInput.value).toBe("Atlas 2");
     expect(screen.queryByTestId("new-bot-name-error")).toBeNull();
+  });
+
+  const describeIt = (text: string) => fireEvent.change(screen.getByTestId("new-bot-description"), { target: { value: text } });
+  const nameField = () => screen.getByTestId("bots-hire-name") as HTMLInputElement;
+  const chosenAccess = () => screen.getAllByRole("radio").find((radio) => radio.getAttribute("aria-checked") === "true")?.dataset.testid;
+
+  it("starts at the question, and suggests a role, a name and what it may do from the answer", async () => {
+    vi.useFakeTimers();
+    render(<NewBotModal open onClose={vi.fn()} />);
+    act(() => { vi.advanceTimersByTime(50); });
+    vi.useRealTimers();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "What should it do?" }));
+    expect(chosenAccess()).toBe("bots-hire-access-full");
+
+    describeIt("Audit every dependency for security vulnerabilities");
+    expect(screen.getByTestId("new-bot-applied-template").textContent).toContain("Sounds like a Security auditor");
+    expect(nameField().value).toBe("Security auditor");
+    expect(chosenAccess()).toBe("bots-hire-access-readReport");
+
+    // Words no role is about: the suggestion goes, and what came with it.
+    describeIt("Water the plants");
+    expect(screen.queryByTestId("new-bot-applied-template")).toBeNull();
+    expect(nameField().value).toBe("");
+    expect(chosenAccess()).toBe("bots-hire-access-full");
+  });
+
+  it("keeps the roles that only look to reading when the runtime does not say what a role usually may do", () => {
+    mocks.templates = TEMPLATES.map(({ recommendedAccess: _, ...template }) => template);
+    render(<NewBotModal open initialRoleId="security-auditor" onClose={vi.fn()} />);
+    expect(chosenAccess()).toBe("bots-hire-access-readReport");
+    cleanup();
+    render(<NewBotModal open initialRoleId="cto" onClose={vi.fn()} />);
+    expect(chosenAccess()).toBe("bots-hire-access-full");
+  });
+
+  it("a suggestion never changes a name or an access level the person set", () => {
+    render(<NewBotModal open onClose={vi.fn()} />);
+    fireEvent.change(nameField(), { target: { value: "Argus" } });
+    fireEvent.click(screen.getByTestId("bots-hire-access-askOutward"));
+    describeIt("Audit every dependency for security vulnerabilities");
+    expect(screen.getByTestId("new-bot-applied-template")).toBeTruthy();
+    expect(nameField().value).toBe("Argus");
+    expect(chosenAccess()).toBe("bots-hire-access-askOutward");
+  });
+
+  it("keeps the role's own instructions under the person's words, and sends none when the role is taken as it is", async () => {
+    mocks.createBot.mockResolvedValue(makeBot("b1", "Argus"));
+    const { rerender } = render(<NewBotModal open initialRoleId="security-auditor" onClose={vi.fn()} onCreated={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("bots-hire-submit"));
+    await waitFor(() => expect(mocks.createBot).toHaveBeenCalledWith("security-auditor", "Security auditor", { access: "readReport" }));
+
+    rerender(<NewBotModal open={false} initialRoleId="security-auditor" onClose={vi.fn()} onCreated={vi.fn()} />);
+    rerender(<NewBotModal open initialRoleId="security-auditor" onClose={vi.fn()} onCreated={vi.fn()} />);
+    describeIt("Only look at the login code");
+    fireEvent.click(screen.getByTestId("bots-hire-submit"));
+    await waitFor(() => expect(mocks.createBot).toHaveBeenCalledTimes(2));
+    const text = mocks.createBot.mock.calls[1]?.[2]?.roleText as string;
+    expect(text).toMatch(/^# Security auditor\n\n## What you were hired for\n\nOnly look at the login code\n/);
+    expect(text).toContain("- Audit PRs for security bugs.");
+  });
+
+  it("asks what the bot should do before it hires one with neither words nor a role", () => {
+    render(<NewBotModal open onClose={vi.fn()} />);
+    fireEvent.change(nameField(), { target: { value: "Argus" } });
+    fireEvent.click(screen.getByTestId("bots-hire-submit"));
+    expect(screen.getByTestId("new-bot-purpose-error").textContent).toMatch(/Say what it should do/);
+    expect(mocks.createBot).not.toHaveBeenCalled();
+  });
+
+  it("arrow keys move between what it may do", () => {
+    render(<NewBotModal open onClose={vi.fn()} />);
+    const first = screen.getByTestId("bots-hire-access-full");
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(chosenAccess()).toBe("bots-hire-access-askOutward");
+    expect(document.activeElement).toBe(screen.getByTestId("bots-hire-access-askOutward"));
   });
 });

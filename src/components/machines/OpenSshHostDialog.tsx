@@ -2,31 +2,11 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  CloudUpload,
-  Copy,
-  FolderPlus,
-  Key,
-  Link2,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  SquareTerminal,
-  Unplug,
-  X,
-} from "@/icons";
+import { Check, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
+import { Section, StateWord } from "@/components/ui/page";
 import {
   errorMessage,
   sshTunnels,
@@ -690,203 +670,62 @@ function OpenSshHostModal({
     );
   }
 
+  const added = connectState.phase === "done" && !!connectState.machine;
+  const keyName = identityFile.split("/").pop();
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent
-        width="max-w-[520px]"
-        showClose={false}
-        className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto scrollbar-thin rounded-2xl p-6"
-        data-testid="open-ssh-host-dialog"
-      >
-        <header className="flex items-center justify-between gap-3">
-          <DialogTitle className="text-lg font-semibold tracking-tight text-foreground">
-            Open SSH Host
-          </DialogTitle>
-          <DialogClose asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Close"
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X />
-            </Button>
-          </DialogClose>
-        </header>
-
-        <DialogDescription className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          Enter [user@]host[:port], or pick a host from your SSH config. Then create the project in its window.
-        </DialogDescription>
-
-        <form onSubmit={(event) => void handleSubmit(event)} className="mt-4 grid gap-2.5">
-          <div className="flex flex-wrap items-center gap-2.5 sm:flex-nowrap">
-            <input
-              type="text"
-              value={input}
-              onChange={(event) => {
-                const nextValue = event.target.value;
-                setInput(nextValue);
-                if (
-                  connectState.phase === "failed" ||
-                  connectState.phase === "hostKeyConfirm" ||
-                  connectState.phase === "hostKeyChanged"
-                ) {
-                  setConnectState({ phase: "idle" });
-                }
-                if (!identityFileEdited) {
-                  const matched = hosts.find((host) => host.alias === nextValue.trim());
-                  setIdentityFile(matched?.identityFiles[0] ?? "");
-                }
-              }}
-              placeholder="user@host:port"
-              aria-label="SSH host"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus
-              className="h-10 min-w-0 flex-1 rounded-full border border-hairline-strong bg-well px-4 text-sm text-foreground placeholder:text-faint outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
-            />
-            <Button
-              type="submit"
-              variant="accent"
-              size="lg"
-              disabled={!trimmedInput || busy}
-              className="h-10 shrink-0 rounded-full px-5 font-semibold"
-            >
-              {busy ? (
-                <>
-                  <ProcessingMark size="icon" tone="current" decorative /> Connecting…
-                </>
-              ) : (
-                "Connect"
-              )}
-            </Button>
-          </div>
-          <div className="flex items-center gap-2 rounded-lg border border-hairline bg-well/60 px-3 py-1.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
-            <Key className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            <label htmlFor="ssh-identity-file" className="shrink-0 text-xs text-muted-foreground">
-              Identity file
-            </label>
-            <input
-              id="ssh-identity-file"
-              type="text"
-              value={identityFile}
-              onChange={(event) => {
-                const nextKey = event.target.value;
-                setIdentityFile(nextKey);
-                setIdentityFileEdited(nextKey.trim().length > 0);
-                if (connectState.phase === "failed") setConnectState({ phase: "idle" });
-              }}
-              placeholder="~/.ssh/id_ed25519 (optional)"
-              aria-label="Identity file"
-              data-testid="ssh-identity-file-input"
-              autoComplete="off"
-              spellCheck={false}
-              className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-faint outline-none"
-            />
-            {identityFile && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIdentityFile("");
-                  setIdentityFileEdited(false);
-                }}
-                aria-label="Clear identity file"
-                className="shrink-0 rounded-sm p-0.5 text-faint transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              >
-                <X className="size-3" />
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void chooseIdentityFile()}
-              className="shrink-0 rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
-            >
-              Browse...
-            </button>
-          </div>
+      <DialogContent width="max-w-[520px]" layout="pinned" data-testid="open-ssh-host-dialog">
+        <DialogHeader>
+          <DialogTitle className="pe-8 text-base font-semibold">Open SSH host</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">Any computer you can reach over SSH. TerminalX sets itself up there, then you pick a project on it.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void handleSubmit(event)} className="flex shrink-0 items-center gap-2">
+          <input
+            type="text"
+            value={input}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setInput(nextValue);
+              if (connectState.phase === "failed" || connectState.phase === "hostKeyConfirm" || connectState.phase === "hostKeyChanged") {
+                setConnectState({ phase: "idle" });
+              }
+              if (!identityFileEdited) {
+                const matched = hosts.find((host) => host.alias === nextValue.trim());
+                setIdentityFile(matched?.identityFiles[0] ?? "");
+              }
+            }}
+            placeholder="user@host:port"
+            aria-label="SSH host"
+            autoComplete="off"
+            spellCheck={false}
+            autoFocus
+            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
+          />
+          <Button type="submit" variant={added || connectState.phase === "hostKeyConfirm" ? "secondary" : "default"} busy={busy} disabled={!trimmedInput}>Connect</Button>
         </form>
-
-        <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-          <span className="min-w-0 truncate text-muted-foreground">
-            SSH config:{" "}
-            <span
-              className="font-medium text-foreground"
-              data-testid="ssh-config-path"
-              title={configPath ?? "~/.ssh/config"}
-            >
-              {shortSshConfigPath(configPath)}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => void chooseConfigFile()}
-            className="shrink-0 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            Choose File...
-          </button>
-          {configPath && (
-            <button
-              type="button"
-              onClick={resetDefaultConfig}
-              className="shrink-0 rounded-sm text-faint transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              Use default
-            </button>
-          )}
-        </div>
-
-        {filePickerError && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
-            {filePickerError}
-          </p>
-        )}
 
         {(connectState.phase === "hostKeyConfirm" || connectState.phase === "hostKeyChanged") && (
           <SshHostKeyCard
             mode={connectState.phase === "hostKeyChanged" ? "changed" : "confirm"}
             inspection={connectState.inspection}
-            onTrust={
-              connectState.phase === "hostKeyConfirm"
-                ? () =>
-                    void executeConnectAndPair(
-                      connectState.payload,
-                      buildTrustHostKeyRequest(connectState.inspection),
-                    )
-                : undefined
-            }
+            onTrust={connectState.phase === "hostKeyConfirm" ? () => void executeConnectAndPair(connectState.payload, buildTrustHostKeyRequest(connectState.inspection)) : undefined}
             onCancel={() => setConnectState({ phase: "idle" })}
           />
         )}
-
-        {connectState.phase !== "idle" &&
-          connectState.phase !== "hostKeyConfirm" &&
-          connectState.phase !== "hostKeyChanged" && (
-            <ConnectStatusBanner
-              state={connectState}
-              openingProjectPicker={openingProjectPicker}
-              onRetry={lastPayload ? () => void connectPayload(lastPayload) : undefined}
-              onRetryTunnel={
-                lastPayload && connectState.phase === "done" && connectState.result
-                  ? () => void openTunnelForResult(lastPayload, connectState.result!)
-                  : undefined
-              }
-              onDisconnectTunnel={(tunnelId) => void stopActiveTunnel(tunnelId)}
-              onOpenProjectPicker={
-                connectState.phase === "done" && connectState.machine
-                  ? () => void openProjectBrowserFor(connectState.machine!)
-                  : undefined
-              }
-              onManualPair={() => {
-                if (onManualPair) {
-                  onManualPair();
-                } else {
-                  setManualPairExpanded(true);
-                }
-              }}
-            />
-          )}
-
+        {connectState.phase !== "idle" && connectState.phase !== "hostKeyConfirm" && connectState.phase !== "hostKeyChanged" && (
+          <ConnectStatusBanner
+            state={connectState}
+            openingProjectPicker={openingProjectPicker}
+            onRetry={lastPayload ? () => void connectPayload(lastPayload) : undefined}
+            onRetryTunnel={lastPayload && connectState.phase === "done" && connectState.result ? () => void openTunnelForResult(lastPayload, connectState.result!) : undefined}
+            onDisconnectTunnel={(tunnelId) => void stopActiveTunnel(tunnelId)}
+            onOpenProjectPicker={connectState.phase === "done" && connectState.machine ? () => void openProjectBrowserFor(connectState.machine!) : undefined}
+            onManualPair={() => {
+              if (onManualPair) onManualPair();
+              else setManualPairExpanded(true);
+            }}
+          />
+        )}
         {manualPairExpanded && connectState.phase === "done" && connectState.fallbackToManualPair && (
           <InlineManualPairBox
             onPaired={(machine) => {
@@ -900,66 +739,108 @@ function OpenSshHostModal({
           />
         )}
 
-        <div className="mt-5">
-          <div className="mb-2 text-xs font-medium text-muted-foreground">SSH Config</div>
-          <div
-            role="group"
-            tabIndex={0}
-            aria-label="SSH Config"
-            className="max-h-[280px] -mx-2 overflow-y-auto overscroll-contain rounded-lg px-2 outline-none scrollbar-thin focus-visible:ring-1 focus-visible:ring-ring/50"
-            data-testid="open-ssh-host-list-scroll"
-          >
-            {error && (
-              <p role="alert" className="px-2 py-2 text-xs text-destructive">
-                {error}
-              </p>
-            )}
-            {loading && hosts.length === 0 && !error && (
-              <p className="flex items-center gap-2 px-2 py-2 text-xs text-faint">
-                <ProcessingMark tone="current" decorative className="size-3.5" />
-                Scanning SSH config…
-              </p>
-            )}
-            {!loading && hosts.length === 0 && !error && (
-              <p className="px-2 py-2 text-xs text-faint" data-testid="open-ssh-host-empty">
-                No SSH hosts found in {configPath ? shortSshConfigPath(configPath) : "~/.ssh/config"}.
-              </p>
-            )}
-            {hosts.length > 0 && (
-              <ul className="space-y-0.5" aria-label="SSH config hosts">
-                {hosts.map((host) => {
-                  const isActive = selectedAlias === host.alias || trimmedInput === host.alias;
-                  const isConnectingThis = busy && selectedAlias === host.alias;
-                  return (
-                    <li key={host.alias}>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleSelectHost(host)}
-                        data-testid="ssh-config-host-row"
-                        data-host={host.alias}
-                        className={cn(
-                          "flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50",
-                          isActive && "bg-selected",
-                        )}
-                      >
-                        <SquareTerminal className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-                          {host.alias}
-                        </span>
-                        {isConnectingThis && (
-                          <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+        <h3 className="mt-5 shrink-0 text-xs font-medium text-muted-foreground">From your SSH config</h3>
+        <DialogScrollArea aria-label="SSH config" data-testid="open-ssh-host-list-scroll" className="-ms-2 mt-1 max-h-[280px]">
+          {error && <p role="alert" className="px-2 py-2 text-xs text-destructive">{error}</p>}
+          {loading && hosts.length === 0 && !error && (
+            <p role="status" className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" />Reading your SSH config…</p>
+          )}
+          {!loading && hosts.length === 0 && !error && (
+            <p className="px-2 py-2 text-xs text-muted-foreground" data-testid="open-ssh-host-empty">No hosts are saved in {configPath ? shortSshConfigPath(configPath) : "~/.ssh/config"}. Type one above.</p>
+          )}
+          {hosts.length > 0 && (
+            <ul aria-label="SSH config hosts">
+              {hosts.map((host) => {
+                const isActive = selectedAlias === host.alias || trimmedInput === host.alias;
+                const isConnectingThis = busy && selectedAlias === host.alias;
+                const address = host.hostName && host.hostName !== host.alias ? `${host.user ? `${host.user}@` : ""}${host.hostName}` : null;
+                return (
+                  <li key={host.alias}>
+                    <button type="button" disabled={busy} onClick={() => void handleSelectHost(host)} data-testid="ssh-config-host-row" data-host={host.alias}
+                      className={cn("flex h-9 w-full min-w-0 items-center gap-3 rounded-lg px-2 text-start outline-none enabled:hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50", isActive && "bg-(--control)")}>
+                      <span className="min-w-0 flex-1 truncate text-sm text-foreground" data-testid="ssh-config-host-name">{host.alias}</span>
+                      {isConnectingThis ? <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" /> : address && <span className="min-w-0 truncate font-mono text-xs text-faint">{address}</span>}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </DialogScrollArea>
+
+        {/* Most hosts need neither: a key and another config file are for the few that do. */}
+        <Section fold title="Key and config file" note={identityFile ? `Uses ${keyName}` : undefined} className="mt-3 shrink-0" defaultOpen={!!configPath}>
+          <div className="grid gap-3 text-xs">
+            <div>
+              <label htmlFor="ssh-identity-file" className="font-medium text-foreground">Identity file</label>
+              <div className="mt-1.5 flex items-center gap-2">
+                <span className="tx-field flex h-8 min-w-0 flex-1 items-center gap-1 rounded-[10px] ps-3 pe-1">
+                  <input
+                    id="ssh-identity-file"
+                    type="text"
+                    value={identityFile}
+                    onChange={(event) => {
+                      const nextKey = event.target.value;
+                      setIdentityFile(nextKey);
+                      setIdentityFileEdited(nextKey.trim().length > 0);
+                      if (connectState.phase === "failed") setConnectState({ phase: "idle" });
+                    }}
+                    placeholder="~/.ssh/id_ed25519"
+                    aria-label="Identity file"
+                    data-testid="ssh-identity-file-input"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint"
+                  />
+                  {identityFile && <Button size="icon-xs" variant="ghost" aria-label="Clear identity file" onClick={() => { setIdentityFile(""); setIdentityFileEdited(false); }}><X /></Button>}
+                </span>
+                <Button size="default" variant="secondary" disabled={busy} onClick={() => void chooseIdentityFile()} aria-label="Browse...">Browse…</Button>
+              </div>
+            </div>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="font-medium text-foreground">SSH config</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" data-testid="ssh-config-path" title={configPath ?? "~/.ssh/config"}>{shortSshConfigPath(configPath)}</span>
+              {configPath && <Button size="xs" variant="ghost" onClick={resetDefaultConfig}>Use default</Button>}
+              <Button size="xs" variant="ghost" onClick={() => void chooseConfigFile()} aria-label="Choose file…">Choose another…</Button>
+            </div>
           </div>
-        </div>
+        </Section>
+        {filePickerError && <p role="alert" className="mt-2 text-xs text-destructive">{filePickerError}</p>}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** A command to run in a terminal, copied where it stands. */
+function CommandLine({ command, label, copiedLabel }: { command: string; label: string; copiedLabel: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current != null) window.clearTimeout(timer.current); }, []);
+  const copy = async () => {
+    try { await copyText(command); } catch { return; }
+    setCopied(true);
+    if (timer.current != null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div className="mt-2 flex items-center gap-1 rounded-[10px] bg-(--control) py-1 ps-3 pe-1">
+      <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={command}>{command}</code>
+      <Button size="xs" variant="ghost" onClick={() => void copy()} aria-label={copied ? copiedLabel : label}>{copied ? <><Check className="tx-tick" />Copied</> : "Copy"}</Button>
+    </div>
+  );
+}
+
+function Fingerprints({ inspection }: { inspection: SshHostKeyInspection }) {
+  if (!inspection.fingerprints.length) return null;
+  return (
+    <ul className="mt-2 grid gap-1 text-xs">
+      {inspection.fingerprints.map((fp) => (
+        <li key={`${fp.keyType}:${fp.sha256}`} className="min-w-0">
+          <span className="text-muted-foreground">{fp.keyType}</span>
+          <span className="block font-mono break-all text-foreground">{fp.sha256}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -981,121 +862,27 @@ export function SshHostKeyCard({
   onCancel: () => void;
   className?: string;
 }) {
-  const [copied, setCopied] = useState(false);
-  const copyTimer = useRef<number | null>(null);
-  useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
-
-  const remediation = remediationCommandFor(inspection);
-
-  const copyRemediation = async () => {
-    try {
-      await copyText(remediation);
-    } catch {
-      return;
-    }
-    setCopied(true);
-    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-  };
-
+  const place = <span className="font-mono text-foreground">{inspection.host}:{inspection.port}</span>;
   if (mode === "changed") {
     return (
-      <div
-        role="alert"
-        data-testid="ssh-host-key-changed"
-        className={cn(
-          "mt-3 grid gap-2 rounded-lg border border-pill-error-border bg-pill-error-bg px-3 py-2.5 text-xs",
-          className,
-        )}
-      >
-        <div className="flex items-start gap-2 text-destructive">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold">Remote host key has changed</div>
-            <p className="mt-0.5 text-foreground">
-              The host key for <span className="font-mono">{inspection.host}:{inspection.port}</span> does not match{" "}
-              <span className="font-mono">~/.ssh/known_hosts</span>. Connection is blocked to prevent tampering.
-            </p>
-          </div>
-        </div>
-        {inspection.fingerprints.length > 0 && (
-          <ul className="grid gap-1 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
-            {inspection.fingerprints.map((fp) => (
-              <li key={`${fp.keyType}:${fp.sha256}`} className="flex items-center gap-2">
-                <span className="shrink-0 text-muted-foreground">{fp.keyType}</span>
-                <span className="min-w-0 truncate" title={fp.sha256}>{fp.sha256}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="grid gap-1">
-          <span className="text-muted-foreground">
-            If you reinstalled or rebuilt this server, remove the old key first:
-          </span>
-          <div className="flex items-center gap-1.5 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
-            <code className="min-w-0 flex-1 truncate" title={remediation}>{remediation}</code>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => void copyRemediation()}
-              aria-label={copied ? "Remediation command copied" : "Copy remediation command"}
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
-            >
-              {copied ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
-              {copied ? "Copied" : "Copy"}
-            </Button>
-          </div>
-        </div>
-        <div className="flex justify-end">
-          <Button type="button" variant="outline" size="xs" onClick={onCancel}>
-            Cancel
-          </Button>
-        </div>
+      <div role="alert" data-testid="ssh-host-key-changed" data-tone="failed" className={cn("tx-notice tx-unfold mt-3 shrink-0 rounded-xl px-4 py-3 text-xs text-muted-foreground", className)}>
+        <p className="text-sm font-medium text-destructive">Remote host key has changed</p>
+        <p className="mt-0.5">{place} no longer answers with the key saved in <span className="font-mono">~/.ssh/known_hosts</span>. It may have been reinstalled, or something is answering in its place. TerminalX did not connect.</p>
+        <Fingerprints inspection={inspection} />
+        <p className="mt-3">If you reinstalled it, remove the old key in a terminal, then connect again:</p>
+        <CommandLine command={remediationCommandFor(inspection)} label="Copy remediation command" copiedLabel="Remediation command copied" />
+        <div className="mt-3 flex justify-end"><Button size="sm" variant="secondary" onClick={onCancel}>Cancel</Button></div>
       </div>
     );
   }
-
   return (
-    <div
-      role="region"
-      aria-label="Verify SSH host key"
-      data-testid="ssh-host-key-confirm"
-      className={cn(
-        "mt-3 grid gap-2 rounded-lg border border-hairline-strong bg-raised/70 px-3 py-2.5 text-xs",
-        className,
-      )}
-    >
-      <div className="flex items-start gap-2">
-        <ShieldCheck className="mt-0.5 size-4 shrink-0 text-info" aria-hidden />
-        <div className="min-w-0 flex-1">
-          <div className="font-semibold text-foreground">Verify SSH host key</div>
-          <p className="mt-0.5 text-muted-foreground">
-            First time connecting to <span className="font-mono text-foreground">{inspection.host}:{inspection.port}</span>. Confirm this SHA-256 fingerprint matches your server.
-          </p>
-        </div>
-      </div>
-      {inspection.fingerprints.length > 0 && (
-        <ul className="grid gap-1 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
-          {inspection.fingerprints.map((fp) => (
-            <li key={`${fp.keyType}:${fp.sha256}`} className="flex items-center gap-2">
-              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                {fp.keyType}
-              </span>
-              <span className="min-w-0 truncate" title={fp.sha256}>{fp.sha256}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="outline" size="xs" onClick={onCancel}>
-          Cancel
-        </Button>
-        {onTrust && (
-          <Button type="button" variant="accent" size="xs" onClick={onTrust}>
-            Trust & Connect
-          </Button>
-        )}
+    <div role="region" aria-label="Verify SSH host key" data-testid="ssh-host-key-confirm" className={cn("tx-notice tx-unfold mt-3 shrink-0 rounded-xl px-4 py-3 text-xs text-muted-foreground", className)}>
+      <p className="text-sm font-medium text-foreground">Is this your server?</p>
+      <p className="mt-0.5">It is the first time this computer connects to {place}. Check that the server shows the same fingerprint.</p>
+      <Fingerprints inspection={inspection} />
+      <div className="mt-3 flex justify-end gap-2">
+        <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+        {onTrust && <Button size="sm" onClick={onTrust}>Trust and connect</Button>}
       </div>
     </div>
   );
@@ -1120,16 +907,9 @@ function InlineManualPairBox({
           ? pairing.step.message
           : pairing.routeError;
   return (
-    <div
-      data-testid="ssh-inline-manual-pair"
-      className="mt-3 grid gap-2 rounded-lg border border-hairline bg-well/80 px-3 py-2.5 text-xs"
-    >
-      <div className="font-medium text-foreground">Paste pairing code from the remote server</div>
-      <p className="text-muted-foreground">
-        Run <code className="font-mono text-foreground">terminalx-serve pair</code> on the server and paste the{" "}
-        <code className="font-mono text-foreground">{MACHINE_CODE_PREFIX}</code> code below.
-      </p>
-      <div className="flex items-center gap-2">
+    <div data-testid="ssh-inline-manual-pair" className="tx-unfold mt-3 shrink-0 text-xs text-muted-foreground">
+      <p>On the server, run <code className="font-mono text-foreground">terminalx-serve pair</code>. Paste the code it prints here.</p>
+      <div className="mt-2 flex items-center gap-2">
         <input
           type="text"
           value={pairing.code}
@@ -1138,41 +918,14 @@ function InlineManualPairBox({
           aria-label="Pairing code"
           autoComplete="off"
           spellCheck={false}
-          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-faint outline-none focus-visible:border-ring"
+          className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint"
         />
-        <Button
-          type="button"
-          size="xs"
-          variant="accent"
-          disabled={!pairing.inspected || waiting}
-          onClick={() => pairing.ask()}
-        >
-          {waiting ? <ProcessingMark tone="current" decorative className="size-3" /> : null} Pair
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={() => {
-            pairing.cancel();
-            onCancel();
-          }}
-        >
-          Cancel
-        </Button>
+        <Button variant="ghost" onClick={() => { pairing.cancel(); onCancel(); }}>Cancel</Button>
+        <Button busy={waiting} disabled={!pairing.inspected} onClick={() => pairing.ask()}>Pair</Button>
       </div>
-      {inspecting && <div className="text-muted-foreground">Checking code…</div>}
-      {pairing.inspected && (
-        <div className="text-muted-foreground">
-          {pairing.inspected.machine.name} · fingerprint{" "}
-          <span className="font-mono text-foreground">{pairing.inspected.fingerprint}</span>
-        </div>
-      )}
-      {errorText && (
-        <p role="alert" className="text-destructive">
-          {errorText}
-        </p>
-      )}
+      {inspecting && <p role="status" className="mt-1.5">Checking the code…</p>}
+      {pairing.inspected && <p className="mt-1.5">{pairing.inspected.machine.name}, fingerprint <span className="font-mono text-foreground">{pairing.inspected.fingerprint}</span></p>}
+      {errorText && <p role="alert" className="mt-1.5 text-destructive">{errorText}</p>}
     </div>
   );
 }
@@ -1203,178 +956,54 @@ function ConnectStatusBanner({
   onManualPair?: () => void;
 }) {
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copyTimer = useRef<number | null>(null);
-  useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
-
-  const copyInstallCommand = async () => {
-    try {
-      await copyText(INSTALL_COMMAND);
-    } catch {
-      return;
-    }
-    setCopied(true);
-    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-  };
-
-  if (state.phase === "inspecting") {
+  const statusProps = { "data-testid": "open-ssh-connect-status", className: "tx-unfold mt-3 shrink-0 text-xs text-muted-foreground" } as const;
+  if (state.phase === "inspecting" || state.phase === "connecting") {
     return (
-      <div
-        role="status"
-        data-testid="open-ssh-connect-status"
-        data-connect-status="inspecting"
-        className="mt-3 flex items-center gap-2 rounded-lg border border-hairline bg-raised/60 px-3 py-2 text-xs text-muted-foreground"
-      >
-        <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">Checking host key for {state.label}…</span>
+      <div role="status" data-connect-status={state.phase} {...statusProps}>
+        <StateWord tone="working" live>{state.phase === "inspecting" ? `Checking that ${state.label} is who it says…` : state.detail ?? `Connecting to ${state.label}…`}</StateWord>
       </div>
     );
   }
-
-  if (state.phase === "connecting") {
-    return (
-      <div
-        role="status"
-        data-testid="open-ssh-connect-status"
-        data-connect-status="connecting"
-        className="mt-3 flex items-center gap-2 rounded-lg border border-hairline bg-raised/60 px-3 py-2 text-xs text-muted-foreground"
-      >
-        <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{state.detail ?? `Connecting to ${state.label}…`}</span>
-      </div>
-    );
-  }
-
   if (state.phase === "failed") {
-    return (
-      <div
-        role="alert"
-        data-testid="open-ssh-connect-status"
-        data-connect-status="error"
-        className="mt-3 flex items-start gap-2 rounded-lg border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-destructive"
-      >
-        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 break-words">{state.message}</span>
-      </div>
-    );
+    return <div role="alert" data-connect-status="error" {...statusProps}><p className="break-words text-destructive">{state.message}</p></div>;
   }
 
   const status = state.result?.status ?? "ready";
   const isOk = status === "ready" || status === "adopted";
-  const isWarning = status === "needUpload";
   const isError = status === "error";
   const { tunnel, tunnelError, machine, fallbackToManualPair, fallbackReason } = state;
   const asksOldCopy = !!machine && answeredFor !== machine.machineId && asksAtConnect(machine, isOldCopy(state.result));
 
-  if (isWarning) {
+  if (status === "needUpload") {
     return (
-      <div
-        role="status"
-        data-testid="open-ssh-connect-status"
-        data-connect-status="needUpload"
-        className="mt-3 grid gap-2 rounded-lg border border-hairline bg-raised/60 px-3 py-2.5 text-xs"
-      >
-        <div className="flex items-start gap-2 text-warning">
-          <CloudUpload className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <div className="font-medium">{STATUS_LABELS.needUpload}</div>
-            <p className="mt-0.5 text-muted-foreground">{needUploadDetail(state.result?.message)}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
-          <code className="min-w-0 flex-1 truncate" title={INSTALL_COMMAND}>{INSTALL_COMMAND}</code>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => void copyInstallCommand()}
-            aria-label={copied ? "Install command copied" : "Copy install command"}
-            className="h-6 shrink-0 gap-1 px-2 text-xs"
-          >
-            {copied ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
-            {copied ? "Copied" : "Copy"}
-          </Button>
-          {onRetry && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onRetry}
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
-            >
-              <RefreshCw className="size-3" /> Retry
-            </Button>
-          )}
-        </div>
+      <div role="status" data-connect-status="needUpload" {...statusProps}>
+        <StateWord tone="attention">{STATUS_LABELS.needUpload}</StateWord>
+        <p className="mt-0.5 ps-3">{needUploadDetail(state.result?.message)}</p>
+        <CommandLine command={INSTALL_COMMAND} label="Copy install command" copiedLabel="Install command copied" />
+        {onRetry && <div className="mt-2 flex justify-end"><Button size="sm" variant="secondary" onClick={onRetry}>Retry</Button></div>}
       </div>
     );
   }
-
   return (
-    <div
-      role={isError || tunnelError ? "alert" : "status"}
-      data-testid="open-ssh-connect-status"
-      data-connect-status={status}
-      className={cn(
-        "mt-3 grid gap-1.5 rounded-lg border border-hairline bg-raised/60 px-3 py-2 text-xs",
-        isOk && !tunnelError ? "text-add" : isError || tunnelError ? "text-destructive" : "text-muted-foreground",
-      )}
-    >
-      <div className="flex items-start gap-2">
-        {isOk && !tunnelError && <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
-        {(isError || Boolean(tunnelError)) && <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
-        <span className="min-w-0 flex-1 break-words">
-          <span className="font-medium">{machine ? "Paired & connected" : STATUS_LABELS[status]}</span>
-          {machine ? (
-            <span className="text-foreground"> · {machine.name} added to Your machines</span>
-          ) : state.result?.message ? (
-            <span className="text-foreground"> · {deployMessage(state.result.message)}</span>
-          ) : (
-            <span className="text-foreground"> · {state.label}</span>
-          )}
-        </span>
-        {isError && onRetry && (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={onRetry}
-            className="h-6 shrink-0 gap-1 px-2 text-xs"
-          >
-            <RefreshCw className="size-3" /> Retry
-          </Button>
-        )}
+    <div role={isError || tunnelError ? "alert" : "status"} data-connect-status={status} {...statusProps}>
+      <div className="flex min-h-7 items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <StateWord tone={isError || tunnelError ? "failed" : isOk ? "done" : "neutral"}>{machine ? `${machine.name} is connected` : STATUS_LABELS[status]}</StateWord>
+          <p className="ps-3 break-words">{machine ? "It is in the sidebar, under Machines. Next, pick a project on it." : state.result?.message ? deployMessage(state.result.message) : state.label}</p>
+        </div>
+        {isError && onRetry && <Button size="sm" variant="secondary" onClick={onRetry}>Retry</Button>}
+        {machine && onOpenProjectPicker && <Button size="sm" variant={asksOldCopy ? "secondary" : "default"} busy={!!openingProjectPicker} onClick={onOpenProjectPicker} data-testid="open-ssh-add-project">Open project</Button>}
       </div>
       {tunnel && (
-        <div
-          data-testid="open-ssh-tunnel-status"
-          className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground"
-        >
-          <Link2 className="size-3.5 shrink-0 text-add" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-mono text-xs">
-              127.0.0.1:{tunnel.localPort} → :{tunnel.remotePort}
-              {tunnel.health.ok ? ` · Healthy (${tunnel.health.latencyMs}ms)` : " · Tunnel active"}
-            </div>
-            <div className="truncate font-mono text-xs text-muted-foreground">{tunnel.endpoint}</div>
-          </div>
-          {onDisconnectTunnel && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => onDisconnectTunnel(tunnel.tunnelId)}
-              aria-label={`Disconnect ${tunnel.target}`}
-              className="h-6 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-            >
-              <Unplug className="size-3" /> Disconnect
-            </Button>
-          )}
+        <div data-testid="open-ssh-tunnel-status" className="mt-1 flex items-center gap-2 ps-3">
+          <span className="min-w-0 flex-1 truncate" title={tunnel.endpoint}>
+            Tunnel <span className="font-mono">127.0.0.1:{tunnel.localPort} → :{tunnel.remotePort}</span>{tunnel.health.ok ? `, answers in ${tunnel.health.latencyMs} ms` : ""}
+          </span>
+          {onDisconnectTunnel && <Button size="xs" variant="ghost" onClick={() => onDisconnectTunnel(tunnel.tunnelId)} aria-label={`Disconnect ${tunnel.target}`}>Disconnect</Button>}
         </div>
       )}
       {machine && asksOldCopy && (
-        <div className="rounded-md border border-hairline bg-well px-2.5 py-2 text-foreground">
+        <div className="mt-3 text-foreground">
           <OldServerCopy
             key={machine.machineId}
             machine={machine}
@@ -1387,59 +1016,16 @@ function ConnectStatusBanner({
           />
         </div>
       )}
-      {machine && onOpenProjectPicker && (
-        <div className="flex items-center justify-between gap-2 pt-0.5 text-foreground">
-          <span className="text-muted-foreground">Browse a remote folder or clone a repo to start a session.</span>
-          <Button
-            type="button"
-            variant="accent"
-            size="xs"
-            disabled={openingProjectPicker}
-            onClick={onOpenProjectPicker}
-            data-testid="open-ssh-add-project"
-            className="shrink-0 gap-1"
-          >
-            {openingProjectPicker ? <ProcessingMark tone="current" decorative className="size-3" /> : <FolderPlus className="size-3" />}
-            Open project
-          </Button>
-        </div>
-      )}
       {fallbackToManualPair && (
-        <div
-          data-testid="open-ssh-manual-pair-fallback"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground"
-        >
-          <span className="min-w-0 flex-1 text-muted-foreground">
-            {fallbackReason?.trim() || "This server runs an older terminalx-serve without automatic SSH pairing."}
-          </span>
-          {onManualPair && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onManualPair}
-              data-testid="ssh-manual-pair-button"
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
-            >
-              Paste pairing code
-            </Button>
-          )}
+        <div data-testid="open-ssh-manual-pair-fallback" className="mt-1 flex items-center gap-3 ps-3">
+          <span className="min-w-0 flex-1">{fallbackReason?.trim() || "This server has an older TerminalX that cannot pair over SSH by itself."}</span>
+          {onManualPair && <Button size="sm" variant="secondary" onClick={onManualPair} data-testid="ssh-manual-pair-button">Paste pairing code</Button>}
         </div>
       )}
       {tunnelError && (
-        <div className="flex items-center gap-2 text-xs text-destructive">
-          <span className="min-w-0 flex-1 break-words">SSH tunnel failed: {tunnelError}</span>
-          {onRetryTunnel && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onRetryTunnel}
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
-            >
-              <RefreshCw className="size-3" /> Retry tunnel
-            </Button>
-          )}
+        <div className="mt-1 flex items-center gap-3 ps-3">
+          <span className="min-w-0 flex-1 break-words text-destructive">SSH tunnel failed: {tunnelError}</span>
+          {onRetryTunnel && <Button size="sm" variant="secondary" onClick={onRetryTunnel}>Retry tunnel</Button>}
         </div>
       )}
     </div>

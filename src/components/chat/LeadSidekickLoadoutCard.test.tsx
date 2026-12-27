@@ -164,7 +164,7 @@ afterEach(() => {
 });
 
 describe("LeadSidekickLoadoutCard", () => {
-  it("switches presets cleanly from Single Model -> Frontier + Fast Cloud -> Frontier + Local Ollama and persists via IPC", async () => {
+  it("switches presets cleanly from off to a fast model to one on this computer and persists via IPC", async () => {
     const onSettingsChange = vi.fn();
     render(<LeadSidekickLoadoutCard onSettingsChange={onSettingsChange} />);
 
@@ -174,9 +174,8 @@ describe("LeadSidekickLoadoutCard", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("sidekick_stats");
     });
     expect(screen.getByTestId("loadout-preset-single").getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("loadout-sidekick-disabled")).toBeTruthy();
     expect(screen.queryByTestId("sidekick-delegation-controls")).toBeNull();
-    expect(screen.getByTestId("sidekick-savings-pill").textContent).toBe("Single context");
+    expect(screen.queryByTestId("sidekick-stats-summary")).toBeNull();
 
     // Switch to Frontier + Fast Cloud.
     fireEvent.click(screen.getByTestId("loadout-preset-fast-cloud"));
@@ -189,10 +188,7 @@ describe("LeadSidekickLoadoutCard", () => {
       });
     });
     expect(screen.getByTestId("loadout-preset-fast-cloud").getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("loadout-sidekick-summary")).toBeTruthy();
-    expect(screen.getByTestId("loadout-sidekick-tier-badge").textContent).toBe("Fast Cloud · BYO");
-    expect(screen.getByTestId("loadout-sidekick-cost-hint").textContent).toBe("Fast Cloud · Low latency");
-    expect(screen.getByTestId("sidekick-savings-pill").textContent).toContain("lead tokens saved");
+    expect(screen.getByTestId("sidekick-delegation-controls")).toBeTruthy();
 
     // Switch to Frontier + Local Ollama.
     fireEvent.click(screen.getByTestId("loadout-preset-local-ollama"));
@@ -205,9 +201,7 @@ describe("LeadSidekickLoadoutCard", () => {
       });
     });
     expect(screen.getByTestId("loadout-preset-local-ollama").getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("loadout-sidekick-tier-badge").textContent).toBe("Local · Offline");
-    expect(screen.getByTestId("loadout-sidekick-cost-hint").textContent).toBe("Local GPU · $0 inference");
-    expect(screen.getByTestId("loadout-sidekick-model-name").textContent).toContain("Local Ollama");
+    expect(screen.getByTestId("loadout-preset-local-ollama").textContent).toContain("on this computer");
 
     // Switch back to Single Model.
     fireEvent.click(screen.getByTestId("loadout-preset-single"));
@@ -219,13 +213,13 @@ describe("LeadSidekickLoadoutCard", () => {
         }),
       });
     });
-    expect(screen.getByTestId("loadout-sidekick-disabled")).toBeTruthy();
+    expect(screen.queryByTestId("sidekick-delegation-controls")).toBeNull();
     expect(onSettingsChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ enabled: false, activeProfileId: null }),
     );
   });
 
-  it("toggles delegation rule chips and updates estimated savings", async () => {
+  it("turns each kind of legwork on and off", async () => {
     storedSettings = makeSettings({
       enabled: true,
       activeProfileId: "frontier-fast",
@@ -244,8 +238,11 @@ describe("LeadSidekickLoadoutCard", () => {
     expect(repoChip.getAttribute("aria-pressed")).toBe("true");
     expect(logChip.getAttribute("aria-pressed")).toBe("true");
     expect(testChip.getAttribute("aria-pressed")).toBe("true");
+    // Read only is on, so the chip promises no more than the switch below it allows.
+    expect(testChip.textContent).toBe("Read test results");
     expect(diffChip.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("sidekick-savings-pill").textContent).toBe("~76% lead tokens saved");
+    // An estimate is not a saving: nothing is claimed before there is one.
+    expect(screen.queryByTestId("sidekick-stats-summary")).toBeNull();
 
     // Toggle Diff Summaries off -> persists delegateDiffSummaries: false.
     fireEvent.click(diffChip);
@@ -262,7 +259,6 @@ describe("LeadSidekickLoadoutCard", () => {
       });
     });
     expect(diffChip.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("sidekick-savings-pill").textContent).toBe("~63% lead tokens saved");
 
     // Toggle Repo Search off too.
     fireEvent.click(repoChip);
@@ -277,7 +273,6 @@ describe("LeadSidekickLoadoutCard", () => {
       });
     });
     expect(repoChip.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("sidekick-savings-pill").textContent).toBe("~48% lead tokens saved");
   });
 
   it("persists Read-Only Sidekick safety lock state and preserves it across preset switches", async () => {
@@ -293,9 +288,8 @@ describe("LeadSidekickLoadoutCard", () => {
     });
 
     const lockBtn = screen.getByTestId("sidekick-readonly-lock");
-    expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(lockBtn.textContent).toContain("Read-Only Sidekick");
-    expect(screen.getByTestId("sidekick-readonly-note").textContent).toContain("Safety lock on");
+    expect(lockBtn.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("sidekick-readonly-note").textContent).toContain("runs nothing");
 
     // Unlock read-only mode.
     fireEvent.click(lockBtn);
@@ -306,9 +300,8 @@ describe("LeadSidekickLoadoutCard", () => {
         }),
       });
     });
-    expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(lockBtn.textContent).toContain("Sidekick Can Run Tests");
-    expect(screen.getByTestId("sidekick-readonly-note").textContent).toContain("Sandboxed execution enabled");
+    expect(lockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("sidekick-readonly-note").textContent).toContain("may also run tests");
 
     // Switch to Local Ollama -> unlocked state stays persisted.
     fireEvent.click(screen.getByTestId("loadout-preset-local-ollama"));
@@ -331,7 +324,7 @@ describe("LeadSidekickLoadoutCard", () => {
         }),
       });
     });
-    expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(lockBtn.getAttribute("aria-checked")).toBe("true");
   });
 
   it("displays live lead token savings telemetry from sidekick_stats", async () => {
@@ -351,13 +344,8 @@ describe("LeadSidekickLoadoutCard", () => {
     render(<LeadSidekickLoadoutCard />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("sidekick-savings-pill").textContent).toBe("~14.2k lead tokens saved");
+      expect(screen.getByTestId("sidekick-stats-summary").textContent).toBe("About 14.2k tokens saved so far.");
     });
-    const footer = screen.getByTestId("sidekick-stats-summary");
-    expect(footer.textContent).toContain("4/6 delegated");
-    expect(footer.textContent).toContain("~14.2k lead tokens saved");
-    expect(footer.textContent).toContain("13.9x compression");
-    expect(footer.textContent).toContain("92.8% reduced");
   });
 
   it("reverts state and surfaces an inline alert if saving settings fails", async () => {
@@ -411,9 +399,8 @@ describe("LeadSidekickLoadoutCard", () => {
     // Must display the active custom profile's effective rules (NOT top-level settings.rules).
     const lockBtn = await screen.findByTestId("sidekick-readonly-lock");
     await waitFor(() => {
-      expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(lockBtn.getAttribute("aria-checked")).toBe("false");
     });
-    expect(lockBtn.textContent).toContain("Sidekick Can Run Tests");
     expect(screen.getByTestId("sidekick-rule-diff-summaries").getAttribute("aria-pressed")).toBe("false");
 
     // Toggle Read-Only Sidekick -> must mutate custom profile's rules while keeping top-level rules intact.
@@ -438,8 +425,7 @@ describe("LeadSidekickLoadoutCard", () => {
         }),
       });
     });
-    expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(lockBtn.textContent).toContain("Read-Only Sidekick");
+    expect(lockBtn.getAttribute("aria-checked")).toBe("true");
 
     // Toggle Diff Summaries chip -> updates custom profile's delegateDiffSummaries.
     fireEvent.click(screen.getByTestId("sidekick-rule-diff-summaries"));
@@ -492,14 +478,14 @@ describe("SidekickDelegationStrip", () => {
 
     const toggle = screen.getByTestId("sidekick-delegation-toggle");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("sidekick-delegation-badge").textContent).toContain("Sidekick · Haiku 5.5");
+    expect(screen.getByTestId("sidekick-delegation-badge").textContent).toContain("Haiku 5.5 helped");
     expect(screen.getByTestId("sidekick-delegation-summary").textContent).toBe(
       "searched 18 files → 1.1 KB summary",
     );
     expect(screen.getByTestId("sidekick-delegation-savings").textContent).toContain(
       "~14.2k lead tokens saved",
     );
-    expect(screen.getByTestId("sidekick-delegation-readonly").textContent).toContain("Read-Only");
+    expect(screen.getByTestId("sidekick-delegation-readonly").textContent).toContain("Only read");
     expect(screen.getByTestId("sidekick-delegation-duration").textContent).toBe("1.4s");
     expect(screen.queryByTestId("sidekick-delegation-body")).toBeNull();
 
@@ -508,7 +494,7 @@ describe("SidekickDelegationStrip", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const body = screen.getByTestId("sidekick-delegation-body");
     expect(within(body).getByTestId("sidekick-delegation-compression").textContent).toContain(
-      "15.3k raw tokens → 1.1k summary (92.8% reduced)",
+      "15.3k tokens read, 1.1k handed back (92.8% less)",
     );
     expect(within(body).getByTestId("sidekick-finding-0").textContent).toContain(
       "src/policy/sessionScope.ts:34-61",
@@ -516,7 +502,7 @@ describe("SidekickDelegationStrip", () => {
     expect(within(body).getByTestId("sidekick-finding-1").textContent).toContain(
       "src/runtime/mcpRouter.ts:104-129",
     );
-    expect(body.textContent).toContain("0 edits attempted");
+    expect(body.textContent).toContain("No files changed");
 
     // Clicking a location invokes callback.
     fireEvent.click(within(body).getByRole("button", { name: "src/policy/sessionScope.ts:34-61" }));
@@ -553,7 +539,7 @@ describe("Composer Lead + Sidekick opt-in wiring", () => {
     // Open model picker dropdown -> select Lead + Sidekick item.
     mouseClick(screen.getByTestId("model-picker"));
     const sidekickItem = await screen.findByTestId("composer-sidekick-loadout-item");
-    expect(sidekickItem.textContent).toContain("Lead + Sidekick");
+    expect(sidekickItem.textContent).toContain("Cheaper model for the legwork");
     expect(sidekickItem.textContent).toContain("Off");
     fireEvent.click(sidekickItem);
 
@@ -702,7 +688,7 @@ describe("Composer Lead + Sidekick opt-in wiring", () => {
     });
 
     const strip = await screen.findByTestId("sidekick-delegation-strip");
-    expect(within(strip).getByTestId("sidekick-delegation-badge").textContent).toContain("Sidekick · Haiku 5.5");
+    expect(within(strip).getByTestId("sidekick-delegation-badge").textContent).toContain("Haiku 5.5 helped");
     expect(within(strip).getByTestId("sidekick-delegation-summary").textContent).toBe(
       "searched repo (1 citation) → 1.1 KB summary",
     );

@@ -256,7 +256,7 @@ describe("organization provider controls", () => {
     });
     await ready();
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
-    fireEvent.click(screen.getByRole("radio", { name: /Archive workspaces/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Archive VMs/ }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm disconnect" }));
     await waitFor(() =>
       expect(api.cloudProviderDisconnect).toHaveBeenCalledWith(
@@ -267,7 +267,7 @@ describe("organization provider controls", () => {
     );
     // Reported apart from retain and destroy, and still a pending disconnect.
     await screen.findByRole("button", { name: "Retry disconnect / cleanup" });
-    expect(screen.getByText(/Disconnect pending — workspaces are archived and deleted on .*2026; new provisioning blocked/)).toBeTruthy();
+    expect(screen.getByText(/Disconnect pending — VMs are archived and deleted on .*2026; new provisioning blocked/)).toBeTruthy();
   });
   it("fails closed when an older service omits the lifecycle metadata", async () => {
     delete detail.resources;
@@ -303,7 +303,7 @@ describe("organization provider controls", () => {
     detail.lastValidatedAt = 100;
     render(<ProviderControls contextRevision="org-revision" />);
     await screen.findByText("Setup complete — compute connection validated");
-    expect(screen.getByText(/Next: create a cloud workspace/)).toBeTruthy();
+    expect(screen.getByText(/Next: create a cloud VM/)).toBeTruthy();
     expect(api.cloudProviderConnect).toHaveBeenCalledOnce();
   });
   it("honors backend rejection when the displayed admin role has been revoked", async () => {
@@ -360,7 +360,7 @@ describe("organization provider controls", () => {
       fireEvent.click(screen.getByRole("button", { name: "Pause new machines" }));
       expect((await screen.findByTestId("provider-creation-paused")).textContent).toContain("New machines are paused on Box.");
       expect(api.cloudProviderSetCreationEnabled).toHaveBeenLastCalledWith("box", "org-revision", false);
-      expect(screen.getByTestId("provider-notice").textContent).toContain("Existing workspaces are not affected");
+      expect(screen.getByTestId("provider-notice").textContent).toContain("Existing VMs are not affected");
       // The key and the connection were not touched.
       expect(api.cloudProviderConnect).not.toHaveBeenCalled();
       expect(api.cloudProviderDisconnect).not.toHaveBeenCalled();
@@ -493,7 +493,7 @@ describe("organization provider controls", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Pause new machines" }));
       expect((await screen.findByTestId("provider-creation-paused")).textContent).toContain("New machines are paused on TerminalX Cloud.");
       expect(api.cloudProviderSetCreationEnabled).toHaveBeenLastCalledWith("terminalx-cloud", "org-revision", false);
-      expect(screen.getByTestId("provider-notice").textContent).toContain("Existing workspaces are not affected");
+      expect(screen.getByTestId("provider-notice").textContent).toContain("Existing VMs are not affected");
 
       fireEvent.click(await screen.findByRole("button", { name: "Allow new machines" }));
       await waitFor(() => expect(screen.queryByTestId("provider-creation-paused")).toBeNull());

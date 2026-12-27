@@ -1,3 +1,4 @@
+import { StateWord } from "@/components/ui/page";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -569,12 +570,10 @@ export function ContinueOnDeviceDialog({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="text-sm font-semibold tracking-tight text-foreground">
-                {inConflict ? "Destination Has Uncommitted Changes" : "Continue on another device"}
+                {inConflict ? "Destination has uncommitted changes" : "Continue on another device"}
               </DialogTitle>
               {inConflict && (
-                <span className="rounded-full bg-warning/15 px-2 py-0.5 text-3xs font-medium text-warning">
-                  Anti-Clobber Guard
-                </span>
+                <StateWord tone="attention">Nothing overwritten</StateWord>
               )}
             </div>
             <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -598,7 +597,7 @@ export function ContinueOnDeviceDialog({
 
         {phaseState.kind === "conflict" ? (
           <div className="grid gap-4 px-5 py-4" data-testid="handoff-conflict-panel">
-            <div className="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-foreground">
+            <div className="flex items-start gap-2.5 rounded-xl border border-warning/40 px-3.5 py-2.5 text-xs text-foreground">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
               <div className="min-w-0 flex-1 leading-relaxed">
                 <p className="font-medium text-foreground">{phaseState.conflict.reason}</p>
@@ -667,13 +666,13 @@ export function ContinueOnDeviceDialog({
             {/* Source summary chip */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-faint">From</span>
-              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-hairline bg-raised px-2.5 py-0.5 text-foreground">
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[8px] border border-hairline bg-raised px-2.5 py-0.5 text-foreground">
                 <span className="truncate font-medium">{sourceOriginLabel(source)}</span>
                 <span aria-hidden className="text-faint">·</span>
                 <span className="truncate font-mono text-muted-foreground">{source.projectName}</span>
               </span>
               {source.branch && (
-                <span className="inline-flex max-w-[14rem] items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
+                <span className="inline-flex max-w-[14rem] items-center gap-1 rounded-[8px] border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
                   <GitBranch className="size-3 shrink-0 text-faint" aria-hidden />
                   <span className="truncate">{source.branch}</span>
                 </span>
@@ -723,10 +722,10 @@ export function ContinueOnDeviceDialog({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-medium text-foreground">
-                        Auto — Best Available Device
+                        Auto — best available device
                       </span>
                       {recommendedCandidate && (
-                        <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-3xs font-medium text-accent">
+                        <span className="rounded-[8px] bg-accent/15 px-1.5 py-0.5 text-3xs font-medium text-accent">
                           {recommendedCandidate.label}
                         </span>
                       )}
@@ -775,15 +774,13 @@ export function ContinueOnDeviceDialog({
                           <span className="truncate text-xs font-medium text-foreground">
                             {host.label}
                           </span>
-                          <span className="rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs font-medium text-muted-foreground">
+                          <span className="text-xs text-faint">
                             {formatRouteLabel(host.route)}
                           </span>
                           <span
                             className={cn(
-                              "ml-auto rounded-full px-1.5 py-0.5 text-3xs font-medium",
-                              host.eligible
-                                ? "bg-add/15 text-add"
-                                : "bg-veil-raised text-faint",
+                              "ml-auto text-xs",
+                              host.eligible ? "text-add" : "text-faint",
                             )}
                           >
                             {host.eligible ? "Ready" : host.online ? "Ineligible" : "Offline"}
@@ -928,7 +925,7 @@ export function ContinueOnDeviceDialog({
               <div
                 role="alert"
                 data-testid="handoff-error"
-                className="rounded-xl border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg"
+                className="rounded-xl border border-pill-error-border px-3 py-2 text-xs text-pill-error-fg"
               >
                 {phaseState.message}
               </div>

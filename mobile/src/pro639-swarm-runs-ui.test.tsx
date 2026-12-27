@@ -704,7 +704,7 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
       expect(container.querySelector('[data-testid="session-run-pill"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Swarm · 4 live");
+    expect(container.textContent).toContain("Team · 4 live");
     expect(container.textContent).toContain("Run #14 · Plan gate");
 
     await clickByTestId("session-swarm-pill");
@@ -729,12 +729,12 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
       expect(container.querySelector('[data-testid="session-swarm-pill"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Swarm · Idle");
-    expect(container.textContent).not.toContain("Swarm · 1 live");
+    expect(container.textContent).toContain("Team · Idle");
+    expect(container.textContent).not.toContain("Team · 1 live");
   });
 });
 
-describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
+describe("PRO-639 Live swarm Screen (/swarm/[sessionId])", () => {
   it("renders capability-gated message when host lacks swarmOrchestration", async () => {
     setupAppMock({ supported: false });
     mocks.params = { sessionId: "sess-main" };
@@ -759,7 +759,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
     expect(container.textContent).toContain("Phone RPC & Coalescing");
     expect(container.textContent).toContain("Mobile Data Hooks");
     expect(container.textContent).toContain("Superdesign Boards");
-    expect(container.textContent).toContain("ARTIFACT & SCREENSHOT TIMELINE");
+    expect(container.textContent).toContain("Artifact & screenshot timeline");
   });
 
   it("supports Board @mention composer, cursor pagination Load more, and viewer read-only gating", async () => {
@@ -803,7 +803,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
     expect(container.querySelector('[data-testid="swarm-board-composer-input"]')).toBeNull();
   });
 
-  it("supports Members roster states plus Driver Switch Model, Add Worker, and Kill Worker sheets", async () => {
+  it("supports Members roster states plus Driver Switch model, Add Worker, and Kill worker sheets", async () => {
     const api = setupAppMock({ supported: true, scope: "driver" });
     mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab: "members" };
     await render(<SwarmScreen />);
@@ -818,7 +818,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
     expect(container.textContent).toContain("stopped");
     expect(container.textContent).toContain("killed");
 
-    // Expand worker row -> open Switch Model sheet -> switch to Claude Opus 4.6
+    // Expand worker row -> open Switch model sheet -> switch to Claude Opus 4.6
     const workerBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="swarm-member-p3-mobile-data"] button',
     )!;
@@ -859,7 +859,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
       );
     });
 
-    // Kill Worker confirmation dialog
+    // Kill worker confirmation dialog
     await clickByTestId("swarm-kill-worker-p3-mobile-data");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="swarm-kill-worker-dialog"]')).not.toBeNull();
@@ -905,8 +905,8 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
   });
 });
 
-describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
-  it("renders Plan Approval Gate with pieces, file ownership slices, and Approve / Request Changes / Cancel controls", async () => {
+describe("PRO-639 Orchestrator run Screen (/run/[runId])", () => {
+  it("renders Plan approval gate with pieces, file ownership slices, and Approve / Request changes / Cancel controls", async () => {
     const planRun = makeRun("awaitingApproval", [
       makePiece("P1", "queued", {
         title: "Phone RPC Swarm & Runs",
@@ -928,12 +928,12 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       expect(container.querySelector('[data-testid="run-plan-approval-view"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Plan Approval Gate");
+    expect(container.textContent).toContain("Start this plan?");
     expect(container.textContent).toContain("src-tauri/src/phone/rpc.rs");
     expect(container.textContent).toContain("Depends on P1");
     expect(container.textContent).toContain("large · Opus 4.6");
 
-    // Request Changes with feedback
+    // Request changes with feedback
     await clickByTestId("run-request-changes-btn");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="run-request-changes-sheet"]')).not.toBeNull();
@@ -947,7 +947,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       });
     });
 
-    // Re-render awaitingApproval to verify Approve Plan & Cancel Run
+    // Re-render awaitingApproval to verify Approve Plan & Cancel run
     const api2 = setupAppMock({ supported: true, scope: "driver", runDetail: planRun });
     await render(<OrchestratorRunScreen />);
     await waitFor(() => {
@@ -973,7 +973,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
     });
   });
 
-  it("renders Live Piece Steering with all status badges, worker transcript link, and Retry/Send Back/Take Over/Widen Scope/Merge controls", async () => {
+  it("renders Live Piece Steering with all status badges, worker transcript link, and Retry/Send back/Take over/Widen scope/Merge controls", async () => {
     const liveRun = makeRun("needsYou", [
       makePiece("P0", "done", { title: "Wire Contract Types" }),
       makePiece("P1", "verifying", { title: "Phone RPC Swarm" }),
@@ -1010,7 +1010,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       params: { sessionId: "worker-sess-P2", tabId: "worker-tab-P2", hostId: "mac-1" },
     });
 
-    // Widen Scope (pre-populated with outside path)
+    // Widen scope (pre-populated with outside path)
     await clickByTestId("run-piece-widen-P2");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="run-widen-scope-sheet"]')).not.toBeNull();
@@ -1024,7 +1024,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       });
     });
 
-    // Send Back with feedback
+    // Send back with feedback
     await clickByTestId("run-piece-sendback-P2");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="run-sendback-sheet"]')).not.toBeNull();
@@ -1039,7 +1039,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       });
     });
 
-    // Take Over & Retry
+    // Take over & Retry
     await clickByTestId("run-piece-takeover-P2");
     await waitFor(() => {
       expect(api.runsTakeOverPiece).toHaveBeenCalledWith({ runId: "run-14", pieceId: "P2" });

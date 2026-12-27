@@ -21,6 +21,8 @@ import { cn } from "@/lib/cn";
 import type { CommitInfo } from "@/types/session";
 import { localStep, NextLine } from "./NextStep";
 import { getDataPrivacy, useDataPrivacy } from "@/lib/dataPrivacy";
+import { MergePath } from "./MergePath";
+import { useBranchStepView } from "@/lib/branchStepView";
 import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { useDraftPushes } from "@/lib/panelMarks";
 
@@ -154,6 +156,7 @@ export function BranchPanel({
   // Before a pull request exists, its draft above says what pushing is for and pushes with it (PRO-394, design 05.06).
   // Only while that draft is on screen and can create: with GitHub unread, signed out or the draft unable to push, Push stays.
   const draftPushes = useDraftPushes(cwd);
+  const headerStep = useBranchStepView(sessionId)?.action;
   const step = found?.kind === "push" && draftPushes ? null : found;
   // Until the branch is read, nothing below it is the next step either.
   const held = !overview || !!found || overview.onBase || !github;
@@ -204,15 +207,7 @@ export function BranchPanel({
       </button>
     );
   const doButton = (what: "pull" | "push", label: string) => (
-    <button
-      type="button"
-      onClick={() => run(what)}
-      disabled={!!working}
-      className="flex shrink-0 items-center gap-1 h-6 rounded-md bg-accent/15 px-2.5 text-xs font-medium text-accent hover:bg-accent/25 disabled:opacity-60"
-    >
-      {working === what && <ProcessingMark tone="current" decorative className="size-3" />}
-      {label}
-    </button>
+    <Button size="xs" busy={working === what} disabled={!!working} onClick={() => run(what)}>{label}</Button>
   );
 
   const sendMerge = async () => {
@@ -246,14 +241,22 @@ export function BranchPanel({
       askButton("conflicts", `Merge the latest ${overview.base ?? baseName} into ${here}, and resolve the conflicts.`, "Resolve")
     ) : step?.kind === "commit" ? (
       <>
-        <button type="button" onClick={() => showPanelTab("changes")} className="flex shrink-0 items-center gap-1 h-6 rounded-md bg-accent/15 px-2.5 text-xs font-medium text-accent hover:bg-accent/25">
-          Review &amp; commit
-        </button>
+        <Button size="xs" onClick={() => showPanelTab("changes")}>Review and commit</Button>
         {askButton("commit", "Commit the changes in this worktree with a clear message.")}
       </>
     ) : step?.kind === "push" ? (
       doButton("push", "Push")
     ) : null;
+  const conflictFiles = step?.kind === "conflicts" && (
+              <ul className="pl-3.5" data-testid="branch-conflicts">
+                {overview.merge.conflicted.slice(0, 6).map((path) => (
+                  <li key={path} className="truncate font-mono text-xs text-muted-foreground" title={path}>
+                    {path}
+                  </li>
+                ))}
+                {overview.merge.conflicted.length > 6 && <li className="text-xs text-faint">and {overview.merge.conflicted.length - 6} more</li>}
+              </ul>
+            );
   // Back at where it started is "no commits yet"; anywhere else with nothing of its own, its work is in the base.
   const started = session?.worktreeBase?.commit;
   const landed = overview.ahead === 0 && !overview.onBase && !!started && !!overview.forkPoint && !overview.forkPoint.sha.startsWith(started) && !started.startsWith(overview.forkPoint.sha);
@@ -261,11 +264,11 @@ export function BranchPanel({
   return (
     <div className={cn("animate-panel-content", !inline && "h-full overflow-y-auto scrollbar-thin")} data-testid="branch-panel">
       {!overview.onBase && overview.hasRemote && github && top && <div className="border-b border-hairline">{top}</div>}
-      {/* One left edge for the tab, 24px from the panel: the branch icon, each box's own edge, the graph's dots and every row
+      {/* One left edge for the tab, 12px from the panel, in line with the pull request above: the branch icon, each box's own edge, the graph's dots and every row
           start on it. Only what is inside a box is indented. */}
       {/* A later read failed: what is shown is the last read, and says so. */}
-      {error && <div role="alert" className="mx-6 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">Couldn’t read the branch again; this is the last read. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>}
-      <div className="flex flex-col gap-3 px-6 py-4">
+      {error && <div role="alert" className="mx-3 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">Couldn’t read the branch again; this is the last read. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setReread((n) => n + 1); }}>Retry</Button></div>}
+      <div className="flex flex-col gap-3 px-3 py-4">
         <header className="flex min-h-6 min-w-0 items-center gap-2">
           {/* The glyph's drawing starts 3px into its box: pulled left by that, its ink lines up with the text and dots below. */}
           <GitBranch className="-ml-[3px] size-4 shrink-0 text-accent" aria-hidden />
@@ -273,7 +276,7 @@ export function BranchPanel({
             {branch ?? "Detached HEAD"}
           </h3>
           {localOnly && (
-            <span className="ml-auto shrink-0 rounded-full bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground" title="GitHub pull requests are unavailable for this project" data-testid="branch-local-only">
+            <span className="ml-auto shrink-0 rounded-[8px] bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground" title="GitHub pull requests are unavailable for this project" data-testid="branch-local-only">
               Local merge
             </span>
           )}
@@ -305,20 +308,17 @@ export function BranchPanel({
           </p>
         )}
 
-        {step && step.kind !== "empty" && (
+        {/* With the session's header there, its step is said here in its own words, so the two never differ. */}
+        {step && step.kind !== "empty" && (headerStep && step.kind !== "detached" && step.kind !== "local" ? (
+          <div className="flex flex-col gap-1">
+            <MergePath sessionId={sessionId} inChecks />
+            {conflictFiles}
+          </div>
+        ) : (
           <NextLine tone={step.tone} text={step.text} why={step.why} actions={actions}>
-            {step.kind === "conflicts" && (
-              <ul className="pl-3.5" data-testid="branch-conflicts">
-                {overview.merge.conflicted.slice(0, 6).map((path) => (
-                  <li key={path} className="truncate font-mono text-xs text-muted-foreground" title={path}>
-                    {path}
-                  </li>
-                ))}
-                {overview.merge.conflicted.length > 6 && <li className="text-xs text-faint">and {overview.merge.conflicted.length - 6} more</li>}
-              </ul>
-            )}
+            {conflictFiles}
           </NextLine>
-        )}
+        ))}
 
         {!overview.onBase && overview.hasRemote && github && children}
 

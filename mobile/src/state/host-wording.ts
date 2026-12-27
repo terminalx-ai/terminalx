@@ -31,5 +31,5 @@ export function hostWords(platform: string | null | undefined): HostWords {
 /** Why a computer's bots are off, and what to do there: Windows has no Bots yet. */
 export function botsOffDetail(platform: string | null | undefined): string {
   if (platformFamily(platform) === "windows") return "Bots are not available on Windows yet.";
-  return `Turn them on on ${hostWords(platform).your} in Settings → Experimental → Bots.`;
+  return `Turn them on on ${hostWords(platform).your} in Settings → Bots.`;
 }

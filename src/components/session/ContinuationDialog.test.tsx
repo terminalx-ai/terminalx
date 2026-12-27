@@ -66,7 +66,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 function open(onClose = vi.fn(), into?: { project: Project; worktree: boolean }) { return { ...render(<ContinuationDialog session={session} source={source} into={into} onClose={onClose} />), onClose }; }
-async function loaded(start = "Start New Session") { await waitFor(() => expect(screen.getByRole("button", { name: start }).hasAttribute("disabled")).toBe(false)); }
+async function loaded(start = "Start session") { await waitFor(() => expect(screen.getByRole("button", { name: start }).hasAttribute("disabled")).toBe(false)); }
 const shown = () => ["Agent", "Model", "Effort", "Permissions"].map((title) => screen.getByTitle(title).textContent);
 async function pickAgent(name: string) {
   fireEvent.click(within(await openPickerSection("Agent")).getByRole("menuitem", { name }));
@@ -76,7 +76,7 @@ it("preselects the requested counterpart and preserves the source permission mod
   render(<ContinuationDialog session={session} source={source} initialHarness="codex" onClose={vi.fn()} />);
   await loaded();
   expect(shown()).toEqual(["Codex", "GPT-6 Mini", "Medium", "Plan"]);
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, expect.objectContaining({ harness: "codex", permissionMode: "plan" }), continuationPrompt(context, "focused"), expect.any(Function), undefined, expect.any(Function), context.cwd));
 });
 it("automatically asks once for a second opinion, without exporting history or carrying automation", async () => {
@@ -103,7 +103,7 @@ it("does not fall back to the source agent when the requested counterpart disapp
   render(<ContinuationDialog session={session} source={source} initialHarness="codex" reviewPrompt="Review" onClose={vi.fn()} />);
   await screen.findByRole("alert");
   expect(mocks.launch).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
 });
 it("shows accessible source details, the source's launch settings, focused default and active-turn notice", async () => {
   open(); await loaded();
@@ -114,7 +114,7 @@ it("shows accessible source details, the source's launch settings, focused defau
 it("starts the new tab with exactly the source conversation's settings", async () => {
   mocks.launchDestination.mockResolvedValue({ stage: "delivered", launched: { sessionId: session.id, tab: { id: "new" } } });
   open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, hereSettings, continuationPrompt(context, "focused"), expect.any(Function), undefined, expect.any(Function), context.cwd));
 });
 it("switches provider to that provider's saved settings, keeps the mode, and launches exactly that", async () => {
@@ -123,7 +123,7 @@ it("switches provider to that provider's saved settings, keeps the mode, and lau
   await pickAgent("Codex");
   expect(shown()).toEqual(["Codex", "GPT-6 Mini", "Medium", "Plan"]);
   fireEvent.click(inMore().getByRole("radio", { name: /Full transcript/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { harness: "codex", model: "gpt-6-mini", effort: "medium", permissionMode: "plan" }, continuationPrompt(context, "full"), expect.any(Function), undefined, expect.any(Function), context.cwd));
 });
 it("keeps the dialog's choices to this launch, leaving the saved preferences as they were", async () => {
@@ -133,7 +133,7 @@ it("keeps the dialog's choices to this launch, leaving the saved preferences as 
   await pickAgent("Codex");
   fireEvent.click(within(await openPickerSection("Model")).getByRole("menuitemradio", { name: "GPT-6" }));
   expect(shown()).toEqual(["Codex", "GPT-6", "Medium", "Plan"]);
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "plan" }, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(getPrefs()).toMatchObject(saved);
 });
@@ -151,7 +151,7 @@ it("keeps the recent-or-full choice for the reader, recent first, with the sessi
   const full = inMore().getByRole("radio", { name: /Full transcript/ }) as HTMLInputElement;
   expect(full.disabled).toBe(false);
   fireEvent.click(full);
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(whole, null, hereSettings, continuationPrompt(whole, "full"), expect.any(Function), undefined, expect.any(Function), context.cwd));
   expect(mocks.launchDestination.mock.calls[0][3]).toContain("/logs/earlier.jsonl");
 });
@@ -168,7 +168,7 @@ it.each(["detection", "none", "context"])("shows %s failure without allowing a l
   if (failure === "none") mocks.providers.mockResolvedValue([]);
   if (failure === "context") mocks.prepare.mockRejectedValue(new Error("No usable context"));
   open(); await screen.findByRole("alert");
-  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   expect(mocks.launch).not.toHaveBeenCalled();
 });
@@ -185,7 +185,7 @@ it("prevents duplicate starts and closes only on delivered success", async () =>
   let resolve!: (value: unknown) => void;
   mocks.launchDestination.mockReturnValue(new Promise((done) => { resolve = done; }));
   const view = open(); await loaded();
-  const button = screen.getByRole("button", { name: "Start New Session" });
+  const button = screen.getByRole("button", { name: "Start session" });
   fireEvent.click(button); fireEvent.click(button);
   expect(mocks.launchDestination).toHaveBeenCalledTimes(1);
   expect(view.onClose).not.toHaveBeenCalled();
@@ -199,7 +199,7 @@ it("retains the dialog on launch failure and resets errors and selection on reop
   const view = open(); await loaded();
   await pickAgent("Codex");
   fireEvent.click(inMore().getByRole("radio", { name: /Full transcript/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(view.onClose).not.toHaveBeenCalled();
   view.unmount(); open(); await loaded();
@@ -214,10 +214,10 @@ it.each(["button", "escape"])("allows opening the destination with %s while deli
     return new Promise((done) => { resolve = done; });
   });
   const view = open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   expect(screen.getByRole("button", { name: "Starting…" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "Open New Session" }).hasAttribute("disabled")).toBe(false);
-  if (dismiss === "button") fireEvent.click(screen.getByRole("button", { name: "Open New Session" }));
+  expect(screen.getByRole("button", { name: "Open the new session" }).hasAttribute("disabled")).toBe(false);
+  if (dismiss === "button") fireEvent.click(screen.getByRole("button", { name: "Open the new session" }));
   else fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   expect(view.onClose).toHaveBeenCalledTimes(1);
   view.unmount();
@@ -233,10 +233,10 @@ it("makes the destination reachable after delivery failure without offering a du
     return { stage: "delivery", launched: { sessionId: session.id, tab: { id: "new" } }, error: "Context delivery failed; prompt retained" };
   });
   const view = open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Start New Session" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Open New Session" }));
+  expect(screen.queryByRole("button", { name: "Start session" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open the new session" }));
   expect(view.onClose).toHaveBeenCalledTimes(1);
 });
 
@@ -250,12 +250,12 @@ describe("linking a chat to a project", () => {
 
   it("shows the destination and the source chat's launch settings, and starts there with exactly what was selected", async () => {
     mocks.move.mockResolvedValue({ stage: "delivered", launched: { sessionId: "work-1", tab: { id: "work-tab" } } });
-    const view = link(repo, true); await loaded("Link and Start");
-    expect(screen.getByRole("heading", { name: "Link to a Project" })).toBeTruthy();
+    const view = link(repo, true); await loaded("Link and start");
+    expect(screen.getByRole("heading", { name: "Link to web" })).toBeTruthy();
     expect((screen.getByRole("switch", { name: "Start on a new branch in a worktree" }) as HTMLButtonElement).getAttribute("aria-checked")).toBe("true");
     expect(shown()).toEqual(["Claude Code", "Sonnet", "Low", "Plan"]);
     await pickAgent("Codex");
-    fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link and start" }));
     await waitFor(() => expect(view.onClose).toHaveBeenCalled());
     expect(mocks.move).toHaveBeenCalledExactlyOnceWith(
       { id: "chat-1", title: "Login page plan" },
@@ -271,18 +271,18 @@ describe("linking a chat to a project", () => {
 
   it("can start in the project's main checkout instead, with the full transcript", async () => {
     mocks.move.mockResolvedValue({ stage: "delivered", launched: { sessionId: "work-1", tab: { id: "work-tab" } } });
-    link(repo, true); await loaded("Link and Start");
+    link(repo, true); await loaded("Link and start");
     fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
     expect(screen.getByText("In its main checkout, shared with its other conversations")).toBeTruthy();
     fireEvent.click(inMore().getByRole("radio", { name: /Full transcript/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link and start" }));
     await waitFor(() => expect(mocks.move).toHaveBeenCalled());
     expect(mocks.move.mock.calls[0][1]).toEqual({ projectPath: "/repos/web", worktree: false });
     expect(mocks.move.mock.calls[0][3]).toBe(continuationPrompt(chatContext, "full", "/repos/web"));
   });
 
   it("offers no worktree in a folder that is not a Git repository", async () => {
-    link({ path: "/notes", name: "notes", kind: "folder" } as Project, false); await loaded("Link and Start");
+    link({ path: "/notes", name: "notes", kind: "folder" } as Project, false); await loaded("Link and start");
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.getByText("In the folder · no Git")).toBeTruthy();
   });
@@ -293,11 +293,11 @@ describe("linking a chat to a project", () => {
       onCreated(launched);
       return { stage: "archive", launched, error: "The new session started and has the chat's context. The chat could not be archived, so it is still in the list: read-only" };
     });
-    const view = link(repo, true); await loaded("Link and Start");
-    fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
+    const view = link(repo, true); await loaded("Link and start");
+    fireEvent.click(screen.getByRole("button", { name: "Link and start" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/still in the list/);
     expect(screen.queryByRole("button", { name: /Start/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the new session" }));
     expect(view.onClose).toHaveBeenCalledTimes(1);
     expect(mocks.move).toHaveBeenCalledTimes(1);
   });
@@ -315,9 +315,9 @@ describe("linking a chat to a project", () => {
     const onLateError = vi.fn();
     const onClose = vi.fn();
     render(<ContinuationDialog session={chat} source={chatTab} into={{ project: repo, worktree: true }} onClose={onClose} onLateError={onLateError} />);
-    await loaded("Link and Start");
-    fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Open New Session" }));
+    await loaded("Link and start");
+    fireEvent.click(screen.getByRole("button", { name: "Link and start" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open the new session" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => { finish(); });
     expect(onLateError).toHaveBeenCalledExactlyOnceWith(reported);
@@ -329,13 +329,13 @@ describe("linking a chat to a project", () => {
       onCreated(launched);
       return { stage: "launch", launched, error: "Could not start the new session: spawn failed The chat has not been archived." };
     });
-    const view = link(repo, true); await loaded("Link and Start");
-    fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
+    const view = link(repo, true); await loaded("Link and start");
+    fireEvent.click(screen.getByRole("button", { name: "Link and start" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/The chat has not been archived/);
     expect(screen.getByTestId("session-agent-pill").hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }).hasAttribute("disabled")).toBe(true);
     mocks.move.mockResolvedValueOnce({ stage: "delivered", launched });
-    fireEvent.click(screen.getByRole("button", { name: "Retry Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(view.onClose).toHaveBeenCalled());
     expect(mocks.move).toHaveBeenCalledTimes(2);
     expect(mocks.move.mock.calls[1][5]).toEqual(launched);
@@ -355,7 +355,7 @@ it.each(["delivered", "delivery"])("shows confirmation progress and handles dela
   });
   const view = open(); await loaded();
   fireEvent.click(inMore().getByRole("radio", { name: /Full transcript/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   expect(screen.getByRole("button", { name: "Starting…" }).hasAttribute("disabled")).toBe(true);
   act(created);
   expect(view.onClose).not.toHaveBeenCalled();
@@ -372,7 +372,7 @@ it.each(["delivered", "delivery"])("shows confirmation progress and handles dela
     expect(view.onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("Uncertain delivery");
     expect(screen.queryByRole("button", { name: /Start|Confirming/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Open New Session" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open the new session" })).toBeTruthy();
   }
 });
 
@@ -405,7 +405,7 @@ it("says where the handoff has got to as the new tab tells it, and closes when i
     return new Promise(() => {});
   });
   const view = open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(listen).toHaveBeenCalledWith("prompt_delivery", expect.any(Function)));
   act(confirming);
   expect(screen.getByText(/Waiting for Claude Code to start…/)).toBeTruthy();
@@ -426,14 +426,14 @@ it("offers the one Enter a handoff left in the agent's input needs, and calls it
   launchAnswers({ stage: "input", launched, seq: 3, error: IN_INPUT });
   mocks.submit.mockResolvedValue(true);
   const view = open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   expect(await screen.findByText("The handoff is in Claude Code's input but has not been sent yet. Press Enter to send it.")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: /Start/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Press Enter" }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledWith(session.id, "new", 3));
   expect(await screen.findByText(/Pressed Enter. Waiting for Claude Code to take the handoff…/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Press Enter Again" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Press Enter again" })).toBeTruthy();
   expect(view.onClose).not.toHaveBeenCalled();
   tell("delivered");
   expect(view.onClose).toHaveBeenCalledTimes(1);
@@ -446,7 +446,7 @@ it("says why the Enter was not written, or that nothing is waiting any more", as
   // A command refused by the backend rejects with its message, as Tauri does.
   mocks.submit.mockRejectedValueOnce("Claude Code has stopped reading its input. Check its terminal.").mockResolvedValueOnce(false);
   open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   fireEvent.click(await screen.findByRole("button", { name: "Press Enter" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Claude Code has stopped reading its input. Check its terminal.");
   fireEvent.click(screen.getByRole("button", { name: "Press Enter" }));
@@ -458,7 +458,7 @@ it("turns a delivery it could not confirm into success when the agent takes the 
   const tell = tabTells();
   launchAnswers({ stage: "delivery", launched, error: "The new session opened, but prompt delivery could not be confirmed." });
   const view = open(); await loaded();
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   expect((await screen.findByRole("alert")).textContent).toContain("could not be confirmed");
   tell("delivered");
   expect(view.onClose).toHaveBeenCalledTimes(1);
@@ -484,7 +484,7 @@ describe("continuation project selection", () => {
     show({ ...session, projectPath: repo.path }); await loaded();
     expect(mocks.workspaces).not.toHaveBeenCalled();
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe(repo.path);
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     // A new session beside this one, in the same checkout: this chat stays its own row.
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: context.cwd });
@@ -497,7 +497,7 @@ describe("continuation project selection", () => {
     show(quick); await loaded();
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe(repo.path);
     expect(screen.queryByRole("switch", { name: "Start on a new branch in a worktree" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalled());
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: quick.cwd });
     expect(mocks.move).not.toHaveBeenCalled();
@@ -509,7 +509,7 @@ describe("continuation project selection", () => {
     show(quick);
     await screen.findByRole("group", { name: "New session settings" });
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
-    expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
     await act(async () => resolve([{ path: "/external/work" }]));
     await loaded();
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe(other.path);
@@ -518,7 +518,7 @@ describe("continuation project selection", () => {
     mocks.workspaces.mockRejectedValueOnce(new Error("worktrees unavailable"));
     show(quick);
     expect((await screen.findByRole("alert")).textContent).toContain("worktrees unavailable");
-    expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await loaded();
     expect(mocks.prepare).toHaveBeenCalledTimes(1);
@@ -529,9 +529,9 @@ describe("continuation project selection", () => {
     mocks.move.mockResolvedValue({ stage: "delivered" });
     mocks.prepare.mockResolvedValue({ ...context, cwd: quick.cwd });
     render(<ContinuationDialog session={quick} source={source} into={{ project: repo, worktree: true }} onClose={vi.fn()} />);
-    await loaded("Link and Start");
+    await loaded("Link and start");
     expect(screen.queryByRole("switch", { name: "Start on a new branch in a worktree" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Link and Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link and start" }));
     await waitFor(() => expect(mocks.move).toHaveBeenCalled());
     expect(mocks.move.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: quick.cwd });
     expect(mocks.move.mock.calls[0][3]).toContain("This is the same shared workspace");
@@ -541,7 +541,7 @@ describe("continuation project selection", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
     await loaded();
     fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalled());
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: other.path, worktree: true });
     expect(mocks.launchDestination.mock.calls[0][3]).not.toContain("This is the same shared workspace");
@@ -550,7 +550,7 @@ describe("continuation project selection", () => {
   it.each(["quick", "project"])("handles explicit No project from a %s session", async (kind) => {
     show({ ...session, kind: kind as "quick" | "project", projectPath: repo.path }); await loaded();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalled());
     expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
     // A quick chat pointed at a real folder keeps working there.
@@ -561,7 +561,7 @@ describe("continuation project selection", () => {
   it("defaults an unmatched quick chat to No project and starts a new quick chat in the same folder", async () => {
     show({ ...quick, cwd: "/scratch" }); await loaded();
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
     // This chat runs in its own scratch folder, which is deleted with it: the new chat gets
@@ -581,7 +581,7 @@ describe("continuation project selection", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
     await loaded();
     expect(mocks.workspaces).toHaveBeenCalledExactlyOnceWith(other.path);
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: other.path, worktree: false });
   });
@@ -591,12 +591,12 @@ describe("continuation project selection", () => {
     mocks.workspaces.mockReturnValue(new Promise((done) => { resolve = done; }));
     show(quick);
     await screen.findByRole("group", { name: "New session settings" });
-    expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "" } });
     await loaded();
     await act(async () => resolve([{ path: "/external/work", isMain: false }]));
     expect((screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination.mock.calls[0][1]).toBeNull();
     expect(mocks.launch).not.toHaveBeenCalled();
@@ -609,7 +609,7 @@ describe("continuation project selection", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "" } });
     await loaded();
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
   });
 
@@ -618,12 +618,12 @@ describe("continuation project selection", () => {
     mocks.workspaces.mockReturnValue(new Promise((_done, fail) => { reject = fail; }));
     show({ ...session, projectPath: repo.path }); await loaded();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
-    expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: repo.path } });
     await loaded();
     await act(async () => reject(new Error("old destination unavailable")));
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: context.cwd });
     expect(mocks.launch).not.toHaveBeenCalled();
@@ -639,11 +639,11 @@ describe("continuation project selection", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: repo.path } });
     await loaded();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     expect(mocks.launchDestination).not.toHaveBeenCalled();
     await act(async () => finishOther([]));
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: other.path, worktree: false });
   });
@@ -655,7 +655,7 @@ describe("continuation project selection", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: repo.path } });
     await loaded();
     expect(screen.queryByRole("switch", { name: "Start on a new branch in a worktree" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, cwd: quick.cwd, worktree: false });
     expect(mocks.launchDestination.mock.calls[0][3]).toContain("Keep this transcript unchanged.");
@@ -672,7 +672,7 @@ describe("continuation project selection", () => {
     await loaded();
     mocks.workspaces.mockReturnValueOnce(new Promise((done) => { finish = done; }));
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
-    const button = screen.getByRole("button", { name: "Start New Session" });
+    const button = screen.getByRole("button", { name: "Start session" });
     expect(button.hasAttribute("disabled")).toBe(true);
     fireEvent.click(button);
     expect(mocks.launchDestination).not.toHaveBeenCalled();
@@ -689,10 +689,10 @@ describe("continuation project selection", () => {
     show({ ...session, projectPath: repo.path }); await loaded();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await screen.findByRole("alert");
-    expect(screen.queryByRole("button", { name: /Retry Start|Start New Session/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Open New Session" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("button", { name: /Try again|Start session/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open the new session" }).hasAttribute("disabled")).toBe(false);
     expect(mocks.launchDestination).toHaveBeenCalledTimes(1);
   });
 
@@ -705,10 +705,10 @@ describe("continuation project selection", () => {
     show({ ...session, projectPath: repo.path }); await loaded();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: other.path } });
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await screen.findByRole("alert");
     expect(screen.getByRole("combobox", { name: "Project" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Retry Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledTimes(2));
     expect(mocks.launchDestination.mock.calls[1][5]).toEqual(made);
     expect(mocks.launchDestination.mock.calls[1][3]).toBe(mocks.launchDestination.mock.calls[0][3]);
@@ -731,7 +731,7 @@ describe("agent accounts", () => {
     delivered();
     open(); await loaded();
     expect(screen.queryByTitle("Account")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, hereSettings, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   });
 
@@ -743,7 +743,7 @@ describe("agent accounts", () => {
     expect((await screen.findByTitle("Account")).textContent).toContain("work@example.com · Max");
     fireEvent.click(within(await openPickerSection("Account")).getByRole("menuitemradio", { name: /This Mac's login/ }));
     await waitFor(() => expect(screen.getByTitle("Account").textContent).toContain("This Mac's login"));
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launchDestination).toHaveBeenCalledWith(context, null, { ...hereSettings, account: "local" }, expect.any(String), expect.any(Function), undefined, expect.any(Function), context.cwd));
   });
 });
@@ -755,7 +755,7 @@ describe("continuing while the runtime is asked about automation", () => {
     open();
     await screen.findByRole("group", { name: "New session settings" });
     await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("issue_pipelines_list"));
-    expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
     await act(async () => answer([]));
     await loaded();
   });
@@ -767,7 +767,7 @@ describe("continuing while the runtime is asked about automation", () => {
     vi.mocked(invoke).mockImplementation(((command: string) => command === "issue_pipelines_list" ? reply() : Promise.resolve(undefined)) as never);
     mocks.launch.mockResolvedValue({ stage: "delivered" });
     open(); await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
     await waitFor(() => expect(mocks.launch).toHaveBeenCalledTimes(1));
     expect(mocks.launchDestination).not.toHaveBeenCalled();
   });

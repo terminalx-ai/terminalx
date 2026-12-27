@@ -36,7 +36,7 @@ afterEach(() => {
 describe("AdvancedTerminalSettings (PRO-192)", () => {
   it("persists terminal scrollback size in MB (1–64, default 10) to backend and prefs", async () => {
     render(<AdvancedTerminalSettings />);
-    const input = await screen.findByRole("spinbutton", { name: "Terminal scrollback" });
+    const input = await screen.findByRole("spinbutton", { name: "Terminal history in MB" });
     expect((input as HTMLInputElement).value).toBe("10");
 
     await act(async () => {
@@ -62,10 +62,10 @@ describe("AdvancedTerminalSettings (PRO-192)", () => {
     render(<AdvancedTerminalSettings />);
 
     // Add a preset.
-    fireEvent.click(screen.getByRole("button", { name: "Add preset" }));
-    fireEvent.change(screen.getByLabelText("Preset name"), { target: { value: "Tail server logs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add command" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tail server logs" } });
     fireEvent.change(screen.getByLabelText("Preset command"), { target: { value: "tail -f server.log" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add preset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     expect(getPrefs().newTabPresets).toHaveLength(1);
     const created = getPrefs().newTabPresets[0];
@@ -73,13 +73,13 @@ describe("AdvancedTerminalSettings (PRO-192)", () => {
 
     // Edit the preset.
     fireEvent.click(screen.getByRole("button", { name: "Edit preset Tail server logs" }));
-    fireEvent.change(screen.getByLabelText("Preset name"), { target: { value: "Dev server" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Dev server" } });
     fireEvent.change(screen.getByLabelText("Preset command"), { target: { value: "pnpm dev" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save preset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(getPrefs().newTabPresets[0]).toMatchObject({ id: created.id, name: "Dev server", command: "pnpm dev" });
 
     // Select the preset as Default for new tabs (installed agents & Terminal are also listed; unavailable agent excluded).
-    const select = screen.getByRole("combobox", { name: "Default for new tabs" }) as HTMLSelectElement;
+    const select = screen.getByRole("combobox", { name: "New tabs open" }) as HTMLSelectElement;
     const optionValues = Array.from(select.options).map((option) => option.value);
     expect(optionValues).toContain("terminal");
     expect(optionValues).toContain("agent:claude");

@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { badgeLabel, credentialBadge, providerBadge, StateBadge, type BadgeState } from "./StateBadge";
 import { appearance, stage } from "./testing/kit";
 
-// PRO-542: the small state pill of boards 25.03 and 25.04.
+// PRO-542: the state word of boards 25.03 and 25.04.
 vi.mock("react-native", () => import("@mobile/ui/testing/native"));
 vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/kit")).boardTheme(await actual()));
 vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit")).namedIcons());
@@ -12,30 +12,33 @@ const page = stage();
 const pill = () => page.byId("badge")!;
 
 it.each([
-  ["connected", "Connected", "#55b979", "#55b97924"],
-  ["ready", "Ready to use", "#55b979", "#55b97924"],
-  ["available", "Available", "#55b979", "#55b97924"],
-  ["attention-required", "Needs attention", "#db695f", "#db695f24"],
-  ["sign-in-required", "Sign-in required", "#d6a744", "#d6a74424"],
-  ["not-connected", "Not connected", "#ab9aa0", "#20181b"],
-  ["revoked", "Revoked", "#ab9aa0", "#20181b"],
-  ["not-offered", "Not offered", "#ab9aa0", "#20181b"],
-] as const)("draws %s as “%s”", async (state, words, color, fill) => {
+  ["connected", "Connected", "#62d991"],
+  ["ready", "Ready to use", "#62d991"],
+  ["available", "Available", "#62d991"],
+  ["attention-required", "Needs attention", "#ff7a7a"],
+  ["sign-in-required", "Sign-in required", "#f2b95a"],
+  ["not-connected", "Not connected", "#ababab"],
+  ["revoked", "Revoked", "#ababab"],
+  ["not-offered", "Not offered", "#ababab"],
+] as const)("draws %s as “%s”", async (state, words, color) => {
   await page.show(<StateBadge testID="badge" state={state} />);
   expect(pill().textContent).toBe(words);
   expect(badgeLabel(state)).toBe(words);
-  expect(page.styleOf(pill())).toMatchObject({ minHeight: 22, borderRadius: 7, paddingHorizontal: 8, backgroundColor: fill });
-  expect(page.styleOf(pill().firstElementChild)).toMatchObject({ color, fontSize: 12, fontWeight: "600" });
+  expect(page.styleOf(pill())).toMatchObject({ flexDirection: "row", alignItems: "center" });
+  // A word with its dot, never a filled badge; grey at rest is quieter still.
+  expect(page.styleOf(pill()).backgroundColor).toBeUndefined();
+  expect(page.styleOf(pill().firstElementChild).backgroundColor).toBe(color === "#ababab" ? "#8c8c8c" : color);
+  expect(page.styleOf(pill().lastElementChild)).toMatchObject({ color, fontSize: 13, fontWeight: "500" });
 });
 
 it("uses WCAG AA darker status colours in light, and takes the light palette's grey at rest", async () => {
   appearance.scheme = "light";
   await page.show(<StateBadge testID="badge" state="connected" />);
-  expect(page.styleOf(pill()).backgroundColor).toBe("#14532d24");
-  expect(page.styleOf(pill().firstElementChild).color).toBe("#14532d");
+  expect(page.styleOf(pill().firstElementChild).backgroundColor).toBe("#14532d");
+  expect(page.styleOf(pill().lastElementChild).color).toBe("#14532d");
   await page.show(<StateBadge testID="badge" state="not-connected" />);
-  expect(page.styleOf(pill()).backgroundColor).toBe("#f2f0ec");
-  expect(page.styleOf(pill().firstElementChild).color).toBe("#706d70");
+  expect(page.styleOf(pill().firstElementChild).backgroundColor).toBe("#707070");
+  expect(page.styleOf(pill().lastElementChild).color).toBe("#565656");
 });
 
 const field = { name: "apiKey", kind: "secret" as const, label: "Agent37 API key" };

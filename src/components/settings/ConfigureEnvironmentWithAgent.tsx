@@ -263,7 +263,7 @@ export function ConfigureEnvironmentWithAgent({
             </li>
             <li>The machine is private to you and is given none of the organization's configured secrets. A check that needs one will fail and be reported as failing.</li>
             <li>The organization's login for the agent you choose, and read access to the repositories you name, are placed on the machine for the agent to use.</li>
-            <li>The agent runs with permissions bypassed and reads whatever the repositories contain. Name only repositories you trust.</li>
+            <li>The agent runs with full access and reads whatever the repositories contain. Name only repositories you trust.</li>
           </ul>
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">
             Repositories (one per line: owner/name, or owner/name@branch)

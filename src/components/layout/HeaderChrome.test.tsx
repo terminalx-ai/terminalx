@@ -37,7 +37,7 @@ describe("one title strip icon button", () => {
 
   it("is the sidebar title strip's button too: Home, Search and Hide sidebar share it", () => {
     const source = readFileSync(join(here, "SidebarTitlebar.tsx"), "utf8");
-    const strip = source.slice(source.indexOf("export function SidebarTitlebar"), source.indexOf("// ---- Mark All as Read"));
+    const strip = source.slice(source.indexOf("export function SidebarTitlebar"), source.indexOf("// ---- Mark all as read"));
     expect(strip.match(/HEADER_ICON_BUTTON/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
     expect(strip).not.toContain("rounded-lg");
   });

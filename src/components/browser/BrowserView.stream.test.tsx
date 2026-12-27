@@ -50,17 +50,23 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+/** At Fit the viewport settings wait in the browser's menu. */
+const openViewport = () => {
+  fireEvent.pointerDown(screen.getByTestId("browser-toolbar-overflow"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(screen.getByTestId("browser-overflow-viewport"));
+};
+
 describe("BrowserView with shared page streams", () => {
   it("keeps the toolbar and emulation in sync when returning during the stop grace period", () => {
     const { rerender } = render(view("a"));
     goLive("a");
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    openViewport();
     fireEvent.click(screen.getByTestId("browser-emulate-network-offline"));
     fireEvent.click(screen.getByTestId("browser-emulate-theme-dark"));
 
     rerender(view("b"));
     goLive("b");
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    openViewport();
     expect(screen.getByTestId("browser-emulate-network-online").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("browser-emulate-theme-auto").getAttribute("aria-pressed")).toBe("true");
 
@@ -68,7 +74,7 @@ describe("BrowserView with shared page streams", () => {
       vi.advanceTimersByTime(300);
     });
     rerender(view("a"));
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    openViewport();
     expect(screen.getByTestId("browser-emulate-network-offline").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("browser-emulate-theme-dark").getAttribute("aria-pressed")).toBe("true");
     const calls = invoke.mock.calls.filter(([, args]) => args?.pageId === "a");
@@ -89,7 +95,7 @@ describe("BrowserView with shared page streams", () => {
 
   it("applies JPEG once when the initial PNG stream becomes live", () => {
     render(view("starting"));
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    openViewport();
     fireEvent.click(screen.getByTestId("browser-format-jpeg"));
     expect(screen.getByTestId("browser-format-jpeg").getAttribute("aria-pressed")).toBe("true");
     const casts = () => invoke.mock.calls.filter(([cmd]) => cmd === "browser_screencast");

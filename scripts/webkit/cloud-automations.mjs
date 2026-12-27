@@ -11,6 +11,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { CloudSchedulesDialog } from '/src/components/cloud/CloudSchedulesDialog.tsx';
 import { Toasts } from '/src/components/ui/Toasts.tsx';
+import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { api } from '/src/lib/api.ts';
 import { bootAccount } from '/src/lib/account.ts';
 import { bootCloudCatalog } from '/src/lib/cloudCatalog.ts';
@@ -66,7 +67,7 @@ api.cloudAutomationSetActive = async (id,active) => {calls.push({kind:'active',i
 api.cloudScheduleDelete = async (id) => {calls.push({kind:'delete',id});};
 api.cloudSchedulesPauseAll = async () => {calls.push({kind:'pause-all'});return {paused:1};};
 await refreshDataPrivacy();await bootAccount();bootCloudCatalog();
-createRoot(document.getElementById('root')).render(<><CloudSchedulesDialog orgId='o1' workspaceId='w1' name='Automation lab' onClose={()=>{}}/><Toasts /></>);
+createRoot(document.getElementById('root')).render(<TooltipProvider><CloudSchedulesDialog orgId='o1' workspaceId='w1' name='Automation lab' onClose={()=>{}}/><Toasts /></TooltipProvider>);
 `;
 const stub = readFileSync(new URL('./tauri-stub.js', import.meta.url), 'utf8');
 const server = await createCheckServer({server:{host:'127.0.0.1' },plugins:[{
@@ -78,21 +79,21 @@ let browser;
 async function checkFreshRunRows(page, dialog) {
  await dialog.getByRole('button',{name:'Show runs',exact:true}).click();
  const pending=dialog.getByTestId('automation-run-pending');
- await pending.getByText(/Creating workspace/).waitFor();
- await pending.getByText('Run workspace not allocated.',{exact:true}).waitFor();
- await dialog.getByTestId('automation-run-placeholder').getByText('Run workspace not allocated.',{exact:true}).waitFor();
+ await pending.getByText(/Creating VM/).waitFor();
+ await pending.getByText('Run VM not allocated.',{exact:true}).waitFor();
+ await dialog.getByTestId('automation-run-placeholder').getByText('Run VM not allocated.',{exact:true}).waitFor();
  const allocated=dialog.getByTestId('automation-run-allocated');
- await allocated.getByText('Workspace ID run-own',{exact:true}).waitFor();
- assert.equal(await allocated.getByText('Workspace Previous run name',{exact:true}).count(),0,'the earlier list never labels the run');
+ await allocated.getByText('VM ID run-own',{exact:true}).waitFor();
+ assert.equal(await allocated.getByText('VM Previous run name',{exact:true}).count(),0,'the earlier list never labels the run');
  await page.evaluate(() => { window.finishAutomationCatalogList(); });
- await allocated.getByText('Workspace PR review workspace',{exact:true}).waitFor();
- assert.equal(await dialog.getByText('Workspace Automation template',{exact:true}).count(),0,'the template never labels a run');
+ await allocated.getByText('VM PR review workspace',{exact:true}).waitFor();
+ assert.equal(await dialog.getByText('VM Automation template',{exact:true}).count(),0,'the template never labels a run');
  await allocated.getByText(/Archive due .*archival not observed/).waitFor();
  const archived=dialog.getByTestId('automation-run-archived');
- await archived.getByText('Workspace ID run-archived',{exact:true}).waitFor();
+ await archived.getByText('VM ID run-archived',{exact:true}).waitFor();
  await archived.getByText(/^Archived /).waitFor();
- assert.equal(await dialog.getByRole('button',{name:'Open run workspace',exact:true}).count(),2,'only allocated run workspaces, including archived, enable navigation');
- assert.equal(await archived.getByRole('button',{name:'Open run workspace',exact:true}).count(),1,'observed archival retains its own workspace link');
+ assert.equal(await dialog.getByRole('button',{name:'Open run VM',exact:true}).count(),2,'only allocated run workspaces, including archived, enable navigation');
+ assert.equal(await archived.getByRole('button',{name:'Open run VM',exact:true}).count(),1,'observed archival retains its own workspace link');
 }
 try {
  await server.listen();browser=await launch();
@@ -115,8 +116,8 @@ try {
   const missingId = page.getByRole('option',{name:'acme/no-id (repository ID unavailable)',exact:true});
   assert(await missingId.evaluate(el=>el.getAttribute('aria-disabled')==='true' && el.hasAttribute('data-disabled')), 'missing authoritative repository ID disables the option');
   await page.getByRole('option',{name:'acme/repo',exact:true}).click();
-  await dialog.getByRole('combobox',{name:'Workspace mode',exact:true}).click();
-  await page.getByRole('option',{name:'New workspace per run',exact:true}).click();
+  await dialog.getByRole('combobox',{name:'VM mode',exact:true}).click();
+  await page.getByRole('option',{name:'New VM per run',exact:true}).click();
   await dialog.getByLabel('Archive after days',{exact:true}).fill('365');
   await dialog.getByLabel('Allow pull requests from forks',{exact:true}).check();
   await dialog.getByTestId('cloud-schedule-cost').getByText(/Creation is already included/).waitFor();
@@ -166,8 +167,8 @@ try {
   await page.getByText('Webhook secret rotated',{exact:true}).waitFor();
   assert.equal(await page.getByText(/^rotate-b{72}$/).count(),0,'closing removes the rotated secret immediately');
   await dialog.getByRole('button',{name:'Show runs',exact:true}).click();
-  await dialog.getByTestId('automation-run-webhook-failed').getByText(/prompt exceeded 32 KiB.*· Webhook/).waitFor();
-  await dialog.getByTestId('automation-run-manual-completed').getByText(/Completed · Manual/).waitFor();
+  await dialog.getByTestId('automation-run-webhook-failed').getByText(/prompt exceeded 32 KiB.*Webhook/).waitFor();
+  await dialog.getByTestId('automation-run-manual-completed').getByText(/Completed.*Manual/).waitFor();
   await checkLayout(dialog,'rotated state and run history');
   assert.deepEqual(errors,[]);await page.close();console.log('ok cloud-automations '+width+'px: real form, single trigger, filters, authoritative IDs, fresh quote, run states and webhook create/rotate');
  }
@@ -188,8 +189,8 @@ try {
  await dialog.getByRole('checkbox',{name:/I understand this task starts/}).check();
  assert(await dialog.getByRole('button',{name:'Create scheduled task',exact:true}).isEnabled(),'valid legacy form and spend consent permit create before switching mode');
  const priorEstimates=await page.evaluate(()=>window.automationCalls.filter(c=>c.kind==='estimate').length);
- await dialog.getByRole('combobox',{name:'Workspace mode',exact:true}).click();
- await page.getByRole('option',{name:'New workspace per run',exact:true}).click();
+ await dialog.getByRole('combobox',{name:'VM mode',exact:true}).click();
+ await page.getByRole('option',{name:'New VM per run',exact:true}).click();
  // The quote debounce is 400ms: observe beyond two complete debounce windows.
  await page.waitForTimeout(1000);
  assert(await dialog.getByRole('button',{name:'Create scheduled task',exact:true}).isDisabled());

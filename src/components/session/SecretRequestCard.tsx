@@ -245,11 +245,11 @@ const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   expired: "Expired",
 };
 
-const STATE_PILL_CLASS: Record<SecretRequestCardState, string> = {
-  pending: "tx-pill-waiting",
-  approved: "tx-pill-success",
-  denied: "tx-pill-error",
-  expired: "tx-pill-neutral",
+const STATE_TEXT: Record<SecretRequestCardState, string> = {
+  pending: "text-warning",
+  approved: "text-success",
+  denied: "text-destructive",
+  expired: "text-muted-foreground",
 };
 
 export function SecretRequestCard({
@@ -294,7 +294,7 @@ export function SecretRequestCard({
   const hasDenyHandler = Boolean(onDeny || onDecision);
   const validState = state && Object.hasOwn(STATUS_LABELS, state) ? state : null;
   const statusLabel = validState ? STATUS_LABELS[validState] : "Unavailable";
-  const pillClass = validState ? STATE_PILL_CLASS[validState] : "tx-pill-neutral";
+  const pillClass = validState ? STATE_TEXT[validState] : "text-muted-foreground";
 
   function handleAction(kind: "approve" | "deny") {
     if (state !== "pending" || busy || blocked) return;
@@ -330,8 +330,8 @@ export function SecretRequestCard({
       className="animate-fade-in overflow-hidden rounded-panel border border-border-control bg-popover shadow-elevated"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
-        <p className={cn("tx-status-pill text-2xs uppercase tracking-wide", pillClass)}>
-          <KeyRound className="size-3" aria-hidden="true" />
+        <p className={cn("flex items-center gap-1.5 text-xs font-medium", pillClass)}>
+          <KeyRound className="size-3.5" aria-hidden="true" />
           1Password secret request
         </p>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">

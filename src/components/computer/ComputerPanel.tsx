@@ -32,9 +32,9 @@ type Place = "local" | "cloud";
 type Busy = "start" | "stop" | "reset" | "runtime" | null;
 
 const BUSY_TEXT: Record<Exclude<Busy, null>, string> = {
-  start: "Starting the Local VM… The first start downloads the desktop (about 450 MB).",
-  stop: "Stopping the Local VM…",
-  reset: "Removing the Local VM…",
+  start: "Starting the local VM… The first start downloads the desktop (about 450 MB).",
+  stop: "Stopping the local VM…",
+  reset: "Removing the local VM…",
   runtime: "Starting the container runtime…",
 };
 
@@ -216,7 +216,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
       <div className="flex h-full flex-col">
         <div className="min-h-0">
           <Screen>
-            <Message title="Couldn’t check the Local VM" actions={<Button size="sm" variant="outline" onClick={() => void refresh()}>Try again</Button>}>
+            <Message title="Couldn’t check the local VM" actions={<Button size="sm" variant="outline" onClick={() => void refresh()}>Try again</Button>}>
               <span role="alert" className="text-destructive">{error}</span>
             </Message>
           </Screen>
@@ -228,7 +228,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   if (status.state === "no_runtime") {
     return idle(
       <Message title="Needs Docker or Podman" actions={check}>
-        The Local VM is a Linux desktop in a container. {isMac ? <>Install Docker Desktop, or Colima with <code className="font-mono">brew install colima docker</code>.</> : "Install Docker Desktop or Podman."}
+        The local VM is a Linux desktop in a container. {isMac ? <>Install Docker Desktop, or Colima with <code className="font-mono">brew install colima docker</code>.</> : "Install Docker Desktop or Podman."}
       </Message>,
     );
   }
@@ -248,13 +248,13 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           </>
         }
       >
-        The Local VM runs on {runtime}. Start it to use the VM.
+        The local VM runs on {runtime}. Start it to use the VM.
       </Message>,
     );
   }
   if (status.state !== "running" || !status.viewer) {
     return idle(
-      <Message title="A Linux desktop for you and your agents" actions={<Button size="sm" onClick={() => void act("start", api.localVm.start)}>Start Local VM</Button>}>
+      <Message title="A Linux desktop for you and your agents" actions={<Button size="sm" onClick={() => void act("start", api.localVm.start)}>Start local VM</Button>}>
         Watch it here and take control when you need to. Select its desktop attachment separately for an agent tab.
       </Message>,
     );
@@ -309,7 +309,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
           {quality === "sharp" ? "Sharp" : quality === "low" ? "Low" : "Balanced"}
         </Button>
         {control && (
-          <Button size="xs" variant="ghost" disabled={view !== "connected"} title="Paste clipboard into Local VM" onClick={() => void pasteToLocalVm()}>
+          <Button size="xs" variant="ghost" disabled={view !== "connected"} title="Paste clipboard into local VM" onClick={() => void pasteToLocalVm()}>
             <Clipboard className="size-3" aria-hidden />
           </Button>
         )}
@@ -331,8 +331,8 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
       </div>
       <ConfirmDialog
         open={confirmReset}
-        title="Reset the Local VM?"
-        action="Reset Local VM"
+        title="Reset the local VM?"
+        action="Reset local VM"
         destructive
         busy={busy === "reset"}
         onAction={() => {
@@ -341,7 +341,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
         }}
         onCancel={() => setConfirmReset(false)}
       >
-        This removes the Local VM container and any files or apps installed inside it, then starts fresh next time.
+        This removes the local VM container and any files or apps installed inside it, then starts fresh next time.
       </ConfirmDialog>
     </div>
   );
@@ -482,21 +482,21 @@ function CloudVm({ active }: { active: boolean }) {
     return (
       <Screen>
         <Message
-          title={!signedIn ? "Sign in to use Cloud VMs" : "No Cloud VMs yet"}
+          title={!signedIn ? "Sign in to use cloud VMs" : "No cloud VMs yet"}
           actions={
             <>
               <Button size="sm" onClick={() => openCloudSetup({ kind: "create" })}>
-                Set up Cloud VMs
+                Set up cloud VMs
               </Button>
               <Button size="sm" variant="outline" onClick={() => openCloudVms()}>
-                Open Cloud VMs
+                Open cloud VMs
               </Button>
             </>
           }
         >
           {!signedIn
-            ? "Sign in to view and interact with browsers and desktop apps running in your Cloud VMs."
-            : "Launch a Cloud VM to view and interact with its desktop and browser right beside your chat."}
+            ? "Sign in to view and interact with browsers and desktop apps running in your cloud VMs."
+            : "Launch a cloud VM to view and interact with its desktop and browser right beside your chat."}
         </Message>
       </Screen>
     );
@@ -532,11 +532,11 @@ function CloudVm({ active }: { active: boolean }) {
           options={options}
           className="h-6 min-w-0 flex-1 rounded-md px-2 text-xs"
         />
-        <WithTooltip label="Open Cloud VMs">
+        <WithTooltip label="Open cloud VMs">
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label="Open Cloud VMs"
+            aria-label="Open cloud VMs"
             onClick={() => openCloudVms()}
           >
             <Cloud className="size-3.5" aria-hidden />
@@ -579,7 +579,7 @@ function CloudVm({ active }: { active: boolean }) {
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
               <ProcessingMark tone="current" decorative className="size-4" />
               <p className="text-sm font-medium text-foreground">Deleting {selected.workspace.name}…</p>
-              <span className="max-w-[34ch] leading-relaxed">Removing this Cloud VM and releasing its resources.</span>
+              <span className="max-w-[34ch] leading-relaxed">Removing this cloud VM and releasing its resources.</span>
             </div>
           </Screen>
         ) : selected && isSuspended ? (
@@ -599,11 +599,11 @@ function CloudVm({ active }: { active: boolean }) {
                   }}
                 >
                   {resumingVm ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Play className="size-3.5" aria-hidden />}
-                  <span>{resumingVm ? "Resuming…" : "Resume VM"}</span>
+                  <span>{resumingVm ? "Waking…" : "Wake VM"}</span>
                 </Button>
               }
             >
-              Resume this Cloud VM to view and interact with its live desktop and browser.
+              Wake this cloud VM to view and interact with its live desktop and browser.
               {resumeError && <p role="alert" className="mt-2 text-destructive">{resumeError}</p>}
             </Message>
           </Screen>
@@ -621,11 +621,11 @@ function CloudVm({ active }: { active: boolean }) {
               title={selected ? `${selected.workspace.name} needs attention` : "Cloud VM unavailable"}
               actions={
                 <Button size="sm" variant="outline" onClick={() => openCloudVms()}>
-                  Open Cloud VMs
+                  Open cloud VMs
                 </Button>
               }
             >
-              Open Cloud VMs to inspect or restart this workspace before connecting to its desktop.
+              Open cloud VMs to inspect or restart this VM before connecting to its desktop.
             </Message>
           </Screen>
         )}

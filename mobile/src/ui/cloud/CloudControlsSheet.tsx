@@ -23,9 +23,9 @@ export interface CloudControlsSheetProps {
 const DEFAULT_EFFORTS = ["low", "medium", "high", "max"] as const;
 
 /**
- * Live Model, Effort, and non-Bypass Permission Mode sheet for a running cloud
+ * Live Model, Effort, and non-Bypass Permission mode sheet for a running cloud
  * agent tab (PRO-632, board 32.01). Strictly enforces `BYPASS_NOT_FROM_PHONE`:
- * Bypass permissions is displayed as Desktop-only and can never be selected
+ * Full access is displayed as Desktop-only and can never be selected
  * from a phone.
  */
 export function CloudControlsSheet({
@@ -109,7 +109,7 @@ export function CloudControlsSheet({
     return currentEffort && !base.includes(currentEffort) ? [...base, currentEffort] : base;
   }, [activeModel, currentEffort]);
 
-  // Always exclude Bypass permissions from selectable choices (PRO-632).
+  // Always exclude Full access from selectable choices (PRO-632).
   const modes = useMemo(
     () => phoneModes(agent?.modes?.length ? agent.modes : null),
     [agent],
@@ -183,7 +183,7 @@ export function CloudControlsSheet({
           },
         ]}
       >
-        <Pressable
+        <Pressable hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel="Close agent settings"
           onPress={onClose}
@@ -201,7 +201,7 @@ export function CloudControlsSheet({
               {agentLabel} · Live cloud tab · Applies immediately
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             testID="cloud-controls-close"
             accessibilityRole="button"
             accessibilityLabel="Close settings"
@@ -233,12 +233,12 @@ export function CloudControlsSheet({
           {/* Model Picker */}
           {models.length > 0 ? (
             <View style={styles.section}>
-              <Text style={[styles.sectionLabel, { color: palette.muted }]}>MODEL</Text>
+              <Text style={[styles.sectionLabel, { color: palette.ink }]}>Model</Text>
               <View style={styles.modelChips}>
                 {models.map((item) => {
                   const selected = item.id === (currentModelId ?? activeModel?.id);
                   return (
-                    <Pressable
+                    <Pressable hitSlop={3}
                       key={item.id}
                       testID={`cloud-model-${item.id}`}
                       accessibilityRole="button"
@@ -251,7 +251,7 @@ export function CloudControlsSheet({
                         {
                           backgroundColor: selected ? palette.selected : palette.raised,
                           borderColor: selected ? `${palette.accent}66` : palette.border,
-                          opacity: disabled ? 0.5 : pressed ? 0.8 : 1,
+                          opacity: disabled ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}
                     >
@@ -276,12 +276,12 @@ export function CloudControlsSheet({
           {/* Effort Picker */}
           {efforts.length > 0 ? (
             <View style={styles.section}>
-              <Text style={[styles.sectionLabel, { color: palette.muted }]}>EFFORT</Text>
+              <Text style={[styles.sectionLabel, { color: palette.ink }]}>Effort</Text>
               <View style={[styles.effortGrid, { backgroundColor: palette.raised, borderColor: palette.border }]}>
                 {efforts.map((effort) => {
                   const selected = effort === currentEffort;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={4}
                       key={effort}
                       testID={`cloud-effort-${effort}`}
                       accessibilityRole="button"
@@ -294,7 +294,7 @@ export function CloudControlsSheet({
                         selected
                           ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
                           : null,
-                        { opacity: disabled ? 0.5 : pressed ? 0.8 : 1 },
+                        { opacity: disabled ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                       ]}
                     >
                       <Text
@@ -314,7 +314,7 @@ export function CloudControlsSheet({
 
           {/* Non-Bypass Permission Modes */}
           <View style={styles.section}>
-            <Text style={[styles.sectionLabel, { color: palette.muted }]}>PERMISSION MODE</Text>
+            <Text style={[styles.sectionLabel, { color: palette.ink }]}>Permission mode</Text>
             <View style={[styles.modeCard, { backgroundColor: palette.page, borderColor: palette.border }]}>
               {modes.map((mode, index) => {
                 const selected = mode.id === currentMode;
@@ -331,7 +331,7 @@ export function CloudControlsSheet({
                       styles.modeRow,
                       index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
                       selected ? { backgroundColor: palette.selected } : null,
-                      { opacity: disabled ? 0.55 : pressed ? 0.8 : 1 },
+                      { opacity: disabled ? 0.55 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
                     <View style={styles.modeCopy}>
@@ -356,15 +356,15 @@ export function CloudControlsSheet({
               <ShieldOff size={16} color={palette.faint} style={styles.bypassIcon} />
               <View style={styles.bypassCopy}>
                 <View style={styles.bypassHeader}>
-                  <Text style={[styles.bypassTitle, { color: palette.muted }]}>Bypass permissions</Text>
-                  <View style={[styles.desktopBadge, { backgroundColor: palette.selected }]}>
+                  <Text style={[styles.bypassTitle, { color: palette.muted }]}>Full access</Text>
+                  <View style={[styles.desktopBadge]}>
                     <Text style={[styles.desktopBadgeText, { color: palette.muted }]}>Desktop only</Text>
                   </View>
                 </View>
                 <Text style={[styles.bypassText, { color: palette.muted }]}>
                   {BYPASS_NOT_FROM_PHONE}{" "}
                   {isCurrentlyBypass
-                    ? "This tab was started in Bypass on desktop; pick any mode above to tighten permissions."
+                    ? "This tab was started in Full access on desktop; pick any mode above to tighten permissions."
                     : "Switch on the TerminalX desktop app if unattended full access is required."}
                 </Text>
               </View>
@@ -380,8 +380,8 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)" },
   sheet: {
     maxHeight: "86%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -418,7 +418,7 @@ const styles = StyleSheet.create({
   loadingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   loadingText: { fontSize: 13, lineHeight: 18 },
   section: { gap: 8 },
-  sectionLabel: { fontSize: 11, fontWeight: "600", letterSpacing: 0.6 },
+  sectionLabel: { fontSize: 15, fontWeight: "600" },
   modelChips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   modelChip: {
     minHeight: 38,
@@ -431,7 +431,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   modelChipText: { fontSize: 13, lineHeight: 18 },
-  modelAliasTag: { fontSize: 11, lineHeight: 15 },
+  modelAliasTag: { fontSize: 12, lineHeight: 16 },
   effortGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -444,7 +444,7 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     minWidth: 64,
     minHeight: 36,
-    borderRadius: 9,
+    borderRadius: 10,
     paddingHorizontal: 8,
     paddingVertical: 6,
     alignItems: "center",
@@ -466,13 +466,13 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   modeCopy: { flex: 1, minWidth: 0, gap: 2 },
-  modeLabel: { fontSize: 14, lineHeight: 19 },
+  modeLabel: { fontSize: 15, lineHeight: 20 },
   modeHint: { fontSize: 12, lineHeight: 17 },
   bypassCard: {
     marginTop: 4,
     paddingHorizontal: 13,
     paddingVertical: 10,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "flex-start",
@@ -482,7 +482,7 @@ const styles = StyleSheet.create({
   bypassCopy: { flex: 1, minWidth: 0, gap: 3 },
   bypassHeader: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
   bypassTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
-  desktopBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  desktopBadgeText: { fontSize: 11, fontWeight: "600", lineHeight: 14 },
+  desktopBadge: {  },
+  desktopBadgeText: { fontSize: 12, fontWeight: "600", lineHeight: 16 },
   bypassText: { fontSize: 12, lineHeight: 17 },
 });

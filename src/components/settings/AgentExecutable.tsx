@@ -1,7 +1,6 @@
 // PRO-157: which program an agent runs as, and the agent's own settings file.
-// Settings → Agents shows both on each agent's tab (screens 10.01, 10.02,
-// 10.14); Advanced shows the executables again (09.29). One stored value,
-// `agents.executables` in settings.json, backs every row.
+// Settings → Agents shows both in each agent's details (screens 10.01, 10.02,
+// 10.14). One stored value, `agents.executables` in settings.json, backs them.
 import { dirName } from "@/lib/paths";
 import { fileManager } from "@/lib/platform";
 import { useCallback, useEffect, useState } from "react";
@@ -64,9 +63,9 @@ export function useAgentExecutable(harness: string, onChanged?: () => void) {
 
 /**
  * The path field with Browse… inside it and Reset beside it (10.01), and under it what new tabs run and its version,
- * or why the chosen program was refused. `resetLabel` is Advanced's "Use system Claude Code" (09.29).
+ * or why the chosen program was refused.
  */
-export function AgentExecutableRow({ harness, agentName, title = "Executable", resetLabel = "Reset", description, onChanged, last, inCard }: {
+export function AgentExecutableRow({ harness, agentName, title = "Program", resetLabel = "Reset", description, onChanged, last, inCard }: {
   harness: string;
   agentName: string;
   title?: string;
@@ -95,7 +94,7 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
     <div className="min-w-0">
       <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>{title}</div>
       <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
-        {description ?? "Leave empty to use the version TerminalX finds on your PATH. TerminalX checks it with --version."}
+        {description ?? "Empty uses the one your terminal finds."}
       </div>
     </div>
     <div className="flex gap-2">

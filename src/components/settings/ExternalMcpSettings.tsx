@@ -8,10 +8,8 @@ import {
   Lock,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   Trash2,
 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { copyText } from "@/lib/clipboard";
@@ -26,10 +24,12 @@ import {
   type ExternalMcpStatusView,
 } from "@/lib/externalMcp";
 import { useSettingsFile } from "@/lib/settingsFile";
+import { StateWord } from "@/components/ui/page";
+import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const inputClass =
-  "h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+  "tx-field h-8 w-full rounded-[10px] bg-transparent px-3 text-xs outline-none placeholder:text-faint disabled:opacity-50";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -142,7 +142,7 @@ export function ExternalMcpSettings() {
       if (!mountedRef.current) return;
       setError(null);
       setCopiedKey(key);
-      setNotice(`Copied ${label} to clipboard.`);
+      setNotice(`Copied ${label}.`);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -202,7 +202,7 @@ export function ExternalMcpSettings() {
     const publicUrl = publicUrlError ? cfg.publicUrl ?? null : publicUrlDraft.trim() || null;
     void applySettings(
       { ...cfg, enabled, port, publicUrl },
-      enabled ? "External MCP server started on loopback." : "External MCP server stopped.",
+      enabled ? "On. Other apps can connect now." : "Off. No other app can connect.",
     );
   };
 
@@ -214,7 +214,7 @@ export function ExternalMcpSettings() {
         port: parsedPort,
         publicUrl: publicUrlDraft.trim() || null,
       },
-      "Saved External MCP network settings.",
+      "Saved.",
     );
   };
 
@@ -226,7 +226,7 @@ export function ExternalMcpSettings() {
       const updated = await externalMcp.generateConsentPin();
       syncStatus(updated);
       setNowSecs(Math.floor(Date.now() / 1000));
-      setNotice("Generated a new one-time 6-digit Consent PIN (valid for 5 minutes).");
+      setNotice("New code. It works once, for 5 minutes.");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -241,7 +241,7 @@ export function ExternalMcpSettings() {
     try {
       const updated = await externalMcp.rotateToken();
       syncStatus(updated);
-      setNotice("Rotated static Bearer token. Previous static tokens are immediately invalid.");
+      setNotice("New token made. The old one no longer works.");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -256,7 +256,7 @@ export function ExternalMcpSettings() {
     try {
       const updated = await externalMcp.revokeClient(clientId);
       syncStatus(updated);
-      setNotice(`Revoked OAuth access for “${clientName}”.`);
+      setNotice(`“${clientName}” can no longer connect.`);
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -271,7 +271,7 @@ export function ExternalMcpSettings() {
     try {
       const updated = await externalMcp.revokeAllClients();
       syncStatus(updated);
-      setNotice("Revoked all authorized external OAuth clients.");
+      setNotice("No app can connect any more.");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -303,7 +303,7 @@ export function ExternalMcpSettings() {
         const refreshedSnippets = await externalMcp.clientConfig(false);
         setSnippets(refreshedSnippets);
       }
-      setNotice("HTTPS quick tunnel is active. Use the HTTPS MCP URL + a Consent PIN to connect ChatGPT or Grok.");
+      setNotice("The public address is on. Give it to ChatGPT or Grok, with a one-time code.");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -322,7 +322,7 @@ export function ExternalMcpSettings() {
         const refreshedSnippets = await externalMcp.clientConfig(false);
         setSnippets(refreshedSnippets);
       }
-      setNotice("Stopped HTTPS tunnel.");
+      setNotice("The public address is off.");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -352,7 +352,7 @@ export function ExternalMcpSettings() {
         setError("Bearer token is unavailable.");
         return;
       }
-      await copyWithFeedback("bearerToken", withToken.bearerToken, "static Bearer token");
+      await copyWithFeedback("bearerToken", withToken.bearerToken, "the token");
     } catch (e: unknown) {
       setError(formatError(e));
     } finally {
@@ -366,51 +366,15 @@ export function ExternalMcpSettings() {
   const isHttps = effectiveUrl.startsWith("https://");
 
   return (
-    <section
-      aria-label="External MCP Server"
-      className="flex flex-col gap-3 rounded-lg border border-hairline p-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-medium text-foreground">External MCP Server</h3>
-            <span
-              className={cn(
-                "inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-medium",
-                status?.running
-                  ? "bg-add/15 text-add"
-                  : "bg-veil-strong text-muted-foreground",
-              )}
-            >
-              {status?.running ? `Running · 127.0.0.1:${cfg?.port ?? DEFAULT_EXTERNAL_MCP_PORT}` : "Off"}
-            </span>
-            {status?.tunnelRunning && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-2xs font-medium text-accent">
-                <Globe aria-hidden className="size-3" />
-                HTTPS Tunnel
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Expose TerminalX over Streamable HTTP + OAuth 2.1 so ChatGPT, Grok, Groq API, Muse, Cursor, or Claude Desktop can connect safely.
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || tunnelBusy}
-          onClick={() => void refresh()}
-        >
-          {busy ? <ProcessingMark size={14} tone="current" decorative /> : <RefreshCw aria-hidden className="size-3.5" />}
-          Refresh
-        </Button>
-      </div>
-
-      <div className="flex items-start gap-2 rounded-md border border-hairline bg-veil-raised px-3 py-2 text-xs text-muted-foreground">
-        <ShieldCheck aria-hidden className="mt-0.5 size-3.5 shrink-0 text-add" />
-        <span>
-          Binds strictly to loopback (<span className="font-mono text-foreground">127.0.0.1</span>). Remote OAuth clients cannot authorize without a one-time 6-digit Consent PIN from this window. Paired machines and Cloud workspaces stay blocked unless you opt in below.
-        </span>
+    <SettingsFold title="Let other apps use TerminalX" note={status?.running ? "On" : "Off · for ChatGPT, Cursor, Claude Desktop and others"} data-testid="external-mcp">
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <StateWord tone={status?.running ? "done" : "neutral"}>{status?.running ? `On at 127.0.0.1:${cfg?.port ?? DEFAULT_EXTERNAL_MCP_PORT}` : "Off"}</StateWord>
+          {status?.tunnelRunning && <StateWord tone="done">Public address on</StateWord>}
+          <span>Only this computer can reach it. An app gets in with a one-time code from this window.</span>
+        </p>
+        <Button size="xs" variant="ghost" busy={busy} disabled={tunnelBusy} onClick={() => void refresh()}><RefreshCw aria-hidden />Refresh</Button>
       </div>
 
       {(error || status?.lastError) && (
@@ -424,7 +388,7 @@ export function ExternalMcpSettings() {
         </p>
       )}
 
-      <div className="flex flex-col divide-y divide-hairline">
+      <div className={SETTINGS_CARD_CONTAINER_CLASS}>
         <RegisteredSetting
           setting="mcp.externalServer"
           control={
@@ -448,8 +412,8 @@ export function ExternalMcpSettings() {
                     void applySettings(
                       { ...cfg, readOnly },
                       readOnly
-                        ? "Switched External MCP to read-only mode."
-                        : "Allowed write tools (sessions, prompts, memory) for authorized external MCP clients.",
+                        ? "Connected apps can only look now."
+                        : "Connected apps can start sessions, send messages and change memory now.",
                     )
                   }
                 />
@@ -466,8 +430,8 @@ export function ExternalMcpSettings() {
                     void applySettings(
                       { ...cfg, allowPairedMachines },
                       allowPairedMachines
-                        ? "Enabled cross-machine access for clients holding the mcp:machines scope."
-                        : "Blocked paired remote machine access from External MCP.",
+                        ? "Apps that ask for it can work on your other computers."
+                        : "Your other computers are out of reach.",
                     )
                   }
                 />
@@ -484,8 +448,8 @@ export function ExternalMcpSettings() {
                     void applySettings(
                       { ...cfg, allowCloud },
                       allowCloud
-                        ? "Enabled Cloud workspace access for clients holding the mcp:cloud scope."
-                        : "Blocked Cloud workspace access from External MCP.",
+                        ? "Apps that ask for it can work in your cloud VMs."
+                        : "Your cloud VMs are out of reach.",
                     )
                   }
                 />
@@ -496,12 +460,12 @@ export function ExternalMcpSettings() {
       </div>
 
       {cfg && (
-        <div className="flex flex-col gap-3 border-t border-hairline pt-3">
+        <div className="flex flex-col gap-3">
           {/* Endpoint, Port & HTTPS Tunnel */}
           <div className="grid gap-3 sm:grid-cols-2">
             <RegisteredSetting setting="mcp.externalPort">
               <label className="flex flex-col gap-1 text-xs">
-                <span className="font-medium text-foreground">Loopback port</span>
+                <span className="font-medium text-foreground">Port on this computer</span>
                 <input
                   type="number"
                   min={1024}
@@ -538,7 +502,7 @@ export function ExternalMcpSettings() {
                 disabled={busy || Boolean(portError || publicUrlError)}
                 onClick={handleSaveNetwork}
               >
-                Save network settings
+                Save
               </Button>
             )}
             {status?.tunnelRunning ? (
@@ -549,7 +513,7 @@ export function ExternalMcpSettings() {
                 onClick={() => void handleStopTunnel()}
               >
                 <Globe aria-hidden className="size-3.5" />
-                {tunnelBusy ? "Stopping tunnel…" : "Stop HTTPS Tunnel"}
+                {tunnelBusy ? "Turning off…" : "Turn off public address"}
               </Button>
             ) : (
               <Button
@@ -559,49 +523,49 @@ export function ExternalMcpSettings() {
                 onClick={() => void handleStartTunnel()}
                 title={
                   !status?.cloudflaredAvailable
-                    ? "Install cloudflared (brew install cloudflared) to start a quick HTTPS tunnel"
+                    ? "Install cloudflared first"
                     : !status?.running
-                      ? "Enable the External MCP Server first"
-                      : "Start a temporary Cloudflare HTTPS tunnel to 127.0.0.1"
+                      ? "Turn it on first"
+                      : "A temporary https:// address, through Cloudflare"
                 }
               >
                 <Globe aria-hidden className="size-3.5" />
-                {tunnelBusy ? "Starting HTTPS Tunnel…" : "Start HTTPS Tunnel (cloudflared)"}
+                {tunnelBusy ? "Turning on…" : "Get a public address"}
               </Button>
             )}
             {status && !status.cloudflaredAvailable && (
               <span className="text-xs text-muted-foreground">
-                Install <span className="font-mono text-foreground">cloudflared</span> for one-click HTTPS tunneling, or enter a custom HTTPS public URL.
+                Install <span className="font-mono text-foreground">cloudflared</span> to get a public address with one press, or enter your own above.
               </span>
             )}
           </div>
 
           {/* Effective MCP Endpoint + One-Time 6-Digit Consent PIN */}
-          <div className="flex flex-col gap-2 rounded-md border border-hairline bg-veil-raised p-3">
+          <div className="flex flex-col gap-2 rounded-xl border border-hairline p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-xs font-medium text-foreground">MCP Server URL</p>
+                <p className="text-xs font-medium text-foreground">Address to give the app</p>
                 <p className="truncate font-mono text-xs text-muted-foreground">{effectiveUrl}</p>
               </div>
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => void copyWithFeedback("mcpUrl", effectiveUrl, "MCP URL")}
+                onClick={() => void copyWithFeedback("mcpUrl", effectiveUrl, "the address")}
               >
                 {copiedKey === "mcpUrl" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
-                {copiedKey === "mcpUrl" ? "Copied" : "Copy URL"}
+                {copiedKey === "mcpUrl" ? "Copied" : "Copy address"}
               </Button>
             </div>
             {!isHttps && (
               <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
-                Cloud web agents (ChatGPT, Grok) require an <span className="font-mono text-foreground">https://</span> URL — start the HTTPS Tunnel or set a custom HTTPS Public URL.
+                ChatGPT and Grok run elsewhere, so they need a public address.
               </p>
             )}
 
             <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2.5">
               <div className="min-w-0">
-                <p className="text-xs font-medium text-foreground">OAuth 2.1 Local Consent PIN</p>
+                <p className="text-xs font-medium text-foreground">One-time code</p>
                 {activePin ? (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <span
@@ -616,17 +580,18 @@ export function ExternalMcpSettings() {
                   </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Generate a single-use 6-digit PIN before approving ChatGPT or Grok on the OAuth consent page.
+                    The app’s sign-in page asks for it, once.
                   </p>
                 )}
               </div>
               <Button
                 size="sm"
                 disabled={busy}
+                variant="outline"
                 onClick={() => void handleGeneratePin()}
               >
                 <Lock aria-hidden className="size-3.5" />
-                {activePin ? "Regenerate PIN" : "Generate Consent PIN"}
+                {activePin ? "New code" : "Make a code"}
               </Button>
             </div>
           </div>
@@ -640,7 +605,7 @@ export function ExternalMcpSettings() {
               onClick={() => void handleCopyBearerToken()}
             >
               {copiedKey === "bearerToken" ? <Check aria-hidden className="size-3.5" /> : <KeyRound aria-hidden className="size-3.5" />}
-              Copy Bearer Token
+              Copy token
             </Button>
             <Button
               size="sm"
@@ -649,7 +614,7 @@ export function ExternalMcpSettings() {
               onClick={() => void handleRotateToken()}
             >
               <RefreshCw aria-hidden className="size-3.5" />
-              Rotate Bearer Token
+              New token
             </Button>
             <button
               type="button"
@@ -660,15 +625,15 @@ export function ExternalMcpSettings() {
                 aria-hidden
                 className={cn("size-3.5 transition-transform", snippetsOpen && "rotate-90")}
               />
-              Client configs (Claude, Cursor, Groq)
+              Settings to paste into an app
             </button>
           </div>
 
           {snippetsOpen && snippets && (
-            <div className="grid gap-3 rounded-md border border-hairline bg-veil-raised p-3 sm:grid-cols-2">
+            <div className="grid gap-3 border-t border-hairline pt-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Local Stdio (Claude Desktop / Cursor / Muse)</span>
+                  <span className="text-xs font-medium text-foreground">Claude Desktop, Cursor, Muse</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -678,13 +643,13 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-2xs text-foreground border border-hairline">
+                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
                   {snippets.stdioJson}
                 </pre>
               </div>
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Streamable HTTP (Cursor / Remote Clients)</span>
+                  <span className="text-xs font-medium text-foreground">Cursor and apps elsewhere</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -694,13 +659,13 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-2xs text-foreground border border-hairline">
+                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
                   {snippets.httpJson}
                 </pre>
               </div>
               <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-foreground">Groq / OpenAI Responses API (MCP Tool)</span>
+                  <span className="text-xs font-medium text-foreground">Groq and the OpenAI API</span>
                   <Button
                     size="sm"
                     variant="outline"
@@ -710,7 +675,7 @@ export function ExternalMcpSettings() {
                     Copy
                   </Button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-2xs text-foreground border border-hairline">
+                <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-xs text-foreground border border-hairline">
                   {snippets.responsesApiJson}
                 </pre>
               </div>
@@ -721,7 +686,7 @@ export function ExternalMcpSettings() {
           <div className="flex flex-col gap-2 border-t border-hairline pt-3">
             <div className="flex items-center justify-between">
               <p className="text-xs font-medium text-foreground">
-                Authorized OAuth Clients ({status?.authorizedClients.length ?? 0})
+                Apps that can connect
               </p>
               {(status?.authorizedClients.length ?? 0) > 0 && (
                 <Button
@@ -731,13 +696,13 @@ export function ExternalMcpSettings() {
                   onClick={() => void handleRevokeAll()}
                 >
                   <Trash2 aria-hidden className="size-3.5" />
-                  Revoke All
+                  Remove all
                 </Button>
               )}
             </div>
             {(status?.authorizedClients.length ?? 0) === 0 ? (
               <p className="text-xs text-muted-foreground">
-                No external OAuth clients are authorized yet.
+                None yet.
               </p>
             ) : (
               <div className="flex flex-col divide-y divide-hairline rounded-md border border-hairline">
@@ -748,7 +713,7 @@ export function ExternalMcpSettings() {
                   >
                     <div className="min-w-0">
                       <p className="font-medium text-foreground">{client.clientName}</p>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                         {client.scopes.map((scope) => (
                           <span
                             key={scope}
@@ -768,7 +733,7 @@ export function ExternalMcpSettings() {
                       disabled={busy}
                       onClick={() => void handleRevokeClient(client.clientId, client.clientName)}
                     >
-                      Revoke
+                      Remove
                     </Button>
                   </div>
                 ))}
@@ -788,7 +753,7 @@ export function ExternalMcpSettings() {
                   aria-hidden
                   className={cn("size-3.5 transition-transform", auditOpen && "rotate-90")}
                 />
-                Recent External MCP Activity ({status?.recentAudit.length ?? 0})
+                What they did
               </button>
               {auditOpen && (status?.recentAudit.length ?? 0) > 0 && (
                 <Button
@@ -804,11 +769,11 @@ export function ExternalMcpSettings() {
             {auditOpen && (
               (status?.recentAudit.length ?? 0) === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  No tool or resource calls recorded yet. Prompts, credentials, and file contents are never logged.
+                  Nothing yet. Your messages, passwords and files are never written down here.
                 </p>
               ) : (
                 <div className="max-h-56 overflow-auto rounded-md border border-hairline">
-                  <table className="w-full text-left text-2xs" aria-label="External MCP audit log">
+                  <table className="w-full text-left text-xs" aria-label="External MCP audit log">
                     <thead className="border-b border-hairline bg-veil-raised text-muted-foreground">
                       <tr>
                         <th className="px-2.5 py-1.5 font-medium">Time</th>
@@ -855,6 +820,7 @@ export function ExternalMcpSettings() {
           </div>
         </div>
       )}
-    </section>
+    </div>
+    </SettingsFold>
   );
 }

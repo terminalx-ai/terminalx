@@ -14,8 +14,8 @@ import { z } from "zod";
  */
 
 /** The phone's word for them; the web console says "cloud machines". */
-const W = "cloud workspaces";
-const ONE = "cloud workspace";
+const W = "cloud VMs";
+const ONE = "cloud VM";
 
 /** Where the web console is: an organization's page there changes owners and removes members, which the phone cannot. */
 export const WEB_CONSOLE = "https://console.terminalx.ai";

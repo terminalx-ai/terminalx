@@ -25,7 +25,7 @@ import type {
 } from "./host-api";
 
 export const TRANSFER_FLEET_UNAVAILABLE_MESSAGE =
-  "Update TerminalX on this computer to view SSH Fleet and transfer workspaces from your phone.";
+  "Update TerminalX on this computer to view SSH fleet and transfer workspaces from your phone.";
 export const TRANSFER_FLEET_FORBIDDEN_MESSAGE =
   "This paired device is view-only and cannot start or cancel workspace transfers.";
 
@@ -149,7 +149,7 @@ export function useSshFleet(
       setFleet(res);
     } catch (cause: unknown) {
       if (seq !== seqRef.current) return;
-      setError(cause instanceof Error ? cause.message : "Could not load SSH Fleet.");
+      setError(cause instanceof Error ? cause.message : "Could not load SSH fleet.");
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }

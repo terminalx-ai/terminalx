@@ -1,2 +1,5 @@
-/** Shared by explicit conversation deletion controls, separate from checkout cleanup. */
-export const CONVERSATION_DELETION = "This permanently removes TerminalX transcripts and attachments, and may remove owned Claude Code transcripts and managed Codex rollout files needed to resume. Shared histories still needed elsewhere and manually adopted conversations are protected. This is not hiding a sidebar item. There is no Trash, undo, or automatic export for conversations; save any copies you need before deleting. Previously recorded local token usage and cost estimates remain within the Stats & Usage time window. Local deletion does not refund tokens or reset provider-side usage.";
+/**
+ * What deleting a conversation does, in every dialog that can. Each sentence is a promise the backend keeps: the copies
+ * Claude Code and Codex keep go only where TerminalX made them and nothing else needs them.
+ */
+export const CONVERSATION_DELETION = "This cannot be undone: there is no Trash and no copy is saved, so export what you want to keep first. The copies Claude Code and Codex keep of it go too, unless another conversation needs them or you started it outside TerminalX. What it cost is kept in Stats, and usage already spent on your plan does not come back.";

@@ -271,6 +271,7 @@ describe("TerminalPane runtime wiring (native TxTerminalSurface + FlatList fallb
     expect(resolveNativeTerminalSurface()).toBe(MockNativeTerminalView);
 
     await act(async () => { root.render(<SessionScreen />); });
+    await click("Session menu");
     await click("Terminal");
     await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
 
@@ -325,6 +326,7 @@ describe("TerminalPane runtime wiring (native TxTerminalSurface + FlatList fallb
     expect(resolveNativeTerminalSurface()).toBeNull();
 
     await act(async () => { root.render(<SessionScreen />); });
+    await click("Session menu");
     await click("Terminal");
     await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
 
@@ -343,6 +345,7 @@ describe("TerminalPane runtime wiring (native TxTerminalSurface + FlatList fallb
     setNativeTerminalSurfaceForTests({ module: null, component: null });
 
     await act(async () => { root.render(<SessionScreen />); });
+    await click("Session menu");
     await click("Terminal");
     await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
 

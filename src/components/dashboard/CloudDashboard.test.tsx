@@ -132,7 +132,7 @@ Element.prototype.scrollIntoView ??= function () {};
 Element.prototype.scrollTo ??= function () {} as typeof Element.prototype.scrollTo;
 
 beforeEach(async () => {
-  prefs.setPrefs({ dashboard: DEFAULT_DASHBOARD_PREFERENCES, hiddenOrganizations: [], organizationDisplay: "all", selectedOrganization: null });
+  prefs.setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "board" }, hiddenOrganizations: [], organizationDisplay: "all", selectedOrganization: null });
   mocks.status = {
     state: "signed-in",
     identity: { name: "A", email: "a@example.com", organization: "Acme", organizationId: ORG },
@@ -207,7 +207,7 @@ describe("a waiting cloud tab", () => {
     expect(mocks.badge).toHaveBeenLastCalledWith(1);
     render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
     expect(within(screen.getByRole("region", { name: "Needs you" })).getByTestId("cloud-agent-card").textContent).toContain("Recover deployment");
-    expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("Workspace needs recovery")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("VM needs recovery")).toBeTruthy();
     expectNoWake();
   });
 
@@ -248,7 +248,7 @@ describe("the Agent Dashboard", () => {
     expect(within(screen.getByRole("region", { name: "Needs you" })).getAllByTestId("cloud-agent-card")).toHaveLength(1);
     expect(within(screen.getByRole("region", { name: "Working" })).queryAllByTestId("cloud-agent-card")).toHaveLength(0);
     expect(within(screen.getByRole("region", { name: "Done" })).queryAllByTestId("cloud-agent-card")).toHaveLength(0);
-    fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "Landing page copy" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "Landing page copy" } });
     await waitFor(() => expect(within(screen.getByRole("region", { name: "Done" })).getByTestId("cloud-agent-card").textContent).toContain("Landing page copy"));
     expectNoWake();
   });
@@ -334,9 +334,9 @@ describe("the command palette", () => {
 
     it("no longer has the old page's command", async () => {
       openPalette();
-      search("cloud workspace session");
+      search("cloud VM session");
       await screen.findByRole("option", { name: /Go to cloud session…/ });
-      expect(screen.queryByRole("option", { name: /Open a cloud workspace session/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /Open a cloud VM session/ })).toBeNull();
     });
 
     it("Go to cloud session… keeps the palette open on the cloud sessions; choosing one selects it without a wake", async () => {
@@ -358,7 +358,7 @@ describe("the command palette", () => {
         const options = screen.getAllByRole("option");
         expect(options.every((option) => /cloud/.test(option.textContent ?? ""))).toBe(true);
         expect(screen.queryByRole("option", { name: /Go to cloud session…/ })).toBeNull();
-        expect(screen.queryByRole("option", { name: /New cloud workspace…/ })).toBeNull();
+        expect(screen.queryByRole("option", { name: /New cloud VM…/ })).toBeNull();
         // What is typed next searches those sessions only.
         fireEvent.change(input, { target: { value: "landing" } });
         await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
@@ -374,8 +374,8 @@ describe("the command palette", () => {
       const frame = frames();
       try {
         openPalette();
-        search("new cloud workspace");
-        fireEvent.click(await screen.findByRole("option", { name: /New cloud workspace…/ }));
+        search("new cloud VM");
+        fireEvent.click(await screen.findByRole("option", { name: /New cloud VM…/ }));
         await waitFor(() => expect(openNewWorkspace).toHaveBeenCalledTimes(1));
         expectNoWake();
       } finally {
@@ -388,7 +388,7 @@ describe("the command palette", () => {
       openPalette();
       search("cloud workspace");
       await screen.findByRole("option", { name: /Go to cloud session…/ });
-      expect(screen.queryByRole("option", { name: /New cloud workspace…/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /New cloud VM…/ })).toBeNull();
     });
 
     it("offers neither entry while signed out", async () => {
@@ -397,7 +397,7 @@ describe("the command palette", () => {
       search("cloud");
       await settle();
       expect(screen.queryByRole("option", { name: /Go to cloud session…/ })).toBeNull();
-      expect(screen.queryByRole("option", { name: /New cloud workspace…/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /New cloud VM…/ })).toBeNull();
     });
   });
 });
@@ -411,26 +411,23 @@ it("filters table sessions by cloud owner and archive state and opens an archive
   act(() => catalog.cacheCloudSessions(ORG, "ws-1", [session("old", "Archived cloud work", "idle", { archived: true })] as never, ["session/2"]));
   render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
   await settle();
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Display" }), { button: 0, ctrlKey: false });
-  fireEvent.click(await screen.findByRole("button", { name: "Table" }));
-  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.click(screen.getByRole("radio", { name: "Table" }));
   expect(screen.queryByRole("row", { name: /Archived cloud work/ })).toBeNull();
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Hiding archived" }), { button: 0, ctrlKey: false });
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Only archived" }));
+  const openFilter = async (line: string) => {
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^Filter/ }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`^${line}`) }));
+  };
+  await openFilter("Archived");
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Only these" }));
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  expect(screen.getByRole("button", { name: "People: Everyone · 1" })).toBeTruthy();
-  // The people picker (02.05): Amy alone.
-  fireEvent.pointerDown(screen.getByRole("button", { name: "By Anyone" }), { button: 0, ctrlKey: false });
-  const picker = await screen.findByRole("menu");
-  expect(within(picker).getByRole("menuitem", { name: "Anyone" })).toBeTruthy();
-  fireEvent.change(within(picker).getByRole("textbox", { name: "Filter people" }), { target: { value: "am" } });
-  expect(within(picker).queryByRole("menuitemcheckbox", { name: /Zoe/ })).toBeNull();
-  fireEvent.click(within(picker).getByRole("menuitemcheckbox", { name: /Amy/ }));
-  expect(within(picker).getByText(`Owner filter is saved on ${thisComputer}. Local sessions count as yours.`)).toBeTruthy();
-  fireEvent.keyDown(picker, { key: "Escape" });
+  // Whose session, in one place: this computer's and the organization's people, and Amy alone chosen.
+  await openFilter("People");
+  await screen.findByText("Whose session in Acme");
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Amy/ }));
+  expect(screen.getAllByText(`Kept on ${thisComputer}. Sessions on it count as yours.`).length).toBeGreaterThan(0);
+  fireEvent.keyDown(screen.getAllByRole("menu").at(-1)!, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  expect(screen.getByRole("button", { name: "By Amy" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove filter: By Amy" })).toBeTruthy();
   const row = await screen.findByRole("row", { name: /Archived cloud work/ });
   // A cloud owner is the member's profile, named beside it (PRO-288).
   expect(within(row).getByRole("button", { name: "View profile: Amy" })).toBeTruthy();
@@ -450,8 +447,8 @@ it("preserves the base dashboard toolbar and named owners while presence is held
   ] as never, ["session/2"]));
   prefs.setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["amy"] } });
   render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
-  expect(screen.getByRole("button", { name: "People: Amy" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Remove filter: By Amy" })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /^Remove filter: By / })).toHaveLength(1);
   expect(screen.getByRole("group", { name: "Active now: Amy" })).toBeTruthy();
   const row = await screen.findByRole("row", { name: /Fix login redirect/ });
   expect(within(row).getByRole("button", { name: "View profile: Amy" })).toBeTruthy();
@@ -478,8 +475,8 @@ it("preserves each organisation’s people presentation and saved owner filters 
   prefs.setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["zoe"] } });
   render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
 
-  expect(screen.getByRole("button", { name: "People: Zoe" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "By Amy" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove filter: By Zoe" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove filter: By Amy" })).toBeTruthy();
   expect(screen.getByRole("group", { name: "Active now: Zoe" })).toBeTruthy();
   const ready = await screen.findByRole("row", { name: /Fix login redirect/ });
   const held = await screen.findByRole("row", { name: /Landing page copy/ });
@@ -490,8 +487,8 @@ it("preserves each organisation’s people presentation and saved owner filters 
   expect(screen.queryByRole("row", { name: /Exclude by saved owner/ })).toBeNull();
 
   act(() => prefs.setPrefs({ selectedOrganization: OTHER, dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["zoe"] } }));
-  expect(screen.queryByRole("button", { name: /^By / })).toBeNull();
-  expect(screen.getByRole("button", { name: "People: Zoe" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Remove filter: By Amy" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Remove filter: By Zoe" })).toBeTruthy();
   expect(screen.getByRole("row", { name: /Fix login redirect/ })).toBeTruthy();
   expect(screen.getByRole("row", { name: /Landing page copy/ })).toBeTruthy();
   expect(screen.queryByRole("row", { name: /Exclude by saved owner/ })).toBeNull();
@@ -507,7 +504,7 @@ it.each(["cache", "error"])("preserves cached owners and a saved By filter when 
   localStorage.setItem(ownerStorageKey("a", ORG), JSON.stringify(["amy"]));
   prefs.setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table" } });
   render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
-  expect(screen.getByRole("button", { name: "By Amy" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove filter: By Amy" })).toBeTruthy();
   const row = await screen.findByRole("row", { name: /Fix login redirect/ });
   expect(within(row).getByRole("button", { name: "View profile: Amy" })).toBeTruthy();
   expect(screen.queryByRole("row", { name: /Add tests/ })).toBeNull();
@@ -526,10 +523,7 @@ it("shows a cloud row's Active time from its workspace's lastActivityAt only, an
     await act(async () => { await sessions.refreshSessions(); });
     render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
     await settle();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Display" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole("button", { name: "Table" }));
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.click(screen.getByRole("radio", { name: "Table" }));
     const active = screen.getAllByRole("columnheader").findIndex((header) => header.textContent === "Active");
     const cell = async (name: RegExp) => within(await screen.findByRole("row", { name })).getAllByRole("cell")[active];
     // The workspace's time, not the session's last message or change.
@@ -537,7 +531,7 @@ it("shows a cloud row's Active time from its workspace's lastActivityAt only, an
     // None reported: unknown, with no time borrowed from the session or the workspace's update.
     const unknown = await cell(/Add tests/);
     expect(unknown.querySelector("time")).toBeNull();
-    expect(unknown.textContent).toBe("—");
+    expect(unknown.textContent).toBe("");
     // A local row keeps its own last message.
     expect((await cell(/Local work/)).querySelector("time")?.dateTime).toBe("2026-09-30T10:30:00.000Z");
   } finally {

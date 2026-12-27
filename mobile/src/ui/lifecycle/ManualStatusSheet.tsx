@@ -4,7 +4,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MANUAL_STATUSES, MANUAL_STATUS_LABELS, type ManualStatus } from "@terminalx/portable/manualStatus";
 import { Card } from "../primitives";
 import { useTheme, type Palette } from "../theme";
-import { paletteTint } from "./tint";
 
 export function manualStatusColor(status: ManualStatus, palette: Palette): string {
   switch (status) {
@@ -46,9 +45,8 @@ export function ManualStatusBadge({ status, testID }: { status: ManualStatus; te
   const { palette } = useTheme();
   const color = manualStatusColor(status, palette);
   const label = MANUAL_STATUS_LABELS[status];
-  const bg = status === "backlog" || status === "canceled" ? palette.raised : paletteTint(color, "22") ?? palette.raised;
   return (
-    <View testID={testID} style={[styles.badge, { backgroundColor: bg, borderColor: paletteTint(color, "44") ?? palette.border }]}>
+    <View testID={testID} style={[styles.badge]}>
       <Text numberOfLines={1} style={[styles.badgeText, { color }]}>{label}</Text>
     </View>
   );
@@ -66,7 +64,7 @@ export interface ManualStatusSheetProps {
 }
 
 /**
- * Dedicated Manual Workflow Status picker sheet (`backlog`..`canceled` or clear).
+ * Dedicated Manual Workflow status picker sheet (`backlog`..`canceled` or clear).
  * Matches TerminalX Dark & Light Den/Slate/Moss/Ember themes and Dynamic Type.
  */
 export function ManualStatusSheet({
@@ -106,13 +104,13 @@ export function ManualStatusSheet({
           <View style={styles.header}>
             <View style={styles.headerCopy}>
               <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
-                Workflow Status
+                Workflow status
               </Text>
               <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
                 {sessionTitle} · Synced with {hostLabel}
               </Text>
             </View>
-            <Pressable
+            <Pressable hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Close"
               onPress={onClose}
@@ -183,17 +181,11 @@ export function ManualStatusSheet({
 }
 
 const styles = StyleSheet.create({
-  badge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexShrink: 0,
-  },
+  badge: { flexShrink: 0 },
   badgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
-    lineHeight: 15,
+    lineHeight: 16,
   },
   overlay: {
     flex: 1,
@@ -209,8 +201,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "80%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderRightWidth: StyleSheet.hairlineWidth,

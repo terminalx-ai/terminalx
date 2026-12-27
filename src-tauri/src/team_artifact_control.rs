@@ -62,7 +62,7 @@ pub fn disabled_error() -> ControlError {
     ControlError::new(
         "artifacts_publish_disabled",
         "Agents cannot publish team artifacts until that is turned on in TerminalX.",
-        Some("Ask the person to turn on \"Let agents publish team artifacts\" in Settings > General. Do not try another way to publish it.".to_string()),
+        Some("Ask the person to turn on \"Let agents publish team artifacts\" in Settings → Limits and safety. Do not try another way to publish it.".to_string()),
     )
 }
 

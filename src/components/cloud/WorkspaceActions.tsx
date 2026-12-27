@@ -8,7 +8,7 @@ import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceFollowItem, Wor
 import { useAccount } from "@/lib/account";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useState } from "react";
-import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Copy, Info, Lock, RotateCcw, Pause, Play, Sparkles, Trash2, Users } from "@/icons";
+import { Archive, ArchiveRestore, CalendarClock, Clock, Link, Copy, Info, Lock, RotateCcw, Pause, Play, Sparkles, SquareTerminal, Trash2, Users } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { copyWorkspaceLink, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { useShortcutKeys } from "@/lib/hotkeys";
@@ -48,9 +48,9 @@ import { selectCloudWorkspace } from "@/lib/sessions";
  * Details, copy and restart when the native readiness gate offers them.
  * Sharing (Share… for whoever manages shares, else a read-only list),
  * then scheduled tasks for the owners and admins the server offers them to,
- * then the lifecycle (Stop, Resume, Archive, Delete) for the owners and
+ * then the lifecycle (Stop, Wake, Archive, Delete) for the owners and
  * admins the server lets run it. Stop, Archive and Delete go through the
- * existing confirmation dialog; Resume is the one explicit wake.
+ * existing confirmation dialog; Wake is the one explicit wake.
  */
 
 export type LifecycleRequest = { item: CloudWorkspaceListItem; action: LifecycleAction | "restart" | "details" | "copy-machine" | "copy-info" | "reassign" };
@@ -120,17 +120,22 @@ export function WorkspaceActionItems({
   return (
     <>
       {detailsAvailable && detailsAllowed && present && <>
-        <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "details" })}><Info /> Workspace details…</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-info" })}><Copy /> Copy workspace info</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-machine" })}><Copy /> Copy machine ID</DropdownMenuItem>
-        {canRestartWorkspace(item) && <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "restart" })}><RotateCcw /> Restart workspace…</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "details" })}><Info /> VM details…</DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger><Copy /> Copy details</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-info" })}>Copy VM info</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "copy-machine" })}>Copy machine ID</DropdownMenuItem>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        {canRestartWorkspace(item) && <DropdownMenuItem onSelect={() => onLifecycle({ item, action: "restart" })}><RotateCcw /> Restart VM…</DropdownMenuItem>}
         <DropdownMenuSeparator />
       </>}
       {present && reassign && current && <DropdownMenuItem onSelect={() => onLifecycle({ item: current, action: "reassign" })}><Users /> Reassign to…</DropdownMenuItem>}
       {present && detailsAllowed && <WorkspaceFollowItem item={item} />}
       {present && workspaceWebUrl(workspace, orgSlug) && (
         <DropdownMenuItem onSelect={() => void run(async () => { await copyWorkspaceLink(workspace, orgSlug); })}>
-          <Link /> Copy link <span className="ml-auto text-2xs text-faint">{copyKeys.join("")}</span>
+          <Link /> Copy link <span className="ml-auto text-xs text-faint">{copyKeys.join("")}</span>
         </DropdownMenuItem>
       )}
       {shareable && shareBlocked && (
@@ -138,7 +143,7 @@ export function WorkspaceActionItems({
           <Users />
           <span className="flex min-w-0 flex-col">
             <span>Share…</span>
-            <span className="whitespace-normal text-2xs text-faint">{VISIBILITY_ADMIN_REASON}</span>
+            <span className="whitespace-normal text-xs text-faint">{VISIBILITY_ADMIN_REASON}</span>
           </span>
         </DropdownMenuItem>
       )}
@@ -157,27 +162,30 @@ export function WorkspaceActionItems({
           }
         >
           <Users /> {authority.manageShares ? "Share…" : "Who has access…"}
-          {sharedWith > 0 && <span className="ml-auto text-2xs text-faint">{sharedWith}</span>}
-        </DropdownMenuItem>
-      )}
-      {sshAvailable && present && canSetUpSsh && (
-        <DropdownMenuItem onSelect={() => run(async () => copyText(await setupWorkspaceSsh(sshTarget)))}>
-          Set up SSH and copy command
+          {sharedWith > 0 && <span className="ml-auto text-xs text-faint">{sharedWith}</span>}
         </DropdownMenuItem>
       )}
       {/* Design 14.06: the workspace in an editor over SSH. The same setup runs first, so the same people may.
-          The status dialog shows the setup's progress and any error; one open runs at a time. */}
-      {sshAvailable && present && canSetUpSsh && SSH_EDITORS.map(({ id, label }) => (
-        <DropdownMenuItem key={id} data-testid={`cloud-open-in-${id}`} disabled={editorOpening}
-          onSelect={() => openEditorDialog({ ...sshTarget, name: item.workspace.name, preferredRepo: primaryDirectory }, id)}>
-          Open in {label}
-          <span className="ml-auto"><EditorButtonNote editor={id} /></span>
-        </DropdownMenuItem>
-      ))}
+          The status dialog shows the setup's progress and any error; one open runs at a time. Taking the setup away
+          again stays with whoever set it up here, whatever their role is now. */}
       {sshAvailable && present && (
-        <DropdownMenuItem onSelect={() => run(() => removeWorkspaceSsh(sshTarget))}>
-          Remove SSH setup
-        </DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger data-testid="cloud-ssh-menu"><SquareTerminal /> Editor and SSH</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            {canSetUpSsh && SSH_EDITORS.map(({ id, label }) => (
+              <DropdownMenuItem key={id} data-testid={`cloud-open-in-${id}`} disabled={editorOpening}
+                onSelect={() => openEditorDialog({ ...sshTarget, name: item.workspace.name, preferredRepo: primaryDirectory }, id)}>
+                Open in {label}
+                <span className="ml-auto"><EditorButtonNote editor={id} /></span>
+              </DropdownMenuItem>
+            ))}
+            {canSetUpSsh && <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => run(async () => copyText(await setupWorkspaceSsh(sshTarget)))}>Set up SSH and copy command</DropdownMenuItem>
+            </>}
+            <DropdownMenuItem onSelect={() => run(() => removeWorkspaceSsh(sshTarget))}>Remove SSH setup</DropdownMenuItem>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
       )}
       {schedules && (
         <DropdownMenuItem onSelect={() => openSchedulesDialog({ orgId: workspace.orgId, workspaceId: workspace.id, name: workspace.name })}>
@@ -193,9 +201,10 @@ export function WorkspaceActionItems({
       {lifecycle && present && !workspace.preparation && typeof workspace.idleSuspendMinutes === "number" && (
         <IdleSuspendItems item={item} run={run} />
       )}
+      {present && offersLifecycle && <DropdownMenuSeparator />}
       {lifecycle && workspace.state === "suspended" && !archived && (
         <DropdownMenuItem disabled={busy} onSelect={() => void run(() => resumeCloudWorkspace(item))}>
-          <Play /> Resume
+          <Play /> Wake
         </DropdownMenuItem>
       )}
       {lifecycle && actions.includes("stop") && !archived && (
@@ -225,7 +234,7 @@ export function WorkspaceActionItems({
       {/* Destructive items are hidden, not disabled; one line says who has them, so the menu is never empty or silent. */}
       {!lifecycle && offersLifecycle && (
         <DropdownMenuItem disabled data-testid="cloud-lifecycle-locked">
-          <Lock /> <span className="whitespace-normal text-2xs">{LIFECYCLE_ADMIN_REASON}</span>
+          <Lock /> <span className="whitespace-normal text-xs">{LIFECYCLE_ADMIN_REASON}</span>
         </DropdownMenuItem>
       )}
     </>
@@ -265,7 +274,7 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
     <DropdownMenuSub onOpenChange={(open) => open && load()}>
       <DropdownMenuSubTrigger data-testid="cloud-idle-menu">
         <Clock /> Stop when idle
-        {current !== null && <span className="ml-auto pl-3 text-2xs text-faint">{idleSuspendLabel(current)}</span>}
+        {current !== null && <span className="ml-auto pl-3 text-xs text-faint">{idleSuspendLabel(current)}</span>}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="max-w-64">
         {!view && !failed && (
@@ -274,7 +283,7 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
           </DropdownMenuItem>
         )}
         {failed && (
-          <DropdownMenuItem disabled className="whitespace-normal text-2xs">
+          <DropdownMenuItem disabled className="whitespace-normal text-xs">
             {failed}
           </DropdownMenuItem>
         )}
@@ -293,8 +302,8 @@ function IdleSuspendItems({ item, run }: { item: CloudWorkspaceListItem; run: (w
             )}
           </DropdownMenuRadioGroup>
         )}
-        {note && <DropdownMenuLabel className="whitespace-normal text-2xs font-normal">{note}</DropdownMenuLabel>}
-        {view && <DropdownMenuLabel className="whitespace-normal text-2xs font-normal">An agent at work or waiting for an approval counts as activity.</DropdownMenuLabel>}
+        {note && <DropdownMenuLabel className="whitespace-normal text-xs font-normal">{note}</DropdownMenuLabel>}
+        {view && <DropdownMenuLabel className="whitespace-normal text-xs font-normal">An agent at work or waiting for an approval counts as activity.</DropdownMenuLabel>}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );
@@ -360,7 +369,7 @@ function WorkspaceDetailsDialog({ item, action, onClose }: {
   if (restart) return <WorkspaceRestartDialog item={item} onClose={onClose} />;
   return <Dialog open onOpenChange={(open) => !open && onClose()}>
     <DialogContent>
-      <DialogHeader><DialogTitle>Workspace details</DialogTitle><DialogDescription>Original setup and current connected resources.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>VM details</DialogTitle><DialogDescription>Original setup and current connected resources.</DialogDescription></DialogHeader>
       <CloudWorkspaceDetailsCard item={item}
         initialCopy={action === "copy-machine" ? "machine" : action === "copy-info" ? "info" : undefined}
         onInitialCopy={(message) => {

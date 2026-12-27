@@ -1,3 +1,4 @@
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -15,7 +16,7 @@ afterEach(cleanup);
 const user = (seq: number, text: string): AgentEvent => ({ id: `e${seq}`, seq, ts: "2026-11-19T10:00:00Z", sessionId: "s", tabId: "t", harness: "claude", payload: { type: "user_message", text, queued: false } });
 const draw = (...records: string[]) => {
   const [turn] = buildTranscript(records.map((text, i) => user(i + 1, text)), false).turns;
-  return render(<TurnBlock turn={turn} sessionId="s" stream={[]} working={false} />);
+  return render(<TooltipProvider><TurnBlock turn={turn} sessionId="s" stream={[]} working={false} /></TooltipProvider>);
 };
 
 describe("a Claude Code `!` command in the chat (#1294)", () => {
@@ -33,7 +34,7 @@ describe("a Claude Code `!` command in the chat (#1294)", () => {
     draw("<bash-input>cat missing</bash-input>", "<bash-stdout></bash-stdout><bash-stderr>cat: missing: No such file</bash-stderr><bash-exit-code>1</bash-exit-code>");
     expect(screen.queryByTestId("shell-stdout")).toBeNull();
     expect(screen.getByTestId("shell-stderr").className).toContain("text-destructive");
-    expect(screen.getByTestId("shell-exit").textContent).toBe("exit 1");
+    expect(screen.getByTestId("shell-exit").textContent).toBe("Exited with code 1");
   });
 
   it("folds long output behind Show more", () => {
@@ -69,10 +70,10 @@ describe("a Claude Code `!` command in the chat (#1294)", () => {
       [user(1, "<bash-input>git status</bash-input>"), user(2, "<bash-stdout>M a.ts\nM b.ts</bash-stdout><bash-stderr></bash-stderr>")],
       false,
     ).turns;
-    render(<TurnBlock turn={turn} sessionId="s" cwd="/Users/developer/code/org/terminalx" stream={[]} working={false} />);
+    render(<TooltipProvider><TurnBlock turn={turn} sessionId="s" cwd="/Users/developer/code/org/terminalx" stream={[]} working={false} /></TooltipProvider>);
     const block = screen.getByTestId("shell-block");
     expect(block.className).toContain("rounded-xl");
-    expect(block.className).toContain("border-hairline");
+    expect(block.className).toContain("hairline");
     expect(block.textContent).toContain("~/.../terminalx $ git status");
     const pre = block.querySelector("pre");
     expect(pre?.className).toContain("max-h-[280px]");

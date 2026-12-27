@@ -13,6 +13,7 @@ import { scopedConnectionSnapshot, supportConnectionClassifications, supportConn
 import { pairingInstancesVersion, subscribePairingInstances, supportPairingsCurrent, type SupportPairing } from "@mobile/store/pairing-instance";
 import { readHosts } from "@mobile/store/hosts";
 import { Button, Card, Screen } from "@mobile/ui/primitives";
+import { switchColors } from "@mobile/ui/switch-colors";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 
@@ -213,17 +214,17 @@ function Option({ label, value, onChange, disabled }: { label: string; value: bo
   const { palette } = useTheme();
   return <View style={styles.option}>
     <Text style={[styles.optionLabel, { color: palette.ink }]}>{label}</Text>
-    <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled} />
+    <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled} {...switchColors(palette, value)} />
   </View>;
 }
 
-function Choices<T extends string | number>({ title, options, value, onChange, disabled, display = (entry) => String(entry).replace("-", " ") }: {
+function Choices<T extends string | number>({ title, options, value, onChange, disabled, display = (entry) => String(entry).replace("-", " ").replace(/^./, (first) => first.toUpperCase()) }: {
   title: string; options: readonly T[]; value: T; onChange: (value: T) => void; disabled: boolean; display?: (value: T) => string;
 }) {
   const { palette } = useTheme();
   return <View style={styles.choices}>
-    <Text style={{ color: palette.ink }}>{title}</Text>
-    <View style={styles.buttons}>{options.map((option) => <Button key={option} label={display(option)} size="small" kind={value === option ? "primary" : "secondary"} disabled={disabled} accessibilityState={{ selected: value === option }} onPress={() => onChange(option)} />)}</View>
+    <Text style={{ fontSize: 13, color: palette.muted }}>{title}</Text>
+    <View style={styles.buttons}>{options.map((option) => <Button key={option} label={display(option)} size="small" kind="secondary" disabled={disabled} accessibilityState={{ selected: value === option }} onPress={() => onChange(option)} style={value === option ? { backgroundColor: palette.selected, borderWidth: StyleSheet.hairlineWidth, borderColor: palette.muted } : undefined} />)}</View>
   </View>;
 }
 
@@ -231,7 +232,7 @@ const styles = StyleSheet.create({
   card: { padding: 16, gap: 14 },
   input: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, minHeight: 44, padding: 8 },
   option: { flexDirection: "row", alignItems: "center", gap: 12 },
-  optionLabel: { flex: 1 },
+  optionLabel: { flex: 1, fontSize: 15 },
   choices: { gap: 6 },
   buttons: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
 });

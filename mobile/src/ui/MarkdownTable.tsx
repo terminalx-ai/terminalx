@@ -158,11 +158,11 @@ function Fade({ side, color }: { side: "start" | "end"; color: string }) {
 }
 
 const styles = StyleSheet.create({
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, borderCurve: "continuous", overflow: "hidden", maxWidth: "100%", paddingVertical: 4, paddingLeft: 14 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, borderCurve: "continuous", overflow: "hidden", maxWidth: "100%", paddingVertical: 4, paddingLeft: 14 },
   row: { flexDirection: "row" },
   // As the board's cells: room on the right of each, none on the left, so the first column lines up with the card's text.
   cell: { paddingLeft: 0, paddingRight: 14, paddingVertical: 8 },
-  text: { fontSize: 14, lineHeight: 20 },
+  text: { fontSize: 15, lineHeight: 20 },
   // The header row and the first column, which names each row.
   header: { fontWeight: "600" },
   fade: { position: "absolute", top: 0, bottom: 0, width: FADE_WIDTH },

@@ -109,12 +109,24 @@ it("renders a signed-out prompt instead of a disabled OrganizationStep and place
   expect(header?.className).not.toContain("absolute");
 });
 
-it("shows the organization breadcrumb and step progress in the setup shell when resuming", async () => {
+it("shows the organization and how many steps are done in the setup shell when resuming", async () => {
   mocks.status = { ...mocks.status, organizations: [organization], identity: { name: "Owner", email, organization: "Team", organizationId: "org-1" } };
   saveSetup(email, { ...newSetup("Team", "saved-request"), organizationId: "org-1", flow: { step: "compute", passed: ["organization", "github"], finishedAt: null } });
   mount({ kind: "resume", organizationId: "org-1" });
   const header = screen.getByRole("button", { name: "Finish later" }).closest("header");
   expect(header?.textContent).toContain("Cloud setup");
   expect(header?.textContent).toContain("Team");
-  expect(screen.getByText("3 / 6")).toBeTruthy();
+  expect(screen.getByText("2 of 6 done")).toBeTruthy();
+});
+
+it("does not call a step done that was left for later", async () => {
+  mocks.status = { ...mocks.status, organizations: [organization], identity: { name: "Owner", email, organization: "Team", organizationId: "org-1" } };
+  saveSetup(email, { ...newSetup("Team", "saved-request"), organizationId: "org-1", flow: { step: "environment", passed: ["organization", "github", "compute", "logins"], later: ["github", "logins"], finishedAt: null } });
+  mount({ kind: "resume", organizationId: "org-1" });
+  expect(screen.getByText("2 of 6 done")).toBeTruthy();
+  const steps = screen.getByRole("navigation", { name: "Setup steps" });
+  expect(Array.from(steps.querySelectorAll("li"), (item) => item.textContent)).toEqual(["Organization", "2GitHubLater", "Compute", "4Agent loginsLater", "5Environment", "6Invite team"]);
+  // Going on from a step by the list, without its button, leaves it for later too.
+  fireEvent.click(screen.getByRole("button", { name: /Invite team/ }));
+  expect(loadSetups(email)[0].flow).toMatchObject({ step: "invite", later: ["github", "logins", "environment"] });
 });

@@ -36,24 +36,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("GiveFeedbackSettingsTab", () => {
-  it("formats line 1 with the category and summary, and omits hidden steps on Feature Request", async () => {
+  it("formats line 1 with the category and summary, and omits hidden steps on Feature request", async () => {
     mocks.sendLocalFeedback.mockResolvedValue({ submitted: true });
     render(<GiveFeedbackSettingsTab />);
 
-    fireEvent.change(screen.getByLabelText("Steps to Reproduce"), {
+    fireEvent.change(screen.getByLabelText("Steps to reproduce"), {
       target: { value: "1. Open settings" },
     });
-    fireEvent.click(screen.getByRole("radio", { name: "Feature Request" }));
-    expect(screen.queryByLabelText("Steps to Reproduce")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Feature request" }));
+    expect(screen.queryByLabelText("Steps to reproduce")).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Description"), {
       target: { value: "Add keyboard navigation\nMore details here" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send feedback" }));
 
     await waitFor(() => expect(mocks.sendLocalFeedback).toHaveBeenCalledTimes(1));
     expect(mocks.sendLocalFeedback).toHaveBeenCalledWith({
-      message: "[Feature Request] Add keyboard navigation\n\nMore details here",
+      message: "[Feature request] Add keyboard navigation\n\nMore details here",
       includeLogs: true,
       attachments: [],
     });
@@ -73,16 +73,16 @@ describe("GiveFeedbackSettingsTab", () => {
     fireEvent.change(screen.getByLabelText("Description"), {
       target: { value: "Settings search misses item" },
     });
-    fireEvent.change(screen.getByLabelText("Steps to Reproduce"), {
+    fireEvent.change(screen.getByLabelText("Steps to reproduce"), {
       target: { value: "1. Press Cmd+F" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send feedback" }));
 
     await waitFor(() => expect(mocks.openExternalWebUrl).toHaveBeenCalledWith(
       "https://github.com/terminalx-ai/terminalx/issues/new?title=test",
     ));
     expect(mocks.sendLocalFeedback).toHaveBeenCalledWith({
-      message: "[Bug Report] Settings search misses item\n\nSteps to Reproduce:\n1. Press Cmd+F",
+      message: "[Bug report] Settings search misses item\n\nSteps to reproduce:\n1. Press Cmd+F",
       includeLogs: true,
       attachments: [],
     });
@@ -98,9 +98,9 @@ describe("GiveFeedbackSettingsTab", () => {
     fireEvent.change(screen.getByLabelText("Description"), {
       target: { value: "Do not lose my text" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit Feedback" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send feedback" }));
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not submit feedback"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Your feedback was not sent"));
     expect((screen.getByLabelText("Description") as HTMLTextAreaElement).value).toBe("Do not lose my text");
     expect(mocks.showError).not.toHaveBeenCalled();
   });

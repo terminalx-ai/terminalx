@@ -1,14 +1,13 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowLeftRight, ArrowUp, Check, Circle, GitPullRequest, Hash, Link, MessageSquare, RotateCcw, Square, SquareTerminal, Users } from "@/icons";
+import { ArrowLeftRight, ArrowUp, Check, ChevronLeft, Circle, GitPullRequest, Hash, Link, RotateCcw, Square, SquareTerminal } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
+import { StateWord, type Tone } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { useBotStore } from "@/lib/bots";
 import { handoffStateLabel, useBotHandoffs } from "@/lib/botHandoffs";
 import { showBotsHandoffs } from "@/lib/botsPage";
 import { commentDraftKey, commentOnBotItem, reopenBotItem, resendBotItem, stopBotItem, useBotItem, useBotItemDraft } from "@/lib/botItems";
-import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
 import { conversationTitle, selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
@@ -16,7 +15,6 @@ import { effectiveAccess, type Bot } from "@/types/bots";
 import type { BotItem, BotItemActivity, BotItemLink } from "@/types/botItems";
 import type { Handoff } from "@/types/botHandoffs";
 import type { SessionEntry } from "@/types/session";
-import { StateIcon } from "./BotHome";
 import { ItemQuestionCard } from "./NeedsYou";
 import { HandToBot } from "./BotHandoffs";
 import { CheckBackRow, HandoffRow, RunLinks } from "./BotRuns";
@@ -28,6 +26,8 @@ const STATE_LABEL: Record<string, string> = { planned: "Planned", inProgress: "I
 export function itemStateLabel(state: string): string {
   return STATE_LABEL[state] ?? state;
 }
+
+const STATE_TONE: Record<string, Tone> = { inProgress: "working", needsYou: "attention", done: "done" };
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -77,7 +77,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
       <div className="flex min-h-0 flex-1 flex-col px-6 py-4" data-testid="bot-item-page">
         <Back bot={bot} number={number} onBack={onBack} />
         {loadError ? (
-          <div role="alert" className="mt-6 flex flex-wrap items-center gap-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="bot-item-error">
+          <div role="alert" className="mt-6 flex flex-wrap items-center gap-3 text-sm text-destructive" data-testid="bot-item-error">
             <span className="min-w-0 flex-1">Couldn't read item #{number}: {loadError}</span>
             <Button size="xs" variant="outline" onClick={reload} data-testid="bot-item-retry">Retry</Button>
           </div>
@@ -86,7 +86,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
         ) : (
           <div className="mt-6 flex flex-wrap items-center gap-3 text-sm text-muted-foreground" data-testid="bot-item-not-found">
             <span>Item #{number} was not found.</span>
-            <Button size="xs" variant="outline" onClick={onBack}>Back to Home</Button>
+            <Button size="xs" variant="outline" onClick={onBack}>Back</Button>
           </div>
         )}
       </div>
@@ -129,77 +129,75 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Back bot={bot} number={item.number} onBack={onBack} />
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              <Button size="sm" variant="outline" disabled={!takeOver} onClick={() => takeOver && selectSession(takeOver.id)} title={takeOver ? `Open ${conversationTitle(takeOver)}` : "No session works on this item"} data-testid="bot-item-take-over">
-                <SquareTerminal /> Take it over
-              </Button>
-              <Button size="sm" variant="outline" disabled={closed} aria-expanded={handing} onClick={() => { setHanding((value) => !value); setHanded(null); }} title={closed ? "Reopen it before handing it on" : undefined} data-testid="bot-item-hand">
+              {takeOver && (
+                <Button size="sm" variant="secondary" onClick={() => selectSession(takeOver.id)} title={`Open ${conversationTitle(takeOver)}`} data-testid="bot-item-take-over"><SquareTerminal /> Take it over</Button>
+              )}
+              <Button size="sm" variant="ghost" disabled={closed} aria-expanded={handing} onClick={() => { setHanding((value) => !value); setHanded(null); }} title={closed ? "Reopen it before handing it on" : undefined} data-testid="bot-item-hand">
                 <ArrowLeftRight /> Hand to another bot
               </Button>
               {closed ? (
-                <Button size="sm" variant="outline" disabled={busy} onClick={reopen} data-testid="bot-item-reopen">
+                <Button size="sm" variant="secondary" disabled={busy} onClick={reopen} data-testid="bot-item-reopen">
                   <RotateCcw /> Reopen
                 </Button>
               ) : (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => void stop()} data-testid="bot-item-stop">
-                  <Square /> Stop this item
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void stop()} data-testid="bot-item-stop">
+                  <Square /> Stop
                 </Button>
               )}
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2">
+            <h1 className="text-xl font-semibold tracking-tight break-words text-foreground">{item.title}</h1>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <StateWord tone={STATE_TONE[item.state] ?? "neutral"} live={item.state === "inProgress"}>{itemStateLabel(item.state)}</StateWord>
+              {sessions.length > 0 && <span>{sessions.length === 1 ? "1 session" : `${sessions.length} sessions`}</span>}
+              {workers > 0 && <span title="Agents of its runs at work now" data-testid="bot-item-workers">{workers === 1 ? "1 agent" : `${workers} agents`}</span>}
+              {(item.links ?? []).filter((link) => link.kind === "pullRequest" || link.kind === "ticket").slice(0, 3).map((link) => (
+                <span key={`${link.kind}:${link.target}`} title={link.title || link.target}>{link.target}</span>
+              ))}
+              <span>Started {relativeTime(item.created)}, asked by {askedBy(item, bot, bots)}</span>
             </div>
           </div>
 
           {handing && !closed && <HandToBot bot={bot} item={item} onClose={() => setHanding(false)} onHanded={(handoff) => { setHanding(false); setHanded(handoff.number); }} />}
           {handed !== null && <p className="text-xs text-muted-foreground" role="status" data-testid="bot-item-handed">Handed on as hand-off {handed}. While it is open it shows as a line above the receiving bot's chat; the answer comes back to {bot.name}.</p>}
 
-          <div className="flex min-w-0 flex-col gap-2">
-            <h1 className="text-lg font-semibold break-words text-foreground">{item.title}</h1>
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-faint">
-              <Chip className={cn(item.state === "needsYou" && "text-warning", item.state === "inProgress" && "text-info", item.state === "waiting" && "text-muted-foreground", item.state === "done" && "text-add", item.state === "dropped" && "text-faint")}>
-                <StateIcon item={item} className="size-3" /> {itemStateLabel(item.state)}
-              </Chip>
-              {sessions.length > 0 && <Chip><SquareTerminal className="size-3" /> {sessions.length === 1 ? "1 session" : `${sessions.length} sessions`}</Chip>}
-              {workers > 0 && <Chip title="Workers of its runs at work now" data-testid="bot-item-workers"><Users className="size-3" /> {workers === 1 ? "1 worker" : `${workers} workers`}</Chip>}
-              {(item.links ?? []).filter((link) => link.kind === "pullRequest" || link.kind === "ticket").slice(0, 3).map((link) => (
-                <Chip key={`${link.kind}:${link.target}`} title={link.title || link.target}>{link.kind === "pullRequest" ? <GitPullRequest className="size-3" /> : <Hash className="size-3" />} {link.target}</Chip>
-              ))}
-              <span className="ml-1">started {relativeTime(item.created)} · asked by {askedBy(item, bot, bots)}</span>
-            </div>
-          </div>
-
-          {item.summary && <p className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground" data-testid="bot-item-summary">{item.summary}</p>}
-          {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
+          {item.summary && <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground" data-testid="bot-item-summary">{item.summary}</p>}
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
           <NotDelivered bot={bot} item={item} />
 
           {item.question && (
-            <section aria-label="Needs you" className="overflow-hidden rounded-lg border border-warning/40 bg-card">
+            <section aria-label="Needs you" className="tx-needs-you overflow-hidden rounded-xl">
               <ItemQuestionCard bot={bot} item={item} />
             </section>
           )}
 
           <section aria-label="Done means" className="flex min-w-0 flex-col gap-2" data-testid="bot-item-done-means">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Done means</h2>
+              <h2 className="text-sm font-medium text-foreground">Done means</h2>
               <span className="min-w-0 flex-1 truncate text-xs text-faint">{bot.name} marks each line met itself and closes the item once all are; you can reopen it</span>
               {lines.length > 0 && <span className="shrink-0 text-xs text-muted-foreground">{met} of {lines.length}</span>}
             </div>
             {lines.length > 0 ? (
-              <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
+              <ul className="flex flex-col">
                 {lines.map((line, index) => (
-                  <li key={index} className="flex min-w-0 items-center gap-3 px-3 py-2" data-testid="bot-item-done-line" data-met={line.met ? "true" : "false"}>
+                  <li key={index} className="flex min-w-0 items-center gap-3 py-1.5" data-testid="bot-item-done-line" data-met={line.met ? "true" : "false"}>
                     {line.met ? <Check aria-label="Met" className="size-4 shrink-0 text-add" /> : <Circle aria-label="Not met" className="size-4 shrink-0 text-faint" />}
-                    <span className="min-w-0 flex-1 text-xs break-words text-foreground">{line.text}</span>
+                    <span className="min-w-0 flex-1 text-sm break-words text-foreground">{line.text}</span>
                     <span className="shrink-0 text-xs text-faint">{[line.how, line.met && line.metAt ? clock(line.metAt) : ""].filter(Boolean).join(" · ")}</span>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">{bot.name} has not written what done means for this item yet.</p>
+              <p className="text-xs text-muted-foreground">{bot.name} has not written what done means for this item yet.</p>
             )}
           </section>
 
           <section aria-label="Activity" className="flex min-w-0 flex-col gap-2" data-testid="bot-item-activity">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Activity</h2>
-              <span className="text-xs text-faint">{usd.format(item.spentUsd || 0)} spent on this item</span>
+              <h2 className="text-sm font-medium text-foreground">Activity</h2>
+              {item.spentUsd > 0 && <span className="text-xs text-faint">{usd.format(item.spentUsd)} spent on this item</span>}
             </div>
             <ol className="flex flex-col">
               {withHandoffs(item.activity ?? [], runs).map((row, index) =>
@@ -214,10 +212,6 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
 
         <aside className="flex w-full min-w-0 flex-col gap-6 sm:w-[280px] sm:shrink-0" aria-label="About this item" data-testid="bot-item-aside">
           <Panel label="About this item">
-            <Fact label="Owner">{bot.name}</Fact>
-            <Fact label="Asked by">{askedBy(item, bot, bots)}</Fact>
-            <Fact label="Spend"><span className="font-mono">{usd.format(item.spentUsd || 0)}</span> so far</Fact>
-            <Fact label="Started">{relativeTime(item.created)}</Fact>
             <Fact label="Updated">{relativeTime(item.modified)}</Fact>
             {item.closed && <Fact label={item.state === "done" ? "Done" : "Closed"}>{relativeTime(item.closed)}</Fact>}
             {item.snoozedUntil && <Fact label="Snoozed until">{new Date(item.snoozedUntil).toLocaleString()}</Fact>}
@@ -229,7 +223,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
             {otherLinks.length === 0 && runs.length === 0 && itemHandoffs.length === 0 ? (
               <p className="text-xs text-faint">None yet.</p>
             ) : (
-              <ul className="flex flex-col divide-y divide-hairline">
+              <ul className="flex flex-col">
                 {itemHandoffs.map((handoff) => <HandoffLinkRow key={handoff.number} handoff={handoff} bot={bot} bots={bots} />)}
                 <RunLinks runs={runs} />
                 {otherLinks.map((link) => <LinkRow key={`${link.kind}:${link.target}`} link={link} session={store.sessions.find((session) => session.id === link.target) ?? null} />)}
@@ -262,8 +256,8 @@ export function askedBy(item: BotItem, bot: Bot, bots: Bot[] = []): string {
 function Back({ bot, number, onBack }: { bot: Bot; number: number; onBack: () => void }) {
   return (
     <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <Button size="xs" variant="ghost" onClick={onBack} data-testid="bot-item-back"><ArrowLeft /> Home</Button>
-      <span className="truncate text-faint">· item {number} of {bot.name}'s work</span>
+      <Button size="sm" variant="ghost" className="-ms-2.5" onClick={onBack} data-testid="bot-item-back"><ChevronLeft aria-hidden /> Back to {bot.name}</Button>
+      <span className="truncate text-faint">#{number}</span>
     </div>
   );
 }
@@ -271,7 +265,7 @@ function Back({ bot, number, onBack }: { bot: Bot; number: number; onBack: () =>
 function Panel({ label, children }: { label: string; children: ReactNode }) {
   return (
     <section aria-label={label} className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">{label}</h2>
+      <h2 className="text-sm font-medium text-foreground">{label}</h2>
       {children}
     </section>
   );
@@ -279,8 +273,8 @@ function Panel({ label, children }: { label: string; children: ReactNode }) {
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-baseline gap-3 border-b border-hairline pb-1.5 text-xs">
-      <span className="w-[92px] shrink-0 text-faint">{label}</span>
+    <div className="flex min-w-0 items-baseline gap-3 text-xs">
+      <span className="w-24 shrink-0 text-muted-foreground">{label}</span>
       <span className="min-w-0 flex-1 truncate text-foreground">{children}</span>
     </div>
   );
@@ -317,7 +311,7 @@ function LinkRow({ link, session }: { link: BotItemLink; session: SessionEntry |
   return (
     <li className="py-1.5">
       {session ? (
-        <button type="button" onClick={() => selectSession(session.id)} className="flex w-full min-w-0 items-start gap-2 rounded-md text-left hover:bg-veil">{content}</button>
+        <button type="button" onClick={() => selectSession(session.id)} className="flex w-full min-w-0 items-start gap-2 rounded-md text-left hover:bg-(--control)">{content}</button>
       ) : (
         <div className="flex min-w-0 items-start gap-2">{content}</div>
       )}
@@ -337,7 +331,7 @@ function HandoffLinkRow({ handoff, bot, bots }: { handoff: Handoff; bot: Bot; bo
   const sub = handoffStateLabel(handoff, name(handoff.to), Date.now(), !!to?.paused);
   return (
     <li className="py-1.5">
-      <button type="button" onClick={() => showBotsHandoffs(handoff.number)} aria-label={`Open hand-off ${handoff.number} in its thread`} className="flex w-full min-w-0 items-start gap-2 rounded-md text-left hover:bg-veil" data-testid="bot-item-handoff-link" data-number={handoff.number}>
+      <button type="button" onClick={() => showBotsHandoffs(handoff.number)} aria-label={`Open hand-off ${handoff.number} in its thread`} className="flex w-full min-w-0 items-start gap-2 rounded-md text-left hover:bg-(--control)" data-testid="bot-item-handoff-link" data-number={handoff.number}>
         <ArrowLeftRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs text-foreground" title={title}>{title}</span>
@@ -357,14 +351,13 @@ function ActivityRow({ entry, bot }: { entry: BotItemActivity; bot: Bot }) {
   // bot's own wording of that answer: shown as the bot's, never as the owner's.
   const detailLabel = entry.kind === "chose" ? `${bot.name}'s wording of that answer` : owners ? "your words" : `${bot.name}'s words · not an approval`;
   return (
-    <li className="flex min-w-0 gap-3 border-b border-hairline py-2 last:border-b-0" data-testid="bot-item-activity-row" data-by={owners ? "owner" : app ? "terminalx" : "bot"}>
-      <span className="w-12 shrink-0 pt-0.5 font-mono text-xs text-faint" title={entry.at}>{clock(entry.at)}</span>
-      <MessageSquare className={cn("mt-0.5 size-3.5 shrink-0", owners ? "text-accent" : app ? "text-faint" : "text-muted-foreground")} />
+    <li className="flex min-w-0 gap-3 py-1.5" data-testid="bot-item-activity-row" data-by={owners ? "owner" : app ? "terminalx" : "bot"}>
+      <span className="w-16 shrink-0 pt-0.5 text-xs whitespace-nowrap text-faint tabular-nums" title={entry.at}>{clock(entry.at)}</span>
       <div className="min-w-0 flex-1">
-        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-foreground">
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-foreground">
           <span className="break-words">{entry.text || `${who(entry.by, bot)}: ${entry.kind}`}</span>
           {words && entry.detail && (
-            <span className="rounded border border-hairline px-1.5 text-2xs text-faint">{detailLabel}</span>
+            <span className="text-xs text-faint">{detailLabel}</span>
           )}
         </p>
         {entry.detail && <p className="mt-0.5 text-xs break-words whitespace-pre-wrap text-muted-foreground">{entry.detail}</p>}
@@ -394,7 +387,7 @@ function NotDelivered({ bot, item }: { bot: Bot; item: BotItem }) {
   // A paused bot gets nothing from a chat start, and Send again is refused: only its resume sends these (PRO-474).
   const paused = !!bot.paused;
   return (
-    <section aria-label="Not delivered yet" role="alert" className="flex min-w-0 flex-col gap-2 rounded-lg bg-warning/10 px-4 py-3 text-xs text-warning" data-testid="bot-item-undelivered">
+    <section aria-label="Not delivered yet" role="alert" className="flex min-w-0 flex-col gap-2 tx-notice rounded-xl px-4 py-3 text-xs text-foreground" data-tone="attention" data-testid="bot-item-undelivered">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {paused ? (
           <p className="min-w-0 flex-1 font-medium">Kept while paused: {bot.name} gets {waiting.length === 1 ? "this" : "these"} when you resume it.</p>
@@ -411,7 +404,7 @@ function NotDelivered({ bot, item }: { bot: Bot; item: BotItem }) {
             {message.choice ? (
               <>
                 <span className="text-warning">You chose answer {message.choice}, {relativeTime(message.at)}.</span>{" "}
-                <span className="rounded border border-hairline px-1.5 text-2xs text-faint">{bot.name}'s wording of that answer</span>{" "}
+                <span className="text-faint">{bot.name}'s wording of that answer</span>{" "}
                 {message.label}
               </>
             ) : (
@@ -443,7 +436,7 @@ function CommentBox({ bot, item }: { bot: Bot; item: BotItem }) {
   };
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-1" data-testid="bot-item-comment">
-      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-hairline bg-background px-3 py-2 focus-within:border-ring">
+      <div className="flex min-w-0 items-center gap-2 tx-field rounded-xl ps-3 pe-2 py-1.5">
         <input
           spellCheck={false}
           value={text}
@@ -451,11 +444,9 @@ function CommentBox({ bot, item }: { bot: Bot; item: BotItem }) {
           onChange={(event) => setText(event.target.value)}
           placeholder={`Comment, or tell ${bot.name} what to change on this item`}
           aria-label={`Comment, or tell ${bot.name} what to change on this item`}
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
         />
-        <Button size="icon-xs" variant="secondary" type="submit" disabled={busy || !text.trim()} aria-label="Send">
-          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUp />}
-        </Button>
+        <Button size="icon-xs" type="submit" busy={busy} disabled={!text.trim()} aria-label="Send"><ArrowUp /></Button>
       </div>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </form>

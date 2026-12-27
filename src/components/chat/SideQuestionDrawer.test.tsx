@@ -1,3 +1,4 @@
+import { mouseClick } from "@/test/press";
 import "@testing-library/dom";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
@@ -106,7 +107,7 @@ describe("SideQuestionDrawer (PRO-611)", () => {
     );
 
     expect(screen.getByTestId("side-question-drawer")).toBeTruthy();
-    expect(screen.getByText("Main turn keeps running")).toBeTruthy();
+    expect(screen.getByText("The agent keeps working")).toBeTruthy();
 
     // Toggle snapshot preview.
     fireEvent.click(screen.getByTestId("side-question-snapshot-toggle"));
@@ -127,7 +128,7 @@ describe("SideQuestionDrawer (PRO-611)", () => {
     expect(onAsk).toHaveBeenCalledOnce();
 
     // Insert answer back into main draft.
-    fireEvent.click(screen.getByText("Insert into draft"));
+    fireEvent.click(screen.getByText("Put in my message"));
     expect(onInsertIntoDraft).toHaveBeenCalledWith(
       "Guard reconnect with an AbortController in useEffect cleanup.",
     );
@@ -263,8 +264,8 @@ describe("Composer PRO-611 end-to-end integration", () => {
 
     // 4. Side Question drawer opens while main turn is busy, answers, and inserts into main draft.
     rerender(<IntegratedHarness busy />);
+    expect(screen.getByTestId("turn-track-chip")).toBeTruthy();
     fireEvent.click(screen.getByTestId("composer-options-menu"));
-    expect(await screen.findByTestId("turn-track-pill")).toBeTruthy();
     fireEvent.click(await screen.findByTestId("composer-option-side-question"));
     const sqInput = screen.getByTestId("side-question-input");
     fireEvent.change(sqInput, { target: { value: "Backoff cap?" } });
@@ -272,14 +273,14 @@ describe("Composer PRO-611 end-to-end integration", () => {
     await waitFor(() =>
       expect(screen.getByTestId("side-question-msg-assistant").textContent).toContain("30s"),
     );
-    fireEvent.click(screen.getByText("Insert into draft"));
+    fireEvent.click(screen.getByText("Put in my message"));
     expect(box.value).toContain("Use exponential backoff capped at 30s.");
     await waitFor(() => expect(document.activeElement).toBe(box));
 
-    // 5. Switch TurnTrackPill to Interrupt via the + menu and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
-    fireEvent.click(screen.getByTestId("composer-options-menu"));
-    fireEvent.click(await screen.findByTestId("turn-track-interrupt"));
-    expect(screen.getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Send now");
+    // 5. Switch TurnTrackPill to Interrupt from the bar and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
+    mouseClick(screen.getByTestId("turn-track-chip"));
+    fireEvent.click(await screen.findByTestId("turn-track-chip-interrupt"));
+    expect(screen.getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Send right away");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });

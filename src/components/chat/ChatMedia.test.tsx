@@ -52,12 +52,12 @@ describe("media in the chat", () => {
     fireEvent.click(screen.getByRole("button", { name: "View chart.svg" }));
     expect(openPanelImage).toHaveBeenCalledWith("s1", expect.objectContaining({ name: "chart.svg", src: "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E" }));
     // Clicking a video caption opens the video in the Right Sidebar too.
-    fireEvent.click(screen.getByRole("button", { name: "Open clip.mp4 in Right Sidebar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open clip.mp4 in right panel" }));
     expect(openFile).toHaveBeenLastCalledWith("s1", "/repo", "clip.mp4", undefined, "/repo", undefined);
 
     // Right-clicking inline media offers Open in Right Sidebar, external apps, Reveal in Finder, and Copy path.
     fireEvent.contextMenu(screen.getByRole("button", { name: "View shot.png" }));
-    expect(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open in right panel" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Open with default application" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy path" })).toBeTruthy();
     fireEvent.click(screen.getByRole("menuitem", { name: /Reveal in / }));

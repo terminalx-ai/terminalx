@@ -31,7 +31,7 @@ afterEach(() => {
   setPrefs({ actionPrompts: {}, fixErrorsInstructions: "" });
 });
 
-describe("Settings › Prompts", () => {
+describe("Settings → Prompts", () => {
   it("has one tab per layer, the six actions in each, and keeps personal prompts on this computer", async () => {
     invoke.mockResolvedValue({ canEdit: true, prompts: {} });
     render(<PromptsSettings />);

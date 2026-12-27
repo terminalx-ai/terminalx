@@ -242,7 +242,7 @@ describe("the launch form", () => {
 
   it("says new workspaces are paused, with nothing to press", async () => {
     await form({}, (service) => { service.state.providers = [{ ...boat, availability: "disabled-for-create" }]; });
-    expect(page.byId("launch-paused")!.textContent).toContain("New workspaces are pausedNew cloud workspaces are paused for this organization.");
+    expect(page.byId("launch-paused")!.textContent).toContain("New VMs are pausedNew cloud VMs are paused for this organization.");
     expect(page.byId("launch-paused")!.querySelectorAll("[role='button']")).toHaveLength(0);
   });
 
@@ -447,7 +447,7 @@ describe("the launch form", () => {
       await answer("Launch");
       expect(text("launch-refusal")).toBe("Too many requests just now. Try again in a moment.");
       expect(disabled("launch")).toBe(false);
-      expect(text("launch")).toBe("Launch workspace");
+      expect(text("launch")).toBe("Launch VM");
     });
 
     describe("after a launch that got no answer", () => {
@@ -547,7 +547,7 @@ describe("a launch in progress", () => {
     expect(text("launch-head")).toBe("Launching…");
     expect(text("launch-state-line")).toBe("Starting · You are a manager");
     expect(stages().slice(0, 4)).toEqual(["Queued, done", "Checking the provider, done", "Creating the machine, in progress", "Installing the runtime, not started"]);
-    expect(text("launch-note")).toBe("You can leave this page. The launch carries on, and the workspace shows in the Cloud tab.");
+    expect(text("launch-note")).toBe("You can leave this page. The launch carries on, and the VM shows in the Cloud tab.");
     expect(disabled("cancel-launch")).toBe(false);
     service.advance("op-9", { stage: "bootstrapping", cancelable: false, events: [{ code: "repository-cloning", occurredAt: 5 }] });
     await pass(LAUNCH_POLL_MS);
@@ -676,25 +676,25 @@ describe("stop and start", () => {
   const run = async (actions: ReturnType<typeof workspaceActions>, label: string) => { await act(async () => { actions.find((action) => action.label === label)!.run(); }); await pass(); };
 
   it("offers a manager Stop and Delete on a running workspace, Start on a stopped one, and nothing to anyone else", async () => {
-    expect((await actionsFor({})).read().map((action) => [action.label, action.destructive ?? false])).toEqual([["Stop workspace", false], ["Delete workspace…", true]]);
+    expect((await actionsFor({})).read().map((action) => [action.label, action.destructive ?? false])).toEqual([["Stop VM", false], ["Delete VM…", true]]);
     held!.catalog.close();
-    expect((await actionsFor({ state: "suspended" })).read().map((action) => action.label)).toEqual(["Start workspace", "Delete workspace…"]);
+    expect((await actionsFor({ state: "suspended" })).read().map((action) => action.label)).toEqual(["Wake VM", "Delete VM…"]);
     held!.catalog.close();
     expect((await actionsFor({ you: { role: "driver", canApprove: true, canManageShares: false } }, null, "member")).read()).toEqual([]);
   });
 
   it("asks before stopping, quoting the provider's own billing line, and stops on yes", async () => {
     const { service, read } = await actionsFor({});
-    await run(read(), "Stop workspace");
-    expect(alert.mock.calls[0].slice(0, 2)).toEqual(["Stop this workspace?", "Its agents stop until it is started again. Boat: per second, billed by Boat."]);
+    await run(read(), "Stop VM");
+    expect(alert.mock.calls[0].slice(0, 2)).toEqual(["Stop this VM?", "Its agents stop until it is started again. Boat: per second, billed by Boat."]);
     await answer("Cancel");
     expect(service.sent("POST", "/cloud-workspaces/ws-9/suspend")).toHaveLength(0);
-    await run(read(), "Stop workspace");
+    await run(read(), "Stop VM");
     await answer("Stop");
     expect(service.sent("POST", "/cloud-workspaces/ws-9/suspend")).toHaveLength(1);
     // The list shows it stopping at once; Stop is no longer offered.
     expect(service.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation).toMatchObject({ action: "suspend", state: "queued" });
-    expect(read().map((action) => action.label)).toEqual(["Delete workspace…"]);
+    expect(read().map((action) => action.label)).toEqual(["Delete VM…"]);
   });
 
   it("keeps showing it stopping when a list read from before the stop lands after it", async () => {
@@ -705,19 +705,19 @@ describe("stop and start", () => {
     service.state.answer = (call) => (call.method === "GET" && call.path === "/cloud-workspaces" ? new Promise((resolve) => { land = () => resolve((before.body as { body: unknown })); }) as never : undefined);
     const reading = service.catalog.refresh();
     await pass();
-    await run(read(), "Stop workspace");
+    await run(read(), "Stop VM");
     await answer("Stop");
     service.state.answer = null;
     await act(async () => { land(); await reading; });
     expect(service.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation).toMatchObject({ action: "suspend", state: "queued" });
-    expect(read().map((action) => action.label)).toEqual(["Delete workspace…"]);
+    expect(read().map((action) => action.label)).toEqual(["Delete VM…"]);
     await pass();
     expect(service.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation).toMatchObject({ action: "suspend" });
   });
 
   it("says an agent is working before stopping it, with the stop as the destructive answer", async () => {
     const { service, read } = await actionsFor({ runtimeActivity: { online: true, activeTurns: 1 } });
-    await run(read(), "Stop workspace");
+    await run(read(), "Stop VM");
     expect(alert.mock.calls[0][0]).toBe("Stop while an agent is working?");
     expect(alert.mock.calls[0][2]!.map((button) => [button.text, button.style])).toEqual([["Stop anyway", "destructive"], ["Cancel", "cancel"]]);
     await answer("Stop anyway");
@@ -727,15 +727,15 @@ describe("stop and start", () => {
   it("says it cannot stop right now when something else is under way", async () => {
     const { service, read } = await actionsFor({});
     service.state.answer = (call) => (call.path.endsWith("/suspend") ? refuse("cloud_workspace_operation_in_progress", 409) : undefined);
-    await run(read(), "Stop workspace");
+    await run(read(), "Stop VM");
     await answer("Stop");
     expect(alert.mock.calls.at(-1)![0]).toBe("Not right now");
-    expect(read().map((action) => action.label)).toEqual(["Stop workspace", "Delete workspace…"]);
+    expect(read().map((action) => action.label)).toEqual(["Stop VM", "Delete VM…"]);
   });
 
   it("offers Retry stop after a stop that failed, without asking again", async () => {
     const { service, read } = await actionsFor({ state: "attention-required" }, { type: "lifecycle", action: "suspend", state: "failed", cancelable: false, errorCode: "cloud_provider_unavailable" });
-    expect(read().map((action) => action.label)).toEqual(["Retry stop", "Delete workspace…"]);
+    expect(read().map((action) => action.label)).toEqual(["Retry stop", "Delete VM…"]);
     await run(read(), "Retry stop");
     expect(alert).not.toHaveBeenCalled();
     expect(service.sent("POST", "/cloud-workspaces/ws-9/suspend")).toHaveLength(1);
@@ -743,15 +743,15 @@ describe("stop and start", () => {
 
   it("starts a stopped workspace after the existing confirmation", async () => {
     const { service, read } = await actionsFor({ state: "suspended" });
-    await run(read(), "Start workspace");
-    expect(alert.mock.calls[0].slice(0, 2)).toEqual(["Start this workspace?", "It is billed to the organization while it runs."]);
-    await answer("Start");
+    await run(read(), "Wake VM");
+    expect(alert.mock.calls[0].slice(0, 2)).toEqual(["Wake this VM?", "It is billed to the organization while it runs."]);
+    await answer("Wake");
     expect(service.sent("POST", "/cloud-workspaces/ws-9/resume")).toHaveLength(1);
   });
 
   it("opens the delete page for Delete", async () => {
     const { openDelete, read } = await actionsFor({});
-    await run(read(), "Delete workspace…");
+    await run(read(), "Delete VM…");
     expect(openDelete).toHaveBeenCalledTimes(1);
   });
 });
@@ -807,7 +807,7 @@ describe("the delete page", () => {
     await acknowledge();
     await page.press(page.byId("delete-permanently"));
     await pass();
-    expect(text("delete-refusal")).toBe("No answer came back, so the delete may or may not have started. Check the workspace in the Cloud tab before trying again.");
+    expect(text("delete-refusal")).toBe("No answer came back, so the delete may or may not have started. Check the VM in the Cloud tab before trying again.");
     // The list was read: it shows the delete the server did start.
     expect(service.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation).toMatchObject({ action: "delete" });
   });
@@ -826,7 +826,7 @@ describe("the delete page", () => {
 
   it("does not offer deletion to someone who does not manage the workspace", async () => {
     await open({ you: { role: "driver", canApprove: true, canManageShares: false } });
-    expect(page.container.textContent).toContain("You cannot delete this workspace");
+    expect(page.container.textContent).toContain("You cannot delete this VM");
     expect(page.byId("delete-permanently")).toBeNull();
   });
 

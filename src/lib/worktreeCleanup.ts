@@ -123,8 +123,8 @@ const NOT_CONNECTED = "Not connected. A workspace that cannot be reached is skip
 
 function cloudUnavailable(client: WorkspaceRpcClient | null): string | null {
   if (!client) return NOT_CONNECTED;
-  if (!client.hasCapability("cleanup/1")) return "Its runtime is older than this clean-up. Restart the workspace to update it.";
-  if (!managesOf(client)) return "Cleaning up its worktrees needs manager access to the workspace.";
+  if (!client.hasCapability("cleanup/1")) return "Its runtime is older than this clean-up. Restart the VM to update it.";
+  if (!managesOf(client)) return "Cleaning up its worktrees needs manager access to the VM.";
   return null;
 }
 

@@ -189,7 +189,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
                     </div>
                     <span className={cn("whitespace-nowrap text-xs", BADGE[badge.tone])}>{badge.text}</span>
                     {pr.author && (
-                      <span title={pr.author} className={cn("grid size-5 shrink-0 place-items-center rounded-full text-3xs font-semibold", TINT[authorTint(pr.author)])}>
+                      <span title={pr.author} className={cn("grid size-5 shrink-0 place-items-center rounded-[11px] text-3xs font-semibold", TINT[authorTint(pr.author)])}>
                         {authorInitials(pr.author)}
                       </span>
                     )}
@@ -199,7 +199,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             </div>
           )}
           {selected && onAnotherBranch(selected, session.branch) && (
-            <div role="note" className="mt-3 flex gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5 text-xs" data-testid="link-pr-different-branch">
+            <div role="note" className="mt-3 flex gap-2.5 rounded-lg border border-warning/30 px-3 py-2.5 text-xs" data-testid="link-pr-different-branch">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div>
                 <div className="font-medium text-foreground">Different branch</div>
@@ -214,7 +214,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
           {linkError && <p role="alert" className="mt-2 text-xs text-destructive">{linkError}</p>}
           <div className="flex items-center justify-end gap-2 pb-4 pt-4">
             {/* Where this dialog lives, for next time (design 05.19). */}
-            <span className="mr-auto truncate text-xs text-faint" data-testid="link-pr-where">Session more › Issue and pull request › Link pull request…</span>
+            <span className="mr-auto truncate text-xs text-faint" data-testid="link-pr-where">Session menu › Issue and pull request › Link pull request…</span>
             <Button type="button" variant="outline" className="h-8 rounded-md px-3 text-xs text-muted-foreground" onClick={onClose} disabled={linking}>
               Cancel
             </Button>

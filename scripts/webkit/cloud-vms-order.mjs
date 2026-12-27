@@ -37,15 +37,17 @@ for (const colorScheme of shots ? ["light", "dark"] : ["dark"]) {
   const shot = async (label) => {
     if (shots) await page.screenshot({ path: `${shots}/${label}-${colorScheme}.png` });
   };
-  // Refresh is pressed without moving the pointer or the focus, as the list's own poll would.
+  // The list is read again without moving the pointer or the focus, as when the window comes back to the front.
   const change = async (states) => {
+    // Coming back re-reads the list at most every two seconds.
+    await page.waitForTimeout(2_100);
     await page.evaluate((next) => {
       window.__STATES__ = next;
-      [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Refresh").click();
+      window.dispatchEvent(new Event("focus"));
     }, states);
     await page.waitForFunction((next) => [...document.querySelectorAll('[data-testid="cloud-vm-card"]')].every((card) => {
       const running = next[card.dataset.workspace.slice(2)] === "ready";
-      return running !== card.textContent.includes("Suspended");
+      return running !== card.textContent.includes("Stopped");
     }), states);
   };
   const first = await order();
@@ -68,8 +70,8 @@ for (const colorScheme of shots ? ["light", "dark"] : ["dark"]) {
     "the list is sorted once the pointer leaves": left.startsWith("apple"),
   }, { first, held, under, left });
 
-  // The keyboard: from the search or filter above into the first card.
-  await page.getByTestId("cloud-vms-filter-suspended").focus();
+  // The keyboard: from the page's own button above into the first card.
+  await page.getByTestId("cloud-vms-new").focus();
   for (let presses = 0; presses < 12 && !(await page.evaluate(() => !!document.activeElement.closest('[data-testid="cloud-vms-list"]'))); presses++) await page.keyboard.press(FOCUS_NEXT);
   const inside = await page.evaluate(() => !!document.activeElement.closest('[data-testid="cloud-vms-list"]'));
   await change({ apple: "suspended", pear: "suspended", plum: "ready" });

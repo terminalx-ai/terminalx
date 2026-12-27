@@ -306,7 +306,7 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
     } catch {
       // A resume credential needs no fresh invite: the relay and key of the offer already held still stand.
       if (!this.resumeToken || !this.offer) {
-        this.issue = { kind: "protocol", message: "The workspace's pairing offer could not be read." };
+        this.issue = { kind: "protocol", message: "The VM's pairing offer could not be read." };
         this.refreshPairing = true;
         this.retry("offer");
         return;
@@ -315,7 +315,7 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
     }
     if (ticket && ticket.expiresAt - this.now() < TICKET_MARGIN_MS) {
       // Too close to its expiry (by the server's clock) to finish a handshake with: ask again, after a pause like any other failure.
-      this.issue = { kind: "protocol", message: "The workspace's attach ticket had expired." };
+      this.issue = { kind: "protocol", message: "The VM's attach ticket had expired." };
       this.retry("ticket");
       return;
     }
@@ -345,7 +345,7 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
       this.dropSocket();
       this.closed(code);
     };
-    this.handshakeTimer = setTimeout(() => fail({ kind: "protocol", message: "The workspace did not answer in time." }, null), HANDSHAKE_TIMEOUT_MS);
+    this.handshakeTimer = setTimeout(() => fail({ kind: "protocol", message: "The VM did not answer in time." }, null), HANDSHAKE_TIMEOUT_MS);
     socket.onopen = () => {
       if (stale()) return;
       const credential = resume ?? relay.inviteToken;
@@ -366,7 +366,7 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
           return;
         }
         if (phase === "ready") {
-          if (typeof event.data !== "string" || !session.acceptReady(JSON.parse(event.data))) throw new Error("The workspace's key did not match its offer.");
+          if (typeof event.data !== "string" || !session.acceptReady(JSON.parse(event.data))) throw new Error("The VM's key did not match its offer.");
           phase = "auth";
           socket.send(session.sealText(JSON.stringify({ type: "e2ee_auth", v: 2, transcriptHashB64: session.transcriptHashB64, deviceToken: offer.deviceToken })));
           return;
@@ -377,7 +377,7 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
         const value: unknown = JSON.parse(text);
         if (phase === "auth") {
           const record = value as { type?: unknown; transcriptHashB64?: unknown };
-          if (record.type !== "e2ee_authenticated" || record.transcriptHashB64 !== session.transcriptHashB64) throw new Error("The workspace did not authenticate this device.");
+          if (record.type !== "e2ee_authenticated" || record.transcriptHashB64 !== session.transcriptHashB64) throw new Error("The VM did not authenticate this device.");
           phase = "open";
           void this.establish(generation, ticket, !resume).catch((error: unknown) => fail({ kind: "protocol", message: error instanceof Error ? error.message : String(error) }, error instanceof GenerationMismatch ? 4101 : null));
           return;
@@ -412,7 +412,7 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
     // Defence in depth behind the relay's own fence: an older runtime's answer is not this attachment's.
     if (ticket && runtimeGeneration !== ticket.runtimeGeneration) throw new GenerationMismatch();
     // The API never gives a phone runtime scope; a runtime that says otherwise is not believed. One too old to say is taken at the API's word.
-    if (hello.authority !== undefined && hello.authority !== "participate") throw new Error("The workspace granted a phone more than it may hold.");
+    if (hello.authority !== undefined && hello.authority !== "participate") throw new Error("The VM granted a phone more than it may hold.");
     if (this.handshakeTimer) clearTimeout(this.handshakeTimer);
     this.handshakeTimer = null;
     // Connecting is not yet success: a connection that authenticates and then
@@ -544,6 +544,6 @@ export class CloudWorkspaceLink implements WorkspaceTransport {
 
 class GenerationMismatch extends Error {
   constructor() {
-    super("The workspace runtime was replaced since this attachment was issued.");
+    super("The VM runtime was replaced since this attachment was issued.");
   }
 }

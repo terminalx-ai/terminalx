@@ -48,7 +48,7 @@ export interface BotDutiesPanelProps {
 }
 
 /**
- * Full Duties CRUD, inline Enable/Disable switches, Run Now with active running feedback,
+ * Full Duties CRUD, inline Enable/Disable switches, Run now with active running feedback,
  * Delete confirmation, and Upcoming Schedule timeline view (38.03).
  */
 export function BotDutiesPanel({
@@ -129,7 +129,7 @@ export function BotDutiesPanel({
 
   return (
     <View testID="bot-duties-panel" style={styles.root}>
-      {/* Top Bar: Duties/Schedule segmented toggle + New Duty CTA */}
+      {/* Top Bar: Duties/Schedule segmented toggle + New duty CTA */}
       <View style={styles.topBar}>
         <View style={styles.segmentWrap}>
           <BotSegmentedControl<"list" | "schedule">
@@ -145,7 +145,7 @@ export function BotDutiesPanel({
         {canDrive ? (
           <Button
             testID="new-duty-button"
-            label="New Duty"
+            label="New duty"
             size="small"
             disabled={!connected}
             icon={(color) => <Plus size={15} color={color} strokeWidth={2.2} />}
@@ -162,7 +162,7 @@ export function BotDutiesPanel({
             styles.feedbackBanner,
             {
               backgroundColor:
-                feedback.tone === "danger" ? `${palette.danger}20` : `${palette.info}20`,
+                feedback.tone === "danger" ? `${palette.danger}20` : "transparent",
               borderColor:
                 feedback.tone === "danger" ? `${palette.danger}55` : `${palette.info}55`,
             },
@@ -192,7 +192,7 @@ export function BotDutiesPanel({
         ) : (
           <View style={styles.section}>
             <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-              {`${botName}'S DUTIES · ${enabledCount} ENABLED`.toUpperCase()}
+              {`${botName}'s duties · ${enabledCount} on`}
             </Text>
             <Card>
               {duties.map((duty, index) => {
@@ -213,7 +213,7 @@ export function BotDutiesPanel({
                         borderTopWidth: StyleSheet.hairlineWidth,
                         borderTopColor: palette.border,
                       },
-                      isRunning && { backgroundColor: `${palette.info}16` },
+                      isRunning && { backgroundColor: "transparent" },
                     ]}
                   >
                     <View style={styles.dutyTop}>
@@ -267,8 +267,6 @@ export function BotDutiesPanel({
                             style={[
                               styles.pill,
                               {
-                                backgroundColor: palette.card,
-                                borderColor: `${palette.info}66`,
                                 borderWidth: StyleSheet.hairlineWidth,
                               },
                             ]}
@@ -282,7 +280,6 @@ export function BotDutiesPanel({
                           <View
                             style={[
                               styles.pill,
-                              { backgroundColor: `${palette.info}20` },
                             ]}
                           >
                             <Zap size={11} color={palette.info} />
@@ -299,7 +296,7 @@ export function BotDutiesPanel({
 
                       {canDrive ? (
                         <View style={styles.dutyActions}>
-                          <Pressable
+                          <Pressable hitSlop={5}
                             testID={`duty-run-now-${duty.id}`}
                             accessibilityRole="button"
                             accessibilityLabel={`Run ${duty.name} now`}
@@ -309,7 +306,7 @@ export function BotDutiesPanel({
                               styles.actionChip,
                               {
                                 backgroundColor: palette.raised,
-                                opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                                opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
@@ -319,7 +316,7 @@ export function BotDutiesPanel({
                             </Text>
                           </Pressable>
 
-                          <Pressable
+                          <Pressable hitSlop={5}
                             testID={`duty-edit-${duty.id}`}
                             accessibilityRole="button"
                             accessibilityLabel={`Edit ${duty.name}`}
@@ -329,14 +326,14 @@ export function BotDutiesPanel({
                               styles.iconChip,
                               {
                                 backgroundColor: palette.raised,
-                                opacity: !connected ? 0.45 : pressed ? 0.72 : 1,
+                                opacity: !connected ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
                             <Pencil size={13} color={palette.muted} />
                           </Pressable>
 
-                          <Pressable
+                          <Pressable hitSlop={5}
                             testID={`duty-delete-${duty.id}`}
                             accessibilityRole="button"
                             accessibilityLabel={`Delete ${duty.name}`}
@@ -346,7 +343,7 @@ export function BotDutiesPanel({
                               styles.iconChip,
                               {
                                 backgroundColor: `${palette.danger}1f`,
-                                opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                                opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
@@ -400,7 +397,7 @@ export function BotDutiesPanel({
         <View testID="duties-schedule-timeline" style={styles.section}>
           <View style={styles.scheduleHeader}>
             <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-              UPCOMING SCHEDULE
+              Upcoming schedule
             </Text>
             {quietHours ? (
               <View style={styles.quietBadge}>
@@ -472,11 +469,11 @@ export function BotDutiesPanel({
                           {entry.name}
                         </Text>
                         {entry.isOverdue ? (
-                          <View style={[styles.pill, { backgroundColor: `${palette.warning}24` }]}>
+                          <View style={[styles.pill]}>
                             <Text style={[styles.pillText, { color: palette.warning }]}>Due</Text>
                           </View>
                         ) : held && quietHours ? (
-                          <View style={[styles.pill, { backgroundColor: `${palette.warning}24` }]}>
+                          <View style={[styles.pill]}>
                             <Text style={[styles.pillText, { color: palette.warning }]}>
                               {`Held → ${quietHours.to}`}
                             </Text>
@@ -512,7 +509,7 @@ const styles = StyleSheet.create({
   },
   feedbackText: { fontSize: 13, fontWeight: "500" },
   section: { gap: 8 },
-  sectionHeader: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, marginLeft: 4 },
+  sectionHeader: { fontSize: 12, fontWeight: "600", marginLeft: 4 },
   dutyRow: { paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
   dutyTop: { flexDirection: "row", alignItems: "center", gap: 10 },
   dot: { width: 9, height: 9, borderRadius: 5, flexShrink: 0 },
@@ -528,15 +525,10 @@ const styles = StyleSheet.create({
     paddingLeft: 19,
   },
   dutyBadges: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
-  pill: {
-    flexDirection: "row",
+  pill: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  pillText: { fontSize: 11, fontWeight: "600" },
+    gap: 5 },
+  pillText: { fontSize: 12, fontWeight: "600" },
   nextText: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   dutyActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   actionChip: {
@@ -545,13 +537,13 @@ const styles = StyleSheet.create({
     gap: 5,
     minHeight: 34,
     paddingHorizontal: 10,
-    borderRadius: 9,
+    borderRadius: 10,
   },
   actionChipText: { fontSize: 12, fontWeight: "600" },
   iconChip: {
     width: 34,
     height: 34,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -594,6 +586,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  timelineTitle: { flex: 1, fontSize: 14, fontWeight: "600" },
+  timelineTitle: { flex: 1, fontSize: 15, fontWeight: "600" },
   timelineSub: { fontSize: 12 },
 });

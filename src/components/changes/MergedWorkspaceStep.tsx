@@ -46,14 +46,13 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
       .finally(() => setBusy(false));
   };
   const keep = (
-    <Button size="sm" variant="outline" disabled={busy} onClick={() => hold(true)} title="Clean-up stops asking about it; the session stays until you archive it">
+    <Button size="sm" variant="ghost" disabled={busy} onClick={() => hold(true)} title="Clean-up stops asking about it; the session stays until you archive it">
       Keep
     </Button>
   );
   const archive = (label: string) => (
     <Button
       size="sm"
-      className="bg-merged font-medium text-merged-foreground hover:bg-merged/90"
       disabled={busy}
       // A workspace whose conversations could not be filed away first: the remove dialog that settles that.
       onClick={() => status.archiveBlocked && status.hostId === LOCAL_HOST
@@ -85,7 +84,7 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
             actions: <>{archive("Archive")}<Button size="sm" variant="ghost" disabled={busy} onClick={() => hold(false)}>Let clean-up archive it</Button></>,
           };
   return (
-    <section aria-label="Archive the session" data-testid="merged-workspace-step" data-tone={state.tone} className="flex flex-col gap-2.5 rounded-lg border border-hairline bg-raised p-3">
+    <section aria-label="Archive the session" data-testid="merged-workspace-step" data-tone={state.tone} className="flex flex-col gap-2.5 rounded-xl border border-hairline p-3">
       {!embedded && (
         <div className="flex min-w-0 items-center gap-2">
           <GitMerge aria-hidden className="size-4 shrink-0 text-merged" />
@@ -108,13 +107,13 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
 /** Where clean-up does not archive merged sessions: the archive offered by hand. */
 function ArchiveCard({ onArchive }: { onArchive: () => void }) {
   return (
-    <section aria-label="Archive the session" data-testid="merged-archive" className="flex min-w-0 items-start gap-2.5 rounded-lg border border-hairline bg-raised p-3">
+    <section aria-label="Archive the session" data-testid="merged-archive" className="flex min-w-0 items-start gap-2.5 rounded-xl border border-hairline p-3">
       <Archive aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-foreground">Archive the session</div>
         <div className="text-xs text-faint">Runs the archive script and removes the worktree. Sessions stay searchable.</div>
       </div>
-      <Button size="sm" className="shrink-0 bg-merged font-medium text-merged-foreground hover:bg-merged/90" onClick={onArchive}>Archive</Button>
+      <Button size="sm" className="shrink-0" onClick={onArchive}>Archive</Button>
     </section>
   );
 }

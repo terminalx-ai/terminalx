@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, useColorScheme, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
-import { BarChart3, Bell, CalendarClock, Check, ChevronRight, Puzzle, SlidersHorizontal } from "lucide-react-native";
+import { BarChart3, Bell, CalendarClock, Check, ChevronRight, Puzzle, SlidersHorizontal, Users } from "lucide-react-native";
 import { useCancelledDeletionNotice } from "@mobile/account/cancelled-notice";
 import { accountDeletionText, deletionDate } from "@mobile/account/deletion";
 import { usePendingDeletion } from "@mobile/account/pending-deletion";
@@ -24,6 +24,7 @@ import { Spinner } from "@mobile/ui/Spinner";
 import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
 import { useLargeText, withTextSizePage } from "@mobile/ui/text-size";
 import { THEMES, themePalette, useTheme } from "@mobile/ui/theme";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 const LazyAccountScreen = lazy(() => import("../account"));
 const LazyConnectionLogScreen = lazy(() => import("../connection-log"));
@@ -169,60 +170,40 @@ function SettingsScreen() {
       </Pressable>
     </Card> : <Card style={styles.block}><Text style={[styles.title, { color: palette.ink }]}>Not signed in</Text><Text style={[styles.detail, { color: palette.muted }]}>Sign in to see the machines on your TerminalX account.</Text><Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />{app.error ? <Text accessibilityRole="alert" style={[styles.detail, { color: palette.danger }]}>{app.error}</Text> : null}</Card>}
 
-    {user ? <Card><Pressable accessibilityRole="button" accessibilityLabel="Organizations" onPress={() => openDetail("organizations", "/account")} style={({ pressed }) => [styles.settingRow, layout.isSplit && activePane === "organizations" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}><View style={styles.flex}><Text style={[styles.rowName, { color: palette.ink }]}>Organizations</Text><Text style={[styles.detail, { color: palette.muted }]}>Membership, settings and deletion</Text></View><ChevronRight size={18} color={palette.faint} /></Pressable></Card> : null}
-
-    <SectionTitle>Notifications</SectionTitle>
-    {/* Its own page (#990, design 22.07): the row says what is switched on. */}
-    <Card><Pressable accessibilityRole="button" accessibilityLabel={`Notifications, ${notificationSettings ? settingsSummary(notificationSettings) : ""}`} onPress={() => openDetail("notifications", "/notifications")} style={({ pressed }) => [styles.settingRow, layout.isSplit && activePane === "notifications" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}><Bell size={20} color={palette.ink} /><View style={styles.flex}><Text style={[styles.rowName, { color: palette.ink }]}>Notifications</Text>{notificationSettings ? <Text style={[styles.detail, { color: palette.muted }]}>{settingsSummary(notificationSettings)}</Text> : null}</View><ChevronRight size={18} color={palette.faint} /></Pressable></Card>
-
-    {showAutomations ? <>
-      <SectionTitle>Automations</SectionTitle>
-      <Card>
-        <Pressable
+    <Card>
+      {user ? <Pressable accessibilityRole="button" accessibilityLabel="Organizations" onPress={() => openDetail("organizations", "/account")} style={({ pressed }) => [styles.settingRow, layout.isSplit && activePane === "organizations" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}><Users size={20} color={palette.ink} /><View style={styles.flex}><Text style={[styles.rowName, { color: palette.ink }]}>Organizations</Text><Text style={[styles.detail, { color: palette.muted }]}>Membership, settings and deletion</Text></View><ChevronRight size={18} color={palette.faint} /></Pressable> : null}
+      {/* Its own page (#990, design 22.07): the row says what is switched on. */}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Notifications, ${notificationSettings ? settingsSummary(notificationSettings) : ""}`} onPress={() => openDetail("notifications", "/notifications")} style={({ pressed }) => [styles.settingRow, user ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null, layout.isSplit && activePane === "notifications" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}><Bell size={20} color={palette.ink} /><View style={styles.flex}><Text style={[styles.rowName, { color: palette.ink }]}>Notifications</Text>{notificationSettings ? <Text style={[styles.detail, { color: palette.muted }]}>{settingsSummary(notificationSettings)}</Text> : null}</View><ChevronRight size={18} color={palette.faint} /></Pressable>
+      {showAutomations ? <Pressable
           testID="settings-automations-row"
           accessibilityRole="button"
-          accessibilityLabel="Automations & Personas, Schedules, event triggers, and resident personas"
+          accessibilityLabel="Automations, what runs by itself"
           onPress={() => router.push("/automations")}
-          style={({ pressed }) => [styles.settingRow, pressed && { backgroundColor: palette.raised }]}
+          style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}
         >
           <CalendarClock size={20} color={palette.ink} />
           <View style={styles.flex}>
-            <Text style={[styles.rowName, { color: palette.ink }]}>Automations &amp; Personas</Text>
-            <Text style={[styles.detail, { color: palette.muted }]}>Schedules, event triggers, and resident personas</Text>
+            <Text style={[styles.rowName, { color: palette.ink }]}>Automations</Text>
+            <Text style={[styles.detail, { color: palette.muted }]}>What runs by itself</Text>
           </View>
           <ChevronRight size={18} color={palette.faint} />
-        </Pressable>
-      </Card>
-    </> : null}
-
-    <SectionTitle>Appearance</SectionTitle>
-    <View testID="theme-grid" style={[styles.themeGrid, layout.isSplit && !large && styles.themeGridSplit, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
-      const colours = themePalette(theme, scheme);
-      const selected = theme === name;
-      return <Pressable key={theme} accessibilityRole="button" accessibilityLabel={`${theme} theme`} accessibilityState={{ selected }} onPress={() => setName(theme)} style={[styles.theme, layout.isSplit && !large && styles.themeSplit, large && styles.themeStacked, { backgroundColor: palette.raised, borderColor: selected ? palette.accent : palette.border }]}>
-        <View testID={`theme-preview-${theme}`} style={[styles.swatch, { backgroundColor: colours.page, borderColor: palette.border }]}><View style={[styles.swatchAccent, { backgroundColor: colours.accent }]} /></View>
-        <View style={styles.themeName}><Text numberOfLines={1} style={[styles.themeLabel, { color: palette.ink }]}>{theme}</Text>{selected ? <Check size={15} color={palette.accent} /> : null}</View>
-      </Pressable>;
-    })}</View>
-
-    <SectionTitle>Data</SectionTitle>
-    {/* #1283: this phone's own choice, since it spends this phone's data and battery. */}
-    <Card><View style={styles.settingRow}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Send recent sessions ahead of time</Text><Text style={[styles.detail, { color: palette.muted }]}>When the phone connects, your machine sends the latest of your most recent sessions, so they open at once. Uses more data while the app is open.</Text></View><Switch accessibilityLabel="Send recent sessions ahead of time" value={prefetch} onValueChange={setPrefetch} trackColor={{ true: palette.accent }} /></View></Card>
+        </Pressable> : null}
+    </Card>
 
     {app.activeHost && machineName ? <><SectionTitle>{machineName}</SectionTitle>
-    <Card>{mac ? <View style={styles.settingRow}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Native Codex</Text><Text style={[styles.detail, { color: palette.muted }]}>Experimental. A more reliable chat for new Codex sessions.</Text></View><Switch accessibilityLabel="Native Codex" value={mac.nativeCodex} onValueChange={(value) => void toggleNativeCodex(value)} trackColor={{ true: palette.accent }} /></View>
+    <Card>{mac ? <View style={styles.settingRow}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Native Codex</Text><Text style={[styles.detail, { color: palette.muted }]}>Experimental. A more reliable chat for new Codex sessions.</Text></View><Switch accessibilityLabel="Native Codex" value={mac.nativeCodex} onValueChange={(value) => void toggleNativeCodex(value)} {...switchColors(palette, mac.nativeCodex)} /></View>
       : <View style={styles.block}><Text style={[styles.detail, { color: palette.muted }]}>{!connected ? "Connect to this machine to change its settings." : mac === undefined ? "Reading this machine’s settings…" : macError ?? "Update TerminalX on this machine to change its settings from your phone."}</Text></View>}
       {mac && macError ? <Text accessibilityRole="alert" style={[styles.detail, styles.macError, { color: palette.danger }]}>{macError}</Text> : null}
       <Pressable
         testID="settings-machine-settings-row"
         accessibilityRole="button"
-        accessibilityLabel="Connected Machine, Defaults, accounts, paired devices, and updates"
+        accessibilityLabel="Machine settings, defaults, accounts, paired devices, and updates"
         onPress={() => openDetail("machine-settings", "/machine-settings" as Href)}
         style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, layout.isSplit && activePane === "machine-settings" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}
       >
         <SlidersHorizontal size={20} color={palette.ink} />
         <View style={styles.flex}>
-          <Text style={[styles.rowName, { color: palette.ink }]}>Connected Machine</Text>
+          <Text style={[styles.rowName, { color: palette.ink }]}>Machine settings</Text>
           <Text style={[styles.detail, { color: palette.muted }]}>Defaults, accounts, paired devices, and updates</Text>
         </View>
         <ChevronRight size={18} color={palette.faint} />
@@ -244,18 +225,32 @@ function SettingsScreen() {
       <Pressable
         testID="settings-stats-row"
         accessibilityRole="button"
-        accessibilityLabel="Stats & Usage, Token usage, rate limits, and host resources"
+        accessibilityLabel="Usage, token usage, rate limits, and host resources"
         onPress={() => openDetail("stats", "/stats" as Href)}
         style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, layout.isSplit && activePane === "stats" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}
       >
         <BarChart3 size={20} color={palette.ink} />
         <View style={styles.flex}>
-          <Text style={[styles.rowName, { color: palette.ink }]}>Stats &amp; Usage</Text>
+          <Text style={[styles.rowName, { color: palette.ink }]}>Usage</Text>
           <Text style={[styles.detail, { color: palette.muted }]}>Token usage, rate limits, and host resources</Text>
         </View>
         <ChevronRight size={18} color={palette.faint} />
       </Pressable>
     </Card></> : null}
+
+    <SectionTitle>Appearance</SectionTitle>
+    <View testID="theme-grid" style={[styles.themeGrid, layout.isSplit && !large && styles.themeGridSplit, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
+      const colours = themePalette(theme, scheme);
+      const selected = theme === name;
+      return <Pressable key={theme} accessibilityRole="button" accessibilityLabel={`${theme} theme`} accessibilityState={{ selected }} onPress={() => setName(theme)} style={[styles.theme, layout.isSplit && !large && styles.themeSplit, large && styles.themeStacked, { backgroundColor: palette.raised, borderColor: selected ? palette.accent : palette.border }]}>
+        <View testID={`theme-preview-${theme}`} style={[styles.swatch, { backgroundColor: colours.page, borderColor: palette.border }]}><View style={[styles.swatchAccent, { backgroundColor: colours.accent }]} /></View>
+        <View style={styles.themeName}><Text numberOfLines={1} style={[styles.themeLabel, { color: palette.ink }]}>{theme}</Text>{selected ? <Check size={15} color={palette.accent} /> : null}</View>
+      </Pressable>;
+    })}</View>
+
+    <SectionTitle>On this phone</SectionTitle>
+    {/* #1283: this phone's own choice, since it spends this phone's data and battery. */}
+    <Card><View style={styles.settingRow}><View style={styles.flex}><Text style={[styles.rowTitle, { color: palette.ink }]}>Send recent sessions ahead of time</Text><Text style={[styles.detail, { color: palette.muted }]}>When the phone connects, your machine sends the latest of your most recent sessions, so they open at once. Uses more data while the app is open.</Text></View><Switch accessibilityLabel="Send recent sessions ahead of time" value={prefetch} onValueChange={setPrefetch} {...switchColors(palette, prefetch)} /></View></Card>
 
     <SectionTitle>Privacy and help</SectionTitle>
     <Card>
@@ -322,13 +317,13 @@ const styles = StyleSheet.create({
   accountRow: { minHeight: 64, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   avatarText: { fontSize: 17, fontWeight: "600" },
-  title: { fontSize: 17, fontWeight: "700" },
+  title: { fontSize: 17, fontWeight: "600" },
   rowTitle: { fontSize: 16, fontWeight: "600" },
   // A row that opens a page (22.07's Notifications): its mark, then its name in plain 16 pt.
   rowName: { fontSize: 16 },
   linkLabel: { fontSize: 16 },
-  themeLabel: { fontSize: 14 },
-  value: { fontSize: 14 },
+  themeLabel: { fontSize: 15 },
+  value: { fontSize: 15 },
   detail: { fontSize: 13, lineHeight: 18 },
   flex: { flex: 1 },
   themeGrid: { flexDirection: "row", gap: 8 },

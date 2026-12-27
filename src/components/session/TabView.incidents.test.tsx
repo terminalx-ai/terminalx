@@ -547,7 +547,7 @@ describe("a send native Codex refuses while it works (#815)", () => {
 
   it("keeps cloud commandError notices across live progress and preserves notice precedence over readOnlyReason", async () => {
     const base = localSessionBackend(session.id);
-    const cloudSend = vi.fn().mockRejectedValue(new Error("Connect to this workspace once"));
+    const cloudSend = vi.fn().mockRejectedValue(new Error("Connect to this VM once"));
     const cloudStop = vi.fn().mockRejectedValue(new Error("stop_failed"));
     const remote: SessionBackend = {
       ...base,
@@ -566,13 +566,13 @@ describe("a send native Codex refuses while it works (#815)", () => {
 
     const view = render(<RemoteTab backend={remote} />);
     send("Please do X");
-    const errText = await screen.findByText(/Could not queue the command \(Connect to this workspace once\)/);
+    const errText = await screen.findByText(/Could not queue the command \(Connect to this VM once\)/);
     expect(errText).toBeTruthy();
 
     // Streaming delta and waiting -> in_progress must NOT hide a specific cloud commandError.
     emit({ type: "delta", delta: "text_delta", block: { messageId: "m1", index: 0 }, text: "working..." });
     showStatus("in_progress");
-    expect(screen.getByText(/Could not queue the command \(Connect to this workspace once\)/)).toBeTruthy();
+    expect(screen.getByText(/Could not queue the command \(Connect to this VM once\)/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
     await waitFor(() => expect(screen.queryByText(/Could not queue the command/)).toBeNull());

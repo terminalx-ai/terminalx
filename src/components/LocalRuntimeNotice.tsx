@@ -1,19 +1,17 @@
 import { isMac, secretStoreShort } from "@/lib/platform";
 import { useEffect, useState } from "react";
-import { X } from "@/icons";
+import { CircleX, ShieldAlert, WifiOff } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { InNoticeColumn } from "@/components/ui/NoticeColumn";
 import { RuntimeStartFailedDialog } from "@/components/RuntimeStartFailedDialog";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage, type LocalRuntimeOutdated, type LocalRuntimeUnproven, type LocalRuntimeRestart, type LocalRuntimeRestartRefused, type LocalRuntimeWorkItem } from "@/lib/api";
 import { bootLocalRuntime, proveLocalRuntimeWindow, reconnectLocalRuntime, replaceLocalRuntime, restartLocalRuntime, useLocalRuntime } from "@/lib/localRuntime";
-import { WithTooltip } from "@/components/ui/tooltip";
 
-const NOTICE_CARD =
-  "pointer-events-auto flex w-full flex-col gap-2 rounded-xl bg-popover p-3.5 text-xs text-card-foreground tx-elevated animate-fade-in";
-
-const DISMISS_BUTTON =
-  "shrink-0 rounded-sm p-0.5 text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
+/** What a long explanation scrolls in, so the card never grows past the corner it sits in. */
+const LONG = "max-h-32 space-y-1.5 overflow-y-auto pe-1 scrollbar-thin";
 
 /** What makes the window's key readable again: on a Mac its login Keychain; elsewhere the system's secret store. */
 const UNLOCK = isMac ? "unlock your login Keychain" : `make sure ${secretStoreShort} is unlocked`;
@@ -64,10 +62,9 @@ export function LocalRuntimeNotice() {
   if (state?.state === "updating") {
     return (
       <InNoticeColumn>
-        <aside aria-label="Local runtime version" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
-          <div className="font-medium text-foreground">Updating the TerminalX runtime</div>
-          <p className="break-words text-muted-foreground">{`Stopping the ${state.from ?? "older"} runtime and starting ${state.to}, the one this app came with. Each agent picks up its conversation again when its tab starts.`}</p>
-        </aside>
+        <CornerNotice label="Local runtime version" data-local-runtime-notice="" lead={<ProcessingMark tone="info" decorative className="mt-0.5 size-4 shrink-0" />} title="Updating the TerminalX runtime">
+          {`Stopping the ${state.from ?? "older"} runtime and starting ${state.to}, the one this app came with. Each agent picks up its conversation again when its tab starts.`}
+        </CornerNotice>
       </InNoticeColumn>
     );
   }
@@ -102,35 +99,22 @@ export function LocalRuntimeNotice() {
   const isOtherWindow = !reconnecting && /another terminalx window/i.test(state.message ?? "");
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime connection" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
-        <div className="flex items-start justify-between gap-2">
-          <div className="font-medium text-foreground">
-            {reconnecting ?? (isOtherWindow ? "Connected in another TerminalX window" : "Live connection unavailable")}
-          </div>
-          {unavailableKey !== null && (
-            <button
-              type="button"
-              aria-label="Dismiss"
-              className={DISMISS_BUTTON}
-              onClick={() => setHiddenUnavailable(unavailableKey)}
-            >
-              <X className="size-3.5" aria-hidden />
-            </button>
-          )}
-        </div>
-        <p className="break-words text-muted-foreground">
-          {reconnecting
-            ? "Agents and terminal commands keep running."
-            : isOtherWindow
-              ? `Your sessions are safe. ${state.message}`
-              : state.message}
-        </p>
-        {!reconnecting && (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void retry()}>{busy ? "Reconnecting…" : "Try again"}</Button>
-          </div>
-        )}
-      </aside>
+      <CornerNotice
+        label="Local runtime connection"
+        data-local-runtime-notice=""
+        icon={reconnecting ? undefined : WifiOff}
+        lead={reconnecting ? <ProcessingMark tone="info" decorative className="mt-0.5 size-4 shrink-0" /> : undefined}
+        tone="attention"
+        title={reconnecting ?? (isOtherWindow ? "Connected in another TerminalX window" : "Live connection unavailable")}
+        onDismiss={unavailableKey !== null ? () => setHiddenUnavailable(unavailableKey) : undefined}
+        actions={!reconnecting && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void retry()}>{busy ? "Reconnecting…" : "Try again"}</Button>}
+      >
+        {reconnecting
+          ? "Agents and terminal commands keep running."
+          : isOtherWindow
+            ? `Your sessions are safe. ${state.message}`
+            : state.message}
+      </CornerNotice>
     </InNoticeColumn>
   );
 }
@@ -159,35 +143,32 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
   if (!unproven.pinned) {
     return (
       <InNoticeColumn>
-        <aside aria-label="Local runtime window" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD} data-testid="local-runtime-unpinned">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1 font-medium text-foreground">Bots are held less strictly on this runtime</div>
-            <WithTooltip label="Hide">
-              <button type="button" aria-label="Hide" onClick={onHide} className={DISMISS_BUTTON}>
-                <X className="size-3.5" />
-              </button>
-            </WithTooltip>
-          </div>
-          <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
+        <CornerNotice label="Local runtime window" data-local-runtime-notice="" data-testid="local-runtime-unpinned" icon={ShieldAlert} tone="attention" title="Bots are held less strictly on this runtime" onDismiss={onHide} dismissLabel="Hide">
+          <div className={LONG}>
             <p>{unproven.why}</p>
             <p>{`To have it check this window's proof, ${UNLOCK}, then in Settings → Machines choose Create pairing code: TerminalX restarts its runtime with the key, or offers Restart runtime there.`}</p>
           </div>
-        </aside>
+        </CornerNotice>
       </InNoticeColumn>
     );
   }
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime window" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD} data-testid="local-runtime-unproven">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 font-medium text-foreground">This window can't change sessions or terminals</div>
-          <WithTooltip label="Hide">
-            <button type="button" aria-label="Hide" onClick={onHide} className={DISMISS_BUTTON}>
-              <X className="size-3.5" />
-            </button>
-          </WithTooltip>
-        </div>
-        <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
+      <CornerNotice
+        label="Local runtime window"
+        data-local-runtime-notice=""
+        data-testid="local-runtime-unproven"
+        icon={ShieldAlert}
+        tone="attention"
+        title="This window can't change sessions or terminals"
+        error={failure}
+        onDismiss={onHide}
+        dismissLabel="Hide"
+        actions={unproven.restart
+          ? <MachineHostError error={unproven.restart} onRestarted={() => {}} stacked />
+          : <Button variant="secondary" size="sm" disabled={busy} onClick={() => void prove()}>{busy ? "Trying…" : "Try again"}</Button>}
+      >
+        <div className={LONG}>
           <p>
             {unproven.restart
               ? `While Bots is on, the TerminalX runtime takes changes only from a window that proves it is TerminalX with its key in ${secretStoreShort}, and that key was replaced after this runtime started, so only a restart lets it check this window's. Agents and terminals keep running until then.`
@@ -198,15 +179,7 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
           </p>
           <p data-testid="local-runtime-unproven-why">{unproven.why}</p>
         </div>
-        {failure && <p role="alert" className="break-words text-destructive">{failure}</p>}
-        {unproven.restart ? (
-          <MachineHostError error={unproven.restart} onRestarted={() => {}} stacked />
-        ) : (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void prove()}>{busy ? "Trying…" : "Try again"}</Button>
-          </div>
-        )}
-      </aside>
+      </CornerNotice>
     </InNoticeColumn>
   );
 }
@@ -244,20 +217,25 @@ function UnresponsiveNotice({ epoch, message, keeps }: { epoch: string | null; m
     : "Restarting it stops the agents and terminals it runs; each agent picks up its conversation again when its tab starts.";
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime connection" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
-        <div className="font-medium text-foreground">TerminalX runtime is not responding</div>
-        <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
+      <CornerNotice
+        label="Local runtime connection"
+        data-local-runtime-notice=""
+        icon={CircleX}
+        tone="failed"
+        title="TerminalX runtime is not responding"
+        actions={<>
+          {!refused && <Button variant="secondary" size="sm" disabled={restarting} onClick={() => void restart(keeps ? "keeping" : "stoppingAll")}>{restarting ? "Restarting…" : "Restart runtime"}</Button>}
+          {refused && unkept.length > 0 && <Button variant="secondary" size="sm" disabled={restarting} onClick={() => void restart("stoppingUnkept")}>{restarting ? "Restarting…" : unkept.length === 1 ? "Restart, stopping that" : "Restart, stopping those"}</Button>}
+          {refused && <Button variant="ghost" size="sm" disabled={restarting} onClick={() => void restart("stoppingAll")}>Stop and restart</Button>}
+        </>}
+      >
+        <div className={LONG}>
           <p>{message} {offer}</p>
           {failure && <p role="alert" className="text-destructive">{failure}</p>}
           {refused && unkept.length > 0 && <ul className="list-disc pl-4">{unkept.map((item, index) => <li key={index}>{item}</li>)}</ul>}
           {refused && <p>{unkept.length > 0 ? `Restarting it stopping ${unkept.length === 1 ? "that" : "those"} keeps everything else running. ` : ""}Stopping it instead stops everything it runs; each agent picks up its conversation again when its tab starts.</p>}
         </div>
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          {!refused && <Button variant="outline" size="sm" disabled={restarting} onClick={() => void restart(keeps ? "keeping" : "stoppingAll")}>{restarting ? "Restarting…" : "Restart runtime"}</Button>}
-          {refused && unkept.length > 0 && <Button variant="outline" size="sm" disabled={restarting} onClick={() => void restart("stoppingUnkept")}>{restarting ? "Restarting…" : unkept.length === 1 ? "Restart, stopping that" : "Restart, stopping those"}</Button>}
-          {refused && <Button variant="ghost" size="sm" disabled={restarting} onClick={() => void restart("stoppingAll")}>Stop and restart</Button>}
-        </div>
-      </aside>
+      </CornerNotice>
     </InNoticeColumn>
   );
 }
@@ -284,16 +262,17 @@ function SwitchFailedNotice({ epoch, outdated, onHide }: { epoch: string; outdat
   };
   return (
     <InNoticeColumn>
-      <aside aria-label="Local runtime version" role="status" aria-live="polite" data-local-runtime-notice="" className={NOTICE_CARD}>
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 font-medium text-foreground">TerminalX runtime was not updated</div>
-          <WithTooltip label="Hide">
-            <button type="button" aria-label="Hide" onClick={onHide} className={DISMISS_BUTTON}>
-              <X className="size-3.5" />
-            </button>
-          </WithTooltip>
-        </div>
-        <div className="max-h-32 space-y-1.5 overflow-y-auto break-words pr-1 text-muted-foreground scrollbar-thin">
+      <CornerNotice
+        label="Local runtime version"
+        data-local-runtime-notice=""
+        icon={CircleX}
+        tone="failed"
+        title="TerminalX runtime was not updated"
+        onDismiss={onHide}
+        dismissLabel="Hide"
+        actions={<Button variant="secondary" size="sm" disabled={restarting} onClick={() => void restart()}>{restarting ? "Restarting…" : "Try again"}</Button>}
+      >
+        <div className={LONG}>
           <p>The runtime running your agents is {running ? `version ${running}` : "an earlier version"}; this app is {app}. {keeps ? "Handing it over" : "Moving"} to {app} failed, and it does not try again by itself.</p>
           {(failure ?? problem) && <p role="alert" className="text-destructive">{failure ?? problem}</p>}
           {listed.length > 0 && <ul className="list-disc pl-4">{listed.map((item, index) => <li key={index}>{item}</li>)}</ul>}
@@ -301,10 +280,7 @@ function SwitchFailedNotice({ epoch, outdated, onHide }: { epoch: string; outdat
             : listed.length > 0 ? `Trying again stops only ${listed.length === 1 ? "that, which it cannot carry over" : "those, which it cannot carry over"}, and keeps everything else running.`
             : "Trying again keeps its agents and terminals running."}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <Button variant="outline" size="sm" disabled={restarting} onClick={() => void restart()}>{restarting ? "Restarting…" : "Try again"}</Button>
-        </div>
-      </aside>
+      </CornerNotice>
     </InNoticeColumn>
   );
 }

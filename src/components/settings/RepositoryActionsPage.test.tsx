@@ -108,6 +108,6 @@ describe("repository settings pages", () => {
     await waitFor(() => expect(mock.update).toHaveBeenCalledWith("/repo", { previewUrls: [] }));
     unmount();
     render(<RepositoryPreviewUrlsPage projectPath="/other" />);
-    expect(screen.getByText(/Open a repository/)).toBeTruthy();
+    expect(screen.getByText("No project is open")).toBeTruthy();
   });
 });

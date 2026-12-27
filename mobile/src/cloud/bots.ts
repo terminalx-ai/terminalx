@@ -41,6 +41,6 @@ export async function answerCloudBot(client: BotsClient, question: CloudBotQuest
   const asked = question.item.question;
   if (!asked) throw new Error(`${question.bot.name} no longer asks this.`);
   const answered = readAnswer(await client.call("bots.answer", { id: question.bot.id, number: question.item.number, ...reply, question: questionKey(asked) }));
-  if (!answered) throw new Error("The workspace did not say how the answer went.");
+  if (!answered) throw new Error("The VM did not say how the answer went.");
   return answered;
 }

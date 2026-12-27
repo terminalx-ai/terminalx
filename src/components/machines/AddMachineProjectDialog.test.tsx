@@ -92,8 +92,8 @@ describe("Add a project on a machine: Folder on <machine> (21.11)", () => {
     openDialog(client);
     const dialog = screen.getByTestId("add-machine-project");
     expect(within(dialog).getByText("Add a project on dev-server")).toBeTruthy();
-    expect(within(dialog).getByText("Pick a folder that is already on the server, or clone a repository there")).toBeTruthy();
-    expect(within(dialog).getByRole("tab", { name: "Folder on dev-server" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(dialog).getByText("New sessions make their worktrees next to it, on the server. Only folder names are read, and only while you browse.")).toBeTruthy();
+    expect(within(dialog).getByRole("tab", { name: "Folder already there" }).getAttribute("aria-selected")).toBe("true");
     expect(within(dialog).getByRole("tab", { name: "Clone from GitHub" })).toBeTruthy();
     await screen.findAllByTestId("machine-folder");
     expect(client.browseMachineFolders).toHaveBeenCalledWith(undefined);
@@ -106,7 +106,6 @@ describe("Add a project on a machine: Folder on <machine> (21.11)", () => {
       ["scratch", "Not a Git repository"],
       ["notes", "Not a Git repository"],
     ]);
-    expect(screen.getByText("Only folders are listed, and only while you browse. New sessions make their worktrees next to the project on the server.")).toBeTruthy();
   });
 
   it("does not let a folder that already is a project be chosen", async () => {

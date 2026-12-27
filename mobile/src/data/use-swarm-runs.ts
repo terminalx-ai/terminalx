@@ -1,9 +1,9 @@
 /**
- * PRO-639: Non-UI data hooks and pure helpers for Live Swarm Board & Multi-Agent Orchestrator Runs.
+ * PRO-639: Non-UI data hooks and pure helpers for Live swarm Board & Multi-Agent Orchestrator Runs.
  *
  * Strictly gated on `sync.capabilities.swarmOrchestration === 1` and Driver scope for mutations.
  * Implements cursor-paginated board sync (`since` seq dedup), `@mention` insertion, single-flight
- * coalesced refresh on `swarm.changed` / `runs.changed` invalidations, Plan Approval Gate, and Piece Steering.
+ * coalesced refresh on `swarm.changed` / `runs.changed` invalidations, Plan approval gate, and Piece Steering.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -34,9 +34,9 @@ import type {
 } from "./host-api";
 
 export const SWARM_ORCHESTRATION_UNAVAILABLE_MESSAGE =
-  "Update TerminalX on this computer to inspect live swarms and orchestrator runs from your phone.";
+  "Update TerminalX on this computer to inspect live teams and runs from your phone.";
 export const SWARM_ORCHESTRATION_FORBIDDEN_MESSAGE =
-  "This paired device is view-only and cannot post swarm messages, manage workers, or steer runs.";
+  "This paired device is view-only and cannot post team messages, manage agents, or steer runs.";
 
 const DEFAULT_BOARD_LIMIT = 100;
 
@@ -246,7 +246,7 @@ export interface UseSwarmBoardResult {
 }
 
 /**
- * Live Swarm Board hook: overview, roster, cursor-paginated message feed (`since` seq dedup),
+ * Live swarm Board hook: overview, roster, cursor-paginated message feed (`since` seq dedup),
  * live `swarm.subscribe`/`swarm.unsubscribe`, single-flight coalesced refresh on `swarm.changed`,
  * and Driver-gated board/member mutations.
  */
@@ -805,7 +805,7 @@ export interface UseOrchestratorRunDetailResult {
   mergeRun: (options?: { skip?: string[]; recheck?: boolean }) => Promise<RpcMutationResult<RunsMergeResult>>;
 }
 
-/** Single Orchestrator Run detail hook: Plan Approval Gate + Piece Steering + live coalesced `runs.changed` sync. */
+/** Single Orchestrator run detail hook: Plan approval gate + Piece Steering + live coalesced `runs.changed` sync. */
 export function useOrchestratorRunDetail(
   options: UseOrchestratorRunDetailOptions,
 ): UseOrchestratorRunDetailResult {

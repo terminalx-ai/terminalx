@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PRO-286: "Create a project" (Quick start) and Settings › Projects in the built app,
+// PRO-286: "Add a project" on its New side (Quick start), its other two sides, and Settings → Projects in the built app,
 // with real keyboard events in WebKit. Synthetic bridge only; nothing is created on disk.
 // Run after pnpm build: node scripts/webkit/create-project.mjs
 // WEBKIT_LAYOUT_SCREENSHOTS=<dir> also saves each state in light and dark.
@@ -78,18 +78,28 @@ try {
 
   // The default state, as the design draws it.
   let dialog = await openDialog("start");
-  assert.equal(await dialog.getByRole("heading", { name: "Create a project" }).count(), 1);
+  assert.equal(await dialog.getByRole("heading", { name: "Add a project" }).count(), 1);
   assert.equal(await page.locator("#start-quick-name").evaluate((el) => el === document.activeElement), true, "the name is focused");
   assert.equal(await dialog.getByTestId("start-destination").textContent(), "~/TerminalX/Projects/tx-review-lab");
-  assert.equal(await dialog.getByTestId("start-parent").textContent(), "~/TerminalX/Projects");
-  assert.deepEqual(await dialog.getByRole("radio").evaluateAll((els) => els.map((el) => [el.dataset.template, el.getAttribute("aria-checked")])), [["empty", "true"], ["vite-react", "false"], ["agent-starter", "false"]]);
+  assert.deepEqual(await dialog.getByRole("radiogroup", { name: "Template" }).getByRole("radio").evaluateAll((els) => els.map((el) => [el.dataset.template, el.getAttribute("aria-checked")])), [["empty", "true"], ["vite-react", "false"], ["agent-starter", "false"]]);
   assert.equal(await dialog.getByRole("checkbox", { name: "Open a new session in it when it's ready" }).isChecked(), true);
   await dialog.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
   const box = await dialog.boundingBox();
   const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
-  // 580px in the design at 16px text; the app sizes dialogs in rem so they follow Settings › General › Text size.
-  assert.ok(box && Math.abs(box.width - 36.25 * rem) <= 1, `the dialog is 36.25rem wide (${box?.width} at ${rem}px)`);
+  // In rem, so it follows Settings → General → Text size.
+  assert.ok(box && Math.abs(box.width - 34 * rem) <= 1, `the dialog is 34rem wide (${box?.width} at ${rem}px)`);
   await capture("01-default");
+  // The other ways in are a press away, and come back with nothing lost of the dialog itself.
+  const way = (name) => page.getByRole("radiogroup", { name: "Where it comes from" }).getByRole("radio", { name });
+  await way("Clone").click();
+  await page.locator("#start-github-url").waitFor();
+  await capture("01-clone");
+  await way("Open a folder").click();
+  await page.locator("#start-local-path").waitFor();
+  await capture("01-folder");
+  await way("New").click();
+  dialog = page.getByTestId("start-quick-dialog");
+  await page.waitForFunction(() => document.querySelector("#start-quick-name")?.value === "tx-review-lab");
 
   // A template picked, then Esc: nothing is created.
   await radio(dialog, "Vite + React").click();
@@ -127,10 +137,10 @@ try {
   assert.equal(await page.locator('[data-testid="session-title"]').count(), 0, "with the checkbox off no session opens");
   console.log("ok create a project: fields, templates, Esc, Cmd+Enter, failure, checkbox off");
 
-  // The link opens Settings › Projects (its Project templates page), where a folder is added as a template.
+  // The link opens Settings → Projects (its Project templates page), where a folder is added as a template.
   await page.evaluate(() => { window.__CREATE__ = null; window.__PW_STUB__.answers["plugin:dialog|open"] = "/Users/demo/templates/house-style"; });
   dialog = await openDialog("palette");
-  await dialog.getByRole("button", { name: "Add your own templates in Settings › Projects" }).click();
+  await dialog.getByRole("button", { name: "Add your own templates in Settings" }).click();
   await dialog.waitFor({ state: "detached" });
   await page.getByRole("heading", { name: "Project templates", exact: true, level: 2 }).waitFor();
   const settings = page.locator('[data-setting-id="projects.templates"]');

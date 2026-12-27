@@ -1,10 +1,9 @@
 import { NudgePreference } from "./NudgePreference";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { RegisteredSetting } from "./settingsRegistry";
-import { SETTINGS_CARD_CONTAINER_CLASS, SETTINGS_CARD_TITLE_CLASS, SettingsCardGroup } from "./SettingsCard";
+import { SettingsCardGroup } from "./SettingsCard";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { FlaskConical } from "@/icons";
 import { Switch } from "@/components/ui/controls";
 import { errorMessage, experimental, type ExperimentalSettings } from "@/lib/api";
 import { noteExperimentalSettings } from "@/lib/experimentalSettings";
@@ -218,7 +217,7 @@ export function ExperimentalTab() {
     try {
       const saved = await experimental.setJira(on);
       setJira(saved.jira ?? false);
-      // The Issues page offers Jira, and Settings → Integrations its connection, or stop, at once.
+      // The Issues page offers Jira, and Settings → Connections its connection, or stop, at once.
       noteExperimentalSettings(saved);
     } catch (e) {
       setJira(before);
@@ -398,29 +397,9 @@ export function ExperimentalTab() {
 
   return (
     <div className="flex flex-col gap-6" data-testid="experimental-settings">
-      <div className="tx-card-calm flex items-center gap-3 rounded-xl px-4 py-3 text-xs text-muted-foreground">
-        <span
-          aria-hidden
-          className="grid size-6 shrink-0 place-items-center rounded-control border border-border-subtle bg-background/75 text-muted-foreground"
-        >
-          <FlaskConical className="size-3.5" />
-        </span>
-        <p className="min-w-0 leading-relaxed">
-          <span className="font-medium text-foreground">Opt-in previews.</span>{" "}
-          Experimental capabilities start off by default and apply cleanly when enabled.
-        </p>
-      </div>
-
-      <SettingsCardGroup title="Agent runtimes & workflows">
-        <RegisteredSetting setting="experimental.nativeCodex"
-          control={<Switch aria-label="Native Codex" checked={nativeCodex ?? false} disabled={nativeCodex === null} onCheckedChange={(on) => void change(on)} />}
-        />
-        <RegisteredSetting setting="experimental.sessionCost"
-          control={<Switch aria-label="Session cost" checked={sessionCost ?? false} disabled={sessionCost === null} onCheckedChange={(on) => void changeSessionCost(on)} />}
-        />
-        <RegisteredSetting setting="experimental.localVmTasks"
-          control={<Switch aria-label="Local VM tasks" checked={!vmOff && (localVmTasks ?? false)} disabled={!!vmOff || localVmTasks === null} onCheckedChange={(on) => void changeLocalVmTasks(on)} />}
-        />
+      {/* At the top: the switch it is about may be out of view. */}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <SettingsCardGroup title="More agents">
         <RegisteredSetting setting="experimental.opencode"
           control={<Switch aria-label="OpenCode" checked={openCode ?? false} disabled={openCode === null} onCheckedChange={(on) => void changeOpenCode(on)} />}
         />
@@ -430,15 +409,11 @@ export function ExperimentalTab() {
         <RegisteredSetting setting="experimental.customAgents"
           control={<Switch aria-label="Custom ACP agents" checked={customAgents ?? false} disabled={customAgents === null} onCheckedChange={(on) => void changeCustomAgents(on)} />}
         />
-        <RegisteredSetting setting="experimental.jira"
-          control={<Switch aria-label="Jira" checked={jira ?? false} disabled={jira === null} onCheckedChange={(on) => void changeJira(on)} />}
+        <RegisteredSetting setting="experimental.antigravityClaudeGptLimits"
+          control={<Switch aria-label="Antigravity Claude & GPT limits" checked={antigravityClaudeGptLimits ?? false} disabled={antigravityClaudeGptLimits === null} onCheckedChange={(on) => void changeAntigravityClaudeGptLimits(on)} />}
         />
-        <RegisteredSetting setting="experimental.gitlab"
-          control={<Switch aria-label="GitLab" checked={gitlab ?? false} disabled={gitlab === null} onCheckedChange={(on) => void changeGitlab(on)} />}
-        />
-        <RegisteredSetting setting="experimental.matrixWorkingIndicator"
-          control={<Switch aria-label="Matrix working indicator" checked={matrixWorkingIndicator ?? false} disabled={matrixWorkingIndicator === null} onCheckedChange={(on) => void changeMatrixWorkingIndicator(on)} />}
-        />
+      </SettingsCardGroup>
+      <SettingsCardGroup title="What agents can do">
         <RegisteredSetting setting="experimental.agentToolsMcp"
           control={<Switch aria-label="Agent tools over MCP" checked={agentToolsMcp ?? true} disabled={agentToolsMcp === null} onCheckedChange={(on) => void changeAgentToolsMcp(on)} />}
         />
@@ -446,61 +421,54 @@ export function ExperimentalTab() {
         <RegisteredSetting setting="experimental.agentSessionToolsMcp"
           control={<Switch aria-label="Let agents start and prompt sessions" checked={(agentToolsMcp ?? true) && (agentSessionToolsMcp ?? false)} disabled={agentSessionToolsMcp === null || agentToolsMcp === false} onCheckedChange={(on) => void changeAgentSessionToolsMcp(on)} />}
         />
-        <RegisteredSetting setting="experimental.graphiteStacks"
-          control={<Switch aria-label="Graphite stacks" checked={graphiteStacks ?? false} disabled={graphiteStacks === null} onCheckedChange={(on) => void changeGraphiteStacks(on)} />}
-        />
         <RegisteredSetting setting="experimental.computerUseOwnApp"
           control={<Switch aria-label="Computer Use on TerminalX" checked={computerUseOwnApp ?? true} disabled={computerUseOwnApp === null} onCheckedChange={(on) => void changeComputerUseOwnApp(on)} />}
         />
+        <RegisteredSetting setting="experimental.localVmTasks"
+          control={<Switch aria-label="Local VM tasks" checked={!vmOff && (localVmTasks ?? false)} disabled={!!vmOff || localVmTasks === null} onCheckedChange={(on) => void changeLocalVmTasks(on)} />}
+        />
+        {vmOff && <p data-testid="experimental-unsupported-note" className="px-4 py-2.5 text-xs leading-relaxed text-muted-foreground">{vmOff}</p>}
+      </SettingsCardGroup>
+      <SettingsCardGroup title="Projects and code">
         <RegisteredSetting setting="experimental.worktreeFromRemoteMain"
           control={<Switch aria-label="New worktrees from remote main" checked={worktreeFromRemoteMain ?? true} disabled={worktreeFromRemoteMain === null} onCheckedChange={(on) => void changeWorktreeFromRemoteMain(on)} />}
         />
-        <RegisteredSetting setting="experimental.antigravityClaudeGptLimits"
-          control={<Switch aria-label="Antigravity Claude & GPT limits" checked={antigravityClaudeGptLimits ?? false} disabled={antigravityClaudeGptLimits === null} onCheckedChange={(on) => void changeAntigravityClaudeGptLimits(on)} />}
+        <RegisteredSetting setting="experimental.jira"
+          control={<Switch aria-label="Jira" checked={jira ?? false} disabled={jira === null} onCheckedChange={(on) => void changeJira(on)} />}
+        />
+        <RegisteredSetting setting="experimental.gitlab"
+          control={<Switch aria-label="GitLab" checked={gitlab ?? false} disabled={gitlab === null} onCheckedChange={(on) => void changeGitlab(on)} />}
+        />
+        <RegisteredSetting setting="experimental.graphiteStacks"
+          control={<Switch aria-label="Graphite stacks" checked={graphiteStacks ?? false} disabled={graphiteStacks === null} onCheckedChange={(on) => void changeGraphiteStacks(on)} />}
         />
         <RegisteredSetting setting="experimental.portfolio"
           control={<Switch aria-label="Portfolio & workstreams" checked={portfolio ?? false} disabled={portfolio === null} onCheckedChange={(on) => void changePortfolio(on)} />}
         />
       </SettingsCardGroup>
-
-      <div role="region" aria-label="Terminal & handoff">
-        <div className="mb-2 flex items-center gap-2">
-          <h3 className={SETTINGS_CARD_TITLE_CLASS + " mb-0"}>Terminal &amp; handoff</h3>
-          <span className="tx-status-pill tx-pill-neutral text-2xs">Off by default</span>
-        </div>
-        <div data-settings-card="" className={SETTINGS_CARD_CONTAINER_CLASS}>
-          <RegisteredSetting setting="experimental.experimentalChatTerminalHandoff"
-            control={<Switch aria-label="Chat↔Terminal handoff" checked={chatTerminalHandoff ?? false} disabled={chatTerminalHandoff === null} onCheckedChange={(on) => void changeChatTerminalHandoff(on)} />}
-          />
-          <RegisteredSetting setting="experimental.experimentalLegacyPtyAgent"
-            control={<Switch aria-label="Legacy PTY agent mode" checked={legacyPtyAgent ?? false} disabled={legacyPtyAgent === null} onCheckedChange={(on) => void changeLegacyPtyAgent(on)} />}
-          />
-        </div>
-      </div>
-
-      <SettingsCardGroup title="Onboarding & guidance">
+      <SettingsCardGroup title="In the chat">
+        <RegisteredSetting setting="experimental.sessionCost"
+          control={<Switch aria-label="Session cost" checked={sessionCost ?? false} disabled={sessionCost === null} onCheckedChange={(on) => void changeSessionCost(on)} />}
+        />
+        <RegisteredSetting setting="experimental.matrixWorkingIndicator"
+          control={<Switch aria-label="Matrix working indicator" checked={matrixWorkingIndicator ?? false} disabled={matrixWorkingIndicator === null} onCheckedChange={(on) => void changeMatrixWorkingIndicator(on)} />}
+        />
+        <RegisteredSetting setting="experimental.nativeCodex"
+          control={<Switch aria-label="Native Codex" checked={nativeCodex ?? false} disabled={nativeCodex === null} onCheckedChange={(on) => void change(on)} />}
+        />
+        <RegisteredSetting setting="experimental.experimentalChatTerminalHandoff"
+          control={<Switch aria-label="Chat↔Terminal handoff" checked={chatTerminalHandoff ?? false} disabled={chatTerminalHandoff === null} onCheckedChange={(on) => void changeChatTerminalHandoff(on)} />}
+        />
+        <RegisteredSetting setting="experimental.experimentalLegacyPtyAgent"
+          control={<Switch aria-label="Legacy PTY agent mode" checked={legacyPtyAgent ?? false} disabled={legacyPtyAgent === null} onCheckedChange={(on) => void changeLegacyPtyAgent(on)} />}
+        />
+      </SettingsCardGroup>
+      <SettingsCardGroup title="Getting started">
         <RegisteredSetting setting="experimental.intro"
           control={<Switch aria-label="Intro" checked={prefs.introSlides} onCheckedChange={(on) => setPrefs({ introSlides: on })} />}
         />
         <NudgePreference />
       </SettingsCardGroup>
-
-      {vmOff && (
-        <p
-          data-testid="experimental-unsupported-note"
-          className="tx-card-calm rounded-xl px-4 py-3 text-xs leading-relaxed text-muted-foreground"
-        >
-          {vmOff}
-        </p>
-      )}
-      {error && (
-        <p
-          role="alert"
-          className="rounded-xl border border-pill-error-border bg-pill-error-bg px-4 py-3 text-xs text-pill-error-fg"
-        >
-          {error}
-        </p>
-      )}
     </div>
   );
 }

@@ -83,7 +83,7 @@ const roster = (canManageMembers: boolean): OrganizationRoster => ({
 
 const renderPanel = async () => {
   const view = render(<OrganizationGithubApp contextRevision="account-1" pollIntervalMs={5} />);
-  await screen.findByText(/Cloud workspaces reach GitHub through a GitHub App/);
+  await screen.findByText(/Cloud VMs reach GitHub through a GitHub App/);
   return view;
 };
 
@@ -117,7 +117,7 @@ it("connects: opens the install page, polls until connected, then reloads", asyn
   await renderPanel();
   expect(screen.getByText("No GitHub installation is connected yet.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Connect GitHub" }));
-  await screen.findByText(/confirming the GitHub account and organization on the TerminalX page/);
+  await screen.findByText(/Confirm the GitHub account and organization on the TerminalX page/);
   expect(api.connect).toHaveBeenCalledWith("rev-1", false);
   await screen.findByText(/Connected acme\. Choose which repositories/);
   expect(api.attempt).toHaveBeenCalledTimes(2);

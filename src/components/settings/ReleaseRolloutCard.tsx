@@ -201,12 +201,12 @@ export function ReleaseRolloutCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-medium tracking-[-0.01em] text-foreground">
-              Release Rollout &amp; Safety
+              Release rollout and safety
             </h3>
             <span
               data-testid="release-current-version"
               className={cn(
-                "tx-status-pill text-2xs tabular-nums",
+                "tx-status-pill text-xs tabular-nums",
                 currentChannel === "beta" ? "tx-pill-working" : "tx-pill-neutral",
               )}
             >
@@ -214,7 +214,7 @@ export function ReleaseRolloutCard({
             </span>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Deterministic 5% canary gating, org update policies, and 2-phase remote desktop updates.
+            A new version goes to a few computers first, then to everyone. Another of your devices can ask this one to update.
           </p>
         </div>
 
@@ -245,13 +245,13 @@ export function ReleaseRolloutCard({
                 variant={showChannelSwitch ? "outline" : "ghost"}
                 className={
                   showChannelSwitch
-                    ? "rounded-full border-border-control bg-background/75 hover:bg-surface-hover"
-                    : "h-7 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                    ? "rounded-[9px] border-border-control bg-background/75 hover:bg-surface-hover"
+                    : "h-7 rounded-[9px] px-2.5 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                 }
                 onClick={onCheckRollout}
               >
                 <RefreshCw className="size-3.5" />
-                Check rollout
+                Check now
               </Button>
             )}
           </div>
@@ -269,7 +269,7 @@ export function ReleaseRolloutCard({
             <TriangleAlert className="mt-0.5 size-4 shrink-0 text-pill-error-fg" />
             <div className="min-w-0">
               <div className="font-medium text-pill-error-fg">
-                Downgrade blocked until confirmed
+                That is an older version
               </div>
               <p className="mt-0.5 leading-relaxed text-foreground">
                 {pendingDowngradeCheck.resetWarning}
@@ -280,13 +280,13 @@ export function ReleaseRolloutCard({
             <Button
               size="sm"
               variant="outline"
-              className="rounded-full border-border-control bg-background/80 hover:bg-surface-hover"
+              className=""
               onClick={clearPendingDowngrade}
             >
               Keep {currentChannel === "beta" ? "Beta" : "Stable"}
             </Button>
-            <Button size="sm" variant="destructive" className="rounded-full" onClick={confirmDowngrade}>
-              Switch anyway (acknowledge reset risk)
+            <Button size="sm" variant="destructive" className="rounded-[9px]" onClick={confirmDowngrade}>
+              Switch anyway
             </Button>
           </div>
         </div>
@@ -296,7 +296,7 @@ export function ReleaseRolloutCard({
       {orgBadges.length > 0 && (
         <div
           data-testid="org-policy-section"
-          className="flex flex-col gap-2 rounded-control border border-border-subtle bg-background/75 px-3 py-2.5"
+          className="flex flex-col gap-2 rounded-xl border border-hairline px-3 py-2.5"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <Lock className="size-3.5 text-muted-foreground" />
@@ -330,7 +330,7 @@ export function ReleaseRolloutCard({
         <div
           role="status"
           data-testid="canary-status-row"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border-subtle bg-background/75 px-3 py-2.5"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline px-3 py-2.5"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             {canary.eligible ? (
@@ -341,17 +341,17 @@ export function ReleaseRolloutCard({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                 <span>
-                  Target v{normalizedTarget} ·{" "}
+                  Version {normalizedTarget} ·{" "}
                   {canary.stage === "canary"
-                    ? `${canary.canaryPercent.toFixed(0)}% Canary Cohort`
+                    ? `You are among the first ${canary.canaryPercent.toFixed(0)}% to get it`
                     : canary.stage === "cooldown"
-                      ? `24h Cooldown (${formatRemainingDuration(canary.cooldownRemainingMs)} left)`
+                      ? `Held for a day (${formatRemainingDuration(canary.cooldownRemainingMs)} left)`
                       : canary.stage === "bypassed"
-                        ? "Immediate Channel"
-                        : "General Availability"}
+                        ? "Given out at once"
+                        : "For everyone"}
                 </span>
                 <Chip data-testid="canary-bucket-chip" className="tabular-nums">
-                  Bucket {canary.bucket} / {canary.thresholdBps} bps
+                  Place {canary.bucket} of 10,000
                 </Chip>
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{canary.reason}</p>
@@ -365,13 +365,13 @@ export function ReleaseRolloutCard({
         <div
           role="status"
           data-testid="remote-update-status"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-control border border-border-subtle bg-background/75 px-3 py-2.5"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-hairline px-3 py-2.5"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <Smartphone className="mt-0.5 size-4 shrink-0 text-accent" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
-                <span>Mobile-triggered remote update</span>
+                <span>Update asked for by another device</span>
                 <RemotePhaseChip phase={remoteUpdate} />
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
@@ -387,7 +387,7 @@ export function ReleaseRolloutCard({
                 className="rounded-full"
                 onClick={() => onApplyRemoteUpdate(remoteUpdate.token)}
               >
-                {remoteUpdate.phase === "readyToApply" ? "Apply & restart" : "Prepare apply"}
+                {remoteUpdate.phase === "readyToApply" ? "Install and restart" : "Get it ready"}
               </Button>
             )}
         </div>
@@ -407,16 +407,16 @@ export function ReleaseRolloutCard({
               )}
             />
             <span>
-              UI hang watchdog:{" "}
+              The window answers:{" "}
               <strong className="font-medium text-foreground">
-                {watchdog.healthy ? "Healthy" : "Stall detected"}
+                {watchdog.healthy ? "yes" : "it is stuck"}
               </strong>
             </span>
           </div>
           <span className="tabular-nums">
             {watchdog.totalDetected === 0
-              ? "0 stalls recorded"
-              : `${watchdog.totalDetected} stall${watchdog.totalDetected === 1 ? "" : "s"} recorded (ring buffer: ${watchdog.recentEvents.length})`}
+              ? "Never stuck so far"
+              : `Stuck ${watchdog.totalDetected} time${watchdog.totalDetected === 1 ? "" : "s"} so far`}
           </span>
         </div>
       )}
@@ -427,28 +427,28 @@ export function ReleaseRolloutCard({
 function RemotePhaseChip({ phase }: { phase: RemoteUpdatePhase }) {
   switch (phase.phase) {
     case "idle":
-      return <span className="tx-status-pill tx-pill-neutral text-2xs">Idle</span>;
+      return <span className="tx-status-pill tx-pill-neutral text-xs">None</span>;
     case "prepared":
       return (
-        <span className="tx-status-pill tx-pill-working text-2xs">
-          Phase 1 Verified (Ed25519 + SHA-256)
+        <span className="tx-status-pill tx-pill-working text-xs">
+          Downloaded and checked
         </span>
       );
     case "draining":
       return (
-        <span className="tx-status-pill tx-pill-waiting text-2xs">
-          Draining {phase.activeTurns} active turn{phase.activeTurns === 1 ? "" : "s"}
+        <span className="tx-status-pill tx-pill-waiting text-xs">
+          Waiting for {phase.activeTurns} turn{phase.activeTurns === 1 ? "" : "s"}
         </span>
       );
     case "readyToApply":
       return (
-        <span className="tx-status-pill tx-pill-success text-2xs">
-          Phase 2 Ready to Apply
+        <span className="tx-status-pill tx-pill-success text-xs">
+          Ready to install
         </span>
       );
     case "rejected":
       return (
-        <span className="tx-status-pill tx-pill-error text-2xs">
+        <span className="tx-status-pill tx-pill-error text-xs">
           Rejected
         </span>
       );
@@ -458,13 +458,13 @@ function RemotePhaseChip({ phase }: { phase: RemoteUpdatePhase }) {
 function describeRemoteUpdatePhase(phase: RemoteUpdatePhase): string {
   switch (phase.phase) {
     case "idle":
-      return "No remote desktop update requested from paired mobile devices.";
+      return "No paired device has asked for one.";
     case "prepared":
-      return `v${normalizeVersion(phase.targetVersion)} verified for ${phase.requestedByDevice} (SHA-256 ${phase.sha256Hex.slice(0, 12)}…).`;
+      return `${phase.requestedByDevice} asked for version ${normalizeVersion(phase.targetVersion)}. Its signature is right (${phase.sha256Hex.slice(0, 12)}…).`;
     case "draining":
-      return `Waiting for ${phase.activeTurns} running agent turn${phase.activeTurns === 1 ? "" : "s"} to finish before restarting to v${normalizeVersion(phase.targetVersion)}.`;
+      return `Waiting for ${phase.activeTurns} running agent turn${phase.activeTurns === 1 ? "" : "s"} to finish, then restarts to version ${normalizeVersion(phase.targetVersion)}.`;
     case "readyToApply":
-      return `Restart state persisted for v${normalizeVersion(phase.targetVersion)}; ready to apply cleanly.`;
+      return `Version ${normalizeVersion(phase.targetVersion)} is ready. Your chats are kept over the restart.`;
     case "rejected":
       return phase.reason;
   }

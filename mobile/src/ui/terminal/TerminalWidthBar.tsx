@@ -46,7 +46,7 @@ export function TerminalWidthBar({
           accessibilityLabel="Terminal width mode"
           style={[styles.segmented, { backgroundColor: palette.raised, borderColor: palette.border }]}
         >
-          <Pressable
+          <Pressable hitSlop={7}
             accessibilityRole="radio"
             accessibilityLabel="Fit to phone width"
             accessibilityState={{ selected: mode === "fit-phone", disabled: toggleDisabled }}
@@ -63,7 +63,7 @@ export function TerminalWidthBar({
               Fit to phone
             </Text>
           </Pressable>
-          <Pressable
+          <Pressable hitSlop={7}
             accessibilityRole="radio"
             accessibilityLabel="Desktop width"
             accessibilityState={{ selected: mode === "desktop-width", disabled: toggleDisabled }}
@@ -85,7 +85,7 @@ export function TerminalWidthBar({
         <View
           accessibilityLabel={`Terminal size ${sizeLabel}`}
           testID="terminal-dimensions"
-          style={[styles.sizePill, { backgroundColor: palette.raised, borderColor: palette.border }]}
+          style={[styles.sizePill]}
         >
           <Text style={[styles.sizeText, { color: resizing ? palette.accent : palette.ink }]}>
             {sizeLabel}
@@ -93,12 +93,12 @@ export function TerminalWidthBar({
         </View>
 
         {!canDrive ? (
-          <View testID="terminal-viewer-badge" style={[styles.roleBadge, { backgroundColor: `${palette.warning}20`, borderColor: `${palette.warning}44` }]}>
+          <View testID="terminal-viewer-badge" style={[styles.roleBadge, { backgroundColor: "transparent", borderColor: `${palette.warning}44` }]}>
             <Eye size={12} color={palette.warning} />
             <Text style={[styles.roleText, { color: palette.warning }]}>Read-only</Text>
           </View>
         ) : !isStandaloneShell && !canResize && onToggleAllowSharedResize ? (
-          <Pressable
+          <Pressable hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="Allow shared PTY resize"
             accessibilityState={{ selected: allowSharedResize }}
@@ -108,8 +108,8 @@ export function TerminalWidthBar({
             <Text style={[styles.roleText, { color: palette.muted }]}>Allow resize</Text>
           </Pressable>
         ) : (
-          <View style={[styles.roleBadge, { backgroundColor: `${palette.success}1a`, borderColor: `${palette.success}40` }]}>
-            <Text style={[styles.roleText, { color: palette.success }]}>Driver</Text>
+          <View style={[styles.roleBadge, { backgroundColor: "transparent", borderColor: `${palette.success}40` }]}>
+            <Text style={[styles.roleText, { color: palette.success }]}>You type</Text>
           </View>
         )}
       </View>
@@ -133,10 +133,10 @@ const styles = StyleSheet.create({
   segmented: { flexDirection: "row", borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, padding: 2 },
   segBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 4 },
   segText: { fontSize: 12 },
-  sizePill: { minHeight: 30, justifyContent: "center", borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 4 },
+  sizePill: { justifyContent: "center" },
   sizeText: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  roleBadge: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 3, marginLeft: "auto" },
-  roleText: { fontSize: 11, fontWeight: "600" },
+  roleBadge: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 3, marginLeft: "auto" },
+  roleText: { fontSize: 12, fontWeight: "600" },
   hint: { fontSize: 12, lineHeight: 16 },
   disabled: { opacity: 0.45 },
 });

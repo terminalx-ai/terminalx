@@ -1,17 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Check,
-  Copy,
-  ExternalLink,
-  Globe,
-  Plus,
-  RefreshCw,
-  Square,
-  X,
-} from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
+import { Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -25,7 +17,6 @@ import {
   type StartRemoteDevProxyInput,
 } from "@/lib/remoteDevProxy";
 import { useSessionSelector } from "@/lib/sessions";
-import { soft } from "./machineText";
 
 /** How often the shown proxies' state is read again, so a badge never goes stale. */
 export const PROXY_POLL_MS = 5000;
@@ -50,8 +41,7 @@ const DEFAULT_DRAFT: RemoteProxyDraft = {
   label: "",
 };
 
-const FIELD_CLASS =
-  "h-8 w-full rounded-control border border-hairline bg-background px-2.5 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20";
+const FIELD_CLASS = "tx-field mt-1.5 h-8 w-full rounded-[10px] bg-transparent px-3 text-xs font-normal text-foreground outline-none placeholder:text-faint";
 
 const CONTROL_OR_SPACE_RE = /\s|[\u0000-\u001f\u007f]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -144,16 +134,16 @@ export function validateRemoteProxyDraft(
   return { ok: true, input };
 }
 
-function stateBadge(state: RemotePortMapping["state"]): { label: string; className: string } {
+function stateWord(state: RemotePortMapping["state"]): { label: string; tone: Tone } {
   switch (state.kind) {
     case "active":
-      return { label: "Active", className: "tx-status-pill tx-pill-success" };
+      return { label: "Active", tone: "done" };
     case "starting":
-      return { label: "Starting", className: "tx-status-pill tx-pill-working" };
+      return { label: "Starting", tone: "working" };
     case "unhealthy":
-      return { label: "Unhealthy", className: "tx-status-pill tx-pill-error" };
+      return { label: "Not answering", tone: "failed" };
     case "closed":
-      return { label: "Closed", className: "tx-status-pill tx-pill-neutral" };
+      return { label: "Closed", tone: "neutral" };
   }
 }
 
@@ -288,57 +278,21 @@ export function RemoteDevProxySection() {
     }
   };
 
+  const http = draft.protocol === "http";
   return (
-    <section
-      className="mt-6"
-      aria-labelledby="remote-dev-proxy-heading"
+    <Section
+      className="mt-8"
       data-testid="remote-dev-proxy-section"
+      title="Dev server proxies"
+      note={mappings.length > 0 || formOpen ? "An address on this computer for a server running on another one." : undefined}
+      actions={!formOpen && <>
+        <WithTooltip label="Refresh"><Button size="icon-sm" variant="ghost" aria-label="Refresh remote dev proxies" busy={loading && mappings.length > 0} onClick={() => void refresh()}><RefreshCw /></Button></WithTooltip>
+        <Button size="sm" variant="secondary" onClick={() => { setFormOpen(true); setFormError(null); }}>New proxy</Button>
+      </>}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <h3 id="remote-dev-proxy-heading" className="text-sm font-semibold text-foreground">
-            Remote Dev Proxies
-          </h3>
-          <p className={cn(soft, "mt-0.5")}>
-            Local loopback HTTP and SOCKS5 listeners bound to{" "}
-            <span className="font-mono text-xs">127.0.0.1</span> for forwarding existing local
-            tunnel upstreams (does not open SSH tunnels automatically).
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="outline"
-            className="shrink-0"
-            aria-expanded={formOpen}
-            onClick={() => {
-              setFormOpen((open) => !open);
-              setFormError(null);
-            }}
-          >
-            {formOpen ? <X /> : <Plus />} {formOpen ? "Close" : "New proxy"}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="shrink-0"
-            aria-label="Refresh remote dev proxies"
-            disabled={loading}
-            onClick={() => void refresh()}
-          >
-            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
-          </Button>
-        </div>
-      </div>
-
       {formOpen && (
-        <form
-          onSubmit={(event) => void handleStart(event)}
-          data-testid="remote-dev-proxy-form"
-          className="mt-3 rounded-xl border border-hairline bg-veil-card/40 p-3.5 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">Start loopback proxy</span>
+        <form onSubmit={(event) => void handleStart(event)} data-testid="remote-dev-proxy-form" className="tx-unfold mb-4 grid gap-4 border-y border-hairline py-4">
+          <div>
             <Segmented<ProxyProtocol>
               aria-label="Proxy protocol"
               value={draft.protocol}
@@ -351,227 +305,78 @@ export function RemoteDevProxySection() {
                 { value: "socks5", label: "SOCKS5" },
               ]}
             />
+            <p className="mt-2 text-xs text-muted-foreground" data-testid="remote-dev-proxy-mode-note">
+              {http
+                ? "Gives a local address to a tunnel that is already open, such as one from ssh -L. It opens no tunnel itself."
+                : "A SOCKS5 proxy only this computer can reach. Give it a tunnel’s local port to send that traffic there."}
+            </p>
           </div>
-
-          <p className="text-xs leading-relaxed text-muted-foreground" data-testid="remote-dev-proxy-mode-note">
-            {draft.protocol === "http"
-              ? "Forwards an ephemeral 127.0.0.1 HTTP port to an already-running local upstream port on 127.0.0.1 (for example, an SSH -L tunnel). Remote host and port are saved as metadata."
-              : "Starts a loopback-only SOCKS5 proxy on 127.0.0.1 restricted to localhost/127.0.0.1 targets. Provide a local upstream port to route the target port to a local tunnel."}
-          </p>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <label className="space-y-1">
-              <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
-                Remote host
-              </span>
-              <input
-                type="text"
-                aria-label="Remote host"
-                placeholder="dev-box"
-                spellCheck={false}
-                value={draft.remoteHost}
-                onChange={(event) => setDraft((prev) => ({ ...prev, remoteHost: event.target.value }))}
-                className={FIELD_CLASS}
-              />
+          <div className="grid gap-4 text-xs font-medium text-foreground sm:grid-cols-2">
+            <label>
+              Remote host
+              <input type="text" aria-label="Remote host" placeholder="dev-box" spellCheck={false} value={draft.remoteHost} onChange={(event) => setDraft((prev) => ({ ...prev, remoteHost: event.target.value }))} className={FIELD_CLASS} />
             </label>
-
-            <label className="space-y-1">
-              <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
-                Remote port
-              </span>
-              <input
-                type="text"
-                inputMode="numeric"
-                aria-label="Remote port"
-                placeholder="5173"
-                value={draft.remotePort}
-                onChange={(event) => setDraft((prev) => ({ ...prev, remotePort: event.target.value }))}
-                className={cn(FIELD_CLASS, "font-mono")}
-              />
+            <label>
+              Remote port
+              <input type="text" inputMode="numeric" aria-label="Remote port" placeholder="5173" value={draft.remotePort} onChange={(event) => setDraft((prev) => ({ ...prev, remotePort: event.target.value }))} className={cn(FIELD_CLASS, "font-mono")} />
             </label>
-
-            <label className="space-y-1">
-              <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
-                {draft.protocol === "http"
-                  ? "Local upstream port (required for HTTP)"
-                  : "Local upstream port (optional)"}
-              </span>
-              <input
-                type="text"
-                inputMode="numeric"
-                aria-label="Local upstream port"
-                placeholder={
-                  draft.protocol === "http"
-                    ? "15173"
-                    : "Optional: route target port to 127.0.0.1 port"
-                }
-                value={draft.localUpstreamPort}
-                onChange={(event) =>
-                  setDraft((prev) => ({ ...prev, localUpstreamPort: event.target.value }))
-                }
-                className={cn(FIELD_CLASS, "font-mono")}
-              />
+            <label>
+              The tunnel’s port on this computer{!http && <span className="font-normal text-faint"> (optional)</span>}
+              <input type="text" inputMode="numeric" aria-label="Local upstream port" placeholder="15173" value={draft.localUpstreamPort} onChange={(event) => setDraft((prev) => ({ ...prev, localUpstreamPort: event.target.value }))} className={cn(FIELD_CLASS, "font-mono")} />
             </label>
-
-            <label className="space-y-1">
-              <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
-                Label (optional)
-              </span>
-              <input
-                type="text"
-                aria-label="Proxy label"
-                placeholder="Vite dev server"
-                value={draft.label}
-                onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))}
-                className={FIELD_CLASS}
-              />
+            <label>
+              Name<span className="font-normal text-faint"> (optional)</span>
+              <input type="text" aria-label="Proxy label" placeholder="Vite dev server" value={draft.label} onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))} className={FIELD_CLASS} />
             </label>
-
-            <label className="space-y-1 sm:col-span-2">
-              <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
-                Session
-              </span>
-              <select
-                aria-label="Session"
-                value={draft.sessionId}
-                onChange={(event) => setDraft((prev) => ({ ...prev, sessionId: event.target.value }))}
-                className={FIELD_CLASS}
-              >
+            <label className="sm:col-span-2">
+              Stops with
+              <select aria-label="Session" value={draft.sessionId} onChange={(event) => setDraft((prev) => ({ ...prev, sessionId: event.target.value }))} className={FIELD_CLASS}>
                 <option value={NO_SESSION}>This computer (no session)</option>
-                {sessionChoices.map((session) => (
-                  <option key={session.id} value={session.id}>
-                    {session.title}
-                  </option>
-                ))}
+                {sessionChoices.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}
               </select>
             </label>
           </div>
-
-          {formError && (
-            <p role="alert" className="text-xs text-destructive" data-testid="remote-dev-proxy-form-error">
-              {formError}
-            </p>
-          )}
-
-          <div className="flex items-center justify-end gap-2 pt-0.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={starting}
-              onClick={() => {
-                setFormOpen(false);
-                setFormError(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" size="sm" variant="secondary" disabled={starting}>
-              {starting ? <ProcessingMark size="icon" tone="current" decorative /> : null}
-              {starting ? "Starting…" : "Start proxy"}
-            </Button>
+          {formError && <p role="alert" className="text-xs text-destructive" data-testid="remote-dev-proxy-form-error">{formError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={starting} onClick={() => { setFormOpen(false); setFormError(null); }}>Cancel</Button>
+            <Button type="submit" size="sm" variant="secondary" busy={starting}>Start proxy</Button>
           </div>
         </form>
       )}
-
-      {error && (
-        <p role="alert" className="mt-2.5 text-xs text-destructive" data-testid="remote-dev-proxy-error">
-          {error}
-        </p>
-      )}
-
-      {loading && mappings.length === 0 && !error && (
-        <p className="mt-2.5 text-xs text-faint" data-testid="remote-dev-proxy-loading">
-          Checking active remote dev proxies…
-        </p>
-      )}
-
-      {!loading && mappings.length === 0 && !error && (
-        <p className="mt-2.5 text-xs text-faint" data-testid="remote-dev-proxy-empty">
-          No loopback dev proxies running. Start one to forward a local tunnel upstream on 127.0.0.1.
-        </p>
-      )}
-
+      {error && <p role="alert" className="text-xs text-destructive" data-testid="remote-dev-proxy-error">{error}</p>}
+      {loading && mappings.length === 0 && !error && <p role="status" className="text-xs text-muted-foreground" data-testid="remote-dev-proxy-loading">Looking for running proxies…</p>}
+      {!loading && mappings.length === 0 && !error && !formOpen && <p className="text-xs text-muted-foreground" data-testid="remote-dev-proxy-empty">None running. Start one to open a server on another computer as if it ran on this one.</p>}
       {mappings.length > 0 && (
-        <ul className="mt-2.5 grid grid-cols-1 gap-2" aria-label="Remote dev proxies">
+        <Rows label="Remote dev proxies">
           {mappings.map((mapping) => {
             const url = localProxyUrl(mapping);
-            const badge = stateBadge(mapping.state);
-            const displayName = mapping.label?.trim() || `${mapping.remoteHost}:${mapping.remotePort}`;
-            const detailLine = `${url} · target ${mapping.remoteHost}:${mapping.remotePort} · session ${mapping.sessionId}`;
-            const isStopping = stoppingIds.has(mapping.id);
-            const isCopied = copiedId === mapping.id;
-            const canOpenInBrowser = mapping.protocol === "http" && mapping.state.kind === "active";
-
+            const state = stateWord(mapping.state);
+            const target = `${mapping.remoteHost}:${mapping.remotePort}`;
+            const displayName = mapping.label?.trim() || target;
+            const owner = sessionChoices.find((session) => session.id === mapping.sessionId)?.title;
+            const canOpen = mapping.protocol === "http" && mapping.state.kind === "active";
             return (
-              <li
+              <Row
                 key={mapping.id}
                 data-testid="remote-dev-proxy-row"
                 data-mapping-id={mapping.id}
-                className="rounded-xl border border-hairline bg-veil-card/40 px-3 py-2.5"
+                title={displayName}
+                onOpen={canOpen ? () => void handleOpen(mapping) : undefined}
+                openLabel={canOpen ? `Open ${displayName} in browser` : undefined}
+                note={<span title={`Goes to ${target}${owner ? `, stops with ${owner}` : ""}`}><span className="font-mono">{url}</span> to {target}</span>}
+                state={<StateWord tone={state.tone} live={state.tone === "working"}>{state.label}</StateWord>}
+                keepActions
+                actions={<>
+                  <Button size="xs" variant="ghost" aria-label={`Copy proxy URL for ${displayName}`} onClick={() => void handleCopy(mapping)}>{copiedId === mapping.id ? "Copied" : "Copy"}</Button>
+                  <Button size="xs" variant="ghost" busy={stoppingIds.has(mapping.id)} disabled={stoppingIds.has(mapping.id)} aria-label={`Stop proxy ${displayName}`} onClick={() => void handleStop(mapping)}>Stop</Button>
+                </>}
               >
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted">
-                    <Globe className="size-[15px] text-muted-foreground" aria-hidden />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-medium text-foreground" title={displayName}>
-                        {displayName}
-                      </span>
-                      <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs uppercase text-muted-foreground">
-                        {mapping.protocol}
-                      </span>
-                      <span className={badge.className}>{badge.label}</span>
-                    </div>
-                    <div
-                      className="mt-0.5 truncate font-mono text-xs text-faint"
-                      title={detailLine}
-                    >
-                      {url} · target {mapping.remoteHost}:{mapping.remotePort}
-                      <span className="text-muted-foreground"> · session {mapping.sessionId}</span>
-                    </div>
-                    {mapping.state.kind === "unhealthy" && (
-                      <p className="mt-1 text-xs text-destructive">{mapping.state.reason}</p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`Copy proxy URL for ${displayName}`}
-                      onClick={() => void handleCopy(mapping)}
-                    >
-                      {isCopied ? <Check className="text-add" /> : <Copy />}
-                      {isCopied ? "Copied" : "Copy URL"}
-                    </Button>
-                    {canOpenInBrowser && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`Open ${displayName} in browser`}
-                        onClick={() => void handleOpen(mapping)}
-                      >
-                        <ExternalLink /> Open
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="hover:text-destructive"
-                      disabled={isStopping}
-                      aria-label={`Stop proxy ${displayName}`}
-                      onClick={() => void handleStop(mapping)}
-                    >
-                      {isStopping ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} Stop
-                    </Button>
-                  </div>
-                </div>
-              </li>
+                {mapping.state.kind === "unhealthy" && <p className="text-xs text-destructive">{mapping.state.reason}</p>}
+              </Row>
             );
           })}
-        </ul>
+        </Rows>
       )}
-    </section>
+    </Section>
   );
 }

@@ -324,7 +324,7 @@ describe("the cloud new-tab menu's disabled hint", () => {
 
   it("tells a driver, who is not view-only, that tabs need an admin", () => {
     const reason = newTabBlockedReason(model());
-    expect(reason).toBe("New tabs and terminals need a workspace admin.");
+    expect(reason).toBe("New tabs and terminals need a VM admin.");
     expect(reason).not.toMatch(/view only|attachment/i);
   });
 
@@ -343,12 +343,12 @@ describe("the cloud new-tab menu's disabled hint", () => {
 
   // #1582: nothing is connecting to a workspace whose machine is gone; the hint says why instead.
   it("says the workspace can't be reached, with the reason, never Connecting…", () => {
-    const reason = "The workspace needs attention: its machine was deleted at the provider.";
+    const reason = "The VM needs attention: its machine was deleted at the provider.";
     const hint = newTabBlockedReason(model({ connected: false, manage: true, unavailable: reason }));
-    expect(hint).toBe(`The workspace can't be reached, so no tabs or terminals can be opened. ${reason}`);
+    expect(hint).toBe(`The VM can't be reached, so no tabs or terminals can be opened. ${reason}`);
     expect(hint).not.toMatch(/Connecting/);
     // Not connected otherwise: still on its way.
-    expect(newTabBlockedReason(model({ connected: false, manage: true }))).toBe("Connecting to the workspace…");
+    expect(newTabBlockedReason(model({ connected: false, manage: true }))).toBe("Connecting to the VM…");
   });
 
   it("reads as a sentence, not the uppercase section header", () => {

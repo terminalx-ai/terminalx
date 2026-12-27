@@ -3,7 +3,7 @@
 //   - Track 1: Zero-Terminal SSH Auth (`auth-relay/1` banner & opt-in lending disclosure)
 //   - Track 2: Zero-Stuck-Turn Reliability (Auto-Resume countdown chip & inline re-auth)
 //   - Track 3: Local-to-Remote RPC Parity (remote Verify PR & Semantic Review)
-//   - Track 4: 60-Second Guided First-Run Quick Setup (Steps 1, 2, 3 & Welcome checklist)
+//   - Track 4: First-run setup guide
 //
 // Run after `vite build`:
 //   PHASE5_SHOTS=docs/assets/phase5 node scripts/webkit/phase5-visuals.mjs
@@ -45,6 +45,7 @@ const MODELS = [
 
 const sharedExtra = `
   localStorage.setItem("raccoon.mode", "dark");
+  localStorage.setItem("raccoon.prefs", JSON.stringify({ ...JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}"), onboardingStatus: "pending" }));
   window.__PW_STUB__.answers.list_harnesses = ${JSON.stringify(HARNESSES)};
   window.__PW_STUB__.answers.list_models = ${JSON.stringify(MODELS)};
   window.__PW_STUB__.answers.discover_ssh_config_hosts = ${JSON.stringify(SSH_HOSTS)};
@@ -101,7 +102,7 @@ const sharedExtra = `
 `;
 
 try {
-  // ── 1. Welcome Screen + 60-Second Guided Quick Setup (Steps 1, 2, 3)
+  // ── 1. The first-run setup guide
   {
     const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, { width: 1360, height: 900 }, {
       extra: sharedExtra,
@@ -110,40 +111,26 @@ try {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.waitForTimeout(700);
-    // Open Setup guide sheet first to capture the updated OnboardingChecklist with SSH host summary & 60s Quick Setup entry point
-    const setupGuideBtn = page.getByRole("button", { name: /Setup guide/i }).first();
-    await setupGuideBtn.waitFor({ timeout: 5000 });
-    await setupGuideBtn.click();
-    await page.getByTestId("onboarding-open-quick-setup").waitFor({ timeout: 5000 });
+    // Claude Code is found and signed in, so the guide opens at the project.
+    const guide = page.getByTestId("setup-guide-page");
+    await guide.waitFor({ timeout: 5000 });
+    await guide.locator("[aria-current='step']").filter({ hasText: "Add a project" }).waitFor({ timeout: 5000 });
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, "01-welcome-onboarding.png") });
 
-    // Launch 60-Second Guided Quick Setup flow
-    await page.getByTestId("onboarding-open-quick-setup").click();
-
-    const dialog = page.getByTestId("quick-setup-dialog");
-    await dialog.waitFor({ timeout: 5000 });
-    await page.waitForTimeout(500);
-
-    // Step 1: Detected Coding Agents
+    await guide.getByRole("button", { name: "Agent", exact: true }).click();
+    await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, "02-quick-setup-step1-agents.png") });
 
-    // Step 2: Optional SSH Fleet Discovery
-    await page.getByTestId("quick-setup-next").click();
-    await page.getByTestId("quick-setup-ssh-host-gpu-train-a100").waitFor({ timeout: 5000 });
+    // More to set up: computers from the SSH config, and the cheaper model turned on.
+    await guide.getByRole("button", { name: /More to set up/ }).click();
+    await guide.getByTestId("setup-host-gpu-train-a100").waitFor({ timeout: 5000 });
+    await guide.getByTestId("setup-sidekick-toggle").click();
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, "03-quick-setup-step2-ssh-fleet.png") });
 
-    // Step 3: Smart Starter Defaults (toggle Lead + Sidekick ON so user sees active state!)
-    await page.getByTestId("quick-setup-next").click();
-    const sidekickSwitch = page.getByTestId("quick-setup-sidekick-toggle");
-    await sidekickSwitch.waitFor({ timeout: 5000 });
-    await sidekickSwitch.click();
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: join(shots, "04-quick-setup-step3-starter-defaults.png") });
-
-    failed += report("Phase 5 — 60s Quick Setup Flow (Steps 1-3)", {
-      "Quick Setup dialog rendered cleanly": await dialog.isVisible(),
+    failed += report("Phase 5 — setup guide", {
+      "the guide rendered cleanly": await guide.isVisible(),
       "no browser page errors": errors.length === 0,
     }, { errors });
 
@@ -231,11 +218,11 @@ try {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    const settings = page.getByRole("main", { name: "Settings", exact: true });
     await settings.waitFor({ timeout: 5000 });
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     await nav.waitFor({ timeout: 5000 });
-    await nav.getByRole("button", { name: "Models", exact: true }).click();
+    await nav.getByRole("button", { name: "Agents and models", exact: true }).click();
     await page.waitForTimeout(700);
     await page.screenshot({ path: join(shots, "06-settings-agents-overview.png") });
 

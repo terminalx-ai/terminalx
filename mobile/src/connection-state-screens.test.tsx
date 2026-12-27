@@ -46,7 +46,7 @@ vi.mock("@mobile/ui/primitives", () => ({
   Card: ({ children }: any) => <div>{children}</div>,
   Screen: ({ children, refreshControl }: any) => <div>{refreshControl}{children}</div>,
   SectionTitle: ({ children }: any) => <div>{children}</div>,
-  EmptyState: ({ title, detail, busy }: any) => <div>{busy ? <i data-empty-spinner /> : null}{title} {detail}</div>,
+  EmptyState: ({ title, detail, busy, action }: any) => <div>{busy ? <i data-empty-spinner /> : null}{title} {detail}{action}</div>,
   StatusDot: () => <b data-dot />,
 }));
 
@@ -105,7 +105,7 @@ describe("a list's spinner is the person's pull alone (#983)", () => {
     // Cloud says it is loading only before its first list is read, with placeholder rows (#988).
     if (_name === "Cloud") mocks.catalog.getSnapshot = () => ({ organizations: [], loading: true, error: null, refreshedAt: null, saved: false });
     await show(screen());
-    if (_name === "Cloud") expect(container.querySelector('[aria-label="Loading cloud workspaces"]')).not.toBeNull();
+    if (_name === "Cloud") expect(container.querySelector('[aria-label="Loading cloud VMs"]')).not.toBeNull();
     else expect(container.textContent).toMatch(/Loading|Looking for your Macs/);
     expect(container.querySelector("[data-empty-spinner]")).toBeNull();
   });
@@ -131,13 +131,14 @@ describe("the Sessions header and the machine's row say the same (#983)", () => 
     }
   });
 
-  it("shows the New session + button on the Sessions header on both iOS and Android", async () => {
+  it("offers New session on the Sessions screen on both iOS and Android", async () => {
+    const offered = () => [...container.querySelectorAll("button")].some((item) => (item.getAttribute("aria-label") ?? item.textContent) === "New session");
     await show(<SessionsScreen />);
-    expect(container.querySelector("[aria-label=\"New session\"]")).not.toBeNull();
+    expect(offered()).toBe(true);
     mocks.os = "android";
     try {
       await show(<SessionsScreen />);
-      expect(container.querySelector("[aria-label=\"New session\"]")).not.toBeNull();
+      expect(offered()).toBe(true);
     } finally {
       mocks.os = "ios";
     }

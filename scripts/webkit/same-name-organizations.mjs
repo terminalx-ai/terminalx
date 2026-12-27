@@ -92,7 +92,7 @@ for (const colorScheme of ["light", "dark"]) {
     await settle(page);
     const picker = await rowsOf(page.getByRole("option"));
     await shot("new-workspace");
-    failed += report(`New cloud workspace (${name})`, {
+    failed += report(`New cloud VM (${name})`, {
       "every organization has its own name": distinct(picker) && same(picker, NAMES),
       "no name is cut off": picker.every((row) => !row.cut),
     }, picker);

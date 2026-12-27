@@ -149,8 +149,8 @@ pub fn observe(sink: Arc<dyn EventSink>) -> ListenerId {
 }
 
 fn pane_id(session: &str, action: &str) -> Result<String> {
-    if action.is_empty() { bail!("This action has no id. Edit it in Settings › Projects and save it again."); }
-    if action.len() > MAX_ACTION_ID { bail!("This action's id is longer than {MAX_ACTION_ID} characters, so it can't run. Edit the action in Settings › Projects and save it again."); }
+    if action.is_empty() { bail!("This action has no id. Edit it in Settings → Projects and save it again."); }
+    if action.len() > MAX_ACTION_ID { bail!("This action's id is longer than {MAX_ACTION_ID} characters, so it can't run. Edit the action in Settings → Projects and save it again."); }
     let hex: String = action.bytes().map(|byte| format!("{byte:02x}")).collect();
     let pane = format!("{session}:{PANE_PREFIX}{}-{hex}", uuid::Uuid::now_v7().simple());
     if pane.len() > MAX_PANE_ID { bail!("This action's id is too long for this session's tabs. Give the action a shorter id in projects.json."); }

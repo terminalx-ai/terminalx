@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssuePipeline } from "@/types/issuePipeline";
@@ -45,6 +46,7 @@ let mockCloudSessions: CloudDashboardSession[] = [];
 let mockPipelines: IssuePipeline[] = [];
 let mockSelectedPortfolioWorkstreamId: string | null = null;
 
+vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/lib/api", () => ({
   invoke: (...args: unknown[]) => mocks.invoke(...args),
   api: {
@@ -506,19 +508,25 @@ describe("portfolioData pure selectors", () => {
   });
 });
 
-describe("PortfolioView 4-view control room", () => {
-  it("renders ranked Workstreams overview with attention badge, host filter, reorder, and manager deep-link", async () => {
+/** Opens a menu by the keyboard, presses one of its choices and waits until it has closed. */
+const choose = async (trigger: HTMLElement, option: string) => {
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+};
+
+describe("PortfolioView", () => {
+  it("lists the workstreams with what waits, narrows them to one computer, reorders them and opens a manager", async () => {
     render(<PortfolioView />);
     await waitFor(() => expect(screen.getByTestId("workstream-row-ws-schema")).toBeTruthy());
 
-    // Priority delta + needsPerson attention badge
-    expect(screen.getByTestId("workstream-attention-ws-schema").textContent).toContain("1 needs you");
-    // Header quota alert pill
-    expect(screen.getByTestId("overview-quota-pill").textContent).toContain("4.1×");
+    expect(screen.getByTestId("workstream-attention-ws-schema").textContent).toBe("1 needs you");
+    expect(screen.getByText(/^Claude Code runs out in/)).toBeTruthy();
+    expect(screen.getByTestId("overview-quota-pill")).toBeTruthy();
 
     // Host filter switches cleanly
-    fireEvent.change(screen.getByTestId("portfolio-host-filter"), { target: { value: "machine:gpu-1" } });
-    expect(screen.getByTestId("workstream-row-ws-schema").textContent).toContain("1 running · 1 open");
+    await choose(screen.getByTestId("portfolio-host-filter"), "Linux GPU");
+    expect(screen.getByTestId("workstream-row-ws-schema").textContent).toContain("1 running");
 
     // Reorder invokes edit_local_section
     fireEvent.click(screen.getByRole("button", { name: "Move Schema v3 down" }));
@@ -533,20 +541,19 @@ describe("PortfolioView 4-view control room", () => {
     expect(mocks.selectSession).toHaveBeenCalledWith("mgr-1");
   });
 
-  it("switches to Quota & pace, toggles 6h/24h/7d ranges, sorts attribution, and jumps to workstream detail", async () => {
+  it("switches to the limits, changes the time they are read over, and opens the workstream behind a use", async () => {
     render(<PortfolioView />);
     await waitFor(() => expect(screen.getByTestId("rail-quota-alert-dot")).toBeTruthy());
 
-    const rail = screen.getByRole("navigation", { name: "Portfolio navigation" });
-    fireEvent.click(within(rail).getByRole("button", { name: /Quota & pace/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
     await waitFor(() => expect(screen.getByTestId("portfolio-quota-pace")).toBeTruthy());
 
     expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("4.1×");
-    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("39h / 156h");
+    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("Empty in");
     expect(screen.getByTestId("quota-advisor-callout")).toBeTruthy();
 
     // Switch range to 24h
-    fireEvent.click(screen.getByRole("button", { name: "24 h" }));
+    fireEvent.click(screen.getByRole("radio", { name: "24 hours" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("quota_pace_get", { range: "24h" }));
 
     // Click attributed workstream to jump into detail view
@@ -555,41 +562,35 @@ describe("PortfolioView 4-view control room", () => {
     await waitFor(() => expect(screen.getByTestId("portfolio-workstream-detail")).toBeTruthy());
   });
 
-  it("renders WorkstreamDetailView with milestone filters, collapsible threads strip, and 1-click Archive finished", async () => {
+  it("opens one workstream with its milestones and sessions, and archives the finished ones", async () => {
     mockSelectedPortfolioWorkstreamId = "ws-schema";
     render(<PortfolioView />);
     await waitFor(() => expect(screen.getByTestId("portfolio-workstream-detail")).toBeTruthy());
 
-    expect(screen.getByTestId("detail-attention-pill").textContent).toContain("1 needs you");
+    expect(screen.getByTestId("detail-attention-pill").textContent).toBe("1 needs you");
     expect(screen.getByTestId("milestone-row-m-1")).toBeTruthy();
     expect(screen.getByTestId("milestone-row-m-2")).toBeTruthy();
     expect(screen.getByTestId("milestone-row-m-3")).toBeTruthy();
 
-    // Filter milestones to Blocked only
-    fireEvent.click(screen.getByRole("button", { name: /Blocked 1/ }));
-    expect(screen.queryByTestId("milestone-row-m-1")).toBeNull();
-    expect(screen.getByTestId("milestone-row-m-3")).toBeTruthy();
+    // Three milestones are read faster than narrowed
+    expect(screen.queryByRole("radiogroup", { name: "Filter milestones" })).toBeNull();
 
-    // Expand threads strip and open a remote machine thread
-    fireEvent.click(screen.getByRole("button", { name: /Inspect threads/ }));
-    expect(screen.getByText("Needs you")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Convex backfill worker" }));
     expect(mocks.openMachineSession).toHaveBeenCalledWith("machine:gpu-1:proj-1:remote-1");
 
     // 1-click Archive finished archives w-local-done (not managers or running/needs-attention threads)
-    fireEvent.click(screen.getByRole("button", { name: /Archive finished \(1\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Archive 1 finished" }));
     await waitFor(() => expect(mocks.archiveSessions).toHaveBeenCalledWith(["w-local-done"], true));
   });
 
-  it("renders PortfolioChangelog with kind/workstream filters, actor links, and 1-click Revert sidebar edit", async () => {
+  it("shows what changed, narrows it, and takes a change to the sidebar back", async () => {
     render(<PortfolioView />);
     await waitFor(() => expect(screen.getByTestId("portfolio-overview")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: /Changelog/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "History" }));
     await waitFor(() => expect(screen.getByTestId("changelog-entry-cl-2")).toBeTruthy());
 
-    // Filter by Sidebar edits
-    fireEvent.click(screen.getByRole("button", { name: "Sidebar edits" }));
+    await choose(screen.getByRole("button", { name: "Filter" }), "Sidebar changes");
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("workstreams_changelog_list", {
         query: {
@@ -599,14 +600,13 @@ describe("PortfolioView 4-view control room", () => {
       }),
     );
 
-    // Click Revert sidebar edit
     fireEvent.click(screen.getByTestId("revert-sidebar-edit-cl-2"));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
         edit: { kind: "revert", editId: "edit-42" },
       }),
     );
-    expect(screen.getByTestId("revert-sidebar-edit-cl-2").textContent).toContain("Reverted");
+    expect(screen.getByTestId("revert-sidebar-edit-cl-2").textContent).toBe("Undone");
   });
 
   it("jumps to live Portfolio Manager on Ask the manager, delivers pacing prompts, briefs new managers, and surfaces designation errors", async () => {
@@ -620,12 +620,11 @@ describe("PortfolioView 4-view control room", () => {
     expect(mocks.agentSendToPortfolioManager).not.toHaveBeenCalled();
     expect(mocks.agentSend).not.toHaveBeenCalled();
 
-    // Ask manager to pace from Quota & pace delivers the rebalancing prompt via guarded sendToPortfolioManager
-    const rail = screen.getByRole("navigation", { name: "Portfolio navigation" });
-    fireEvent.click(within(rail).getByRole("button", { name: /Quota & pace/ }));
+    // Ask manager to pace from the limits delivers the rebalancing prompt via guarded sendToPortfolioManager
+    fireEvent.click(screen.getByRole("radio", { name: "Limits" }));
     await waitFor(() => expect(screen.getByTestId("portfolio-quota-pace")).toBeTruthy());
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Ask manager to pace/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Ask the manager to slow it down" }));
     });
     expect(mocks.agentSendToPortfolioManager).toHaveBeenCalledWith(
       "pm-1",
@@ -653,7 +652,7 @@ describe("PortfolioView 4-view control room", () => {
       return null;
     });
     const created = render(<PortfolioView />);
-    await waitFor(() => expect(screen.getByText("Creates a briefed Portfolio Manager thread")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start a manager" })).toBeTruthy());
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("portfolio-ask-manager"));

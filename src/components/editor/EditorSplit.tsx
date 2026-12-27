@@ -129,9 +129,9 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
   return <>
     {reviewPanes}
     {editors.length > 0 && collapsed && !reviewShown && (
-      <div className="flex h-full w-9 shrink-0 flex-col items-center border-l border-hairline bg-card pt-2">
+      <div className="flex h-full w-9 shrink-0 flex-col items-center border-l border-hairline bg-background pt-2">
         <PanelToggleButton side="right" open={false} label="editor pane" onToggle={() => setPaneCollapsed(sessionId, false)} />
-        <span className="mt-2 rounded-full bg-veil-raised px-1.5 text-2xs tabular-nums text-faint">{editors.length}</span>
+        <span className="mt-2 rounded-[12px] bg-veil-raised px-1.5 text-xs tabular-nums text-faint">{editors.length}</span>
       </div>
     )}
     {/* A session whose files are all tabs of its own has no pane here, and no strip of open files. */}
@@ -178,7 +178,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
         }}
         className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
       />}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline bg-card px-2" role="tablist" aria-label="Open files">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline bg-background px-2" role="tablist" aria-label="Open files">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-thin">
           {editors.map((e) => {
             const isActive = e.id === activeId;
@@ -188,7 +188,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
                 data-attachment={"attachment" in e && e.attachment ? "" : undefined}
                 onAuxClick={(k) => k.button === 1 && void closeEditor(e.id)}
                 className={cn(
-                  "group/tab flex h-7 shrink-0 items-center gap-0.5 rounded-full pl-2.5 pr-1 text-xs font-medium transition-colors",
+                  "group/tab flex h-7 shrink-0 items-center gap-0.5 rounded-[12px] pl-2.5 pr-1 text-xs font-medium transition-colors",
                   isActive ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
@@ -198,7 +198,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
                   aria-selected={isActive}
                   title={"attachment" in e && e.attachment ? shortPath(e.attachment.path) : e.rel}
                   onClick={() => setActiveEditor(sessionId, e.id)}
-                  className="flex h-full min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex h-full min-w-0 items-center gap-1.5 rounded-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <FileTypeIcon name={e.name} isDir={false} size={14} />
                   <span className="max-w-[10rem] truncate">{e.name}</span>
@@ -277,7 +277,7 @@ export function ReviewTab({ entry, visible, focused = visible, embedded = false 
   const mounted = entry.kind === "pr" || entry.kind === "checkLog" ? visible : everVisible || visible;
   return <div ref={root} role={embedded ? undefined : "tabpanel"} id={embedded ? undefined : tabPanelId({ kind: "review", id: entry.id })}
     aria-label={embedded ? undefined : entry.name} aria-hidden={embedded ? undefined : !visible} tabIndex={-1}
-    className={cn("absolute inset-0 z-10 flex min-h-0 flex-col bg-card outline-none", !visible && "hidden")}
+    className={cn("absolute inset-0 z-10 flex min-h-0 flex-col bg-background outline-none", !visible && "hidden")}
     onPointerDownCapture={() => setLastFocused("editor")} onFocusCapture={() => setLastFocused("editor")}>
     {mounted && (
       entry.kind === "diff" ? <DiffEditorPane entry={entry} visible={visible} />

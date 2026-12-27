@@ -19,7 +19,6 @@ import { usePrefs } from "@/lib/prefs";
 import { handoffStart, launchSettingsOf, useSessionAgent, type LaunchSettings } from "@/lib/useSessionAgent";
 import { SessionAgentControls } from "./SessionAgentControls";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { HandoffScene } from "./HandoffScene";
 import { Fold } from "@/components/ui/Fold";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
 import { machineWhereRow } from "@/lib/machineNewSession";
@@ -53,7 +52,7 @@ function pipelineBound(pipelines: readonly IssuePipeline[], sessionId: string): 
   return !found.pipeline.standby || found.pipeline.stage !== "work" || !!found.pipeline.resolution || !!found.pipeline.checkingLocally;
 }
 
-/** Where "Continue in New Session" starts in the chat's own place: its project and checkout, or (for a quick chat) none. */
+/** Where "Continue in a new session" starts in the chat's own place: its project and checkout, or (for a quick chat) none. */
 function hereTarget(session: SessionEntry, context: ContinuationContext): ProjectDestination | null {
   return session.kind === "quick" || !session.projectPath ? null : { projectPath: session.projectPath, worktree: false, cwd: context.cwd };
 }
@@ -439,15 +438,14 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const locked = starting || !!destination;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && canClose) close(); }}>
-      <DialogContent width="max-w-[34rem]" className="max-h-[calc(100vh-2rem)] overflow-y-auto p-6" showClose={canClose} onEscapeKeyDown={(e) => e.stopPropagation()}>
+      <DialogContent width="max-w-[34rem]" className="p-6" showClose={canClose} onEscapeKeyDown={(e) => e.stopPropagation()}>
         {/* Destination, agent and context stay in view; Autopilot is folded away. */}
-        <HandoffScene className="mb-8 mt-6" />
-        <DialogHeader>
-          <DialogTitle className="text-base font-semibold">{hasPrompt ? (retry ? "Retry in a new tab" : "Second opinion") : into ? "Link to a Project" : "Continue in New Session"}</DialogTitle>
+        <DialogHeader className="pe-8">
+          <DialogTitle className="text-base font-semibold">{hasPrompt ? (retry ? "Retry in a new tab" : "Second opinion") : into ? `Link to ${into.project.name}` : "Continue in a new session"}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             {hasPrompt && retry ? `Sends the failed turn's prompt to ${agentName} again, in a new tab in this workspace.` : hasPrompt ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new tab in this workspace.` : into
-              ? `Opens a new session in ${into.project.name} that carries over this chat's context. This chat is archived once it starts.`
-              : "Opens a new conversation that carries over this chat's context, so the agent picks up where it left off. This chat stays open."}
+              ? `Goes on in a new session in ${into.project.name}. This chat is archived once that has started.`
+              : "The agent there picks up where this one is. This session stays as it is."}
           </DialogDescription>
         </DialogHeader>
         {hasPrompt && !loading && settings && <p role="status" className="mt-4 text-xs text-muted-foreground" data-testid="review-settings">
@@ -455,7 +453,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         </p>}
         {runsOnShown && <label className="mt-4 flex flex-col gap-2 text-xs font-medium">
           Runs on
-          <select aria-label="Runs on" data-testid="handoff-runs-on" className="h-8 rounded-md border bg-background px-2 text-xs" disabled={locked} value={runsOn ?? ""} onChange={(event) => setRunsOn(event.target.value || null)}>
+          <select aria-label="Runs on" data-testid="handoff-runs-on" className="tx-field h-8 rounded-[10px] bg-background px-2.5 text-xs" disabled={locked} value={runsOn ?? ""} onChange={(event) => setRunsOn(event.target.value || null)}>
             <option value="">{ThisComputer}</option>
             {connections.machines.map((machine) => {
               const { state } = machineConnection(connections, machine.machineId);
@@ -469,7 +467,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         </p>}
         {!onMachine && !into && !hasPrompt && <label className="mt-4 flex flex-col gap-2 text-xs font-medium">
           Project
-          <select aria-label="Project" className="h-8 rounded-md border bg-background px-2 text-xs" disabled={locked} value={inferProject && !discoveryReady ? "__resolving__" : selectedProject ?? ""} onChange={(event) => { setProjectChoice(event.target.value || null); setWorkspaceRevision((n) => n + 1); setWorktree(false); }}>
+          <select aria-label="Project" className="tx-field h-8 rounded-[10px] bg-background px-2.5 text-xs" disabled={locked} value={inferProject && !discoveryReady ? "__resolving__" : selectedProject ?? ""} onChange={(event) => { setProjectChoice(event.target.value || null); setWorkspaceRevision((n) => n + 1); setWorktree(false); }}>
             {inferProject && !discoveryReady && <option disabled value="__resolving__">Choose a project or wait for workspace discovery</option>}
             <option value="">No project (quick chat)</option>
             {selectedProject && !projects.some((project) => project.path === selectedProject) && <option value={selectedProject}>{selectedProject}</option>}
@@ -484,7 +482,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
           </label>
         ) : <p className="mt-4 text-xs text-muted-foreground">In the folder · no Git</p>)}
         {reservation && (
-          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-xs text-foreground">
+          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg border border-warning/30 px-3 py-2.5 text-xs text-foreground">
             <p className="font-medium">
               {reservation.kind === "conflict" ? "This checkout is reserved for conflict resolution." : "TerminalX is running checks on this checkout."}
             </p>
@@ -532,13 +530,13 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
               pills and the context switch line up edge to edge. */}
           <div role="group" aria-label="New session settings" className="mt-5 flex flex-col gap-2">
             <span className="text-xs font-medium text-foreground">Agent</span>
-            <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <SessionAgentControls selection={selection} disabled={locked} fill />
             </div>
           </div>
           <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
             <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
-            <div className="grid h-8 grid-cols-2 gap-0.5 rounded-md bg-veil-raised p-0.5 text-xs">
+            <div className="grid h-8 grid-cols-2 gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-xs">
               <Choice name="continuation-mode" checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
               <Choice name="continuation-mode" checked={mode === "full"} disabled={!fullAvailable(context)} onChange={() => setMode("full")} label="Full transcript" />
             </div>
@@ -567,11 +565,11 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         {needsDiscovery && workspaceState?.key === workspaceKey && workspaceState.error && <p role="alert" className="mt-4 text-sm text-destructive">{workspaceState.error} <Button variant="secondary" onClick={() => setWorkspaceRevision((n) => n + 1)}>Retry</Button></p>}
         {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
         <DialogFooter className="mt-6">
-          <Button variant="ghost" disabled={!canClose} onClick={close}>{destination ? "Open New Session" : "Cancel"}</Button>
+          <Button variant="ghost" disabled={!canClose} onClick={close}>{destination ? "Open the new session" : "Cancel"}</Button>
           {!loading && (!context || !settings) && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
-          {inInput && <Button disabled={pressing} onClick={() => void pressEnter()}>{pressing ? <><ProcessingMark tone="current" decorative className="size-4" />Pressing Enter…</> : inInput.pressed ? "Press Enter Again" : "Press Enter"}</Button>}
+          {inInput && <Button disabled={pressing} onClick={() => void pressEnter()}>{pressing ? <><ProcessingMark tone="current" decorative className="size-4" />Pressing Enter…</> : inInput.pressed ? "Press Enter again" : "Press Enter"}</Button>}
           {!sent && onMachine && <Button disabled={starting || !onMachine.machine} onClick={() => void continueOnMachine()} data-testid="handoff-continue-on-machine">{starting ? <><ProcessingMark tone="current" decorative className="size-4" />Preparing…</> : `Continue on ${onMachine.machine?.name ?? "the machine"}`}</Button>}
-          {!sent && !onMachine && <Button disabled={loading || starting || !context || !settings || !startReady} onClick={() => void start()}>{starting ? <><ProcessingMark tone="current" decorative className="size-4" />{delivering ? "Confirming delivery…" : "Starting…"}</> : destination ? "Retry Start" : into ? "Link and Start" : "Start New Session"}</Button>}
+          {!sent && !onMachine && <Button disabled={loading || starting || !context || !settings || !startReady} onClick={() => void start()}>{starting ? <><ProcessingMark tone="current" decorative className="size-4" />{delivering ? "Confirming delivery…" : "Starting…"}</> : destination ? "Try again" : into ? "Link and start" : "Start session"}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -581,7 +579,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
 /** One side of a two-way choice drawn as a segmented control; a real radio underneath. */
 function Choice({ name, checked, disabled, onChange, label }: { name: string; checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
   return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-card text-foreground shadow-sm", disabled && "cursor-not-allowed opacity-50")}>
+    <label className={cn("flex cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
       <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onChange} aria-describedby="full-context-help" className="sr-only" />
       {label}
     </label>

@@ -61,7 +61,7 @@ vi.mock("@/lib/models", async (original) => ({
   ...(await original<typeof import("@/lib/models")>()),
   EFFORT_LABEL: {},
   DEFAULT_PERMISSION_MODE: "bypassPermissions",
-  PERMISSION_MODES: [{ id: "bypassPermissions", label: "Bypass permissions", hint: "" }],
+  PERMISSION_MODES: [{ id: "bypassPermissions", label: "Full access", hint: "" }],
   useModels: () => [],
   loadModels: vi.fn(),
 }));
@@ -512,7 +512,7 @@ describe("cloud desktop in the Right Sidebar", () => {
     mocks.privacyReady = false;
     mocks.readiness = { "other-org": ["cloud.desktop.v1"] };
     await openConnected();
-    expect(screen.queryByRole("tablist", { name: "Cloud workspace view" })).toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Cloud VM view" })).toBeNull();
     expect(screen.queryByTestId("hub-open-computer")).toBeNull();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
@@ -521,10 +521,10 @@ describe("cloud desktop in the Right Sidebar", () => {
     mocks.privacyReady = true;
     mocks.readiness = {};
     await openConnected();
-    expect(screen.queryByRole("tablist", { name: "Cloud workspace view" })).toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Cloud VM view" })).toBeNull();
     expect(screen.queryByTestId("cloud-desktop-side-by-side-btn")).toBeNull();
     const computerHubRow = await screen.findByTestId("hub-open-computer");
-    expect(computerHubRow.textContent).toContain("Desktop & Browser");
+    expect(computerHubRow.textContent).toContain("Desktop and browser");
     expect(screen.queryByTestId("hub-open-browser")).toBeNull();
     expect(screen.queryByTestId("hub-open-swarm")).toBeNull();
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
@@ -622,9 +622,9 @@ describe("the same SessionView for local and cloud sessions", () => {
   it("keeps details/restart/copy held in the cloud location without waking compute", async () => {
     guard.handlers.cloud_schedules = () => { throw new Error("Schedules not offered in this fixture"); };
     await openConnected();
-    expect(screen.queryByRole("button", { name: "Workspace details" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "VM details" })).toBeNull();
     await mouseClick(screen.getByTestId("session-location"));
-    expect(screen.queryByText("Restart workspace…")).toBeNull();
+    expect(screen.queryByText("Restart VM…")).toBeNull();
     expect(screen.queryByText("Copy machine ID")).toBeNull();
     expect(guard.calls.filter((call) => ["cloud_workspace_details", "cloud_workspace_restart"].includes(call.command))).toEqual([]);
     expect(mocks.workspaceConnection.mock.calls.every((call) => call[1] === "connect")).toBe(true);
@@ -1100,7 +1100,7 @@ describe("cloud session actions", () => {
     await openConnected();
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "what is this?" } });
     fireEvent.click(within(composer()).getByRole("button", { name: "Send with image" }));
-    await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.textContent?.startsWith("Images need a newer workspace runtime"))).toBe(true));
+    await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.textContent?.startsWith("Images need a newer VM runtime"))).toBe(true));
     expect(enqueued).toEqual([]);
     expect(runtime.methods("session.attach")).toEqual([]);
     expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("what is this?");
@@ -1116,7 +1116,7 @@ describe("cloud session actions", () => {
     await act(async () => runtime.emit({ state: "suspended" }));
     fireEvent.change(await screen.findByLabelText("Prompt"), { target: { value: "what is this?" } });
     for (let attempt = 0; attempt < 2; attempt++) fireEvent.click(within(composer()).getByRole("button", { name: "Send with image" }));
-    await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.textContent?.startsWith("Starting the workspace: images are uploaded straight to it"))).toBe(true));
+    await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.textContent?.startsWith("Waking the VM: images are uploaded straight to it"))).toBe(true));
     await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
     expect(activate).toHaveBeenCalledWith("wake");
     expect(enqueued).toEqual([]);
@@ -1210,7 +1210,7 @@ describe("the session header's location and connection chips", () => {
     expect(screen.queryByTestId("cloud-run-menu-unavailable")).toBeNull();
     expect(screen.queryByTestId("cloud-git-button")).toBeNull();
     expect(screen.queryByTestId("cloud-share-button")).toBeNull();
-    expect(screen.getByTestId("session-overview-menu-button")).toBeDefined();
+    expect(screen.queryByTestId("session-overview-menu-button")).toBeNull();
     cleanup();
 
     await openConnected("manage", { showLegacyHeaderActions: true });
@@ -1265,7 +1265,7 @@ describe("the session header's location and connection chips", () => {
     await act(async () => runtime.emit({ state: "suspended" }));
     click(screen.getByTestId("session-location"));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem")[0].textContent?.trim()).toBe("Resume");
+    expect(within(menu).getAllByRole("menuitem")[0].textContent?.trim()).toBe("Wake");
   });
 
   it("never reads Live for a stopped workspace, even over a connection that still reads connected", async () => {
@@ -1286,21 +1286,21 @@ describe("the session header's location and connection chips", () => {
     await act(async () => runtime.emit({ state: "suspended" }));
     expect(screen.getByTestId("session-connection").textContent).toBe("Starting…");
     const page = view.container.textContent!;
-    expect(page).toMatch(/Starting workspace…4m 1\ds/);
+    expect(page).toMatch(/Waking VM…4m 1\ds/);
     expect(page).toContain("The machine is on. Waiting for TerminalX on it to connect. This is taking longer than usual.");
-    expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("The workspace is starting. Changes, Files and Git appear once it runs.");
+    expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("The VM is starting. Changes, Files and Git appear once it runs.");
     expect(page).not.toMatch(/stopped/i);
-    expect(screen.queryByRole("button", { name: "Start workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Wake VM" })).toBeNull();
     // Four minutes in, it may be stuck: there is a way on.
     guard.handlers.cloud_workspace_resume = () => { throw { code: "cloud_workspace_operation_in_progress" }; };
     await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]));
     expect(guard.calls.filter((call) => call.command === "cloud_workspace_resume")).toHaveLength(1);
-    expect(view.container.textContent).not.toContain("Another action on this workspace");
+    expect(view.container.textContent).not.toContain("Another action on this VM");
     // Stopped for good: it says so again, and can be started.
     setCatalog(workspaceItem("suspended"));
     view.rerender(wrap(<CloudHarness />));
-    expect(view.container.textContent).toContain("Workspace stopped");
-    expect(screen.getByRole("button", { name: "Start workspace" })).toBeTruthy();
+    expect(view.container.textContent).toContain("VM stopped");
+    expect(screen.getByRole("button", { name: "Wake VM" })).toBeTruthy();
   });
 
   it("offers the start again when the resume it woke for failed", async () => {
@@ -1312,10 +1312,10 @@ describe("the session header's location and connection chips", () => {
     const { wakeCloudConnection } = await import("@/lib/cloudConnections");
     await act(async () => { (await wakeCloudConnection({ orgId: ORG, workspaceId: WS })).release(); });
     await act(async () => runtime.emit({ state: "suspended" }));
-    expect(view.container.textContent).toContain("Starting workspace…");
+    expect(view.container.textContent).toContain("Waking VM…");
     setCatalog({ ...workspaceItem("suspended"), latestOperation: { id: "op", type: "create", action: "resume", state: "failed", stage: "connecting-relay", createdAt: Date.now() } } as unknown as CloudWorkspaceListItem);
     view.rerender(wrap(<CloudHarness />));
-    expect(view.container.textContent).not.toContain("Starting workspace…");
+    expect(view.container.textContent).not.toContain("Waking VM…");
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     // The header with it: it said Resuming for as long as the page stayed open.
     await waitFor(() => expect(screen.getByTestId("session-connection").textContent).toBe("Stopped"));
@@ -1343,7 +1343,7 @@ describe("the session header's location and connection chips", () => {
     runtime.tabs = [tabInfo()];
     await act(async () => runtime.connect("manage"));
     seen.push(screen.getByTestId("session-connection").textContent ?? "");
-    expect(seen).toEqual(["Resuming…", "Connecting…", "Connecting…", "Connecting…", "Live"]);
+    expect(seen).toEqual(["Waking…", "Connecting…", "Connecting…", "Connecting…", "Live"]);
   });
 
   it("#1291: a message to a stopped workspace is a Queued card at once, its line follows the wake, and it becomes the delivered message once", async () => {
@@ -1359,7 +1359,7 @@ describe("the session header's location and connection chips", () => {
     expect(card.textContent).toContain("wake up and fix it");
     expect(card.textContent).not.toContain("Queued");
     const line = () => within(screen.getByTestId("sending-message")).getByTestId("queued-status").textContent;
-    await waitFor(() => expect(line()).toBe("Resuming the workspace…"));
+    await waitFor(() => expect(line()).toBe("Waking the VM…"));
     // Never also a row above the transcript.
     expect(screen.queryByTestId("cloud-agent-outbox")).toBeNull();
     await act(async () => runtime.emit({ state: "connecting", attempt: 1 }));
@@ -1455,7 +1455,7 @@ describe("the session header's location and connection chips", () => {
       await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
       await act(async () => runtime.emit({ state: "waitingForRuntime" }));
       expect(screen.getByTestId("cloud-session-loading").textContent).toBe("Loading the session…");
-      expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("Changes, Files and Git appear once the workspace is connected.");
+      expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("Changes, Files and Git appear once the VM is connected.");
       expect(screen.queryByTestId("cloud-start-progress")).toBeNull();
       expect(screen.queryByTestId("cloud-start-log")).toBeNull();
       expect(guard.calls.some(({ command }) => command.startsWith("cloud_workspace_operation") || command === "cloud_workspace_start_progress")).toBe(false);
@@ -1471,7 +1471,7 @@ describe("the session header's location and connection chips", () => {
       const card = screen.getByTestId("cloud-start-progress");
       expect(card.querySelector('[aria-current="step"]')?.textContent).toContain("Allocate the cloud machine");
       expect(screen.getByText("Nothing to show yet")).toBeTruthy();
-      expect(screen.getByText("Waiting for the workspace runtime…")).toBeTruthy();
+      expect(screen.getByText("Waiting for the VM runtime…")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
       expect(card.textContent).not.toContain("setup script");
       expect(screen.queryByTestId("composer")).toBeNull();
@@ -1524,9 +1524,9 @@ describe("the session header's location and connection chips", () => {
       render(wrap(<CloudHarness />));
       const card = screen.getByTestId("cloud-start-progress");
       expect(await within(card).findByText("00:00:03", { exact: true })).toBeTruthy();
-      expect(card.querySelector('[aria-current="step"]')?.textContent).toContain("Install the workspace runtime");
+      expect(card.querySelector('[aria-current="step"]')?.textContent).toContain("Install the VM runtime");
       const dock = screen.getByTestId("cloud-start-log");
-      expect(within(dock).getByText("Workspace credentials ready", { exact: false })).toBeTruthy();
+      expect(within(dock).getByText("VM credentials ready", { exact: false })).toBeTruthy();
       expect(dock.textContent).not.toContain("unexpected diagnostic text");
       expect(guard.calls.filter(({ command }) => command === "cloud_workspace_start_progress")).toEqual([
         { command: "cloud_workspace_start_progress", args: { orgId: ORG, workspaceId: WS, operationId: "op-1" } },
@@ -1571,7 +1571,7 @@ describe("the session header's location and connection chips", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(guard.calls).toContainEqual({ command: "cloud_workspace_operation", args: { operationId: "op-1", orgId: null } }));
       expect(guard.calls).toContainEqual({ command: "cloud_workspace_operation_cancel", args: { operationId: "op-1", orgId: null } });
-      expect(screen.getByText("Waiting for the workspace to finish canceling.")).toBeTruthy();
+      expect(screen.getByText("Waiting for the VM to finish canceling.")).toBeTruthy();
       expect(screen.queryByText(/The compute was released/)).toBeNull();
       expect(screen.queryByText("Manager output")).toBeNull();
       await act(async () => confirmCancel(snapshot("canceled")));
@@ -1667,7 +1667,7 @@ describe("the session header's location and connection chips", () => {
     }
     const pending = [...seen].filter(([, tone]) => tone === "pending").map(([label]) => label).sort();
     expect(pending).toEqual([...IN_PROGRESS_LABELS].sort());
-    expect(pending).toEqual(["Connecting…", "Reconnecting…", "Resuming…", "Starting…", "Stopping…"]);
+    expect(pending).toEqual(["Connecting…", "Reconnecting…", "Starting…", "Stopping…", "Waking…"]);
     for (const [label, tone] of seen) expect([label, label.endsWith("…")]).toEqual([label, tone === "pending"]);
   });
 
@@ -1699,17 +1699,17 @@ describe("the session header's location and connection chips", () => {
       await act(async () => runtime.emit(state));
       expect(chip().textContent).toBe("Unavailable");
     }
-    expect(chip().getAttribute("title")).toBe("The workspace needs attention. Open it to inspect its runtime and provider state.");
+    expect(chip().getAttribute("title")).toBe("The VM needs attention. Open it to inspect its runtime and provider state.");
 
     // The queued prompt says it will not be delivered, spins nothing, and can be removed.
     const card = await screen.findByTestId("queued-message");
     const status = within(card).getByTestId("queued-status");
-    expect(status.textContent).toMatch(/^Won't be delivered: the workspace can't be reached/);
+    expect(status.textContent).toMatch(/^Won't be delivered: the VM can't be reached/);
     expect(card.textContent).not.toContain("Connecting…");
     expect(card.querySelector(".animate-spin")).toBeNull();
     // The refused stop reads as a sentence, its code kept for diagnostics only.
     const stop = screen.getByTestId("cloud-agent-command");
-    expect(stop.textContent).toBe("Stop:Not delivered: the workspace can't take commands while it needs attention or isn't running");
+    expect(stop.textContent).toBe("Stop:Not delivered: the VM can't take commands while it needs attention or isn't running");
     expect(stop.getAttribute("data-category")).toBe("cloud_workspace_agent_command_not_runnable");
 
     fireEvent.click(within(card).getByTestId("queued-remove"));
@@ -2240,7 +2240,7 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
     runtime.collab = { you: { ...ME, role: "viewer" }, participants: [], leases: [] };
     await openShared({ ...ME, role: "viewer" });
     expect(screen.getByTestId("cloud-access-chip").textContent).toBe("View only");
-    expect(screen.getAllByRole("note").some((note) => note.textContent === "You can view this workspace; ask an admin for driver access")).toBe(true);
+    expect(screen.getAllByRole("note").some((note) => note.textContent === "You can view this VM; ask an admin for driver access")).toBe(true);
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "hello" } });
     fireEvent.click(within(composer()).getByRole("button", { name: "Send" }));
     await act(async () => undefined);
@@ -2254,7 +2254,7 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
     render(wrap(<CloudHarness />));
     await act(async () => runtime.emit({ state: "suspended" }));
     expect((await screen.findByTestId("cloud-access-chip")).textContent).toBe("View only");
-    expect(screen.getAllByRole("note").some((note) => note.textContent === "You can view this workspace; ask an admin for driver access")).toBe(true);
+    expect(screen.getAllByRole("note").some((note) => note.textContent === "You can view this VM; ask an admin for driver access")).toBe(true);
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "wake up" } });
     fireEvent.click(within(composer()).getByRole("button", { name: "Send" }));
     await act(async () => undefined);
@@ -2267,7 +2267,7 @@ describe("a shared cloud workspace in SessionView (PRO-30)", () => {
     setCatalog(shared("driver"));
     runtime.collab = { you: ME, participants: [], leases: [] };
     await openShared(ME);
-    expect((await screen.findByTestId("settings-locked")).textContent).toMatch(/^Only a workspace admin or someone who can approve/);
+    expect((await screen.findByTestId("settings-locked")).textContent).toMatch(/^Only a VM admin or someone who can approve/);
     fireEvent.click(screen.getByRole("button", { name: "Use opus" }));
     fireEvent.click(screen.getByRole("button", { name: "Plan mode" }));
     await act(async () => undefined);
@@ -2464,7 +2464,7 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     render(wrap(<CloudHarness />));
     await act(async () => runtime.emit({ state: "suspended" }));
     const ports = await screen.findByTestId("cloud-panel-offline-ports");
-    expect(within(ports).getByTestId("cloud-ports-stopped").textContent).toContain("Looking here never starts it");
+    expect(within(ports).getByTestId("cloud-ports-stopped").textContent).toContain("Looking here never wakes it");
     const menu = await chipMenu();
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Ports and previews/ }));
     expect(activate).not.toHaveBeenCalled();
@@ -2526,7 +2526,7 @@ describe("sharing states found in the live two-user test", () => {
     await act(async () => runtime.notify("collab.you", { you: { userId: "u-me", role: "none", canApprove: false, listed: true } }));
 
     const pane = await screen.findByTestId("cloud-access-removed");
-    expect(pane.textContent).toContain("Your access to this workspace was removed.");
+    expect(pane.textContent).toContain("Your access to this VM was removed.");
     expect(within(pane).getByRole("button", { name: "Back" })).toBeTruthy();
     // Nothing of the session stays: no transcript, composer, lease, Stop, Notes, presence or "live" chip.
     expect(screen.queryByTestId("composer")).toBeNull();
@@ -2561,7 +2561,7 @@ describe("sharing states found in the live two-user test", () => {
     await openShared({ ...ME, role: "viewer" });
     // The runtime closes the connection; the next `open` answers that the workspace is not there for this person.
     await act(async () => runtime.emit({ state: "reconnecting", attempt: 1, reason: "cloud_workspace_not_found", retryInMs: 250 }));
-    expect((await screen.findByTestId("cloud-access-removed")).textContent).toContain("Your access to this workspace was removed.");
+    expect((await screen.findByTestId("cloud-access-removed")).textContent).toContain("Your access to this VM was removed.");
     await waitFor(() => expect(closed).toHaveBeenCalled());
     expect(screen.queryByTestId("composer")).toBeNull();
     expect(screen.queryByTestId("session-connection")).toBeNull();
@@ -2585,16 +2585,16 @@ describe("sharing states found in the live two-user test", () => {
     await screen.findByTestId("cloud-access-removed");
     const crumb = screen.getByTestId("session-breadcrumb");
     // One neutral title, not "Cloud workspace / Cloud workspace".
-    expect(screen.getByTestId("session-title").textContent).toBe("Cloud workspace");
+    expect(screen.getByTestId("session-title").textContent).toBe("Cloud VM");
     expect(screen.queryByTestId("session-project")).toBeNull();
-    expect(crumb.textContent?.match(/Cloud workspace/g)).toHaveLength(1);
+    expect(crumb.textContent?.match(/Cloud VM/g)).toHaveLength(1);
     // The chip says where it ran; with nothing to act on it is not a menu.
     const chip = screen.getByTestId("session-location");
     expect(chip.tagName).toBe("SPAN");
     expect(chip.getAttribute("aria-haspopup")).toBeNull();
     fireEvent.click(chip);
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByText("Not in the workspace list")).toBeNull();
+    expect(screen.queryByText("Not in the VM list")).toBeNull();
   });
 
   it("keeps the names the sidebar last showed for a workspace that left the list", async () => {
@@ -2635,7 +2635,7 @@ describe("sharing states found in the live two-user test", () => {
     cache["t-1"] = { tab: tabInfo({ status: "in_progress" }), events: [ev({ type: "user_message", text: "the secret plan", queued: false })], cursor: null, checkpoint: null, unread: false, completed: false, updatedAt: 1 };
     render(wrap(<CloudHarness />));
     const pane = await screen.findByTestId("cloud-access-removed");
-    expect(pane.textContent).toContain("Your access to this workspace was removed.");
+    expect(pane.textContent).toContain("Your access to this VM was removed.");
     await act(async () => undefined);
     expect(screen.queryByText("the secret plan")).toBeNull();
     expect(screen.queryByTestId("composer")).toBeNull();
@@ -2652,7 +2652,7 @@ describe("sharing states found in the live two-user test", () => {
     setCatalog(shared("none"));
     render(wrap(<CloudHarness />));
     const pane = await screen.findByTestId("cloud-not-shared");
-    expect(pane.textContent).toContain("This workspace has not been shared with you");
+    expect(pane.textContent).toContain("This VM has not been shared with you");
     expect(within(pane).getByRole("button", { name: "Back" })).toBeTruthy();
     expect(chips()).toEqual(["Not shared"]);
     expect(screen.queryByTestId("session-connection")).toBeNull();
@@ -2745,7 +2745,7 @@ describe("sharing states found in the live two-user test", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
     view.rerender(wrap(<CloudHarness />));
     expect(screen.getByTestId("cloud-access-checking").getAttribute("data-kind")).toBe("pending");
-    expect(screen.getByTestId("cloud-access-checking").textContent).toContain("This workspace has not been shared with you yet");
+    expect(screen.getByTestId("cloud-access-checking").textContent).toContain("This VM has not been shared with you yet");
     expect(screen.queryByTestId("cloud-access-removed")).toBeNull();
     clock.mockRestore();
     expect(mocks.workspaceConnection).toHaveBeenCalledTimes(1);
@@ -2805,7 +2805,7 @@ describe("sharing states found in the live two-user test", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
       "Who has access…2",
-      "Only this workspace's creator or an organization owner or admin can stop, archive or delete it",
+      "Only this VM's creator or an organization owner or admin can stop, archive or delete it",
       // A viewer can read the files, so they can mirror them (PRO-25).
       "Local mirror…",
     ]);
@@ -2900,7 +2900,7 @@ describe("sharing states found in the live two-user test", () => {
     render(wrap(<CloudHarness />));
     await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
     await act(async () => runtime.connectShared(ME));
-    await screen.findByText("Run a command");
+    await screen.findByText("Run a command?");
     expect((await screen.findByTestId("permission-detail")).textContent).toBe("touch /tmp/bob-asked");
     expect(screen.getByTestId("answer-blocked").textContent).toBe("Waiting for someone who can approve");
   });
@@ -2947,7 +2947,7 @@ describe("a session of a workspace that was deleted", () => {
   afterEach(async () => (await import("@/lib/cloudCatalog")).resetCloudCatalog());
   const expectDeletedPane = () => {
     const pane = screen.getByTestId("cloud-workspace-deleted");
-    expect(pane.textContent).toContain("This cloud workspace was deleted");
+    expect(pane.textContent).toContain("This cloud VM was deleted");
     expect(screen.queryByText("Loading the session…")).toBeNull();
     expect(screen.queryByTestId("session-connection")).toBeNull();
     // Where it ran, as last listed: never "Development runtime".
@@ -2956,7 +2956,7 @@ describe("a session of a workspace that was deleted", () => {
     // The panel says the previews ended with the workspace, not that they come back with the connection.
     const panel = screen.getByTestId("cloud-panel-offline");
     expect(panel.textContent).toContain("deleted");
-    expect(panel.textContent).not.toMatch(/once it is back|once the workspace is connected/);
+    expect(panel.textContent).not.toMatch(/once it is back|once the VM is connected/);
     return pane;
   };
 
@@ -3105,7 +3105,7 @@ describe("cloud reliability UI (S10 & S13)", () => {
     render(wrap(<CloudHarness />));
     await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
     await act(async () => runtime.connect());
-    await screen.findByText("Run a command");
+    await screen.findByText("Run a command?");
     const note = await screen.findByTestId("expired-decision-note");
     expect(note.textContent).toContain("Your answer didn't reach the workspace");
 

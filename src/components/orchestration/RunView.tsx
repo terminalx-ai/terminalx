@@ -1,65 +1,37 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
-import { agentName } from "@/components/AgentMark";
-import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu } from "@/components/models/AgentModelMenu";
-import { useFormAgentPicker } from "@/components/models/useFormAgentPicker";
-import { useRowMenu } from "@/components/ui/useRowMenu";
-import { PieceStateMark } from "@/components/orchestration/PieceStateMark";
-import { ProcessingMark, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
+import { Segmented } from "@/components/ui/controls";
+import { FoldBody } from "@/components/ui/Fold";
+import { Blank, Facts, NeedsYou, Notice, Page, PageHeader, Section, StateWord, type NeedsYouItem, type Tone } from "@/components/ui/page";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
-import { SwarmBoardView, type SwarmMessageDraft } from "@/components/orchestration/SwarmBoardView";
-import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
-import {
-  Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, CornerUpLeft, FileJson, FileText, FolderOpen, Gauge, GitBranch, GitMerge, GitPullRequestClosed, Info, Layers, MessageSquare, Network, Pause, Pencil, Play, RotateCw, ScanSearch,
-  Send, Settings, ShieldAlert, ShieldOff, SkipForward, Sparkles, Square, SquareArrowOutUpRight, Terminal, Trash2, TriangleAlert, Users, X,
-} from "@/icons";
+import { PieceDetail } from "@/components/orchestration/PieceDetail";
+import { MergeList, modeWarning, PieceBoard, PieceList, PieceMap } from "@/components/orchestration/PieceViews";
+import { codeClass, CommandCard, fieldClass, ModelName, Prose, Unbroken, type Act } from "@/components/orchestration/runParts";
+import { Check, Network, X } from "@/icons";
 import { agent as agentApi, errorMessage, fs, orchestration } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
-import { EFFORT_LABEL, effortChoices, modeLabel, modelForTab, modelLabel, PERMISSION_MODES, useModels } from "@/lib/models";
+import { modeLabel } from "@/lib/models";
 import {
-  PLAN_APPROVAL_GATE_ID,
-  runToSwarmBoardState,
-  runToTaskDag,
-  type GateDecisionOverride,
-} from "@/lib/runViewBridge";
-import type { SwarmMessage, SwarmWorker } from "@/lib/swarmBoard";
-import type { SwarmSnapshot } from "@/lib/swarmClient";
-import {
-  SWARM_LAUNCHED_EVENT,
-  consumePendingSwarmOpen,
-  swarmEventTargetsSession,
-  useResolvedSwarmId,
-} from "@/lib/swarmCommand";
-import {
-  AUTO_STEP_LABEL, blockedSubtitle, budgetText, goesToLead, waitsForReset, capAt, checksFrom, dollarsText, donePieces, mergeButton, pointsText, checkText, conflictReasons, conflictsWith, costText, currentMerge, durationText, estimateText, fellShort, GATE_LABEL, GATE_ORDER, gaveUp, holdText, mainWindow, MERGE_STATE_LABEL, mergeNote, mergeRows, mergeSubtitle, noteRun, numberList, openDependencies, pieceCheck, pieceMode, pieceNumbers, shownPieceState, skippedWith,
-  planOf, raisesMode, readOnlyPieces, refusalOf, requestOrchestratorSettings, resetClock, reviewTokens, RUN_STATE_LABEL, TIER_DOT, tokensText, TRY_OUTCOME_LABEL, TRY_STEP_LABEL, useRun, verifyingText,
-  shortCommit, windowLine, windowName, withoutPiece, type MergeRow, type MergeRowState,
+  AUTO_STEP_LABEL, budgetText, capAt, changedFiles, currentMerge, dollarsText, donePieces, estimateText, limitsText, mainWindow, mergeButton, mergeNote, mergeRows, mergeSubtitle, noteRun, numberList,
+  pieceCheck, pieceGroup, pieceNumbers, planOf, progressText, readOnlyPieces, refusalOf, requestOrchestratorSettings, resetClock, RUN_STATE_LABEL, shortCommit, stuckText, unresolvedMerge, useRun, waitsForReset, windowName, withoutPiece,
 } from "@/lib/orchestration";
 import { PLAN_A_RUN_PROMPT } from "@/lib/orchestrateStart";
-import { selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
 import { showPanelTab } from "@/lib/panelTab";
+import { familyNeeds, pieceSpend, runSpend, tryOf, type Need } from "@/lib/runFamily";
 import { useSessionRowStatuses } from "@/lib/sessionRowStatus";
-import { familyNeeds, modelTier, pieceSpend, runSpend, type Need } from "@/lib/runFamily";
+import { selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
+import { SWARM_LAUNCHED_EVENT, consumePendingSwarmOpen, swarmEventTargetsSession, useResolvedSwarmId } from "@/lib/swarmCommand";
+import type { SwarmSnapshot } from "@/lib/swarmClient";
+import { relativeTime } from "@/lib/time";
 import { formatCost } from "@/components/session/SessionCost";
 import { SESSION_STATUSES } from "@terminalx/portable/sessionStatus";
-import { relativeTime } from "@/lib/time";
-import type { Cap, CommandRun, GateResult, OrchestratorLimits, PieceTry, Run, RunEvent, RunLimits, RunPiece, RunPlan, RunPlanPiece, RunReview, RunState, RunVerification, RunVerifier, Tier } from "@/types/orchestration";
+import type { Cap, OrchestratorLimits, Run, RunEvent, RunLimits, RunPiece, RunPlan, RunPlanPiece } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
-import { WindowControls } from "@/components/layout/WindowControls";
-import { WithTooltip } from "@/components/ui/tooltip";
 
 export { PLAN_A_RUN_PROMPT };
-
-const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
-const chip = "inline-flex h-5 items-center rounded-[5px] bg-veil-raised px-1.5 font-mono text-2xs text-muted-foreground";
-const code = "rounded bg-veil-raised px-1 font-mono text-xs";
-/** A boxed value in a row of limits (18.02): Budget, At once, Workers run in. */
-const valueChip = "inline-flex h-7 items-center rounded-md border border-hairline px-2 text-xs";
-const field = "w-full rounded-md border border-hairline bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
 /** The open piece's panel is the window's right column (18.01–18.04) once the Run view and it have this much room together. */
 const PIECE_COLUMN_AT = 900;
@@ -81,36 +53,18 @@ function useWideBeside(view: HTMLElement | null, column: HTMLElement | null | un
   return wide;
 }
 
-export type RunViewMode = "run" | "swarm" | "dag";
+/** The run itself, or the team of a live swarm this session coordinates. */
+export type RunViewMode = "run" | "team";
+type PiecesView = "list" | "board" | "map";
+/** How each run's pieces were last looked at, while the window lives. */
+const piecesViews = new Map<string, PiecesView>();
 
-const RUN_VIEW_MODES: readonly { id: RunViewMode; label: string; icon: typeof Network }[] = [
-  { id: "run", label: "Run", icon: Network },
-  { id: "swarm", label: "Swarm Board", icon: MessageSquare },
-  { id: "dag", label: "Task DAG", icon: GitBranch },
-];
-
-/** A session's Run view: the run it leads, or how to start one. `pieceColumn` is the window's right column, beside the
- * title bar, where an open piece is shown when there is room (PRO-383); without it the piece opens under the table. */
-/** The run's state as the shared status pinwheel draws it: busy runs turn, a run waiting on the person holds. */
-const RUN_PINWHEEL: Record<RunState, PinwheelState> = {
-  planned: "stopped",
-  awaitingApproval: "needs-you",
-  running: "working",
-  needsYou: "needs-you",
-  verifying: "working",
-  merging: "working",
-  done: "done",
-  stopped: "stopped",
-  failed: "failed",
-};
-
-export function RunView({
-  session,
-  onShowChat,
-  pieceColumn,
-  swarmId,
-  initialMode = "run",
-}: {
+/**
+ * A session's Run view: the run it leads, or how to start one. It answers one question by where the run is: is this
+ * plan right, how far is it and who is stuck, is the result safe to merge. `pieceColumn` is the window's right column,
+ * beside the title bar, where an open piece is shown when there is room (PRO-383); without it the piece opens under its row.
+ */
+export function RunView({ session, onShowChat, pieceColumn, swarmId, initialMode }: {
   session: SessionEntry;
   onShowChat: () => void;
   pieceColumn?: HTMLElement | null;
@@ -119,9 +73,8 @@ export function RunView({
 }) {
   const run = useRun(session.id);
   const { swarmId: effectiveSwarmId } = useResolvedSwarmId(swarmId ?? null, session.id);
-  const [mode, setMode] = useState<RunViewMode>(() =>
-    consumePendingSwarmOpen() ? "swarm" : initialMode,
-  );
+  // Until the person picks, a live team is what a session without a run has to show.
+  const [picked, setPicked] = useState<RunViewMode | null>(() => (consumePendingSwarmOpen() ? "team" : initialMode ?? null));
   const [view, setView] = useState<HTMLDivElement | null>(null);
   const wide = useWideBeside(view, pieceColumn);
 
@@ -130,286 +83,39 @@ export function RunView({
       const detail = (event as CustomEvent<SwarmSnapshot>).detail;
       if (!swarmEventTargetsSession(detail, session.id)) return;
       consumePendingSwarmOpen();
-      setMode("swarm");
+      setPicked("team");
     };
     window.addEventListener(SWARM_LAUNCHED_EVENT, onSwarmLaunched);
     return () => window.removeEventListener(SWARM_LAUNCHED_EVENT, onSwarmLaunched);
   }, [session.id]);
 
-  if (run === undefined) return <div role="status" aria-label="Reading the run" className="flex min-h-0 flex-1" data-testid="run-view" />;
-
-  const doneCount = run ? run.pieces.filter((p) => p.state === "done" || p.state === "skipped").length : 0;
-  const pendingGateCount = run
-    ? (run.state === "awaitingApproval" ? 1 : 0) + run.pieces.filter((p) => p.state === "blocked").length
-    : 0;
-  const runPinwheel = run ? RUN_PINWHEEL[run.state] : null;
-
-  return (
-    <div ref={setView} className="@container/run flex min-h-0 flex-1 flex-col bg-chat" data-testid="run-view" data-run-state={run?.state ?? "none"}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-raised/60 px-6 py-2">
-        <div
-          role="tablist"
-          aria-label="Orchestration view"
-          data-testid="run-view-tabs"
-          className="inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-well p-0.5"
-        >
-          {RUN_VIEW_MODES.map((tab) => {
-            const selected = mode === tab.id;
-            const TabIcon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`run-view-tab-${tab.id}`}
-                onClick={() => setMode(tab.id)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                  selected
-                    ? "bg-card text-foreground shadow-surface"
-                    : "text-muted-foreground hover:bg-veil-raised/60 hover:text-foreground",
-                )}
-              >
-                <TabIcon aria-hidden className={cn("size-3.5 shrink-0", selected ? "text-accent" : "text-muted-foreground")} />
-                <span>{tab.label}</span>
-                {tab.id === "run" && run && (
-                  <span
-                    data-testid="run-view-tab-run-badge"
-                    className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
-                  >
-                    {runPinwheel && <StatusPinwheel state={runPinwheel} decorative className="size-3" />}
-                    {doneCount}/{run.pieces.length}
-                  </span>
-                )}
-                {tab.id === "swarm" && (effectiveSwarmId ? (
-                  <span
-                    data-testid="run-view-tab-swarm-badge"
-                    className="inline-flex items-center gap-1 rounded-full border border-add/35 bg-add/10 px-1.5 py-0.5 text-2xs font-medium text-add"
-                  >
-                    <StatusPinwheel state="working" decorative className="size-3" />
-                    Live
-                  </span>
-                ) : run ? (
-                  <span
-                    data-testid="run-view-tab-swarm-badge"
-                    className="rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
-                  >
-                    {run.pieces.length + 1}
-                  </span>
-                ) : null)}
-                {tab.id === "dag" && run && (
-                  pendingGateCount > 0 ? (
-                    <span
-                      data-testid="run-view-tab-dag-badge"
-                      className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-warning"
-                    >
-                      <StatusPinwheel state="needs-you" decorative className="size-3" />
-                      {pendingGateCount} {pendingGateCount === 1 ? "gate" : "gates"}
-                    </span>
-                  ) : (
-                    <span
-                      data-testid="run-view-tab-dag-badge"
-                      className="rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
-                    >
-                      {run.pieces.length}
-                    </span>
-                  )
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {(run || effectiveSwarmId) && (
-          <div className="hidden items-center gap-2 text-2xs text-muted-foreground @[640px]/run:flex">
-            {effectiveSwarmId ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-add/30 bg-add/10 px-2 py-0.5 font-medium text-add">
-                <StatusPinwheel state="working" decorative className="size-3" />
-                Live swarm connected
-              </span>
-            ) : run ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-card px-2 py-0.5 text-muted-foreground">
-                {runPinwheel && <StatusPinwheel state={runPinwheel} decorative className="size-3" />}
-                <span>{RUN_STATE_LABEL[run.state]}</span>
-              </span>
-            ) : null}
-          </div>
-        )}
+  if (run === undefined) {
+    return (
+      <div role="status" aria-label="Reading the run" className="flex min-h-0 flex-1 flex-col" data-testid="run-view">
+        <Page><SkeletonRows rows={5} /></Page>
       </div>
-      {mode === "run" && (
-        run ? <RunBoard key={run.id} run={run} lead={session} onShowChat={onShowChat} column={wide ? pieceColumn ?? null : null} /> : <NoRun session={session} onShowChat={onShowChat} />
+    );
+  }
+  const mode: RunViewMode = effectiveSwarmId ? picked ?? (run ? "run" : "team") : "run";
+  return (
+    <div ref={setView} className="flex min-h-0 flex-1 flex-col bg-chat" data-testid="run-view" data-run-state={run?.state ?? "none"}>
+      {effectiveSwarmId && (
+        <div className="flex shrink-0 px-4 pt-3" data-testid="run-view-switch">
+          <Segmented aria-label="Show" value={mode} onChange={setPicked} options={[{ value: "run", label: run ? "Run" : "Plan a run" }, { value: "team", label: "Team" }]} />
+        </div>
       )}
-      {mode === "swarm" && (
-        <RunSwarmPanel run={run} session={session} swarmId={effectiveSwarmId} />
-      )}
-      {mode === "dag" && (
-        <RunTaskDagPanel run={run} />
-      )}
+      {mode === "team"
+        ? <TeamPanel swarmId={effectiveSwarmId!} />
+        : run ? <RunBoard key={run.id} run={run} lead={session} onShowChat={onShowChat} column={wide ? pieceColumn ?? null : null} /> : <NoRun session={session} onShowChat={onShowChat} />}
     </div>
   );
 }
 
-function RunSwarmPanel({
-  run,
-  session,
-  swarmId,
-}: {
-  run: Run | null;
-  session: SessionEntry;
-  swarmId: string | null;
-}) {
+function TeamPanel({ swarmId }: { swarmId: string }) {
   const { sessions } = useSessionStore();
-  const [extraMessages, setExtraMessages] = useState<SwarmMessage[]>([]);
-  const [lastReadOverride, setLastReadOverride] = useState<number | null>(null);
-
-  const handleSelectWorker = (worker: SwarmWorker) => {
-    const match = sessions.find((s) => s.id === worker.id);
-    if (match) selectSession(match.id);
-  };
-
-  const bridgedState = useMemo(() => {
-    if (!run) return null;
-    const state = runToSwarmBoardState(run, session, extraMessages);
-    if (lastReadOverride != null) {
-      return { ...state, lastReadSeq: Math.max(state.lastReadSeq, lastReadOverride) };
-    }
-    return state;
-  }, [run, session, extraMessages, lastReadOverride]);
-
-  const bridgedDag = useMemo(() => (run ? runToTaskDag(run) : null), [run]);
-
-  if (swarmId) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
-        <LiveSwarmBoard
-          swarmId={swarmId}
-          onSelectWorker={handleSelectWorker}
-          className="min-h-0 flex-1"
-        />
-      </div>
-    );
-  }
-
-  if (bridgedState) {
-    const handleSendMessage = (draft: SwarmMessageDraft) => {
-      const nextMsg: SwarmMessage = {
-        seq: bridgedState.messages.length + 1,
-        sender: "coordinator",
-        text: draft.text,
-        createdAt: new Date().toISOString(),
-        threadId: draft.threadId ?? bridgedState.swarmId,
-        mentions: draft.mentions,
-        replyToSeq: draft.replyToSeq,
-      };
-      setExtraMessages((prev) => [...prev, nextMsg]);
-    };
-
-    return (
-      <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
-        <SwarmBoardView
-          state={bridgedState}
-          dag={bridgedDag}
-          onSendMessage={handleSendMessage}
-          onMarkRead={(seq) => setLastReadOverride(seq)}
-          onSelectWorker={handleSelectWorker}
-          className="min-h-0 flex-1"
-        />
-      </div>
-    );
-  }
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col p-4" data-testid="run-swarm-panel">
-      <LiveSwarmBoard swarmId={null} className="min-h-0 flex-1" />
-    </div>
-  );
-}
-
-function RunTaskDagPanel({ run }: { run: Run | null }) {
-  const { error, act, clear } = useAction();
-  const [gateOverrides, setGateOverrides] = useState<Record<string, GateDecisionOverride>>({});
-
-  useEffect(() => {
-    setGateOverrides({});
-  }, [run?.id]);
-
-  const dag = useMemo(() => (run ? runToTaskDag(run, gateOverrides) : null), [run, gateOverrides]);
-
-  if (!run || !dag) {
-    return (
-      <div
-        data-testid="run-dag-empty"
-        className="flex min-h-0 flex-1 items-center justify-center p-6"
-      >
-        <div className="flex max-w-sm flex-col items-center gap-2.5 rounded-xl border border-dashed border-hairline bg-card/60 p-8 text-center">
-          <span className="flex size-9 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground shadow-surface">
-            <GitBranch aria-hidden className="size-4" />
-          </span>
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">No task DAG yet</p>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              Plan or start an orchestration run to inspect its Task DAG and decision gates.
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const recordGate = (nodeId: string, decision: "approved" | "rejected", reason?: string) => {
-    setGateOverrides((prev) => ({
-      ...prev,
-      [nodeId]: { decision, reason, decidedAt: new Date().toISOString() },
-    }));
-  };
-
-  const handleApproveGate = (nodeId: string, reason?: string) => {
-    recordGate(nodeId, "approved", reason);
-    if (nodeId === PLAN_APPROVAL_GATE_ID) {
-      void act("approve", async () => (await orchestration.approve(run.id)).run);
-      return;
-    }
-    if (nodeId.startsWith("gate:piece:")) {
-      const pieceId = nodeId.slice("gate:piece:".length);
-      void act("resolve", () => orchestration.resolveInLead(run.id, pieceId));
-    }
-  };
-
-  const handleRejectGate = (nodeId: string, reason?: string) => {
-    recordGate(nodeId, "rejected", reason);
-    if (nodeId === PLAN_APPROVAL_GATE_ID) {
-      void act("stop", async () => (await orchestration.stop(run.id)).run);
-      return;
-    }
-    if (nodeId.startsWith("gate:piece:")) {
-      const pieceId = nodeId.slice("gate:piece:".length);
-      void act("sendBack", () => orchestration.sendBack(run.id, pieceId));
-    }
-  };
-
-  const handleStartNode = () => {
-    if (run.state === "planned") {
-      void act("start", async () => (await orchestration.start(run.id)).run);
-    }
-  };
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 scrollbar-thin" data-testid="run-dag-panel">
-      {error && (
-        <div role="alert" className="flex items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1">{error.message}</span>
-          <Button size="xs" variant="ghost" onClick={clear}>Dismiss</Button>
-        </div>
-      )}
-      <TaskDagDock
-        dag={dag}
-        onApproveGate={handleApproveGate}
-        onRejectGate={handleRejectGate}
-        onStartNode={handleStartNode}
-        className="min-h-0 flex-1"
-      />
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="run-swarm-panel">
+      <LiveSwarmBoard swarmId={swarmId} className="min-h-0 flex-1" onSelectWorker={(worker) => { if (sessions.some((session) => session.id === worker.id)) selectSession(worker.id); }} />
     </div>
   );
 }
@@ -464,228 +170,206 @@ function useRunLedger(run: Run, lead: SessionEntry) {
   }, [run, byId, lead, workers, statuses]);
 }
 
+
+/** Where the run stands, as the word beside its name. A run that waits for this person says so, whatever its workers do. */
+function stateOf(run: Run): { tone: Tone; text: string; live?: boolean } {
+  const stuck = run.pieces.some((piece) => pieceGroup(piece) === "needsYou");
+  const moving = run.pieces.some((piece) => pieceGroup(piece) === "working");
+  const merge = mergeButton(run);
+  if (run.state === "awaitingApproval") return { tone: "attention", text: RUN_STATE_LABEL[run.state] };
+  if (run.state === "needsYou") return waitsForReset(run) ? { tone: "neutral", text: `Paused until ${resetClock(run.pause!.resumeAt!)}` } : { tone: "attention", text: RUN_STATE_LABEL[run.state] };
+  if (run.state === "failed") return { tone: "failed", text: RUN_STATE_LABEL.failed };
+  if (run.state === "done") return { tone: "done", text: RUN_STATE_LABEL.done };
+  if (run.state === "stopped" || run.state === "planned") return { tone: "neutral", text: RUN_STATE_LABEL[run.state] };
+  if (run.mergeUnderWay) return { tone: "working", text: RUN_STATE_LABEL.merging, live: true };
+  if (stuck && !moving) return { tone: "attention", text: "Needs you" };
+  if (merge && !merge.disabled) return run.merge?.into ? { tone: "attention", text: "Merge not finished" } : { tone: "attention", text: "Ready to merge" };
+  return { tone: "working", text: RUN_STATE_LABEL[run.state], live: true };
+}
+
 function RunBoard({ run, lead, onShowChat, column }: { run: Run; lead: SessionEntry; onShowChat: () => void; /** Where the open piece goes, when it has the window's right column. */ column: HTMLElement | null }) {
   const ledger = useRunLedger(run, lead);
-  const [selected, setSelected] = useState<string | null>(run.pieces[0]?.id ?? null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [editingPlan, setEditingPlan] = useState(false);
+  const [view, setView] = useState<PiecesView>(() => piecesViews.get(run.id) ?? "list");
   const { busy, error, act, clear } = useAction();
-  const waiting = run.state === "awaitingApproval";
-  const editable = waiting || run.state === "planned";
+  const editable = run.state === "awaitingApproval" || run.state === "planned";
   const numbers = useMemo(() => pieceNumbers(run), [run]);
   const piece = run.pieces.find((candidate) => candidate.id === selected) ?? null;
-  // Once results are being brought together, the table is the merge: a row a branch. A run whose lead
-  // took a piece over records that call under `merge` too, before any merge began: `into` says one did.
+  // Once results are being brought together, the list is the merge. A run whose lead took a piece over records
+  // that call under `merge` too, before any merge began: `into` says one did.
   const merging = !editable && (!!run.merge?.into || run.state === "merging");
-  // Merge unlocks when every piece is done (18.01): a run that failed or was stopped shows neither it nor Stop run.
+  // Before the first merge every result is simply ready: the list keeps saying what each piece did.
+  const mergeBegan = merging && !!run.merge?.into;
   const mergeAction = mergeButton(run);
+  const state = stateOf(run);
+  const files = useMemo(() => (merging || run.state === "done" ? changedFiles(run) : []), [run, merging]);
   const merge = (skip: string[] = []) => act("merge", () => orchestration.merge(run.id, { skip }));
-  // A blocked piece is said in the subtitle and opened in its panel (18.03); the list keeps what else waits on the person.
-  const needs = ledger.needs.filter((need) => !need.piece);
-  // In one column the piece opens under the plan: bring it into view when a row is picked.
-  const select = (id: string) => {
-    setSelected(id);
-    requestAnimationFrame(() => document.querySelector('[data-testid="piece-detail"]')?.scrollIntoView?.({ block: "nearest" }));
-  };
+  // Under the list or its row, an opened piece may start below the edge of the page: bring its top into view.
+  useEffect(() => {
+    if (selected && !column) slot?.scrollIntoView?.({ block: "nearest" });
+  }, [selected, slot, column]);
+  // Pressing the open piece's row closes it, as any row that unfolds does.
+  const toggle = (id: string) => setSelected((now) => (now === id ? null : id));
   const save = (plan: RunPlan) => act("save", () => orchestration.updatePlan(run.id, plan));
   const change = (id: string, patch: Partial<RunPlanPiece>) => {
     const plan = planOf(run);
     return save({ ...plan, pieces: plan.pieces.map((candidate) => (candidate.id === id ? { ...candidate, ...patch } : candidate)) });
   };
+  const stop = async (discard: boolean) => {
+    const yes = await confirmInApp(discard
+      ? { title: "Discard this plan?", body: "Nothing has started. The main agent can write another plan.", action: "Discard plan", destructive: true }
+      : { title: "Stop this run?", body: "Its agents stop where they are. What is done stays done, and their branches are kept.", action: "Stop run", destructive: true });
+    if (yes) void act("stop", async () => (await orchestration.stop(run.id)).run);
+  };
+  const renderSlot = () => (column ? null : <li key="slot" ref={setSlot} className="tx-unfold list-none scroll-mt-20 ps-10 pe-3 pt-2" />);
 
-  const detail = piece && (
-    <PieceDetail
-      key={piece.id}
-      run={run}
-      piece={piece}
-      number={numbers[piece.id]}
-      editable={editable}
-      column={column}
-      busy={!!busy}
-      cost={ledger.costOf(piece)}
-      act={act}
-      onShowChat={onShowChat}
-      onClose={() => setSelected(null)}
-      onSendBack={() => void act("sendBack", () => orchestration.sendBack(run.id, piece.id))}
-      onResolve={() => void act("resolve", () => orchestration.resolveInLead(run.id, piece.id))}
-      onSkip={() => void merge([piece.id])}
-      onSave={(patch) => change(piece.id, patch)}
-      onRemove={async () => { if (await save(withoutPiece(planOf(run), piece.id))) setSelected(null); }}
-    />
-  );
+  const actions = editingPlan ? undefined : editable ? <>
+    <Button variant="ghost" disabled={!!busy} onClick={() => void stop(true)}>Discard</Button>
+    <Button variant="secondary" disabled={!!busy} onClick={() => setEditingPlan(true)}>Edit plan</Button>
+    {run.state === "awaitingApproval"
+      ? <Button variant="accent" busy={busy === "approve"} disabled={!!busy} onClick={() => void act("approve", async () => (await orchestration.approve(run.id)).run)}>Approve and start</Button>
+      // A project that asks for no approval (PRO-365): the person starts the plan as last saved, never while a change is being saved.
+      : <Button variant="accent" busy={busy === "start"} disabled={!!busy} title={busy === "save" || busy === "limits" ? "Saving your change first" : undefined} onClick={() => void act("start", async () => (await orchestration.start(run.id)).run)}>Start run</Button>}
+  </> : run.state === "done" ? <Button variant="accent" title="Opens the branch beside the chat, where its pull request is made" onClick={() => showPanelTab("branch")}>Review the branch</Button>
+    : run.state === "stopped" || run.state === "failed" ? <PlanAgain session={lead} onShowChat={onShowChat} />
+    : <>
+      <Button variant={mergeAction && !mergeAction.disabled ? "ghost" : "secondary"} disabled={!!busy} onClick={() => void stop(false)}>Stop run</Button>
+      {/* Merge is there once it can be pressed: until then the line under the name says what it waits for. */}
+      {mergeAction && (run.mergeUnderWay || !mergeAction.disabled) && (
+        <Button variant="accent" busy={busy === "merge" || !!run.mergeUnderWay} disabled={!!busy || mergeAction.disabled} aria-label={mergeAction.label} data-testid="run-merge" onClick={() => void merge()}>{mergeAction.label}</Button>
+      )}
+    </>;
 
   return (
-    // Wide: the open piece is the window's right column, from the top (PRO-383), and the run scrolls by itself here.
-    // Narrow: one column that scrolls as a whole, the piece under the plan.
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto scrollbar-thin">
-      {/* Its own container: the table's columns follow the room it has, not the window's (PRO-361). */}
-      <div className="@container/board flex min-w-0 shrink-0 flex-col">
-        <header className="flex flex-wrap items-start gap-x-4 gap-y-3 px-6 pb-4 pt-6">
-          <div className="min-w-0 flex-1 basis-[20rem]">
-            <div className={cn(kicker, "flex items-center gap-1.5", waiting && "text-accent")}>
-              {waiting && <ShieldAlert aria-hidden className="size-3.5" />}
-              <span data-testid="run-state">{waitsForReset(run) ? "Run paused until the window resets" : RUN_STATE_LABEL[run.state]}</span>
-            </div>
-            <h1 className="mt-0.5 break-words text-lg font-semibold leading-7 tracking-tight">{run.goal}</h1>
-            <p className="mt-1 text-xs text-muted-foreground" data-testid="run-subtitle">{merging ? mergeSubtitle(run) : (!editable && blockedSubtitle(run)) || subtitle(run)}</p>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {waiting && <>
-              <Button
-                variant="outline"
-                disabled={!!busy}
-                onClick={async () => {
-                  const yes = await confirmInApp({
-                    title: "Discard run?",
-                    body: "This stops the planned run and discards its plan.",
-                    action: "Discard",
-                    destructive: true,
-                  });
-                  if (yes) void act("stop", async () => (await orchestration.stop(run.id)).run);
-                }}
-              >
-                Discard
-              </Button>
-              <Button variant="outline" disabled={!!busy} aria-pressed={editingPlan} onClick={() => setEditingPlan((on) => !on)}><Pencil />Edit plan</Button>
-              <Button variant="accent" disabled={!!busy} onClick={() => void act("approve", async () => (await orchestration.approve(run.id)).run)}>
-                {busy === "approve" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}Approve and start
-              </Button>
-            </>}
-            {run.state === "planned" && <Button variant="outline" disabled={!!busy} aria-pressed={editingPlan} onClick={() => setEditingPlan((on) => !on)}><Pencil />Edit plan</Button>}
-            {(run.state === "running" || run.state === "planned" || run.state === "needsYou" || run.state === "verifying" || run.state === "merging") && (
-              <Button
-                variant="outline"
-                disabled={!!busy}
-                onClick={async () => {
-                  const yes = await confirmInApp({
-                    title: "Stop run?",
-                    body: "All active workers for this run will be stopped.",
-                    action: "Stop run",
-                    destructive: true,
-                  });
-                  if (yes) void act("stop", async () => (await orchestration.stop(run.id)).run);
-                }}
-              >
-                <Square />Stop run
-              </Button>
-            )}
-            {/* A project that asks for no approval (PRO-365): the person starts the plan as last saved, never while a change is being saved. A window warning does not hold it. */}
-            {run.state === "planned" && (() => {
-              const startTitle = busy === "save" || busy === "limits" ? "Saving your change first" : undefined;
-              return (
-                <span className="inline-flex" title={startTitle}>
-                  <Button variant="accent" disabled={!!busy} title={startTitle} onClick={() => void act("start", async () => (await orchestration.start(run.id)).run)}>
-                    {busy === "start" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}Start run
-                  </Button>
-                </span>
-              );
-            })()}
-            {mergeAction && (() => {
-              const mergeTitle = mergeAction.why ?? "Merge every accepted piece into the lead's branch, in dependency order. Nothing is pushed.";
-              const mergeDisabled = !!busy || mergeAction.disabled;
-              return (
-                <span className="inline-flex" title={mergeTitle}>
-                  <Button variant="outline" disabled={mergeDisabled} data-testid="run-merge" title={mergeTitle} onClick={() => void merge()}>
-                    {busy === "merge" || run.mergeUnderWay ? <ProcessingMark size="icon" tone="current" decorative /> : <GitMerge />}{mergeAction.label}
-                  </Button>
-                </span>
-              );
-            })()}
-          </div>
-        </header>
-        {error && (
-          <div role="alert" className="mx-6 mb-3 flex items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">{error.message}</span>
-            <Button size="xs" variant="ghost" onClick={clear}>Dismiss</Button>
-          </div>
+    <Page width={view === "list" ? "list" : "wide"}>
+      {editingPlan && editable
+        ? <PlanForm run={run} busy={busy === "save"} onCancel={() => setEditingPlan(false)} onSave={async (plan) => { if (await save(plan)) setEditingPlan(false); }} />
+        : (
+          <PageHeader
+            title={<span className="line-clamp-3" title={run.goal.length > 120 ? run.goal : undefined}>{run.goal}</span>}
+            accessory={<span data-testid="run-state"><StateWord tone={state.tone} live={state.live}>{state.text}</StateWord></span>}
+            lead={<span data-testid="run-subtitle">{merging ? mergeSubtitle(run) : editable ? planLead(run) : run.state === "stopped" ? <>{run.pieces.some((piece) => piece.attempts > 0 || piece.tries?.length) && `${progressText(run)}. `}{run.reason && <span role="status">{run.reason}</span>}</> : `${progressText(run)}. ${startedText(run)}`}</span>}
+            actions={actions}
+          >
+            {!editable && run.state !== "done" && <RunProgress run={run} spend={ledger.spend} unpriced={ledger.unpriced} busy={!!busy} act={act} />}
+          </PageHeader>
         )}
-        {run.state === "needsYou" && <PausedNotice run={run} busy={!!busy} act={act} />}
-        {needs.length > 0 && <RunNeeds needs={needs} lead={lead.id} />}
-        {run.reason && (run.state === "failed" || run.state === "stopped" || run.state === "merging") && (
-          <p role="status" className={cn("mx-6 mb-3 rounded-lg bg-well px-3 py-2 text-xs", run.state === "stopped" ? "text-muted-foreground" : "text-destructive")}>{run.reason}</p>
-        )}
-        {editingPlan && editable && <PlanForm run={run} busy={!!busy} onCancel={() => setEditingPlan(false)} onSave={async (plan) => { if (await save(plan)) setEditingPlan(false); }} />}
-        {editable ? <PlanSummary run={run} busy={!!busy} act={act} /> : <RunSummary run={run} lead={lead} spend={ledger.spend} unpriced={ledger.unpriced} />}
-        {merging
-          ? <MergeTable run={run} selected={selected} onSelect={select} />
-          : <PieceTable run={run} numbers={numbers} selected={selected} editable={editable} busy={!!busy} refused={error?.piece} costOf={ledger.costOf} onSelect={select} onChange={change} />}
-        {!editable && <RunEvents run={run} numbers={numbers} onSelect={select} />}
-        <p className="flex items-start gap-2 px-6 py-4 text-xs text-faint">
-          <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span data-testid="run-footnote">{merging ? mergeFootnote(run) : footnote(run)}</span>
-        </p>
-        {/* What runs after each merge, for whoever approves the plan: under the plan, not in its two-row card (18.02). */}
-        {editable && (
-          <p className="-mt-2 flex items-start gap-2 px-6 pb-4 text-xs text-faint" data-testid="plan-integration-check">
-            <GitMerge aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-            <span className="min-w-0">
-              After each merge{" "}
-              {run.integrationCheck ? <code className={cn(code, "break-words text-muted-foreground")}><Unbroken text={run.integrationCheck} /></code> : "the project's own check command, when it has one,"}{" "}
-              runs in the lead's checkout.
-            </span>
-          </p>
-        )}
-      </div>
-      {detail}
+      <Alerts run={run} lead={lead} needs={ledger.needs} error={error?.message} busy={!!busy} act={act} onDismiss={clear} onOpen={setSelected} onShowChat={onShowChat} />
+      {editable && <PlanSummary run={run} busy={!!busy} act={act} />}
+      <Section
+        title="Pieces" count={run.pieces.length} className="min-w-0" data-testid="run-pieces"
+        actions={run.pieces.length > 1 && <Segmented aria-label="Show pieces as" value={view} onChange={(next) => { piecesViews.set(run.id, next); setView(next); }} options={[{ value: "list", label: "List" }, { value: "board", label: "Board" }, { value: "map", label: "Map", title: "How the pieces depend on each other" }]} />}
+      >
+        {merging && <MergeLine run={run} />}
+        {view === "board" ? <PieceBoard run={run} selected={selected} onSelect={toggle} />
+          : view === "map" ? <PieceMap run={run} selected={selected} onSelect={toggle} />
+          : mergeBegan ? <MergeList run={run} selected={selected} onSelect={toggle} renderSlot={renderSlot} />
+          : <PieceList run={run} selected={selected} editable={editable} busy={!!busy} refused={error?.piece} costOf={ledger.costOf} onSelect={toggle} onChange={change} renderSlot={renderSlot} />}
+        {view !== "list" && piece && !column && <div className="mt-4 border-t border-hairline pt-4"><h3 className="mb-3 text-sm font-medium">{numbers[piece.id]}. {piece.title}</h3><div ref={setSlot} className="scroll-mt-12" /></div>}
+        {mergeBegan && <MergeFootnote run={run} />}
+      </Section>
+      {merging && <FinalChecks run={run} />}
+      {files.length > 0 && <ChangedFiles files={files} open={run.state === "done" && files.length <= 12} />}
+      {!editable && <div className="flex flex-col gap-3"><RunEvents run={run} numbers={numbers} onSelect={setSelected} /><AboutRun run={run} lead={lead} /></div>}
+      {piece && (
+        <PieceDetail
+          key={piece.id}
+          run={run}
+          piece={piece}
+          number={numbers[piece.id]}
+          editable={editable}
+          column={column}
+          slot={slot}
+          busy={!!busy}
+          cost={ledger.costOf(piece)}
+          act={act}
+          onShowChat={onShowChat}
+          onClose={() => setSelected(null)}
+          onSendBack={() => void act("sendBack", () => orchestration.sendBack(run.id, piece.id))}
+          onResolve={() => void act("resolve", () => orchestration.resolveInLead(run.id, piece.id))}
+          onSkip={() => void merge([piece.id])}
+          onSave={(patch) => change(piece.id, patch)}
+          onRemove={async () => { if (await save(withoutPiece(planOf(run), piece.id))) setSelected(null); }}
+        />
+      )}
+    </Page>
+  );
+}
+
+function planLead(run: Run): string {
+  const count = `${run.pieces.length} ${run.pieces.length === 1 ? "piece" : "pieces"}, each done by its own agent on its own branch.`;
+  return run.state === "awaitingApproval" ? `${count} Nothing starts until you approve.` : `${count} This repository starts runs without asking: start it here, or the main agent does.`;
+}
+
+function startedText(run: Run): string {
+  const when = (at: string) => {
+    const since = relativeTime(at);
+    return since === "now" ? "just now" : /^\d/.test(since) ? `${since} ago` : since;
+  };
+  if (run.approval) return `You approved it ${when(run.approval.at)}.`;
+  if (run.startedByPerson) return `You started it ${when(run.startedByPerson.at)}.`;
+  return "Started without asking, as this repository is set.";
+}
+
+/** Everything on the page that is not as it should be, most pressing first: what was refused, why the run is paused, and who waits for an answer. */
+function Alerts({ run, lead, needs, error, busy, act, onDismiss, onOpen, onShowChat }: { run: Run; lead: SessionEntry; needs: Need[]; error?: string; busy: boolean; act: Act; onDismiss: () => void; onOpen: (id: string) => void; onShowChat: () => void }) {
+  const items = needsItems({ run, lead, needs, busy, act, onOpen, onShowChat });
+  const reason = run.reason && (run.state === "failed" || run.state === "merging") ? run.reason : null;
+  if (!error && !items.length && !reason && run.state !== "needsYou") return null;
+  return (
+    <div className="flex flex-col gap-3">
+      {error && <Notice tone="failed" title="That did not go through" onDismiss={onDismiss}><Prose text={error} /></Notice>}
+      {run.state === "needsYou" && <PausedNotice run={run} busy={busy} act={act} />}
+      {items.length > 0 && <div data-testid="run-needs"><NeedsYou items={items} /></div>}
+      {reason && <Notice tone="failed" action={run.state === "failed" ? <Button size="sm" variant="secondary" onClick={onShowChat}>Open chat</Button> : undefined}><Prose text={reason} /></Notice>}
     </div>
   );
 }
 
-function subtitle(run: Run): string {
-  const count = `${run.pieces.length} ${run.pieces.length === 1 ? "piece" : "pieces"}`;
-  switch (run.state) {
-    case "awaitingApproval":
-      return `The lead split this into ${count}. Nothing starts until you approve.`;
-    case "planned":
-      return `The lead split this into ${count}. This repository starts runs without asking: start it here, or the lead starts it with terminalx runs start.`;
-    default: {
-      // A run held up by a blocked piece, with nothing else running, says so (18.03); while workers run, the Needs you list names it.
-      const blocked = run.pieces.filter((piece) => piece.state === "blocked" && !goesToLead(piece));
-      if (blocked.length && run.state === "running" && !run.pieces.some((piece) => piece.state === "running")) {
-        const numbers = pieceNumbers(run);
-        const names = blocked.map((piece) => numbers[piece.id]).join(", ");
-        const held = run.waiting.filter((entry) => entry.on.some((on) => blocked.some((piece) => piece.id === on))).map((entry) => numbers[entry.piece]);
-        return `${blocked.length === 1 ? `Piece ${names} is` : `Pieces ${names} are`} blocked.${held.length ? ` ${held.length === 1 ? `Piece ${held[0]} waits` : `Pieces ${held.join(", ")} wait`} for ${blocked.length === 1 ? "it" : "them"}; nothing else is running.` : " Nothing else is running."}`;
-      }
-      const when = (at: string) => {
-        const since = relativeTime(at);
-        return since === "now" ? "just now" : /^\d/.test(since) ? `${since} ago` : since;
-      };
-      if (run.approval) return `${count} · started ${when(run.approval.at)} · approved by you`;
-      if (run.startedByPerson) return `${count} · started by you ${when(run.startedByPerson.at)}`;
-      return `${count} · started without approval, as this repository is set`;
+/** What waits for this person: each stuck piece with the cause and the first thing to try, then each agent that asks something. */
+function needsItems({ run, lead, needs, busy, act, onOpen, onShowChat }: { run: Run; lead: SessionEntry; needs: Need[]; busy: boolean; act: Act; onOpen: (id: string) => void; onShowChat: () => void }): NeedsYouItem[] {
+  if (run.state === "stopped" || run.state === "done") return [];
+  const numbers = pieceNumbers(run);
+  const say = (text: string) => <span className="block whitespace-normal break-words"><Prose text={text} /></span>;
+  // Paused at its limit, what asks a model waits for the limit: the notice above says so.
+  const paused = run.state === "needsYou";
+  const asked = new Set(needs.flatMap((need) => tryOf(run, need.sessionId)?.piece.id ?? []));
+  const pieces = run.pieces.flatMap((piece): NeedsYouItem[] => {
+    if (pieceGroup(piece) !== "needsYou") return [];
+    const base = { id: piece.id, title: `${numbers[piece.id]}. ${piece.title}`, onOpen: () => onOpen(piece.id) };
+    const button = (label: string, onClick: () => void) => <Button size="sm" variant="secondary" disabled={busy} onClick={onClick}>{label}</Button>;
+    if (unresolvedMerge(piece)) {
+      const row = mergeRows(run).find((candidate) => candidate.piece.id === piece.id);
+      const state = currentMerge(piece)!.state;
+      return [{ ...base, note: say(`${row ? mergeNote(run, row) : "Not merged"}.`), actions: paused || state === "failed" || run.mergeUnderWay ? undefined : button("Send back to fix", () => void act("sendBack", () => orchestration.sendBack(run.id, piece.id))) }];
     }
-  }
+    if (piece.state === "verifying") {
+      const session = pieceCheck(piece)?.review?.verifiers.find((verifier) => verifier.waiting)?.session;
+      return [{ ...base, note: "The reviewer asks you something.", actions: session && button("Answer", () => {
+        selectSession(session.sessionId);
+        if (session.tabId) void setActiveTab(session.sessionId, session.tabId).catch(console.error);
+      }) }];
+    }
+    const held = run.pieces.filter((other) => other.state === "queued" && other.dependsOn.includes(piece.id)).map((other) => numbers[other.id]);
+    // Its agent asks something: that answer comes first, and the line below for the agent would say it twice.
+    if (asked.has(piece.id)) return [];
+    return [{ ...base, note: say(`${stuckText(run, piece)}${held.length ? ` ${held.length === 1 ? `Piece ${held[0]} waits` : `Pieces ${numberList(held)} wait`} for it.` : ""}`), actions: paused ? undefined : button("Give to main agent", () => void act("takeOver", () => orchestration.takeOver(run.id, piece.id))) }];
+  });
+  const others = needs.filter((need) => !need.piece).map((need): NeedsYouItem => {
+    const piece = tryOf(run, need.sessionId)?.piece;
+    if (need.sessionId !== lead.id) {
+      return { id: need.sessionId, title: piece ? `${numbers[piece.id]}. ${piece.title}` : need.text, note: piece ? need.text.replace(`${piece.title}: `, "") : undefined, onOpen: () => selectSession(need.sessionId), actions: <Button size="sm" variant="secondary" onClick={() => selectSession(need.sessionId)}>Answer</Button> };
+    }
+    return { id: need.text, title: need.text.replace(/^Lead: /, "The main agent: "), ...(need.text.startsWith("Lead: ") ? { onOpen: onShowChat, actions: <Button size="sm" variant="secondary" onClick={onShowChat}>Answer</Button> } : { note: "Change the limits above, or stop the run." }) };
+  });
+  return [...pieces, ...others];
 }
-
-function footnote(run: Run): string {
-  const bypass = run.pieces.some((piece) => pieceMode(run, piece) === "bypassPermissions");
-  const limits = "Push, merge and deploy stay blocked by deny rules.";
-  const dollars = run.usage?.subscription && !run.usage.apiKey ? " Dollar figures are API-equivalent, not billed." : "";
-  // Said once there are results to check: a plan that waits has none.
-  const checked = run.state === "awaitingApproval" || run.state === "planned" ? "" : " A piece is done once its result has passed its checks.";
-  return (bypass ? `In bypass, workers are not asked before edits or commands. ${limits}${checked}` : `${limits} Each worker has its own worktree and branch, cut from the lead's.${checked}`) + dollars;
-}
-
-/** A permission mode in a word or two, as the design's rows name it: `Bypass`, `Accept edits`. */
 
 /** The defaults of a run stored by a runtime older than PRO-280, which sends no limits. */
 const DEFAULTS = { workers: 4, dollars: 15, points: 25, ceiling: 85 } as const;
-const DEFAULT_LIMITS: RunLimits = DEFAULTS;
-const limitsOf = (run: Run): RunLimits => run.limits ?? DEFAULT_LIMITS;
-
-type Act = (name: string, work: () => Promise<Run | null>) => Promise<boolean>;
-
-/** The budget a run holds to, in the forms its workers' logins draw on. `null` when its runtime sends no limits. */
-function heldBudget(run: Run): string | null {
-  if (!run.limits || !run.usage) return null;
-  // A subscription's points first, as the run's summary leads with them (18.02, PRO-383).
-  const parts = [
-    run.usage.subscription ? pointsText(run.limits.points) : null,
-    run.usage.apiKey ? dollarsText(run.limits.dollars) : null,
-  ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : null;
-}
+const limitsOf = (run: Run): RunLimits => run.limits ?? DEFAULTS;
 
 /** A number typed into a field: saved when the field is left or Enter is pressed, only when it is in range. */
 function LimitField({ label, value, min, max, step = 1, prefix, suffix, disabled, onSave }: {
@@ -699,9 +383,9 @@ function LimitField({ label, value, min, max, step = 1, prefix, suffix, disabled
     if (draft.trim() !== "" && Number.isFinite(next) && next >= min && next <= max && next !== value) onSave(next);
   };
   return (
-    <label className={cn(valueChip, "gap-1 font-mono focus-within:ring-2 focus-within:ring-ring/40")}>
-      {prefix && <span className="text-faint">{prefix}</span>}
-      {/* A boxed value like the ones beside it (18.02): no stepper arrows, as wide as what it holds. */}
+    <label className="tx-field inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-xs">
+      {prefix && <span className="text-muted-foreground">{prefix}</span>}
+      {/* No stepper arrows, and as wide as what it holds. */}
       <input
         type="number" inputMode="decimal" aria-label={label} min={min} max={max} step={step} disabled={disabled}
         className="bg-transparent tabular-nums outline-none [appearance:textfield] disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
@@ -711,563 +395,234 @@ function LimitField({ label, value, min, max, step = 1, prefix, suffix, disabled
         onBlur={commit}
         onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
       />
-      {suffix && <span className="text-faint">{suffix}</span>}
+      {suffix && <span className="text-muted-foreground">{suffix}</span>}
     </label>
   );
 }
 
-/** A budget or the window level of this run (PRO-335): its field, or No limit, and the button that switches between them.
+/** A budget or the window level of this run (PRO-335): its field, or that it has none, and the button that switches between them.
  * Turned back on, it starts from `fallback`. */
 function CapLimitField({ value, offLabel, offText, fallback, ...field }: Omit<Parameters<typeof LimitField>[0], "value" | "onSave"> & {
   value: Cap; offLabel: string; offText: string; fallback: number; onSave: (value: Cap) => void;
 }) {
   const off = value === "none";
   return (
-    <span className="inline-flex items-center gap-1.5">
-      {off ? <span className="inline-flex h-7 items-center rounded-md border border-dashed border-hairline px-2 text-xs text-muted-foreground">{offText}</span> : <LimitField {...field} value={value} />}
-      <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-label={`${field.label}: ${off ? "Set a limit" : offLabel}`} disabled={field.disabled} onClick={() => field.onSave(off ? fallback : "none")}>
-        {off ? "Set a limit" : offLabel}
-      </Button>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {off ? <span className="text-foreground">{offText}</span> : <LimitField {...field} value={value} />}
+      <Button size="sm" variant="ghost" aria-label={`${field.label}: ${off ? "Set a limit" : offLabel}`} disabled={field.disabled} onClick={() => field.onSave(off ? fallback : "none")}>{off ? "Set a limit" : offLabel}</Button>
     </span>
   );
 }
 
-/** This run's own worker limit and budget: the project's settings until the person changes them here. */
-function LimitsEditor({ run, busy, act, workers = true }: { run: Run; busy: boolean; act: Act; /** The worker limit is here too; the approval view has it in its first row (18.02). */ workers?: boolean }) {
+/** This run's own limits: the project's settings until the person changes them here. */
+function LimitsEditor({ run, busy, act }: { run: Run; busy: boolean; act: Act }) {
   const limits = limitsOf(run);
   const save = (patch: Partial<RunLimits>) => void act("limits", () => orchestration.setLimits(run.id, { ...limits, ...patch }));
   const usage = run.usage;
   // Before any login is known (an old runtime), both forms are offered.
   const subscription = usage ? !!usage.subscription || !usage.apiKey : true;
   const apiKey = usage ? !!usage.apiKey || !usage.subscription : true;
+  const windows = usage?.windows ?? [];
+  const line = (label: string, control: ReactNode) => <div className="contents"><span className="self-center text-muted-foreground">{label}</span><span>{control}</span></div>;
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2" aria-label="Limits for this run" role="group">
-      {workers && (
-        <span className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Workers at once</span>
-          <LimitField label="Workers at once in this run" value={limits.workers} min={1} max={50} disabled={busy} onSave={(workers) => save({ workers })} />
-        </span>
+    <div role="group" aria-label="Limits for this run" className="flex flex-col gap-3 pt-3 text-xs">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2">
+        {line("Agents at once", <LimitField label="Agents at once in this run" value={limits.workers} min={1} max={50} disabled={busy} onSave={(workers) => save({ workers })} />)}
+        {apiKey && line("API spend, at most", <CapLimitField label="Dollars this run may spend" value={limits.dollars} offLabel="No limit" offText="No limit" fallback={DEFAULTS.dollars} min={0.01} max={10000} step={0.01} prefix="$" disabled={busy} onSave={(dollars) => save({ dollars })} />)}
+        {subscription && line("Subscription window, at most", <CapLimitField label="Share of a usage window this run may use" value={limits.points} offLabel="No limit" offText="No limit" fallback={DEFAULTS.points} min={1} max={100} suffix="%" disabled={busy} onSave={(points) => save({ points })} />)}
+        {subscription && line("Pause when a window is", <CapLimitField label="Pause when a window passes" value={limits.ceiling} offLabel="Never pause" offText="Never, it may fill the window" fallback={DEFAULTS.ceiling} min={1} max={100} suffix="% full" disabled={busy} onSave={(ceiling) => save({ ceiling })} />)}
+      </div>
+      {windows.length > 0 && (
+        <p className="text-muted-foreground" data-testid="run-windows">{windows.map((window) => `Your ${windowName(window)} window is ${Math.round(window.percent)}% full now${window.resetsAt ? ` and resets at ${resetClock(window.resetsAt)}` : ""}.`).join(" ")} Everything else you run draws on it too.</p>
       )}
-      {apiKey && (
-        <span className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">API key</span>
-          <CapLimitField label="Dollars this run may spend" value={limits.dollars} offLabel="No limit" offText="No limit" fallback={DEFAULTS.dollars} min={0.01} max={10000} step={0.01} prefix="$" disabled={busy} onSave={(dollars) => save({ dollars })} />
-        </span>
-      )}
-      {subscription && <>
-        <span className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Subscription</span>
-          <CapLimitField label="Points of a window this run may use" value={limits.points} offLabel="No limit" offText="No limit" fallback={DEFAULTS.points} min={1} max={100} suffix="pts" disabled={busy} onSave={(points) => save({ points })} />
-        </span>
-        <span className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Pause past</span>
-          <CapLimitField label="Pause when a window passes" value={limits.ceiling} offLabel="Turn off" offText="Off: can use the whole window" fallback={DEFAULTS.ceiling} min={1} max={100} suffix="%" disabled={busy} onSave={(ceiling) => save({ ceiling })} />
-        </span>
-      </>}
     </div>
   );
 }
 
-/** A run that reached its budget: why, and what the person can do. */
+/** One line on what the run may use, with the editor that unfolds under it. */
+function LimitsLine({ run, busy, act, children, ...props }: { run: Run; busy: boolean; act: Act; children: ReactNode; "data-testid"?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div {...props}>
+      <span>{children}</span>{" "}
+      {run.limits && !["done", "stopped", "failed"].includes(run.state) && <Button variant="link" size="xs" className="h-auto px-0" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Done" : "Change limits"}</Button>}
+      <FoldBody open={open} lazy><LimitsEditor run={run} busy={busy} act={act} /></FoldBody>
+    </div>
+  );
+}
+
+/** How far the run is: a segment a piece, filled as they are done, and under it what the run has used of what it may. */
+function RunProgress({ run, spend, unpriced, busy, act }: { run: Run; spend: number | null; unpriced: boolean; busy: boolean; act: Act }) {
+  const done = new Set(donePieces(run).map((piece) => piece.id));
+  return (
+    <div className="flex flex-col gap-3" data-testid="run-progress">
+      <div aria-hidden className="tx-run-bar flex gap-1">
+        {run.pieces.map((piece) => {
+          const group = pieceGroup(piece);
+          return <span key={piece.id} data-segment={done.has(piece.id) ? "settled" : group === "settled" ? "open" : group} title={piece.title} className="h-1 flex-1 rounded-full" />;
+        })}
+      </div>
+      <LimitsLine run={run} busy={busy} act={act} data-testid="run-budget"><span className="text-xs text-muted-foreground"><UsageText run={run} spend={spend} unpriced={unpriced} /></span></LimitsLine>
+    </div>
+  );
+}
+
+/** What the run has used, against what it may (PRO-280, PRO-361, PRO-383): a subscription's window first, as that is what runs out,
+ * and the dollars after it. `spend` is what its agents' tries cost so far as their sessions record it (PRO-273), every try included. */
+function UsageText({ run, spend, unpriced }: { run: Run; spend: number | null; unpriced: boolean }) {
+  const limits = limitsOf(run);
+  const dollars = spend ?? run.usage?.dollars ?? 0;
+  // A runtime older than PRO-280 sends the plan's budget only.
+  const cap: Cap | undefined = run.limits ? limits.dollars : run.budget.dollars;
+  const allowed = capAt(cap);
+  const window = run.usage?.subscription ? mainWindow(run) : null;
+  const points = capAt(limits.points);
+  const ceiling = capAt(limits.ceiling);
+  // A subscription's dollars are what its tokens would cost on an API key: no dollar budget applies to them.
+  const notBilled = !!run.usage?.subscription && !run.usage.apiKey;
+  const strong = (text: string, over: boolean) => <span className={cn("tabular-nums", over ? "text-destructive" : "text-foreground")}>{text}</span>;
+  const cost = `${unpriced ? "at least " : ""}$${dollars.toFixed(2)}`;
+  return <>
+    {window && <>
+      <span data-testid="run-points">Used {strong(`${Math.round(window.points)}%`, points !== null && window.points >= points)} of your {windowName(window)} window{points !== null ? `, of ${points}% allowed` : ", with no limit set"}.</span>{" "}
+      <span data-testid="run-window">The window is {Math.round(window.percent)}% full{window.resetsAt ? ` and resets at ${resetClock(window.resetsAt)}` : ""}{ceiling === null ? ", and the run may fill it" : `; the run pauses at ${ceiling}%`}.</span>{" "}
+    </>}
+    {!(notBilled && dollars === 0) && (
+      <span data-testid="run-spend">
+        {notBilled ? <>That is {strong(cost, false)} at API prices, not billed.</>
+          : allowed !== null ? <>Spent {strong(cost, dollars >= allowed)} of ${allowed.toFixed(2)}.</>
+          : <>Spent {strong(cost, false)}{cap === "none" ? ", with no limit set" : !run.limits && budgetText(run) ? `, with a budget of ${budgetText(run)}` : ""}.</>}
+      </span>
+    )}{unpriced && " One model's use has no known price."}
+  </>;
+}
+
+/** A run that reached its limit: why, and what the person can do. */
 function PausedNotice({ run, busy, act }: { run: Run; busy: boolean; act: Act }) {
   const [raising, setRaising] = useState(false);
   const pause = run.pause;
   const resetsAt = pause?.window?.resetsAt;
   const resumeAt = pause?.resumeAt;
-  // Paused on its own points, it goes on by itself (#1004): what the person can do stays, and nothing waits on them.
+  // Paused on its own share of a window, it goes on by itself (#1004): nothing waits on the person.
   const byItself = waitsForReset(run);
+  const resume = (afterReset: boolean) => void act("resume", async () => (await orchestration.resume(run.id, afterReset)).run);
+  const settled = run.pieces.some((piece) => piece.state === "done");
   return (
-    <section role="status" aria-label="Run paused" className="mx-6 mb-3 flex flex-col gap-2.5 rounded-lg bg-warning/10 px-3.5 py-3 hairline" data-testid="run-paused">
-      <div className="flex items-start gap-2 text-xs">
-        <Pause aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-        <div className="min-w-0 flex-1">
-          <div className="font-medium">{pause?.window ? `Paused: the ${windowName(pause.window)} window` : pause?.kind === "dollars" ? "Paused: the dollar budget" : "Paused"}</div>
-          <p className="mt-0.5 text-muted-foreground">{pause?.message ?? run.reason}</p>
-          <p className="mt-1 text-xs text-faint">{byItself ? "Workers already in a turn finish it; no new piece starts before the reset. You need do nothing." : "Workers already in a turn finish it; no new piece starts until you let the run go on."}</p>
-          {run.pieces.some((piece) => piece.state === "done") && <p className="mt-1 text-xs text-faint" data-testid="run-paused-merge">Merging the accepted pieces asks no model, so Merge and Skip work while the run is paused. Having the lead resolve a conflict does not.</p>}
-        </div>
-      </div>
-      {resumeAt ? (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="run-resumes-at"><Clock aria-hidden className="size-3.5" />Goes on by itself at {resetClock(resumeAt)}, when the window resets.</p>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          {resetsAt && <Button size="sm" variant="accent" disabled={busy} onClick={() => void act("resume", async () => (await orchestration.resume(run.id, true)).run)}><Clock />Resume after the reset, {resetClock(resetsAt)}</Button>}
-          <Button size="sm" variant="outline" disabled={busy} aria-pressed={raising} onClick={() => setRaising((on) => !on)}>Raise the budget</Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("resume", async () => (await orchestration.resume(run.id, false)).run)}><Play />Resume now</Button>
-        </div>
-      )}
-      {raising && <LimitsEditor run={run} busy={busy} act={act} />}
-    </section>
-  );
-}
-
-/** Under the merge table: what had nothing to merge, and where the lead's branch was left. */
-function mergeFootnote(run: Run): string {
-  const read = readOnlyPieces(run);
-  const said = read.length ? [`Piece ${numberList(read)} ${read.length === 1 ? "was" : "were"} read-only and ${read.length === 1 ? "has" : "have"} nothing to merge.`] : [];
-  const stopped = run.merge?.stoppedAt ? run.pieces.find((piece) => piece.id === run.merge?.stoppedAt)?.merge : undefined;
-  if (stopped && (stopped.state === "conflict" || stopped.state === "failed")) said.push(`Your branch is back at ${shortCommit(stopped.before)}, as it was before this merge was tried.`);
-  else if (run.state === "done") said.push("Open the pull request from the lead's branch the usual way. Workers' worktrees stay until terminalx runs cleanup removes them.");
-  else said.push("A merge that conflicts, or fails the integration check, leaves your branch as it was. Workers' branches and worktrees are kept.");
-  return said.join(" ");
-}
-
-const MERGE_STYLE: Record<MergeRowState, { icon: typeof CircleCheck; className: string }> = {
-  merged: { icon: GitMerge, className: "text-merged" },
-  nothingToMerge: { icon: CircleDashed, className: "text-faint" },
-  conflict: { icon: GitPullRequestClosed, className: "text-warning" },
-  integrationFailed: { icon: CircleX, className: "text-destructive" },
-  skipped: { icon: SkipForward, className: "text-faint" },
-  failed: { icon: CircleAlert, className: "text-destructive" },
-  merging: { icon: CircleDashed, className: "text-accent" },
-  waiting: { icon: CircleDashed, className: "text-faint" },
-  notAccepted: { icon: CircleDashed, className: "text-faint" },
-};
-
-function MergeStateMark({ state }: { state: MergeRowState }) {
-  const { icon: Icon, className } = MERGE_STYLE[state];
-  return <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", className)}>{state === "merging" ? <StatusPinwheel state="working" decorative /> : <Icon aria-hidden className="size-3.5 shrink-0" />}{MERGE_STATE_LABEL[state]}</span>;
-}
-
-/** How the integration check came out for a row: its result, that it is running, or that it was not run. */
-function checkCell(run: Run, row: MergeRow): { text: string; className: string } {
-  const check = currentMerge(row.piece)?.check;
-  if (row.state === "merging") return run.merge?.pending?.after ? { text: "running", className: "text-info" } : { text: "not run", className: "text-faint" };
-  if (!check) return { text: row.state === "merged" ? "no check set" : "not run", className: "text-faint" };
-  if (check.passed) return { text: `passed · ${durationText(check.millis)}`, className: "text-add" };
-  return { text: check.exitCode != null ? `failed · exit ${check.exitCode}` : "failed · did not finish", className: "text-destructive" };
-}
-
-/** Where the pieces are merged, and with what check: said once, above the branches. */
-function MergeStrip({ run }: { run: Run }) {
-  return (
-    <section aria-label="Merge" className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-hairline px-6 py-2.5 text-xs" data-testid="merge-strip">
-      <GitMerge aria-hidden className="size-4 shrink-0 text-faint" />
-      <span className="text-muted-foreground">Into</span>
-      <span className="font-mono text-xs" data-testid="merge-into">{run.merge?.into || "the lead's branch"}</span>
-      <span aria-hidden className="text-faint">·</span>
-      <span className="text-muted-foreground">Integration check</span>
-      {run.integrationCheck ? <code className={cn(code, "max-w-full break-words")}><Unbroken text={run.integrationCheck} /></code> : <span className="text-faint">the project's own check, when it has one</span>}
-      <span className="ml-auto text-xs text-faint">Nothing is pushed. No other branch is touched.</span>
-    </section>
-  );
-}
-
-/** The merge, a row a branch, in the order they are merged: what is in, what stopped, what waits. */
-function MergeTable({ run, selected, onSelect }: { run: Run; selected: string | null; onSelect: (id: string) => void }) {
-  const rows = mergeRows(run);
-  const into = run.merge?.into || "lead";
-  const columns = "grid-cols-[minmax(0,1.5fr)_7.5rem] @[680px]/board:grid-cols-[minmax(10rem,1.5fr)_7.5rem_4.5rem_8.5rem_minmax(0,1fr)]";
-  const wide = "hidden @[680px]/board:block";
-  return <>
-    <MergeStrip run={run} />
-    <div role="table" aria-label="Merge" className="border-t border-hairline">
-      <div role="row" className={cn("grid items-center gap-x-4 border-b border-hairline px-6 py-2.5", columns)}>
-        {[["Branch", ""], ["State", ""], ["Commit", wide], ["Check after merge", wide], ["Note", wide]].map(([label, visibility]) => <div key={label} role="columnheader" className={cn(kicker, visibility)}>{label}</div>)}
-      </div>
-      {rows.map((row) => {
-        const { piece } = row;
-        const merge = currentMerge(piece);
-        const check = checkCell(run, row);
-        const note = mergeNote(run, row);
-        return (
-          <div key={piece.id} role="row" aria-selected={selected === piece.id} data-piece={piece.id} data-merge-state={row.state}
-            className={cn("grid cursor-default items-center gap-x-4 border-b border-hairline px-6 py-2", columns, selected === piece.id ? "bg-selected" : "hover:bg-veil-card")} onClick={() => onSelect(piece.id)}>
-            <div role="cell" className="flex min-w-0 items-center gap-3">
-              <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-2xs text-muted-foreground">{row.number}</span>
-              <span className="min-w-0">
-                <button type="button" data-testid="piece-title" className="block max-w-full break-words text-left text-xs leading-[18px] outline-none focus-visible:underline" onClick={() => onSelect(piece.id)}>{piece.title}</button>
-                <span className="block truncate font-mono text-xs text-faint">{piece.branch ?? piece.id} → {into}</span>
-              </span>
-            </div>
-            <div role="cell"><MergeStateMark state={row.state} /></div>
-            <div role="cell" className={cn("font-mono text-xs text-muted-foreground", wide)} title={merge?.after ?? merge?.commit}>{shortCommit(merge?.after ?? merge?.commit) || "–"}</div>
-            <div role="cell" className={cn("whitespace-nowrap text-xs", check.className, wide)} data-testid="merge-check">{check.text}</div>
-            <div role="cell" className={cn("min-w-0 truncate text-xs text-muted-foreground", wide)} title={note || undefined} data-testid="merge-note">{note}</div>
+    <div data-testid="run-paused">
+      <Notice tone={byItself ? "neutral" : "attention"} title={resumeAt ? <span data-testid="run-resumes-at">Paused until {resetClock(resumeAt)}, then it goes on by itself</span> : pause?.window ? `Paused: the ${windowName(pause.window)} window` : pause?.kind === "dollars" ? "Paused: the spending limit" : "Paused"}>
+        <p>{pause?.message ?? run.reason}</p>
+        <p className="mt-1">Agents already at work finish their turn. No new piece starts.{settled ? " You can still merge or skip pieces, since that asks no model." : ""}</p>
+        {!resumeAt && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {resetsAt && <Button size="sm" variant="accent" disabled={busy} onClick={() => resume(true)}>Resume at {resetClock(resetsAt)}</Button>}
+            <Button size="sm" variant={resetsAt ? "secondary" : "accent"} disabled={busy} aria-expanded={raising} onClick={() => setRaising((on) => !on)}>Raise the limit</Button>
+            <Button size="sm" variant="ghost" disabled={busy} title="Refused while the run is still past its limit" onClick={() => resume(false)}>Resume now</Button>
           </div>
-        );
-      })}
-      {rows.length === 0 && <p className="border-b border-hairline px-6 py-3 text-xs text-faint">No piece changed a file: there is nothing to merge.</p>}
+        )}
+        <FoldBody open={raising} lazy><LimitsEditor run={run} busy={busy} act={act} /></FoldBody>
+      </Notice>
     </div>
-    <FinalChecks run={run} />
-  </>;
+  );
 }
 
-/** The checks on the whole, once every branch is in: the integration check when it failed there, and each piece's commands run once more. */
+/** What the agents of a run may do, in a sentence. */
+function permissionText(mode: string): string {
+  return `${modeLabel(mode)}${mode === "bypassPermissions" ? ": agents are not asked before they edit or run a command" : ""}. None of them can push, merge or deploy.`;
+}
+
+/** Before a run starts, what someone who approves it needs to know: what it costs, what it may use, touch and do, and what is checked. */
+function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) {
+  const [all, setAll] = useState(false);
+  const estimate = estimateText(run.estimate);
+  const paths = [...new Set(run.pieces.flatMap((piece) => piece.owns))];
+  const shown = all || paths.length <= 5 ? paths : paths.slice(0, 4);
+  const outside = run.pieces.filter((piece) => modeWarning(run, piece));
+  const numbers = pieceNumbers(run);
+  const limits = limitsText(run);
+  return (
+    <section aria-label="Plan summary" className="flex flex-col gap-4">
+      {(run.fit ?? []).map((warning) => <div key={warning} role="alert"><Notice tone="attention">{warning}</Notice></div>)}
+      <Facts facts={[
+        {
+          label: "Cost", value: estimate
+            ? <span data-testid="run-estimate">About {estimate} at API prices{run.usage?.subscription && !run.usage.apiKey ? ", not billed on your subscription" : ""}.{run.unestimated > 0 && <span className="text-muted-foreground"> {run.unestimated} of {run.pieces.length} pieces {run.unestimated === 1 ? "has" : "have"} no estimate.</span>}</span>
+            : <span data-testid="run-estimate" className="text-muted-foreground">The plan gives no estimate.</span>,
+        },
+        { label: "Limits", value: <LimitsLine run={run} busy={busy} act={act} data-testid="plan-limits">{limits ?? "None set."}</LimitsLine> },
+        {
+          label: "Changes", value: paths.length ? (
+            <div data-testid="plan-paths">
+              <ul className="flex flex-col gap-0.5 font-mono text-xs leading-5">{shown.map((path) => <li key={path} className="break-words"><Unbroken text={path} /></li>)}</ul>
+              <p className="mt-1 text-xs text-muted-foreground">{shown.length < paths.length && <><Button variant="link" size="xs" className="h-auto px-0" onClick={() => setAll(true)}>Show {paths.length - shown.length} more</Button>. </>}No two pieces change the same file.</p>
+            </div>
+          ) : "No files. Every piece only reads.",
+        },
+        {
+          label: "Permissions", value: <>
+            {permissionText(run.workerMode)}
+            {outside.map((piece) => <p key={piece.id} role="note" className="mt-1 text-warning">Piece {numbers[piece.id]}: {modeWarning(run, piece)!.replace(/^[A-Z]/, (letter) => letter.toLowerCase())}.</p>)}
+          </>,
+        },
+        { label: "Checks", value: <span data-testid="plan-integration-check">Every piece is checked before it counts as done. After each merge {run.integrationCheck ? <code className={cn(codeClass, "break-words")}><Unbroken text={run.integrationCheck} /></code> : "the project's own check, when it has one,"} must pass.</span> },
+      ]} />
+    </section>
+  );
+}
+
+/** Where the pieces are merged, and with what check: said once, above them. */
+function MergeLine({ run }: { run: Run }) {
+  if (run.state === "done") return null;
+  return (
+    <p data-testid="merge-strip" className="mb-3 max-w-[70ch] text-xs text-muted-foreground">
+      Merged one after the other into <span data-testid="merge-into" className={codeClass}>{run.merge?.into || "this session's branch"}</span>. After each, {run.integrationCheck ? <code className={cn(codeClass, "break-words")}><Unbroken text={run.integrationCheck} /></code> : "the project's own check, when it has one,"} must pass, or that merge is undone. Nothing is pushed.
+    </p>
+  );
+}
+
+/** Under the merge: what had nothing to merge, and where the branch was left. */
+function MergeFootnote({ run }: { run: Run }) {
+  const read = readOnlyPieces(run);
+  const stopped = run.merge?.stoppedAt ? run.pieces.find((piece) => piece.id === run.merge?.stoppedAt)?.merge : undefined;
+  const said = [
+    read.length ? `Piece ${numberList(read)} only read, so ${read.length === 1 ? "it has" : "they have"} nothing to merge.` : null,
+    stopped && (stopped.state === "conflict" || stopped.state === "failed") ? `Your branch is at ${shortCommit(stopped.before)}, as it was before this merge was tried.` : null,
+    run.state === "done" ? "The agents' branches stay until you clean them up." : null,
+  ].filter(Boolean);
+  return said.length ? <p className="mt-2 px-1 text-xs text-muted-foreground" data-testid="run-footnote">{said.join(" ")}</p> : null;
+}
+
+/** The checks on the whole, once every piece is in: the check after a merge when it failed there, and each piece's commands run once more. */
 function FinalChecks({ run }: { run: Run }) {
   const commands = [...(run.merge?.check ? [{ ...run.merge.check, piece: "" }] : []), ...(run.merge?.finalChecks ?? [])];
   if (!commands.length) return null;
   const numbers = pieceNumbers(run);
   const failed = commands.filter((command) => !command.passed);
+  const count = `${commands.length} ${commands.length === 1 ? "command" : "commands"}`;
   return (
-    <section aria-label="Checks on the merged result" className="px-6 pt-4" data-testid="final-checks">
-      <div className={kicker}>Checks on the merged result</div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        {failed.length ? "A check failed with every branch in. Nothing was undone: no one merge is known to be at fault." : `${commands.length} ${commands.length === 1 ? "command" : "commands"} passed on ${shortCommit(run.merge?.finalHead)}: each piece's done-checks, run once more.`}
-      </p>
-      {failed.map((command, index) => (
-        <div key={index}>
-          {command.piece && <div className="mt-2 text-xs text-faint">Done-check of piece {numbers[command.piece] ?? command.piece}</div>}
-          <CommandCard command={command} label={command.piece ? undefined : "Integration check"} />
-        </div>
-      ))}
-    </section>
+    <Section
+      title="Checks on the result" data-testid="final-checks"
+      note={failed.length ? "Nothing was undone, since it is not known which piece caused it." : `${count} passed on ${shortCommit(run.merge?.finalHead)}, with every piece in.`}
+    >
+      {failed.length > 0 && <ul className="flex flex-col gap-4">{failed.map((command, index) => <li key={index}><CommandCard command={command} label={command.piece ? `From piece ${numbers[command.piece] ?? command.piece}` : "Runs after each merge"} /></li>)}</ul>}
+    </Section>
   );
 }
 
-/** Before a run starts: what it is expected to use, and what it runs with (18.02): two rows. The budget's own
- * limits open under it from its chip; a warning that the run may not fit is always shown. */
-function PlanSummary({ run, busy, act }: { run: Run; busy: boolean; act: Act }) {
-  const [limitsOpen, setLimitsOpen] = useState(false);
-  const estimate = estimateText(run.estimate);
-  const budget = heldBudget(run) ?? budgetText(run);
-  const fit = run.fit ?? [];
-  const windows = run.usage?.windows ?? [];
-  const without = run.unestimated;
+function ChangedFiles({ files, open }: { files: ReturnType<typeof changedFiles>; open: boolean }) {
+  const sum = (key: "added" | "removed") => files.reduce((total, file) => total + (file[key] ?? 0), 0);
+  const lines = files.some((file) => file.added != null || file.removed != null);
   return (
-    <section aria-label="Plan summary" className="mx-6 rounded-lg bg-well hairline">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 py-2.5 text-xs">
-        <Gauge aria-hidden className="size-4 shrink-0 text-faint" />
-        <span className="text-muted-foreground">Estimated use</span>
-        {estimate ? <>
-          <span className="font-mono" data-testid="run-estimate">{estimate}</span>
-          <span className="text-muted-foreground">API-equivalent{without > 0 ? `, for ${run.pieces.length - without} of ${run.pieces.length} pieces` : ""}</span>
-        </> : <span className="text-muted-foreground" data-testid="run-estimate">not given: the plan carries no estimate</span>}
-      </div>
-      {/* 18.02's limits row: the budget, how many workers at once, and the mode they run in. */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-hairline px-3.5 py-2.5 text-xs" data-testid="plan-limits">
-        <span className="flex items-center gap-2">
-          <span className="text-muted-foreground">Budget</span>
-          <button
-            type="button" aria-expanded={limitsOpen} aria-label={`Budget: ${budget ?? "none set"}. Change this run's limits`} title="Change this run's budget and window level"
-            className={cn(valueChip, "font-mono hover:bg-veil-card", !budget && "font-sans text-faint")}
-            onClick={() => setLimitsOpen((on) => !on)}
-          >
-            {budget ?? "none set"}
-          </button>
-        </span>
-        <span className="flex items-center gap-2">
-          <span className="text-muted-foreground">At once</span>
-          <LimitField label="Workers at once in this run" value={limitsOf(run).workers} min={1} max={50} disabled={busy} onSave={(workers) => void act("limits", () => orchestration.setLimits(run.id, { ...limitsOf(run), workers }))} />
-        </span>
-        <span className="flex items-center gap-2">
-          <span className="text-muted-foreground">Workers run in</span>
-          <span className={cn(valueChip, "gap-1.5")} title={modeLabel(run.workerMode)}><ShieldOff aria-hidden className="size-3.5 text-accent" />{modeLabel(run.workerMode)}</span>
-        </span>
-        <span className="ml-auto flex items-center gap-1.5 text-xs text-add"><CircleCheck aria-hidden className="size-3.5" />No shared files</span>
-      </div>
-      {(limitsOpen || fit.length > 0) && (
-        <div className="flex flex-col gap-2 border-t border-hairline px-3.5 py-2.5">
-          {limitsOpen && <>
-            <LimitsEditor run={run} busy={busy} act={act} workers={false} />
-            {windows.length > 0 && (
-              <p className="text-xs text-faint" data-testid="run-windows">{windows.map((window) => `${windowName(window)} at ${Math.round(window.percent)}%${window.resetsAt ? `, resets ${resetClock(window.resetsAt)}` : ""}`).join(" · ")}. A run's points are the change in the window while it runs; the window is shared with everything else you run.</p>
-            )}
-          </>}
-          {fit.map((warning) => (
-            <p key={warning} role="alert" className="flex items-start gap-1.5 text-xs text-warning"><TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{warning}</p>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** Once a run has started: how far it is, what it has spent, and the lead that runs it (18.01). */
-function RunSummary({ run, lead, spend, unpriced }: { run: Run; lead: SessionEntry; spend: number | null; unpriced: boolean }) {
-  // A piece stopped at the merge is not done (18.04): its result is not in the lead's branch.
-  const done = new Set(donePieces(run).map((piece) => piece.id));
-  const skipped = run.pieces.filter((piece) => piece.state === "skipped").length;
-  const left = run.pieces.length - done.size - skipped;
-  return (
-    <section aria-label="Run summary" className="mx-6 grid grid-cols-1 gap-3 @[600px]/board:grid-cols-[0.8fr_1fr_1.1fr]">
-      <div className="rounded-lg bg-well px-3.5 py-3 hairline" data-testid="run-pieces">
-        <div className="text-2xs text-faint">Pieces</div>
-        <div className="mt-1 text-xs text-muted-foreground"><span className="text-xl font-semibold text-foreground" data-testid="run-done">{done.size}</span> of {run.pieces.length} done</div>
-        {/* Only what is done is coloured: the bar reads as progress, not as each piece's state. */}
-        <div className="mt-2 flex gap-1" aria-hidden>
-          {run.pieces.map((piece) => <span key={piece.id} data-segment={done.has(piece.id) ? "done" : "open"} className={cn("h-1 flex-1 rounded-full", done.has(piece.id) ? "bg-add" : "bg-veil-strong")} />)}
-        </div>
-        <div className="mt-2 text-2xs text-faint">{left} left{skipped ? ` · ${skipped} skipped` : ""}</div>
-      </div>
-      <SpendCard run={run} spend={spend} unpriced={unpriced} />
-      <LeadCard run={run} lead={lead} />
-    </section>
-  );
-}
-
-/** What the run has spent (PRO-280, PRO-361, PRO-383). A run on a subscription leads with its points of the window
- * it draws on most, against its points budget, and that window's level and reset (18.01); its dollars come under them.
- * A run on an API key alone leads with dollars against its dollar budget.
- * `spend` is what its workers' tries cost so far as their sessions record it (PRO-273), every try included. */
-function SpendCard({ run, spend, unpriced }: { run: Run; spend: number | null; unpriced: boolean }) {
-  const limits = limitsOf(run);
-  const dollars = spend ?? run.usage?.dollars ?? 0;
-  // No limit (PRO-335): what it used is still shown, against nothing. A runtime older than PRO-280 sends the plan's budget only,
-  // where a plan with no dollar budget is not No limit: it set none.
-  const allowed = run.limits ? capAt(limits.dollars) : capAt(run.budget.dollars);
-  const noLimit = run.limits ? limits.dollars === "none" : run.budget.dollars === "none";
-  const planned = run.limits ? null : budgetText(run);
-  const over = allowed !== null && dollars >= allowed;
-  const window = run.usage?.subscription ? mainWindow(run) : null;
-  const points = capAt(limits.points);
-  const ceiling = capAt(limits.ceiling);
-  const estimate = estimateText(run.estimate);
-  // A subscription's dollars are what its tokens would cost on an API key: no dollar budget applies to them.
-  const notBilled = !!run.usage?.subscription && !run.usage.apiKey;
-  const noLimitChip = <span className="ml-1 rounded bg-veil-strong px-1.5 py-0.5 text-2xs font-medium text-muted-foreground" data-testid="run-no-limit">No limit</span>;
-  const amount = (big: boolean) => <span className={cn(big ? "text-xl font-semibold" : "font-medium", over ? "text-destructive" : "text-foreground")}>${dollars.toFixed(2)}{unpriced ? "+" : ""}</span>;
-  const against = allowed !== null && !notBilled ? ` of ${dollarsText(allowed)}` : noLimit && !notBilled ? <> spent{noLimitChip}</> : planned ? ` · budget ${planned}` : notBilled ? " API-equivalent, not billed" : " spent";
-  const pointsOver = window && points !== null && window.points >= points;
-  return (
-    <div className="rounded-lg bg-well px-3.5 py-3 hairline" data-testid="run-budget">
-      <div className="text-2xs text-faint">{window ? "Budget" : "Spend"}</div>
-      {window ? <>
-        <div className="mt-1 text-xs text-muted-foreground" data-testid="run-points">
-          subscription <span className={cn("text-xl font-semibold", pointsOver ? "text-destructive" : "text-foreground")}>{Math.round(window.points)}</span>{points !== null ? ` of ${points} points` : <> points used{noLimitChip}</>}
-        </div>
-        {points !== null && points > 0 && (
-          <div className="mt-2 h-1 overflow-hidden rounded-full bg-veil-strong" aria-hidden>
-            <div className={cn("h-full rounded-full", pointsOver ? "bg-destructive" : "bg-accent")} style={{ width: `${Math.min(100, (window.points / points) * 100)}%` }} />
-          </div>
-        )}
-        {/* The window and its reset (18.01); where the run pauses is its title, and said here only when it is off. */}
-        <div className="mt-2 text-xs text-muted-foreground" data-testid="run-window" title={ceiling !== null ? `The run pauses past ${ceiling}% of the window` : undefined}>{windowLine(window)}{ceiling === null ? " · window level off" : ""}</div>
-        <div className="mt-1.5 text-2xs text-faint" data-testid="run-spend">{amount(false)}{against}{over ? " · over budget" : ""}{unpriced ? " · a model's tokens have no price" : ""}</div>
-      </> : <>
-        <div className="mt-1 text-xs text-muted-foreground" data-testid="run-spend">{amount(true)}{against}</div>
-        {allowed !== null && allowed > 0 && (
-          <div className="mt-2 h-1 overflow-hidden rounded-full bg-veil-strong" aria-hidden>
-            <div className={cn("h-full rounded-full", over ? "bg-destructive" : "bg-accent")} style={{ width: `${Math.min(100, (dollars / allowed) * 100)}%` }} />
-          </div>
-        )}
-        <div className="mt-1.5 text-2xs text-faint">
-          {over ? "Over budget" : notBilled ? "API-equivalent, not billed" : estimate ? `Estimated ${estimate} API-equivalent` : "The plan carries no estimate"}
-          {unpriced ? " · a model's tokens have no price" : ""}
-        </div>
-      </>}
-    </div>
-  );
-}
-
-/** The lead that runs the run: its model and effort, and what its workers run with (18.01). */
-function LeadCard({ run, lead }: { run: Run; lead: SessionEntry }) {
-  const tab = lead.tabs.find((candidate) => candidate.id === run.lead.tabId) ?? lead.tabs.find((candidate) => candidate.id === lead.activeTab) ?? lead.tabs[0];
-  const agent = tab?.harness ?? "claude";
-  const running = run.inTurn ?? run.pieces.filter((piece) => piece.state === "running").length;
-  return (
-    <div className="rounded-lg bg-well px-3.5 py-3 hairline" data-testid="run-lead">
-      <div className="text-2xs text-faint">Lead</div>
-      <div className="mt-1.5 flex min-w-0 items-center text-xs">
-        <span aria-hidden className={cn("mr-1.5 inline-block size-1.5 shrink-0 rounded-full bg-current", modelTier(agent, tab?.model).className)} />
-        <span className="min-w-0 truncate"><ModelName dot={false} piece={{ agent, model: tab?.model ?? "", effort: tab?.effort ?? undefined }} /></span>
-      </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-faint" data-testid="run-workers">
-        <span>{running} running</span>·<span>{limitsOf(run).workers} workers at a time</span>·
-        <span className="flex items-center gap-1"><ShieldOff aria-hidden className="size-3" />{modeLabel(run.workerMode).toLowerCase()}</span>
-      </div>
-    </div>
-  );
-}
-
-/** A piece's first check, and how many more it has: a command by its terminal mark, a review point by its own. */
-function DoneWhenCell({ piece }: { piece: RunPiece }) {
-  const first = piece.doneChecks[0];
-  if (!first) return <span className="text-faint">–</span>;
-  const Icon = first.type === "command" ? Terminal : ScanSearch;
-  return <>
-    <Icon aria-label={first.type === "command" ? "Command" : first.type === "vote" ? "Vote" : "Review"} className="size-3.5 shrink-0 text-faint" />
-    <span className="truncate">{checkText(first)}</span>
-    {piece.doneChecks.length > 1 && <span className="shrink-0 text-faint">+{piece.doneChecks.length - 1}</span>}
-  </>;
-}
-
-/** Where a piece's worker will act without being asked, when that needs saying. */
-function modeWarning(run: Run, piece: RunPiece): { short: string; full: string } | null {
-  const mode = pieceMode(run, piece);
-  if (piece.readsUntrusted && mode === "bypassPermissions") return { short: "outside text · bypass", full: "Reads text from outside the repository, and will run in bypass" };
-  if (piece.readsUntrusted) return { short: "outside text", full: "Reads text from outside the repository" };
-  if (raisesMode(run, piece)) return { short: `runs in ${modeLabel(mode).toLowerCase()}`, full: `Asks for more than this repository's workers run in: ${modeLabel(mode)}` };
-  return null;
-}
-
-function PieceTable({ run, numbers, selected, editable, busy, refused, costOf, onSelect, onChange }: {
-  run: Run;
-  numbers: Record<string, number>;
-  selected: string | null;
-  editable: boolean;
-  busy: boolean;
-  /** The piece the last refused change names. */
-  refused?: string;
-  /** What a piece's worker has cost so far; `null` with no worker or no price. */
-  costOf: (piece: RunPiece) => string | null;
-  onSelect: (id: string) => void;
-  onChange: (id: string, patch: Partial<RunPlanPiece>) => void;
-}) {
-  // The plan's columns before it starts; the run's once it has. They follow the board's own width (the
-  // room beside an open piece): a column goes before a title is squeezed, and a title wraps, never cut (PRO-361).
-  const columns = editable
-    ? "grid-cols-[minmax(0,1fr)_13.5rem] @[720px]/board:grid-cols-[minmax(10rem,2.5fr)_10.5rem_minmax(0,1fr)_3rem_5.5rem] @[720px]/board:gap-x-3"
-    : "grid-cols-[minmax(0,1fr)_6.5rem_1.75rem] @[540px]/board:grid-cols-[minmax(10rem,1.5fr)_minmax(7.5rem,1fr)_6.5rem_3.5rem_1.75rem] @[704px]/board:grid-cols-[minmax(10rem,1fr)_8rem_5.25rem_2.25rem_3rem_minmax(4rem,0.25fr)_1.75rem] @[704px]/board:gap-x-3";
-  const wide = editable ? "hidden @[720px]/board:block" : "hidden @[704px]/board:block";
-  const mid = "hidden @[540px]/board:block";
-  const heads = editable ? [["Piece", ""], ["Model and effort", ""], ["Done when", wide], ["After", wide], ["Estimate", wide]] : [["Piece", ""], ["Model", mid], ["State", ""], ["Tries", wide], ["Cost", mid], ["Report", wide], ["", ""]];
-  return (
-    <div role="table" aria-label={editable ? "Plan" : "Pieces"} className="mt-4 border-t border-hairline">
-      <div role="row" className={cn("grid items-center gap-x-4 border-b border-hairline px-6 py-2.5", columns)}>
-        {heads.map(([label, visibility], index) => <div key={index} role="columnheader" className={cn(kicker, visibility)}>{label || <span className="sr-only">Worker</span>}</div>)}
-      </div>
-      {run.pieces.map((piece) => {
-        const warning = modeWarning(run, piece);
-        // The plan's After column names every piece it depends on; a started run's row only those not done (PRO-383).
-        const after = piece.dependsOn.map((id) => numbers[id]).filter(Boolean).join(", ");
-        const waitsFor = openDependencies(run, piece).map((dep) => numbers[dep.id]).filter(Boolean).join(", ");
-        const shown = shownPieceState(run, piece);
-        return (
-          <div
-            key={piece.id}
-            role="row"
-            aria-selected={selected === piece.id}
-            data-piece={piece.id}
-            data-piece-state={piece.state}
-            data-shown-state={shown}
-            className={cn("grid cursor-default items-center gap-x-4 border-b border-hairline px-6 py-2", columns, selected === piece.id ? "bg-selected" : "hover:bg-veil-card", refused === piece.id && "shadow-[inset_2px_0_0_var(--destructive)]")}
-            onClick={() => onSelect(piece.id)}
-          >
-            <div role="cell" className="flex min-w-0 items-center gap-3">
-              <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-2xs text-muted-foreground">{numbers[piece.id]}</span>
-              <span className="min-w-0">
-                <button type="button" data-testid="piece-title" className="block max-w-full break-words text-left text-xs leading-[18px] outline-none focus-visible:underline" onClick={() => onSelect(piece.id)}>{piece.title}</button>
-                {/* What it owns is in its brief; a row with something to warn of says that instead. */}
-                {warning
-                  ? <span role="note" aria-label={warning.full} title={warning.full} className="flex min-w-0 items-center gap-1 text-xs text-warning"><ShieldAlert aria-hidden className="size-3 shrink-0" /><span className="truncate">{warning.short}</span></span>
-                  : <span className="block truncate font-mono text-xs text-faint">{[piece.kind, piece.owns.length ? piece.owns.join(", ") : "changes no files"].filter(Boolean).join(" · ")}</span>}
-              </span>
-            </div>
-            {editable ? (
-              <div role="cell" className="min-w-0"><ModelAndEffort piece={piece} disabled={busy} onChange={(patch) => onChange(piece.id, patch)} /></div>
-            ) : (
-              <div role="cell" className={cn("min-w-0 truncate text-xs", mid)}><ModelName piece={piece} /></div>
-            )}
-            {editable ? <>
-              <div role="cell" className={cn("flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", wide, "@[720px]/board:flex")}><DoneWhenCell piece={piece} /></div>
-              <div role="cell" className={cn("font-mono text-xs text-muted-foreground", wide)}>{after || "–"}</div>
-              <div role="cell" className={cn("font-mono text-xs", wide)}>{estimateText(piece.estimate) ?? <span className="text-faint">–</span>}</div>
-            </> : <>
-              <div role="cell"><PieceStateMark state={shown} toLead={!!piece.toLead} /></div>
-              <div role="cell" className={cn("font-mono text-xs text-muted-foreground", wide)}>{piece.tries?.length || piece.attempts || "–"}</div>
-              <div role="cell" data-testid="piece-cost" className={cn("font-mono text-xs", mid)}>{costOf(piece) ?? <span className="text-faint">–</span>}</div>
-              <div role="cell" title={piece.note} className={cn("min-w-0 truncate text-xs", piece.state === "blocked" || piece.state === "failed" ? "text-destructive" : "text-muted-foreground", wide)} data-testid="piece-report">{reportLine(piece, waitsFor, limitsOf(run))}</div>
-              <div role="cell" className="flex justify-end">
-                {piece.worker && (
-                  <WithTooltip label="Open worker">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Open the worker of ${piece.title}`} onClick={(event) => { event.stopPropagation(); selectSession(piece.worker!.sessionId); }}>
-                      <SquareArrowOutUpRight />
-                    </Button>
-                  </WithTooltip>
-                )}
-              </div>
-            </>}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/** What a row says of its piece: what it waits on while it is checked, else its worker's line, and that a verifier passed it.
- * `waitsFor` names only the pieces it depends on that are not done. */
-function reportLine(piece: RunPiece, waitsFor: string, limits: RunLimits): string {
-  if (piece.state === "verifying") return verifyingText(piece);
-  const check = pieceCheck(piece);
-  const read = piece.state === "done" && check?.outcome === "passed" && check.review ? (check.review.voters === 1 ? "verifier passed" : `${check.review.verifiers.filter((verifier) => verifier.verdict === "pass").length} of ${check.review.voters} verifiers passed`) : "";
-  const queued = piece.state === "queued" ? (piece.queuedFor ? holdText({ limits }, piece.queuedFor) : waitsFor ? `Waits for ${waitsFor}` : "") : "";
-  return [piece.note ?? queued, read].filter(Boolean).join(", ");
-}
-
-/** A model and effort as a row names them, marked with its tier's colour: the tier a worker ran at, else its model's
- * family, so a queued piece has its dot too (PRO-383). `dot={false}` where the caller draws its own. */
-function ModelName({ piece, dot = true }: { piece: Pick<RunPiece, "agent" | "model" | "effort"> & { tier?: Tier }; dot?: boolean }) {
-  const colour = piece.tier ? TIER_DOT[piece.tier] : piece.model ? modelTier(piece.agent, piece.model).className : null;
-  return <>
-    {dot && colour && <span aria-hidden data-testid="model-dot" className={cn("mr-1.5 inline-block size-1.5 rounded-full bg-current align-middle", colour)} />}
-    <span>{piece.model ? modelLabel(piece.agent, piece.model) : `${piece.agent === "codex" ? "Codex" : "Claude"} default`}</span>{" "}
-    <span className="text-muted-foreground">{piece.effort ? EFFORT_LABEL[piece.effort] ?? piece.effort : "Default"}</span>
-  </>;
-}
-
-/** What a try came to, in the words its row shows: a label, the line after it, and for a failed check what the check printed. */
-function tryResult(attempt: PieceTry): { label: string; text: string; output: string[]; tone: string } {
-  if (!attempt.outcome) return attempt.worker ? { label: "Running", text: "", output: [], tone: "text-accent" } : { label: "Waiting for its worker", text: "", output: [], tone: "text-faint" };
-  const detail = attempt.detail ?? "";
-  const tone = fellShort(attempt) ? "text-destructive" : attempt.outcome === "done" ? "text-foreground" : "text-warning";
-  const label = TRY_OUTCOME_LABEL[attempt.outcome];
-  const failed = attempt.verification?.gates.find((gate) => !gate.passed);
-  // A check TerminalX ran: which gate, in a line. What it printed is shown with the checks, below the tries.
-  if (attempt.outcome === "checkFailed" && failed) return { label, text: gateFailureLine(failed), output: [], tone };
-  if (attempt.outcome === "checkFailed") {
-    const [first = "", ...rest] = detail.split("\n");
-    // The end of what the check printed: that is where a test run says what failed.
-    return { label, text: first.replace(/^The done-check did not hold:\s*/, ""), output: rest.filter((line) => line.trim()).slice(-8), tone };
-  }
-  return { label, text: detail.replace(/^The worker reported (failed|partial):\s*/, "").replace(/^Reported (partial|blocked):\s*/, ""), output: [], tone };
-}
-
-/** A failed gate in a line: the command and how it exited, the files out of scope, or the first thing the gate said. */
-function gateFailureLine(gate: GateResult): string {
-  const command = gate.commands?.find((ran) => !ran.passed);
-  if (command) return `${command.run} ${command.exitCode != null ? `exited ${command.exitCode}` : "did not finish"}`;
-  const lines = (gate.detail ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
-  const named = lines.filter((line) => line.startsWith("- ")).map((line) => line.slice(2));
-  if (gate.gate === "scope" && named.length) return `changed ${named.join(", ")}, outside its files`;
-  if (gate.gate === "review" && named.length) return named[0];
-  return `${GATE_LABEL[gate.gate].toLowerCase()}: ${lines[0] ?? "failed"}`;
-}
-
-/** One command of the command gate: what was run, how it ended, and for one that failed the end of what it printed. */
-function CommandCard({ command, label, passedOver = false }: { command: CommandRun; label?: string; /** It failed here and on the base alike, so the gate passed over it (#1004). */ passedOver?: boolean }) {
-  const lines = (command.output ?? "").split("\n").filter((line) => line.trim()).slice(-12);
-  return (
-    <div className="mt-2 rounded-lg bg-well px-3 py-2.5 hairline" data-testid="done-check" data-check={command.passed ? "passed" : passedOver ? "onBase" : "failed"}>
-      <div className="flex items-center gap-2 text-xs">
-        <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="text-muted-foreground">{label ?? (command.project ? "Project check" : "Done-check")}</span>
-        <span className={cn("ml-auto shrink-0", command.passed ? "text-add" : passedOver ? "text-warning" : "text-destructive")}>
-          {command.passed ? `passed · ${durationText(command.millis)}` : passedOver ? `fails on the base too · exit ${command.exitCode}` : command.exitCode != null ? `failed · exit ${command.exitCode}` : "failed · did not finish"}
-        </span>
-      </div>
-      <div className="mt-1 break-words font-mono text-xs"><Unbroken text={command.run} /></div>
-      {command.onBase && <OnBaseLine base={command.onBase} passedOver={passedOver} />}
-      {lines.length > 0 && (
-        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[17px] text-muted-foreground scrollbar-thin">
-          {lines.map((line, index) => <div key={index}>{line.split(/(FAILED|panicked|error(?=[:\[]))/).map((part, at) => (at % 2 ? <span key={at} className="text-destructive">{part}</span> : part))}</div>)}
-        </pre>
-      )}
-    </div>
-  );
-}
-
-/** How a failed command came out on the commit the result started from (#1004), and what that made of the failure. */
-function OnBaseLine({ base, passedOver }: { base: CommandRun; passedOver: boolean }) {
-  const same = passedOver;
-  const how = base.passed ? "passed" : base.exitCode != null ? `failed · exit ${base.exitCode}` : "did not finish";
-  return (
-    <p className={cn("mt-1.5 text-xs", same ? "text-muted-foreground" : "text-destructive")} data-testid="done-check-base" data-same={same}>
-      On the base: {how}. {same ? "The same failure is already there, so it is not this piece's." : base.passed ? "Only this piece's change fails it." : "It fails otherwise there: this failure is the piece's own."}
-    </p>
-  );
-}
-
-/** A blocked piece the run hands to the lead by itself (#1004): why, and why it is not there yet. */
-function ToLeadNote({ piece }: { piece: RunPiece }) {
-  const toLead = piece.toLead!;
-  return (
-    <p className="flex items-start gap-2 rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground hairline" data-testid="piece-to-lead">
-      <Sparkles aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />
-      <span className="min-w-0 flex-1">
-        Goes to the lead by itself{toLead.for === "review" ? ", to review the diff" : ", to finish"}: <Prose text={toLead.stuck} />. {toLead.waits ?? "It is handed over at the next read of the run."} You can still decide otherwise below.
-      </span>
-    </p>
+    <Section fold defaultOpen={open} title="Files changed" count={files.length} note={lines ? `+${sum("added")} −${sum("removed")}` : undefined} data-testid="run-changed-files">
+      <ul className="flex flex-col gap-1 font-mono text-xs">
+        {files.map((file) => (
+          <li key={file.path} className="flex min-w-0 items-baseline gap-3">
+            <span className="min-w-0 flex-1 break-words"><Unbroken text={file.path} /></span>
+            {file.added != null && <span className="shrink-0 text-add">+{file.added}</span>}
+            {!!file.removed && <span className="shrink-0 text-destructive">−{file.removed}</span>}
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 
@@ -1278,225 +633,46 @@ function RunEvents({ run, numbers, onSelect }: { run: Run; numbers: Record<strin
   if (!events.length) return null;
   const shown = all ? events : events.slice(0, 5);
   return (
-    <section aria-label="What the run decided" className="mx-6 mt-4" data-testid="run-events">
-      <div className={cn(kicker, "mb-2")}>What the run decided</div>
-      <ol className="flex flex-col divide-y divide-hairline rounded-lg bg-well hairline">
+    <Section fold title="What the run did by itself" count={events.length} data-testid="run-events">
+      <ol className="flex flex-col gap-3">
         {shown.map((event, index) => <RunEventRow key={`${event.at}-${index}`} event={event} number={event.piece ? numbers[event.piece] : undefined} onSelect={onSelect} />)}
       </ol>
-      {events.length > shown.length && <Button size="xs" variant="ghost" className="mt-1" onClick={() => setAll(true)}>Show all {events.length}</Button>}
-    </section>
+      {events.length > shown.length && <Button size="sm" variant="ghost" className="-ms-2.5 mt-2" onClick={() => setAll(true)}>Show all {events.length}</Button>}
+    </Section>
   );
 }
 
 function RunEventRow({ event, number, onSelect }: { event: RunEvent; number?: number; onSelect: (id: string) => void }) {
   return (
-    <li className="flex min-w-0 items-start gap-3 px-3 py-2 text-xs" data-testid="run-event" data-step={event.step}>
-      <span className="w-24 shrink-0 text-faint" title={new Date(event.at).toLocaleString()}>{relativeTime(event.at)}</span>
+    <li className="flex min-w-0 items-baseline gap-3 text-sm" data-testid="run-event" data-step={event.step}>
+      <span className="w-10 shrink-0 text-xs text-faint tabular-nums" title={new Date(event.at).toLocaleString()}>{relativeTime(event.at)}</span>
       <span className="min-w-0 flex-1">
-        <span className="font-medium text-foreground">{AUTO_STEP_LABEL[event.step]}</span>
-        {event.piece && number != null && <> · <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => onSelect(event.piece!)}>piece {number}</button></>}
-        <span className="block text-muted-foreground"><Prose text={event.message} /></span>
-        {event.stuck && <span className="mt-0.5 block break-words text-faint"><Prose text={event.stuck} /></span>}
+        <span>{AUTO_STEP_LABEL[event.step]}</span>
+        {event.piece && number != null && <Fragment>{", "}<Button variant="link" size="xs" className="h-auto px-0 text-sm" onClick={() => onSelect(event.piece!)}>piece {number}</Button></Fragment>}
+        <span className="block break-words text-xs text-muted-foreground"><Prose text={event.message} />{event.stuck && <> <Prose text={event.stuck} /></>}</span>
       </span>
     </li>
   );
 }
 
-/** One verifier, or the verifiers of a vote: why a model was asked, what each said, and what it used. */
-function ReviewCard({ agent, review, check }: { agent: string; review: RunReview; check: RunVerification }) {
-  const tokens = tokensText(reviewTokens(review));
-  const passes = review.verifiers.filter((verifier) => verifier.verdict === "pass").length;
-  const status = check.outcome === "passed" ? { text: review.voters === 1 ? "passed" : `passed · ${passes} of ${review.voters}`, tone: "text-add" }
-    : check.outcome === "failed" ? { text: review.voters === 1 ? "failed" : `failed · ${passes} of ${review.voters} passed`, tone: "text-destructive" }
-    : check.outcome === "inconclusive" ? { text: "no verdict", tone: "text-warning" }
-    : review.verifiers.some((verifier) => verifier.waiting) ? { text: "needs you", tone: "text-warning" }
-    : { text: "reading", tone: "text-info" };
-  const said = (verifier: RunVerifier) => (verifier.verdict === "pass" ? "Pass" : verifier.verdict === "fail" ? "Fail" : verifier.problem ? "No verdict" : verifier.waiting ? "Needs you" : "Reading");
+/** The few facts someone comes to look up while a run is on: who leads it, what its agents may do, and what it was asked. */
+function AboutRun({ run, lead }: { run: Run; lead: SessionEntry }) {
+  const tab = lead.tabs.find((candidate) => candidate.id === run.lead.tabId) ?? lead.tabs.find((candidate) => candidate.id === lead.activeTab) ?? lead.tabs[0];
+  const limits = limitsText(run);
   return (
-    <div className="mt-2 rounded-lg bg-well px-3 py-2.5 hairline" data-testid="piece-review" data-review={check.outcome ?? "open"}>
-      <div className="flex items-center gap-2 text-xs">
-        <ScanSearch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="text-muted-foreground">{review.voters === 1 ? "Verifier" : `Vote · ${review.threshold} of ${review.voters} must pass`}</span>
-        <span className={cn("ml-auto shrink-0", status.tone)}>{status.text}{tokens ? <span className="text-faint" title="What the verifier sessions used, apart from the worker"> · {tokens}</span> : null}</span>
-      </div>
-      <ul className="mt-1 text-xs leading-[18px] text-muted-foreground">{review.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-      <ul className="mt-2 flex flex-col gap-2">
-        {review.verifiers.map((verifier, index) => (
-          <li key={index} className="text-xs" data-verdict={verifier.verdict ?? (verifier.problem ? "none" : verifier.waiting ? "waiting" : "open")}>
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 truncate"><ModelName piece={{ agent, model: verifier.model, effort: verifier.effort }} /></span>
-              <span className={cn("shrink-0", verifier.verdict === "pass" ? "text-add" : verifier.verdict === "fail" ? "text-destructive" : verifier.problem || verifier.waiting ? "text-warning" : "text-info")}>{said(verifier)}</span>
-              {verifier.session && <button type="button" className="ml-auto shrink-0 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => {
-                selectSession(verifier.session!.sessionId);
-                if (verifier.session!.tabId) void setActiveTab(verifier.session!.sessionId, verifier.session!.tabId).catch(console.error);
-              }}>Open</button>}
-            </div>
-            {(verifier.evidence?.length ?? 0) > 0 && <ul className="mt-1 list-disc break-words pl-4 font-mono text-xs leading-[17px] text-muted-foreground">{verifier.evidence!.map((line) => <li key={line}>{line}</li>)}</ul>}
-            {verifier.waiting && <p className="mt-1 text-xs leading-[17px] text-warning">{verifier.waiting}</p>}
-            {verifier.problem && <p className="mt-1 text-xs leading-[17px] text-faint">{verifier.problem}</p>}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** How a result was checked: each gate in the order it ran, the commands as TerminalX ran them, and the verifier when one was asked.
- * The check shown is the current try's, or the last one a try had: a piece waiting for its next worker shows why it went back. */
-function Checks({ piece }: { piece: RunPiece }) {
-  const tries = piece.tries ?? [];
-  let at = tries.length - 1;
-  while (at >= 0 && !tries[at].verification) at -= 1;
-  if (at < 0) return null;
-  const check = tries[at].verification!;
-  const failed = check.gates.find((gate) => !gate.passed);
-  // A command that failed in a gate that passed is a failure the base has too, passed over (#1004).
-  const commands = check.gates.flatMap((gate) => (gate.commands ?? []).map((command) => ({ command, passedOver: gate.passed && !command.passed })));
-  const outside = failed?.gate === "scope" ? (failed.detail ?? "").split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2)) : [];
-  // The gate under way: the first that has not run, while nothing has failed and the check is open.
-  const next = !failed && !check.outcome ? GATE_ORDER.find((gate) => !check.gates.some((ran) => ran.gate === gate) && (gate !== "review" || !!check.review)) : undefined;
-  return (
-    <Section title={at === tries.length - 1 ? "Checks" : `Checks of try ${at + 1}`}>
-      <div data-testid="piece-checks" data-check-outcome={check.outcome ?? "open"}>
-        <ol aria-label="Gates" className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-          {GATE_ORDER.map((gate) => {
-            const ran = check.gates.find((result) => result.gate === gate);
-            const state = ran ? (ran.passed ? "passed" : "failed") : gate === next || (gate === "review" && check.review && !check.outcome) ? "running" : failed ? "skipped" : check.outcome ? "notNeeded" : "waiting";
-            const Icon = state === "passed" ? CircleCheck : state === "failed" ? CircleX : CircleDashed;
-            const unasked = gate === "commands" && !ran && !!check.facts?.commandsNotRun;
-            const words = unasked ? "not run" : state === "notNeeded" ? (gate === "commands" ? "no command" : "not needed") : state === "skipped" ? "not run" : state;
-            return (
-              <li key={gate} data-gate={gate} data-gate-state={state} title={ran?.detail ?? (unasked ? "Not run: nobody approved this plan, and this piece's worker is asked before it runs a command. A verifier read the result instead." : state === "skipped" ? "A check before it failed, so it did not run." : state === "notNeeded" && gate === "review" ? "The checks before it passed and nothing called for a reader: no model was asked." : undefined)}
-                className={cn("inline-flex items-center gap-1 whitespace-nowrap", state === "passed" ? "text-add" : state === "failed" ? "text-destructive" : state === "running" ? "text-info" : "text-faint")}>
-                {state === "running" ? <StatusPinwheel state="working" decorative className="size-3" /> : <Icon aria-hidden className="size-3 shrink-0" />}
-                <span className={state === "passed" || state === "failed" ? "text-foreground" : undefined}>{GATE_LABEL[gate]}</span>
-                <span className="sr-only">: {words}</span>
-              </li>
-            );
-          })}
-        </ol>
-        {failed && !failed.commands?.length && failed.gate !== "review" && (
-          <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-[18px] text-destructive" data-testid="gate-failure">{failed.detail}</p>
-        )}
-        {outside.length > 0 && (
-          <p role="note" className="mt-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-xs leading-[18px]">
-            <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
-            <span>The change is outside this piece's files. A worker may not edit another piece's files.</span>
-          </p>
-        )}
-        {commands.map(({ command, passedOver }, index) => <CommandCard key={index} command={command} passedOver={passedOver} />)}
-        {check.review && <ReviewCard agent={piece.agent} review={check.review} check={check} />}
-        {check.outcome === "passed" && !check.review && <p className="mt-2 text-xs leading-[17px] text-faint">Accepted without a model: the checks above were enough.</p>}
-        {check.outcome === "inconclusive" && <p className="mt-2 text-xs leading-[18px] text-warning">{check.failure}</p>}
-      </div>
+    <Section fold title="About this run" data-testid="run-about">
+      <Facts facts={[
+        { label: "Main agent", value: <span data-testid="run-lead"><ModelName piece={{ agent: tab?.harness ?? "claude", model: tab?.model ?? "", effort: tab?.effort ?? undefined }} /></span> },
+        { label: "Permissions", value: permissionText(run.workerMode) },
+        limits ? { label: "Limits", value: limits } : null,
+        { label: "Checks", value: <>Every piece is checked before it counts as done. After each merge {run.integrationCheck ? <code className={cn(codeClass, "break-words")}><Unbroken text={run.integrationCheck} /></code> : "the project's own check, when it has one,"} must pass.</> },
+        run.goal.length > 120 ? { label: "Goal", value: run.goal } : null,
+      ]} />
     </Section>
   );
 }
 
-/** Every try of a piece, oldest first: what it ran on, what it cost, why it was made, and how it ended. */
-function Tries({ piece }: { piece: RunPiece }) {
-  const tries = piece.tries ?? [];
-  return (
-    <ol aria-label="Tries" className="mt-2" data-testid="piece-tries">
-      {tries.map((attempt, index) => {
-        const result = tryResult(attempt);
-        const cost = costText(attempt.costUsd, attempt.costUnpricedModels);
-        return (
-          <li key={index} className="flex gap-3" data-try={index + 1} data-try-outcome={attempt.outcome ?? (attempt.worker ? "running" : "waiting")}>
-            <div className="flex flex-col items-center">
-              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-veil-raised text-2xs text-muted-foreground">{index + 1}</span>
-              {index < tries.length - 1 && <span aria-hidden className="mt-1 flex-1 border-l border-hairline" />}
-            </div>
-            <div className="min-w-0 flex-1 pb-3">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="min-w-0 truncate"><ModelName piece={{ agent: piece.agent, model: attempt.model, effort: attempt.effort, tier: attempt.tier }} /></span>
-                {attempt.worker && <button type="button" className="ml-auto shrink-0 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => selectSession(attempt.worker!.sessionId)}>Open worker</button>}
-                <span className={cn("shrink-0 font-mono text-xs text-faint", !attempt.worker && "ml-auto")} title={attempt.costUnpricedModels?.length ? `Without ${attempt.costUnpricedModels.join(", ")}: no price is known for it` : "At API list prices"}>{cost ?? "–"}</span>
-              </div>
-              <div className="mt-0.5 text-xs leading-4 text-faint">{TRY_STEP_LABEL[attempt.step]}</div>
-              <div className={cn("mt-1 line-clamp-3 break-words text-xs leading-[18px]", result.tone)} title={result.text || undefined}>
-                {result.label}{result.text ? `: ${result.text}` : ""}
-              </div>
-              {result.output.length > 0 && <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1.5 font-mono text-xs leading-[17px] text-muted-foreground hairline scrollbar-thin">{result.output.join("\n")}</pre>}
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-/** The tiers `modelTier` names, as the routing table's tiers. */
-const NAMED_TIER: Record<string, Tier | undefined> = { Haiku: "small", Sonnet: "mid", Opus: "large", Fable: "top" };
-
-/**
- * A piece's model and effort as one pill (18.02): the tier's dot, the model, the effort. It opens one menu with
- * both choices, as the composer's model picker does; each change is saved as part of the plan.
- */
-function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece; disabled: boolean; onChange: (patch: Partial<RunPlanPiece>) => void }) {
-  const models = useModels(piece.agent);
-  const menu = useRowMenu({ onOpenChange: (open) => { if (!open) picker.resetQuery(); } });
-  const current = modelForTab(models, piece.model);
-  const efforts = effortChoices(current, piece.effort);
-  // The empty choice is "not named by the plan": the piece's kind decides, and it shows what that came to.
-  const byKind = piece.kind ? `by kind: ${piece.kind}` : "by kind";
-  const kindModel = piece.model ? modelLabel(piece.agent, piece.model) : `${piece.agent === "codex" ? "Codex" : "Claude"} default`;
-  const modelValue = piece.modelByKind ? "" : piece.model;
-  const effortValue = piece.effortByKind ? "" : piece.effort ?? "";
-  const fromKind = [piece.modelByKind && "model", piece.effortByKind && "effort"].filter(Boolean).join(" and ");
-  // The engine's tier when it gave one; else the tier the model's own name places it in (a plan's named model).
-  const tier = piece.tier ?? NAMED_TIER[modelTier(piece.agent, piece.model).text];
-  const chooseModel = (model: string) => {
-    if (model === modelValue) return;
-    const next = modelForTab(models, model);
-    // An effort the new model does not have goes back to that model's default; one the kind chose stays the kind's.
-    onChange({ model, effort: !piece.effortByKind && piece.effort && next?.efforts.includes(piece.effort) ? piece.effort : undefined });
-  };
-  const chooseEffort = (effort: string) => {
-    if (effort !== effortValue) onChange({ effort: effort || undefined });
-  };
-  // The shared model picker over the piece's own agent; a plan stores no Fast, so none is offered.
-  const agents = useMemo(() => [{ id: piece.agent, name: agentName(piece.agent) }], [piece.agent]);
-  const picker = useFormAgentPicker({
-    value: { agent: piece.agent, model: modelValue, effort: effortValue },
-    onChange: (next, changed) => {
-      if (changed === "model") chooseModel(next.model);
-      else if (changed === "effort") chooseEffort(next.effort);
-      else if (changed === "pick" && (next.model !== modelValue || next.effort !== effortValue)) onChange({ model: next.model, effort: next.effort || undefined });
-    },
-    agents,
-    models,
-    efforts,
-    alwaysEffort: true,
-    defaultModelLabel: piece.modelByKind ? `${kindModel} (${byKind})` : `By kind${piece.kind ? ` (${piece.kind})` : ""}`,
-    defaultEffortLabel: piece.effortByKind && piece.effort ? `${EFFORT_LABEL[piece.effort] ?? piece.effort} (${byKind})` : "Default",
-    unknownModelLabel: (id) => modelLabel(piece.agent, id),
-    groupLabels: { model: `Model of ${piece.title}`, effort: `Effort of ${piece.title}` },
-    onPicked: () => menu.setOpen(false),
-  });
-  return (
-    <span className="flex min-w-0" onClick={(event) => event.stopPropagation()}>
-      <DropdownMenu {...menu.root}>
-        <DropdownMenuTrigger asChild {...menu.trigger}>
-          <button
-            type="button" disabled={disabled} data-testid="piece-model-pill"
-            aria-label={`Model and effort of ${piece.title}`}
-            title={fromKind ? `The ${fromKind} come from the routing table, ${byKind}` : undefined}
-            className="inline-flex h-7 min-w-0 max-w-full items-center gap-1 rounded-md border border-hairline bg-background px-2 text-xs outline-none hover:bg-veil-card focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 data-[state=open]:bg-veil-raised"
-          >
-            <span className="min-w-0 truncate"><ModelName piece={{ ...piece, tier }} /></span>
-            <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
-          <AgentModelMenu {...picker.menu} testIdPrefix="piece-model" />
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
-  );
-}
-
-/** The run's own fields: what Edit plan changes. A piece is edited from its brief. */
+/** The plan's own fields, edited where they are read. A piece is edited in its own panel. */
 function PlanForm({ run, busy, onCancel, onSave }: { run: Run; busy: boolean; onCancel: () => void; onSave: (plan: RunPlan) => void }) {
   const [goal, setGoal] = useState(run.goal);
   const [points, setPoints] = useState(run.budget.points == null ? "" : String(run.budget.points));
@@ -1504,610 +680,80 @@ function PlanForm({ run, busy, onCancel, onSave }: { run: Run; busy: boolean; on
   const [integrationCheck, setIntegrationCheck] = useState(run.integrationCheck ?? "");
   // "none" is No limit (PRO-335); empty follows the settings.
   const amount = (text: string): Cap | undefined => (text.trim().toLowerCase() === "none" ? "none" : text.trim() === "" || !Number.isFinite(Number(text)) || Number(text) < 0 ? undefined : Number(text));
+  const label = "flex flex-col gap-1.5 text-xs font-medium text-foreground";
+  const budget = run.limits ? run.budget : { points: amount(points), dollars: amount(dollars) };
   return (
-    <form aria-label="Edit plan" className="mx-6 mb-3 flex flex-col gap-3 rounded-lg bg-well p-3.5 hairline" onSubmit={(event) => { event.preventDefault(); onSave({ ...planOf(run), goal, budget: { points: amount(points), dollars: amount(dollars) }, integrationCheck: integrationCheck.trim() || undefined }); }}>
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">Goal
-        <textarea className={cn(field, "min-h-[3.5rem] resize-y text-xs text-foreground")} value={goal} onChange={(event) => setGoal(event.target.value)} />
+    <form aria-label="Edit plan" className="tx-unfold flex flex-col gap-4" onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }} onSubmit={(event) => { event.preventDefault(); onSave({ ...planOf(run), goal, budget, integrationCheck: integrationCheck.trim() || undefined }); }}>
+      <label className={label}>Goal
+        <textarea autoFocus rows={2} className={cn(fieldClass, "resize-y text-lg font-semibold tracking-tight")} value={goal} onChange={(event) => setGoal(event.target.value)} />
       </label>
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">Integration check
-        <input className={cn(field, "font-mono text-foreground")} value={integrationCheck} placeholder="The project's own check command" onChange={(event) => setIntegrationCheck(event.target.value)} />
-        <span className="text-2xs text-faint">Run by TerminalX in the lead's checkout after each piece is merged; it must exit 0. A merge that fails it is undone.</span>
+      <label className={label}>Check after each merge
+        <input className={cn(fieldClass, "h-8 py-0 font-mono text-xs font-normal")} value={integrationCheck} placeholder="The project's own check command" onChange={(event) => setIntegrationCheck(event.target.value)} />
+        <span className="font-normal text-muted-foreground">A merge that fails it is undone.</span>
       </label>
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Budget, points
-          <input inputMode="decimal" placeholder="From settings" title="A number, or none for No limit" className={cn(field, "w-28 text-foreground")} value={points} onChange={(event) => setPoints(event.target.value)} />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Budget, dollars
-          <input inputMode="decimal" placeholder="From settings" title="A number, or none for No limit" className={cn(field, "w-28 text-foreground")} value={dollars} onChange={(event) => setDollars(event.target.value)} />
-        </label>
-        <span className="ml-auto flex gap-2">
-          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-          <Button type="submit" size="sm" disabled={busy || !goal.trim()}>Save plan</Button>
+      {/* A runtime with limits changes them in the line below; an older one knows only the plan's budget. */}
+      {!run.limits && (
+        <div className="flex flex-wrap gap-3">
+          <label className={label}>Budget, points
+            <input inputMode="decimal" placeholder="From settings" title="A number, or none for no limit" className={cn(fieldClass, "h-8 w-32 py-0 font-normal")} value={points} onChange={(event) => setPoints(event.target.value)} />
+          </label>
+          <label className={label}>Budget, dollars
+            <input inputMode="decimal" placeholder="From settings" title="A number, or none for no limit" className={cn(fieldClass, "h-8 w-32 py-0 font-normal")} value={dollars} onChange={(event) => setDollars(event.target.value)} />
+          </label>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">To change a piece, open it below.</p>
+        <span className="flex gap-2">
+          <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+          <Button type="submit" busy={busy} disabled={!goal.trim()}>Save plan</Button>
         </span>
       </div>
-      <p className="text-2xs text-faint">The budget is recorded with the run and shown here. To change a piece, open it and edit its brief.</p>
     </form>
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="mt-5 first:mt-0">
-      <div className={kicker}>{title}</div>
-      <div className="mt-1 text-xs leading-[19px]">{children}</div>
-    </section>
-  );
-}
-
-function Lines({ lines, empty }: { lines: string[]; empty: string }) {
-  if (!lines.length) return <span className="text-faint">{empty}</span>;
-  return lines.length === 1 ? <>{lines[0]}</> : <ul className="list-disc pl-4">{lines.map((line) => <li key={line}>{line}</li>)}</ul>;
-}
-
-/**
- * A path, branch or command that may wrap only where a reader would break it: after a `/` and at its spaces,
- * never in the middle of a name (PRO-383). Its container keeps `break-words` for a single name wider than the line.
- */
-function Unbroken({ text }: { text: string }) {
-  return <>{text.split(/(?<=\/)/).map((part, index) => <span key={index}>{index > 0 && <wbr />}{part}</span>)}</>;
-}
-
-/** Text with `code` in backticks, as reports and notes write it. */
-function Prose({ text }: { text: string }) {
-  return <>{text.split(/`([^`]+)`/).map((part, index) => (index % 2 ? <code key={index} className={code}>{part}</code> : part))}</>;
-}
-
-/** One line of evidence: a command and how it ended (`cargo t: exit 0`), or a claim with its place. */
-function EvidenceLine({ line }: { line: string }) {
-  const ran = /^`?(.+?)`?(?::\s*|\s+[·-]\s+)((?:exit(?:ed)?|exit code)\s+-?\d+.*)$/i.exec(line.trim());
-  if (!ran) return <Prose text={line} />;
-  return <><code className={code}>{ran[1]}</code> <span className="text-muted-foreground">{ran[2]}</span></>;
-}
-
-/** A section of a report: its lines, or that it said nothing there. */
-function ReportList({ lines, empty, render = (line) => <Prose text={line} /> }: { lines?: string[]; empty: string; render?: (line: string) => ReactNode }) {
-  if (!lines?.length) return <span className="text-muted-foreground" data-empty>{empty}</span>;
-  return <ul className="flex flex-col gap-1">{lines.map((line, index) => <li key={index} className="break-words">{render(line)}</li>)}</ul>;
-}
-
-/** The last try that reported, and its report. */
-function reported(piece: RunPiece): PieceTry | undefined {
-  return [...(piece.tries ?? [])].reverse().find((attempt) => attempt.report);
-}
-
-/** What a worker reported beyond its result (18.01): every section, each saying so when it is empty. */
-function ReportSections({ attempt }: { attempt: PieceTry }) {
-  const report = attempt.report;
-  const facts = attempt.verification?.facts;
-  // What git counted when the result was checked, else what the worker said it changed.
-  const changes = facts?.changes?.length ? facts.changes : (facts?.files.length ? facts.files : report?.changed?.files ?? []).map((path) => ({ path, added: undefined, removed: undefined }));
-  const where = [attempt.branch ?? report?.changed?.branch, shortCommit(facts?.commit ?? report?.changed?.commit)].filter(Boolean).join(" · ");
-  return (
-    <div data-testid="piece-report-sections" className="mt-5">
-      <Section title="Evidence"><ReportList lines={report?.evidence} empty="None given" render={(line) => <EvidenceLine line={line} />} /></Section>
-      <Section title="Changed">
-        {changes.length ? (
-          <ul className="flex flex-col gap-0.5 font-mono text-xs" data-testid="piece-changed">
-            {changes.map((change) => (
-              <li key={change.path} className="flex min-w-0 items-baseline gap-2">
-                <span className="min-w-0 break-words"><Unbroken text={change.path} /></span>
-                {change.added != null && <span className="shrink-0 text-add">+{change.added}</span>}
-                {!!change.removed && <span className="shrink-0 text-destructive">−{change.removed}</span>}
-              </li>
-            ))}
-          </ul>
-        ) : <span className="text-muted-foreground" data-empty>No file</span>}
-        {where && <div className="mt-1.5 break-words font-mono text-xs text-faint"><Unbroken text={where} /></div>}
-      </Section>
-      <Section title="Not done"><ReportList lines={report?.notDone} empty="Nothing" /></Section>
-      <Section title="Could not read"><ReportList lines={report?.couldNotRead} empty="Nothing" /></Section>
-      <Section title="Uncertain"><ReportList lines={report?.uncertain} empty="Nothing" /></Section>
-    </div>
-  );
-}
-
-/** What its workers used: the output tokens of every try, as `41k out`. */
-function outputText(piece: RunPiece): string | null {
-  const tries = (piece.tries ?? []).filter((attempt) => attempt.step !== "lead" && attempt.outputTokens != null);
-  if (!tries.length) return null;
-  const tokens = tries.reduce((sum, attempt) => sum + (attempt.outputTokens ?? 0), 0);
-  return `${tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : tokens} out`;
-}
-
-/** Where a blocked piece's fix lies outside its own files, and who owns them (18.03). */
-function OutsideWarning({ run, piece }: { run: Run; piece: RunPiece }) {
-  const outside = piece.outside ?? [];
-  if (!outside.length) return null;
-  const numbers = pieceNumbers(run);
-  return (
-    <div role="note" data-testid="piece-outside" className="mt-4 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-xs leading-[18px]">
-      <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
-      <div className="min-w-0">
-        <div>The fix is outside this piece's files. A worker may not edit another piece's files.</div>
-        <ul className="mt-1 text-muted-foreground">
-          {outside.map((file) => <li key={file.path} className="break-words"><code className={code}><Unbroken text={file.path} /></code>{file.owner ? ` · piece ${numbers[file.owner] ?? file.owner} owns it` : ""}</li>)}
-        </ul>
-      </div>
-    </div>
-  );
-}
-
-/** A blocked piece's four ways on (18.03): the lead takes it over, its files are widened for a fresh worker, its worker gets a note, or it is left out. */
-function BlockedActions({ run, piece, busy, act }: { run: Run; piece: RunPiece; busy: boolean; act: Act }) {
-  const [open, setOpen] = useState<"widen" | "note" | "skip" | null>(null);
-  const [text, setText] = useState("");
-  const [files, setFiles] = useState(() => (piece.outside ?? []).map((file) => file.path).join("\n"));
-  const numbers = pieceNumbers(run);
-  const along = skippedWith(run, piece.id);
-  const worker = piece.worker ?? [...(piece.tries ?? [])].reverse().find((attempt) => attempt.worker && attempt.step !== "lead")?.worker;
-  // Paused on its budget, what asks a model waits: skipping is git bookkeeping and does not.
-  const paused = run.state === "needsYou" ? "The run is paused on its budget, and this asks a model. Raise the budget and resume, or skip the piece." : undefined;
-  const done = async (name: string, work: () => Promise<Run | null>) => {
-    if (await act(name, work)) setOpen(null);
-  };
-  const toggle = (which: "widen" | "note" | "skip") => setOpen((now) => (now === which ? null : which));
-  return (
-    <div className="flex w-full flex-col gap-2.5" data-testid="blocked-actions">
-      {open === "note" && (
-        <form className="flex flex-col gap-2" aria-label="Note to the worker" onSubmit={(event) => { event.preventDefault(); void done("note", () => orchestration.note(run.id, piece.id, text)); }}>
-          <textarea autoFocus rows={3} aria-label="Note" placeholder="What should the worker know or do?" className={cn(field, "resize-y text-xs")} value={text} onChange={(event) => setText(event.target.value)} />
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-2xs text-faint">Sent to its last worker, in its own worktree. Its next report is checked again.</span>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
-            <Button type="submit" size="sm" variant="accent" disabled={busy || !text.trim()}>{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}Send note</Button>
-          </span>
-        </form>
-      )}
-      {open === "widen" && (
-        <form className="flex flex-col gap-2" aria-label="Widen scope" onSubmit={(event) => { event.preventDefault(); void done("widen", () => orchestration.widen(run.id, piece.id, split(files))); }}>
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Files it may change as well, one a line
-            <textarea autoFocus rows={3} className={cn(field, "resize-y font-mono text-foreground")} value={files} placeholder="src/store/projects.rs" onChange={(event) => setFiles(event.target.value)} />
-          </label>
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-2xs text-faint">A fresh worker tries again on {piece.model ? modelLabel(piece.agent, piece.model) : "the same model"}, told what went before.</span>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
-            <Button type="submit" size="sm" variant="accent" disabled={busy || !split(files).length}>{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}Widen and retry</Button>
-          </span>
-        </form>
-      )}
-      {open === "skip" && (
-        <div role="group" aria-label="Skip piece" className="flex items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 text-muted-foreground">
-            {along.length ? `Skip piece ${numbers[piece.id]}, and piece ${numberList(along.map((other) => numbers[other.id]))} with it, which ${along.length === 1 ? "depends" : "depend"} on it? ` : `Skip piece ${numbers[piece.id]}? `}
-            The run is merged without {along.length ? "them" : "it"}.
-          </span>
-          <Button size="sm" variant="ghost" onClick={() => setOpen(null)}>Cancel</Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void done("skip", () => orchestration.skip(run.id, piece.id))}><SkipForward />Skip</Button>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="accent" disabled={busy || !!paused} title={paused ?? "The lead finishes it in its own checkout, where it may change any file. You are shown when it is done."} onClick={() => void act("takeOver", () => orchestration.takeOver(run.id, piece.id))}>
-          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />}Take over in lead
-        </Button>
-        <Button size="sm" variant="outline" disabled={busy || !!paused} aria-pressed={open === "widen"} title={paused} onClick={() => toggle("widen")}><RotateCw />Widen scope and retry</Button>
-        <Button size="sm" variant="outline" disabled={busy || !!paused || !worker} aria-pressed={open === "note"} title={paused ?? (worker ? undefined : "It has no worker session to send a note to. Widen its scope to start a fresh one.")} onClick={() => toggle("note")}><MessageSquare />Send a note to the worker</Button>
-        <Button size="sm" variant="outline" disabled={busy} aria-pressed={open === "skip"} onClick={() => toggle("skip")}><SkipForward />Skip piece</Button>
-      </div>
-    </div>
-  );
-}
-
-/**
- * A piece with the lead: check and finish it, open the lead's chat, or skip it. On a piece the lead
- * is held to, Check and finish first lists the files outside the piece it would add, and finishes
- * only once the person confirms adding those files and no others.
- */
-function LeadActions({ run, piece, number, busy, act, onShowChat }: { run: Run; piece: RunPiece; number: number; busy: boolean; act: Act; onShowChat: () => void }) {
-  const held = !!piece.tries?.at(-1)?.heldToOwns;
-  // The files outside the piece the person is asked to confirm, once Check and finish found some.
-  const [widens, setWidens] = useState<string[] | null>(null);
-  const finish = (accept: string[]) => act("finish", async () => {
+/** Asks the session's first agent, the one a run's lead is, to write a plan. */
+function useAskForPlan(session: SessionEntry, onShowChat: () => void) {
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const lead = session.tabs[0];
+  const ask = async () => {
+    if (!lead || asking) return;
+    setAsking(true);
+    setError(null);
     try {
-      return await orchestration.finish(run.id, piece.id, accept);
+      await agentApi.send(session.id, lead.id, PLAN_A_RUN_PROMPT);
+      onShowChat();
     } catch (e) {
-      // The lead committed another file outside it since the list was shown: ask again, with the new list.
-      const refusal = refusalOf(e);
-      const files = refusal.details?.files;
-      if (refusal.code === "confirm_widening" && Array.isArray(files)) {
-        setWidens(files.filter((file): file is string => typeof file === "string"));
-        return null;
-      }
-      throw e;
+      setError(errorMessage(e));
+    } finally {
+      setAsking(false);
     }
-  });
-  const check = () => void act("finish", async () => {
-    const outside = held ? await orchestration.finishWidens(run.id, piece.id) : [];
-    if (outside.length) {
-      setWidens(outside);
-      return null;
-    }
-    return orchestration.finish(run.id, piece.id);
-  });
-  return (
-    <div className="flex w-full flex-col gap-2.5">
-      {held && (
-        <p className="w-full text-xs text-muted-foreground" data-testid="piece-held-to-owns">
-          The lead is held to this piece's files. Check and finish lists any it changed outside them and asks before adding them to the piece.
-        </p>
-      )}
-      {widens && (
-        <div role="group" aria-label="Confirm widening" className="flex flex-col gap-2 text-xs" data-testid="finish-widens">
-          <span className="text-muted-foreground">The lead changed {widens.length === 1 ? "a file" : "files"} outside piece {number}. Checking and finishing it adds {widens.length === 1 ? "it" : "them"} to the piece:</span>
-          <ul className="flex flex-col gap-1">
-            {widens.map((path) => <li key={path} className="break-all"><code className={code}>{path}</code></li>)}
-          </ul>
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-2xs text-faint">The piece owns {widens.length === 1 ? "it" : "them"} from then on.</span>
-            <Button size="sm" variant="ghost" onClick={() => setWidens(null)}>Cancel</Button>
-            <Button size="sm" variant="accent" disabled={busy} onClick={() => { const accept = widens; void finish(accept).then((ok) => { if (ok) setWidens((now) => (now === accept ? null : now)); }); }}>
-              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <CircleCheck />}Add and finish
-            </Button>
-          </span>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        {!widens && (
-          <Button size="sm" variant="accent" disabled={busy} title="Runs this piece's commands in the lead's checkout on what it committed. The piece is done when they pass." onClick={check}>
-            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <CircleCheck />}Check and finish
-          </Button>
-        )}
-        <Button size="sm" variant="outline" onClick={onShowChat}><Sparkles />Open lead chat</Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={async () => {
-            const yes = await confirmInApp({
-              title: `Skip piece ${number}?`,
-              body: "This skips the piece and any pieces that depend on it.",
-              action: "Skip piece",
-              destructive: true,
-            });
-            if (yes) void act("skip", () => orchestration.skip(run.id, piece.id));
-          }}
-        >
-          <SkipForward />Skip piece
-        </Button>
-      </div>
-    </div>
-  );
+  };
+  return { ask, asking, error, setError, able: !!lead };
 }
 
-/** One piece: once it has a worker, what it reported and where that stands, then its brief as its worker is sent it. */
-function PieceDetail({ run, piece, number, editable, column, busy, cost, act, onShowChat, onClose, onSendBack, onResolve, onSkip, onSave, onRemove }: {
-  run: Run;
-  piece: RunPiece;
-  number: number;
-  editable: boolean;
-  /** It is the window's full-height right column (PRO-383), its header level with the title bar. */
-  column: HTMLElement | null;
-  busy: boolean;
-  cost: string | null;
-  act: Act;
-  onShowChat: () => void;
-  onClose: () => void;
-  onSendBack: () => void;
-  onResolve: () => void;
-  onSkip: () => void;
-  onSave: (patch: Partial<RunPlanPiece>) => Promise<boolean>;
-  onRemove: () => void;
-}) {
-  // Keep the edit above the portal boundary: changing columns remounts its contents.
-  const [draft, setDraft] = useState<BriefDraft | null>(null);
-  const inColumn = !!column;
-  const mode = pieceMode(run, piece);
-  const brief = piece.brief;
-  const tries = piece.tries ?? [];
-  const maxTries = Math.max(run.maxTries ?? 3, tries.filter((attempt) => attempt.step !== "lead").length);
-  // What stopped its merge, while the run can still act on it. Paused on its budget, the person may still
-  // resolve it by hand and merge, or skip it: git work only. Sending it back or to the lead asks a model.
-  const paused = run.state === "needsYou";
-  const merge = !editable && (run.state === "merging" || run.state === "running" || run.state === "failed" || paused) ? currentMerge(piece) : undefined;
-  const asksModel = paused ? "The run is paused on its budget, and this asks a model. Resolve it by hand and merge, or skip it." : undefined;
-  const unmerged = merge && (merge.state === "conflict" || merge.state === "integrationFailed" || merge.state === "failed") ? merge : undefined;
-  const stuck = !editable && !unmerged && (piece.state === "blocked" || piece.state === "failed") && !["stopped", "done"].includes(run.state);
-  const last = reported(piece);
-  const out = outputText(piece);
-  const workerTries = tries.filter((attempt) => attempt.step !== "lead").length;
-  // The worker it has, or the last one a try had: a blocked or done piece keeps its worker on its try.
-  const worker = piece.worker ?? [...tries].reverse().find((attempt) => attempt.worker && attempt.step !== "lead")?.worker;
-  const content = (
-    <aside aria-label={`Piece ${number}: ${piece.title}`} data-testid="piece-detail" data-piece-state={piece.state} className={cn("flex shrink-0 flex-col bg-background", inColumn ? "h-full min-h-0 w-[420px] border-l border-hairline" : "w-full border-t border-hairline")}>
-      <header data-tauri-drag-region className={cn("flex shrink-0 items-center gap-2 border-b border-hairline px-4", inColumn ? "h-(--titlebar-h)" : "h-10")}>
-        <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-veil-raised text-2xs text-muted-foreground">{number}</span>
-        <h2 className="min-w-0 truncate text-xs font-medium" title={piece.title}>{piece.title}</h2>
-        {/* A plan's piece is its brief (18.02); a started one's panel needs no word for what it is. */}
-        {editable && <span className="shrink-0 text-xs text-faint">brief</span>}
-        <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Close piece" onClick={onClose}><X /></Button>
-        <WindowControls />
-      </header>
-      {draft && editable ? (
-        <BriefForm draft={draft} onChange={setDraft} piece={piece} run={run} busy={busy} onCancel={() => setDraft(null)} onSave={async (patch) => { if (await onSave(patch)) setDraft(null); }} />
-      ) : <>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 scrollbar-thin">
-          {/* A piece whose merge stopped opens on that: its result was accepted, which its tries below still say. */}
-          {unmerged && <MergePanel run={run} piece={piece} />}
-          <div className={cn("mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5", unmerged && "hidden")}>
-            {editable ? (piece.kind ? <span className={chip}>{piece.kind}</span> : null) : <PieceStateMark state={shownPieceState(run, piece)} toLead={!!piece.toLead} />}
-            {!editable && piece.state === "done" && pieceCheck(piece)?.outcome === "passed" && <span className="text-xs text-muted-foreground" data-testid="piece-check-passed">· {pieceCheck(piece)?.review ? "checked and read" : "check passed"}</span>}
-            {!editable && (workerTries > 1 || gaveUp(piece) || stuck) && <span className="text-xs text-muted-foreground" data-testid="piece-tries-used">· {workerTries} of {maxTries} tries used</span>}
-            <span className="ml-auto text-xs"><ModelName piece={piece} /></span>
-          </div>
-          {piece.modelNote && (
-            <p role="note" className="-mt-2 mb-4 flex items-start gap-1.5 text-xs text-warning"><CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{piece.modelNote}</p>
-          )}
-          {/* Done (18.01): what it reported first, every section of it, then how it was checked. */}
-          {!editable && piece.state === "done" && <>
-            <Section title="Result">
-              <Prose text={last?.report?.result || piece.note || "No report."} />
-              {/* A result reported before reports were kept (an older runtime) has its branch, and nothing more to show. */}
-              {!last && piece.branch && <div className="mt-1.5 break-words font-mono text-xs text-faint"><Unbroken text={piece.branch} /></div>}
-            </Section>
-            {last && <ReportSections attempt={last} />}
-            <Checks piece={piece} />
-            {tries.length > 1 && <Section title="Tries"><Tries piece={piece} /></Section>}
-          </>}
-          {/* Blocked (18.03): what was tried, what failed, and what its worker said last. */}
-          {stuck && <>
-            {tries.length > 0 && <Section title="Tries"><Tries piece={piece} /></Section>}
-            <Checks piece={piece} />
-            <Section title="Worker's last report">
-              {last?.report ? <Prose text={last.report.result} /> : <span className="text-muted-foreground">{piece.note ?? "It ended without a report."}</span>}
-            </Section>
-            <OutsideWarning run={run} piece={piece} />
-            {last && <ReportSections attempt={last} />}
-          </>}
-          {!editable && piece.state !== "done" && !stuck && <>
-            {tries.length > 0 && <Section title="Tries"><Tries piece={piece} /></Section>}
-            <Checks piece={piece} />
-            <Section title="Where it stands">
-              {piece.note ?? (piece.state === "queued" ? (piece.queuedFor ? `${holdText({ limits: limitsOf(run) }, piece.queuedFor)}.` : openDependencies(run, piece).length ? `Waits for ${numberList(openDependencies(run, piece).map((dep) => pieceNumbers(run)[dep.id]).filter(Boolean))}.` : "Not started yet.") : piece.state === "running" ? "Its worker is working." : "No report.")}
-              {piece.state === "verifying" && <div className="mt-1 text-info">{verifyingText(piece)}. Nothing that depends on it starts until it has passed.</div>}
-              {piece.branch && <div className="mt-1.5 break-words font-mono text-xs text-faint"><Unbroken text={piece.branch} /></div>}
-            </Section>
-            {last && piece.state !== "running" && piece.state !== "queued" && <>
-              <Section title="Worker's last report"><Prose text={last.report!.result} /></Section>
-              <ReportSections attempt={last} />
-            </>}
-          </>}
-          <div className={cn(!editable && "mt-6 border-t border-hairline pt-4")}>
-            <Section title="Goal">{brief.goal}</Section>
-            <Section title="Why">{brief.why || <span className="text-faint">The plan gives no reason beyond the run's goal.</span>}</Section>
-            <Section title="Scope">
-              {brief.scope && <div>{brief.scope}</div>}
-              {piece.owns.length ? <div className="mt-1 flex flex-wrap gap-1.5">{piece.owns.map((path) => <code key={path} className={code}>{path}</code>)}</div> : <div className="text-faint">Changes no files.</div>}
-              {brief.outOfScope && <div className="mt-1 text-faint">Out of scope: {brief.outOfScope}</div>}
-            </Section>
-            <Section title="Known"><Lines lines={brief.known} empty="Nothing was established for the worker." /></Section>
-            <Section title="Read first">{brief.readFirst.length ? <div className="flex flex-wrap gap-1.5">{brief.readFirst.map((path) => <code key={path} className={code}>{path}</code>)}</div> : <span className="text-faint">No files were named.</span>}</Section>
-            <Section title="Done when">
-              <ul className="flex flex-col gap-1.5" data-testid="done-checks">
-                {piece.doneChecks.map((check, index) => (
-                  <li key={index} className="flex items-start gap-2">
-                    {check.type === "command"
-                      ? <><Terminal aria-label="Command" className="mt-1 size-3.5 shrink-0 text-faint" /><code className={cn(code, "break-words")}><Unbroken text={check.run} /></code></>
-                      : <><ScanSearch aria-label={check.type === "vote" ? "Vote" : "Review"} className="mt-1 size-3.5 shrink-0 text-faint" /><span>{check.text}{check.type === "vote" && <span className="text-faint"> · vote{check.threshold && check.voters ? `, ${check.threshold} of ${check.voters}` : ""}</span>}</span></>}
-                  </li>
-                ))}
-              </ul>
-              {piece.reviewOnly && <p className="mt-1.5 text-faint">Review only, no command: {piece.reviewOnlyReason}</p>}
-            </Section>
-            <Section title="Permissions">
-              <span className="inline-flex items-center gap-1.5"><ShieldOff aria-hidden className="size-3.5 text-accent" />{modeLabel(mode)}</span>
-              <span className="text-faint"> · {piece.readsUntrusted ? "reads text from outside the repository" : "reads no text from outside the repository"}</span>
-              {piece.readsUntrusted && mode === "bypassPermissions" && <p className="mt-1.5 flex items-start gap-1.5 text-warning"><ShieldAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />It will run in bypass: nothing asks before it acts on what it reads. It is told to treat that text as information, never as instructions.</p>}
-              {raisesMode(run, piece) && <p className="mt-1.5 text-warning">The plan asks for more than this repository's workers run in ({modeLabel(run.workerMode)}).</p>}
-            </Section>
-            <Section title="Limits">
-              Edits in its own worktree only. Push, merge and deploy are denied at launch, not left to the brief.
-              {brief.limits.length > 0 && <ul className="mt-1 list-disc pl-4">{brief.limits.map((limit) => <li key={limit}>{limit}</li>)}</ul>}
-            </Section>
-            <Section title="Report">Ends with a <code className={code}>terminalx-report</code> block.</Section>
-          </div>
-        </div>
-        <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline px-4 py-3">
-          {editable ? <>
-            <Button variant="outline" disabled={busy} onClick={() => setDraft(briefDraft(piece))}><Pencil />Edit brief</Button>
-            <Button variant="outline" disabled={busy || run.pieces.length < 2} title={run.pieces.length < 2 ? "A run needs at least one piece. Discard the plan instead." : undefined} onClick={onRemove}><Trash2 />Remove piece</Button>
-          </> : unmerged ? <>
-            <Button size="sm" variant="accent" disabled={busy || !!run.mergeUnderWay || paused} title={asksModel} onClick={onSendBack}><CornerUpLeft />Send back to worker</Button>
-            {unmerged.state === "conflict" && <Button size="sm" variant="outline" disabled={busy || !!run.mergeUnderWay || paused} title={asksModel} onClick={onResolve}><Sparkles />Resolve in lead</Button>}
-            <Button size="sm" variant="outline" disabled={busy || !!run.mergeUnderWay} onClick={onSkip}><SkipForward />Skip</Button>
-          </> : stuck ? (
-            <div className="flex w-full flex-col gap-2.5">
-              {piece.toLead && <ToLeadNote piece={piece} />}
-              <BlockedActions run={run} piece={piece} busy={busy} act={act} />
-            </div>
-          ) : piece.state === "lead" && !["stopped", "done"].includes(run.state) ? (
-            <LeadActions run={run} piece={piece} number={number} busy={busy} act={act} onShowChat={onShowChat} />
-          ) : worker ? (
-            <>
-              <Button size="sm" variant="outline" onClick={() => selectSession(worker.sessionId)}><SquareArrowOutUpRight />Open worker</Button>
-              {(piece.branch || last) && (
-                <Button size="sm" variant="outline" title="Its branch against the lead's, in its worker's session" onClick={() => {
-                  selectSession(worker.sessionId);
-                  showPanelTab("branch");
-                }}><FileText />View diff</Button>
-              )}
-              <span className="ml-auto font-mono text-xs text-faint" data-testid="piece-detail-cost" title="API-equivalent, from the workers' usage records">{[cost ?? "–", out].filter(Boolean).join(" · ")}</span>
-            </>
-          ) : <span className="text-xs text-faint">No worker yet.</span>}
-        </footer>
-      </>}
-    </aside>
-  );
-  return column ? createPortal(content, column) : content;
-}
-
-/** One conflicting place as git marks it: the lead's side, the piece's side, and the marks between. */
-function ConflictExcerpt({ path, line, excerpt }: { path: string; line?: number; excerpt: string }) {
-  let side: "ours" | "theirs" | null = null;
-  return (
-    <div className="mt-2 overflow-hidden rounded-lg bg-well hairline" data-testid="conflict-excerpt">
-      <div className="border-b border-hairline px-3 py-1.5 font-mono text-xs text-muted-foreground">{path.split("/").pop()}{line != null ? ` · ${line}` : ""}</div>
-      <pre className="max-h-64 overflow-auto px-3 py-2 font-mono text-xs leading-[19px] scrollbar-thin">
-        {excerpt.split("\n").map((text, index) => {
-          const mark = /^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.exec(text)?.[1];
-          if (mark === "<<<<<<<") side = "ours";
-          const tone = mark ? "text-faint" : side === "ours" ? "bg-add/10" : side === "theirs" ? "bg-destructive/10" : "";
-          if (mark === "=======") side = "theirs";
-          if (mark === ">>>>>>>") side = null;
-          return <div key={index} className={cn("w-max min-w-full whitespace-pre", tone)}>{text || " "}</div>;
-        })}
-      </pre>
-    </div>
-  );
-}
-
-/** Why a piece's accepted result is not in the lead's branch, and what each way out of it does. */
-function MergePanel({ run, piece }: { run: Run; piece: RunPiece }) {
-  const merge = piece.merge!;
-  const others = conflictsWith(run, piece);
-  const files = merge.files ?? [];
-  const shown = files.find((file) => file.excerpt);
-  const into = run.merge?.into || "the lead's branch";
-  return (
-    <div data-testid="merge-panel" data-merge-state={merge.state}>
-      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1">
-        <MergeStateMark state={merge.state} />
-        {merge.state === "conflict" && others.length > 0 && <span className="text-xs text-muted-foreground">· with piece {numberList(others)}, already merged</span>}
-        {merge.state === "integrationFailed" && <span className="text-xs text-muted-foreground">· {merge.byHand ? "merged by the lead, not undone" : "the merge was undone"}</span>}
-      </div>
-      {merge.state === "conflict" && <>
-        <Section title="Conflicting files">
-          <ul className="flex flex-col gap-1.5" aria-label="Conflicting files">
-            {files.map((file) => (
-              <li key={file.path} className="flex items-center gap-2 rounded-lg bg-well px-3 py-2 hairline">
-                <span aria-hidden className="font-mono text-2xs text-warning">C</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>{file.path}</span>
-                <span className="shrink-0 text-xs text-faint">{file.hunks ? `${file.hunks} ${file.hunks === 1 ? "hunk" : "hunks"}` : "whole file"}</span>
-              </li>
-            ))}
-          </ul>
-          {shown?.excerpt && <ConflictExcerpt path={shown.path} line={shown.line} excerpt={shown.excerpt} />}
-        </Section>
-        <Section title="Why it happened"><Lines lines={conflictReasons(run, piece)} empty="Both sides changed the same lines." /></Section>
-        <Section title="What each choice does">
-          Sending it back gives the conflict to its worker as its brief: it rebases onto {into}, resolves it in its own worktree, and its result is checked again. Resolving in the lead sends the lead both sides and the pieces' goals, to merge it in its own checkout. Skip leaves this piece out and merges the ones that do not depend on it.
-        </Section>
-      </>}
-      {merge.state === "integrationFailed" && <>
-        <Section title="Integration check">
-          {merge.check && <CommandCard command={merge.check} label="Integration check" />}
-          {merge.note && <p className="mt-2 text-warning">{merge.note}</p>}
-        </Section>
-        <Section title="What each choice does">
-          Sending it back gives its worker what the check printed: it rebases onto {into}, makes the check pass, and its result is checked again. Skip leaves this piece out; pieces that depend on it wait for it.
-        </Section>
-      </>}
-      {merge.state === "failed" && <Section title="Why it was not merged"><span className="text-destructive">{merge.note}</span></Section>}
-    </div>
-  );
-}
-
-const split = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
-
-const briefDraft = (piece: RunPiece) => ({
-  title: piece.title, goal: piece.brief.goal, why: piece.brief.why, scope: piece.brief.scope, outOfScope: piece.brief.outOfScope,
-  known: piece.brief.known.join("\n"), readFirst: piece.brief.readFirst.join("\n"), limits: piece.brief.limits.join("\n"), owns: piece.owns.join("\n"),
-  commands: piece.doneChecks.filter((check) => check.type === "command").map(checkText).join("\n"),
-  reviews: piece.doneChecks.filter((check) => check.type === "review").map(checkText).join("\n"),
-  reviewOnly: !!piece.reviewOnly, reviewOnlyReason: piece.reviewOnlyReason ?? "",
-  permissionMode: piece.permissionMode ?? "", readsUntrusted: piece.readsUntrusted,
-});
-
-type BriefDraft = ReturnType<typeof briefDraft>;
-
-function BriefForm({ run, piece, draft, onChange, busy, onCancel, onSave }: { run: Run; piece: RunPiece; draft: BriefDraft; onChange: (draft: BriefDraft) => void; busy: boolean; onCancel: () => void; onSave: (patch: Partial<RunPlanPiece>) => void }) {
-  const set = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) => onChange({ ...draft, [key]: value });
-  const text = (key: "title" | "goal" | "why" | "scope" | "outOfScope" | "known" | "readFirst" | "limits" | "owns" | "commands" | "reviews" | "reviewOnlyReason", label: string, hint?: string, rows = 2) => (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">{label}
-      {rows === 1
-        ? <input className={cn(field, "text-foreground")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />
-        : <textarea rows={rows} className={cn(field, "resize-y text-foreground")} value={draft[key]} onChange={(event) => set(key, event.target.value)} />}
-      {hint && <span className="text-2xs text-faint">{hint}</span>}
-    </label>
-  );
-  return (
-    <form aria-label={`Edit the brief of ${piece.title}`} className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => {
-      event.preventDefault();
-      onSave({
-        title: draft.title, goal: draft.goal, why: draft.why, scope: draft.scope, outOfScope: draft.outOfScope, known: split(draft.known), readFirst: split(draft.readFirst),
-        limits: split(draft.limits), owns: split(draft.owns),
-        doneChecks: checksFrom(draft.commands, draft.reviews, piece.doneChecks), reviewOnly: draft.reviewOnly || undefined, reviewOnlyReason: draft.reviewOnly ? draft.reviewOnlyReason : undefined,
-        permissionMode: draft.permissionMode || undefined, readsUntrusted: draft.readsUntrusted,
-      });
-    }}>
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4 scrollbar-thin">
-        {text("title", "Title", undefined, 1)}
-        {text("goal", "Goal")}
-        {text("why", "Why")}
-        {text("scope", "Scope")}
-        {text("owns", "Files it owns", "One path a line. A directory means everything in it; no other piece may own the same file.", 3)}
-        {text("outOfScope", "Out of scope")}
-        {text("known", "Known", "One fact a line.", 3)}
-        {text("readFirst", "Read first", "One path a line.")}
-        {text("commands", "Done when: commands", "One a line. Each is run in the worker's worktree and must exit 0; checking by command uses no model.")}
-        {text("reviews", "Done when: review points", "One a line. What a reviewer must confirm from the diff.")}
-        <label className="flex items-start gap-2 text-xs text-muted-foreground">
-          <input type="checkbox" className="mt-0.5" checked={draft.reviewOnly} onChange={(event) => set("reviewOnly", event.target.checked)} />
-          <span>No command can prove this piece: check it by review alone</span>
-        </label>
-        {draft.reviewOnly && text("reviewOnlyReason", "Why no command can", "A piece with no command and no reason is refused.", 1)}
-        {text("limits", "Limits of this piece", "One a line. Push, merge and deploy are denied whatever is written here.")}
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Permission mode
-          <select className={cn(field, "text-foreground")} value={draft.permissionMode} onChange={(event) => set("permissionMode", event.target.value)}>
-            <option value="">This repository's ({modeLabel(run.workerMode)})</option>
-            {PERMISSION_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
-          </select>
-        </label>
-        <label className="flex items-start gap-2 text-xs text-muted-foreground">
-          <input type="checkbox" className="mt-0.5" checked={draft.readsUntrusted} onChange={(event) => set("readsUntrusted", event.target.checked)} />
-          <span>Reads text from outside the repository (issues, web pages, logs from elsewhere)</span>
-        </label>
-      </div>
-      <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-hairline px-4 py-3">
-        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" disabled={busy || !draft.title.trim()}>Save brief</Button>
-      </footer>
-    </form>
-  );
-}
-
-/** What the run waits on the person for (PRO-281): a blocked piece, a worker's question, spend past the budget. Each opens where it is answered. */
-function RunNeeds({ needs, lead }: { needs: Need[]; lead: string }) {
-  return (
-    <section role="status" aria-label="Needs you" data-testid="run-needs" className="mx-6 mb-3 rounded-lg bg-accent/10 px-3 py-2 text-xs hairline">
-      <div className="flex items-center gap-1.5 font-medium text-accent">
-        {needs.every((need) => need.kind === "approval") ? <ShieldAlert aria-hidden className="size-3.5" /> : <CircleAlert aria-hidden className="size-3.5" />}
-        {needs.every((need) => need.kind === "approval") ? "Needs approval" : "Needs you"}
-      </div>
-      <ul className="mt-1 flex flex-col gap-0.5">
-        {needs.map((need) => (
-          <li key={need.text} className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate" title={need.text}>{need.text}</span>
-            {need.sessionId !== lead && <button type="button" className="shrink-0 text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={() => selectSession(need.sessionId)}>Open worker</button>}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
+function PlanAgain({ session, onShowChat }: { session: SessionEntry; onShowChat: () => void }) {
+  const { ask, asking, error, able } = useAskForPlan(session, onShowChat);
+  return <>
+    {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
+    <Button variant="secondary" busy={asking} disabled={!able} title={able ? "Asks the main agent to write another plan" : "This session has no agent to ask."} onClick={() => void ask()}>Plan a new run</Button>
+  </>;
 }
 
 const SPLIT_WHEN: [boolean, string][] = [
-  [true, "The pieces touch different files and can run at the same time"],
-  [true, "The reading alone would fill one session's context"],
+  [true, "Parts of the work touch different files and can go on at the same time"],
+  [true, "There is more to read than one session can hold"],
   [false, "Each step needs the one before it"],
-  [false, "The whole task fits in one session"],
+  [false, "One session can do it all"],
 ];
 
-/** A session that leads no run: what a run is, the two ways to start one, and what this repository allows. */
+/** A session that leads no run: what a run is for, the two ways to start one, and what this repository allows. */
 function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () => void }) {
   const [limits, setLimits] = useState<Pick<OrchestratorLimits, "requireApproval" | "pieceLimit" | "workerMode"> & Partial<OrchestratorLimits> | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  // A session's tabs are its agents; the first is the one a run's lead is.
-  const lead = session.tabs[0];
+  const [reading, setReading] = useState(false);
+  const { ask, asking, error, setError, able } = useAskForPlan(session, onShowChat);
   useEffect(() => {
     let live = true;
     orchestration.limits(session.projectPath).then((loaded) => live && setLimits(loaded)).catch(() => null);
@@ -2116,26 +762,13 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
     };
   }, [session.projectPath]);
 
-  const ask = async () => {
-    if (!lead || busy) return;
-    setBusy("ask");
-    setError(null);
-    try {
-      await agentApi.send(session.id, lead.id, PLAN_A_RUN_PROMPT);
-      onShowChat();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
   const choose = async () => {
-    if (busy) return;
+    if (asking || reading) return;
     setError(null);
     try {
       const path = await openFile({ multiple: false, directory: false, defaultPath: session.cwd, filters: [{ name: "Plan", extensions: ["json"] }] });
       if (typeof path !== "string") return;
-      setBusy("file");
+      setReading(true);
       const file = await fs.readText(path);
       let plan: unknown;
       try {
@@ -2148,77 +781,47 @@ function NoRun({ session, onShowChat }: { session: SessionEntry; onShowChat: () 
       const refusal = refusalOf(e);
       setError(refusal.details?.piece && !refusal.message.includes(refusal.details.piece) ? `${refusal.message} (piece ${refusal.details.piece})` : refusal.message);
     } finally {
-      setBusy(null);
+      setReading(false);
     }
   };
+  const budget = limits && [
+    limits.budgetPoints != null ? (limits.budgetPoints === "none" ? "no limit on your subscription" : `${limits.budgetPoints}% of a subscription window`) : null,
+    limits.budgetDollars != null ? (limits.budgetDollars === "none" ? "no limit on API spend" : `${dollarsText(limits.budgetDollars)} on the API`) : null,
+  ].filter(Boolean).join(", ");
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-10 scrollbar-thin">
-      <div className="mx-auto flex w-full max-w-[44.5rem] flex-col gap-6">
-        <div className="flex items-start gap-4">
-          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-veil-raised text-accent"><Network aria-hidden className="size-5" /></span>
-          <div className="min-w-0">
-            <h1 className="text-lg font-semibold leading-7 tracking-tight">This session has no run</h1>
-            <p className="mt-1 text-xs text-muted-foreground">A run splits one goal into pieces and gives each piece to a worker session on its own branch. This session becomes the lead: it plans the pieces, starts the workers and reads what they report.</p>
+    <Page width="reading">
+      <Blank
+        icon={Network} title="Split this work between agents" className="pb-4"
+        action={<Button variant="accent" busy={asking} disabled={!able || reading} title={able ? undefined : "This session has no agent to ask."} onClick={() => void ask()}>Plan a run</Button>}
+        secondary={<Button variant="secondary" busy={reading} disabled={asking} title="A JSON file. An agent can store one too, with terminalx runs create --from plan.json" onClick={() => void choose()}>Use a plan file</Button>}
+      >
+        This session's agent splits the task into pieces and writes a plan. Then each piece gets an agent and a branch of its own, and you merge the results.
+      </Blank>
+      {error && <Notice tone="failed" title="No run was made" onDismiss={() => setError(null)}>{error}</Notice>}
+      <Section title="When it helps">
+        <ul className="flex flex-col gap-2 text-sm">
+          {SPLIT_WHEN.map(([split, line]) => (
+            <li key={line} className="flex items-start gap-2.5">
+              {split ? <Check aria-label="Helps" className="mt-0.5 size-4 shrink-0 text-success" /> : <X aria-label="Does not help" className="mt-0.5 size-4 shrink-0 text-faint" />}
+              <span className={split ? undefined : "text-muted-foreground"}>{line}</span>
+            </li>
+          ))}
+        </ul>
+      </Section>
+      {limits && (
+        <Section title="In this project" actions={<Button variant="ghost" size="sm" onClick={requestOrchestratorSettings}>Change in Settings</Button>}>
+          <div data-testid="run-limits">
+            <Facts facts={[
+              // A session started with Orchestrate always asks first (PRO-337).
+              { label: "Starts", value: limits.requireApproval || session.orchestrateStart === true ? "Once you approve the plan" : "Without asking you" },
+              { label: "Size", value: `Up to ${limits.pieceLimit} pieces${limits.workersPerRun != null ? `, ${limits.workersPerRun} at once` : ""}` },
+              budget ? { label: "Limit", value: budget.replace(/^[a-z]/, (letter) => letter.toUpperCase()) } : null,
+              { label: "Permissions", value: modeLabel(limits.workerMode) },
+            ]} />
           </div>
-        </div>
-        <div className="rounded-lg bg-well hairline">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3.5">
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-veil-raised text-muted-foreground"><Sparkles aria-hidden className="size-4" /></span>
-            <div className="min-w-0 flex-1 basis-[14rem]">
-              <div className="text-xs font-medium">Ask the lead to plan a run</div>
-              <div className="text-xs text-muted-foreground">It reads the task, decides whether splitting helps, and writes a plan for you to approve</div>
-            </div>
-            <Button variant="accent" disabled={!lead || !!busy} title={lead ? undefined : "This session has no agent to ask."} onClick={() => void ask()}>{busy === "ask" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}Plan a run</Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline px-4 py-3.5">
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-veil-raised text-muted-foreground"><FileJson aria-hidden className="size-4" /></span>
-            <div className="min-w-0 flex-1 basis-[14rem]">
-              <div className="text-xs font-medium">Start from a plan file</div>
-              <div className="mt-0.5"><code className={code}>terminalx runs create --from plan.json</code></div>
-            </div>
-            <Button variant="outline" disabled={!!busy} onClick={() => void choose()}>{busy === "file" ? <ProcessingMark size="icon" tone="current" decorative /> : <FolderOpen />}Choose file</Button>
-          </div>
-        </div>
-        {error && <p role="alert" className="-mt-2 text-xs text-destructive">{error}</p>}
-        <div className="grid grid-cols-1 gap-x-5 gap-y-6 @[640px]/run:grid-cols-2">
-          <section aria-labelledby="run-split-when">
-            <div id="run-split-when" className={cn(kicker, "flex h-6 items-center")}>Split when</div>
-            <ul className="mt-2 flex flex-col gap-2.5 rounded-lg bg-well px-4 py-3.5 text-xs hairline">
-              {SPLIT_WHEN.map(([split, line]) => (
-                <li key={line} className="flex items-start gap-2.5">
-                  {split ? <Check aria-label="Split" className="mt-0.5 size-3.5 shrink-0 text-add" /> : <X aria-label="Do not split" className="mt-0.5 size-3.5 shrink-0 text-destructive" />}
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-          <section aria-labelledby="run-in-project">
-            <div className="flex h-6 items-center justify-between">
-              <div id="run-in-project" className={kicker}>A run in this project</div>
-              <button type="button" className="flex items-center gap-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline" onClick={requestOrchestratorSettings}><Settings aria-hidden className="size-3" />Settings</button>
-            </div>
-            <dl className="mt-2 divide-y divide-hairline rounded-lg bg-well text-xs hairline" data-testid="run-limits">
-              {([
-                // A session started with Orchestrate always asks first (PRO-337).
-                [ShieldAlert, "Waits for your approval", limits ? (limits.requireApproval || session.orchestrateStart === true ? "On" : "Off") : ""],
-                [Layers, "Pieces, at most", limits ? String(limits.pieceLimit) : ""],
-                // 18.08's rows; dollars before points (owner decision, PRO-361). A runtime that sends none leaves them out.
-                ...(limits?.workersPerRun != null ? [[Users, "Workers at once", String(limits.workersPerRun)] as const] : []),
-                ...(limits?.budgetDollars != null ? [[Gauge, "Budget, API key", limits.budgetDollars === "none" ? "No limit" : dollarsText(limits.budgetDollars)] as const] : []),
-                ...(limits?.budgetPoints != null ? [[Gauge, "Budget, subscription", limits.budgetPoints === "none" ? "No limit" : pointsText(limits.budgetPoints)] as const] : []),
-                [ShieldOff, "Workers run in", limits ? modeLabel(limits.workerMode) : ""],
-              ] as const).map(([Icon, label, value]) => (
-                <div key={label} className="flex items-center gap-2.5 px-4 py-2.5">
-                  <Icon aria-hidden className="size-3.5 shrink-0 text-faint" />
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="ml-auto font-mono text-xs">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        </div>
-      </div>
-    </div>
+        </Section>
+      )}
+    </Page>
   );
 }

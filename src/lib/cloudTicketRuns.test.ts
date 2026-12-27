@@ -316,9 +316,9 @@ describe("what is said", () => {
   it("says what becomes of each ticket's VM", () => {
     expect(ticketCleanupLines(true, "3")).toEqual([
       "Merged or closed: archived at once, and its disk is deleted after 7 days.",
-      "Everything else: kept 3 days, then archived; deleted after the workspace's own time, 30 days unless somebody chose another.",
+      "Everything else: kept 3 days, then archived; deleted after the VM's own time, 30 days unless somebody chose another.",
     ]);
-    expect(ticketCleanupLines(false, "1")).toEqual(["Every ticket: kept 1 day, then archived; deleted after the workspace's own time, 30 days unless somebody chose another."]);
+    expect(ticketCleanupLines(false, "1")).toEqual(["Every ticket: kept 1 day, then archived; deleted after the VM's own time, 30 days unless somebody chose another."]);
     expect(ticketCleanupLines(true, "")[1]).toBe("Everything else stays until somebody archives it.");
     expect(ticketCleanupLines(false, "")[0]).toContain("Nothing is archived by itself");
     expect(ticketCostLines({ currency: "EUR", hourlyMicros: 1 }, DEFAULT_TICKET_LIMITS, "", true).join(" ")).toContain("disk is kept for 7 days");
@@ -350,8 +350,8 @@ describe("what is said", () => {
     const notConnected = (repositories?: unknown) => ticketFailureMessage({ code: "cloud_ticket_repository_not_connected", repositories });
     expect(notConnected(["acme/tools"])).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
     expect(notConnected(["acme/tools", "acme/docs"])).toContain("Connect acme/tools and acme/docs through");
-    for (const none of [undefined, [], "acme/tools"]) expect(notConnected(none)).toContain("Connect every private repository of this workspace through the GitHub App first.");
-    expect(scheduleFailureMessage({ code: "cloud_ticket_repository_not_in_workspace", repositories: ["acme/docs"] })).toContain("This workspace does not contain acme/docs, so");
+    for (const none of [undefined, [], "acme/tools"]) expect(notConnected(none)).toContain("Connect every private repository of this VM through the GitHub App first.");
+    expect(scheduleFailureMessage({ code: "cloud_ticket_repository_not_in_workspace", repositories: ["acme/docs"] })).toContain("This VM does not contain acme/docs, so");
     expect(scheduleFailureMessage({ code: "cloud_workspace_repository_verification_unavailable" })).toContain("GitHub could not be reached to check the repositories");
     // Also from a native part that does not know the code.
     expect(scheduleFailureMessage({ code: "cloud_workspace_unavailable", refusedCode: "cloud_ticket_repository_not_connected" })).toContain("Connect every private repository");
@@ -359,7 +359,7 @@ describe("what is said", () => {
   });
 
   it("says what two shared codes mean for tickets, and leaves them as they are for a schedule", () => {
-    expect(ticketFailureMessage({ code: "cloud_workspace_quota_exceeded" })).toContain("no room for another workspace");
+    expect(ticketFailureMessage({ code: "cloud_workspace_quota_exceeded" })).toContain("no room for another VM");
     expect(scheduleFailureMessage({ code: "cloud_workspace_quota_exceeded" })).toContain("as many scheduled tasks as allowed");
     expect(ticketFailureMessage({ code: "cloud_schedule_run_active" })).toContain("Stop its tickets first");
     expect(ticketFailureMessage({ code: "cloud_ticket_run_over" })).toBe("This run is already over.");

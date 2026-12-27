@@ -280,13 +280,13 @@ pub fn check_resource_uri_policy(uri: &str, policy: ExternalMcpPolicy) -> Result
         let session = rest.strip_suffix("/transcript").unwrap_or(rest).trim();
         if session.starts_with("machine:") && !policy.allow_paired_machines {
             return Err(
-                "Cross-machine access is disabled for external MCP clients. Enable 'Allow paired machines' in Settings › MCP › External MCP Server (and grant mcp:machines) to access remote machines."
+                "Cross-machine access is disabled for external MCP clients. Enable 'Include your other computers' in Settings → MCP servers → Let other apps use TerminalX (and grant mcp:machines) to access remote machines."
                     .into(),
             );
         }
         if session.starts_with("cloud:") && !policy.allow_cloud {
             return Err(
-                "Cloud workspace access is disabled for external MCP clients. Enable 'Allow Cloud workspaces' in Settings › MCP › External MCP Server (and grant mcp:cloud) to access Cloud sessions."
+                "Cloud workspace access is disabled for external MCP clients. Enable 'Include cloud VMs' in Settings → MCP servers → Let other apps use TerminalX (and grant mcp:cloud) to access Cloud sessions."
                     .into(),
             );
         }
@@ -302,12 +302,12 @@ pub fn check_tool_boundary_policy(
 ) -> Result<(), String> {
     if !policy.allow_paired_machines && targets_paired_machine(tool, arguments) {
         return Err(format!(
-            "Tool `{tool}` targets a paired machine, which is blocked for external MCP clients. Enable 'Allow paired machines' in Settings › MCP › External MCP Server (and grant the `{SCOPE_MACHINES}` scope) to permit cross-machine access."
+            "Tool `{tool}` targets a paired machine, which is blocked for external MCP clients. Enable 'Include your other computers' in Settings → MCP servers → Let other apps use TerminalX (and grant the `{SCOPE_MACHINES}` scope) to permit cross-machine access."
         ));
     }
     if !policy.allow_cloud && targets_cloud(tool, arguments) {
         return Err(format!(
-            "Tool `{tool}` targets TerminalX Cloud, which is blocked for external MCP clients. Enable 'Allow Cloud workspaces' in Settings › MCP › External MCP Server (and grant the `{SCOPE_CLOUD}` scope) to permit Cloud access."
+            "Tool `{tool}` targets TerminalX Cloud, which is blocked for external MCP clients. Enable 'Include cloud VMs' in Settings → MCP servers → Let other apps use TerminalX (and grant the `{SCOPE_CLOUD}` scope) to permit Cloud access."
         ));
     }
     Ok(())

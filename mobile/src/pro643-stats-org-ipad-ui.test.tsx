@@ -385,7 +385,7 @@ const SAMPLE_SNAPSHOT: VisualSnapshotResult = {
   inlineLimitBytes: 1024 * 1024,
   dataBase64: "AQIDBA==",
   availableTargets: [
-    { source: "browser", targetId: "browser-tab-1", label: "Built-in Browser", hasFrame: true },
+    { source: "browser", targetId: "browser-tab-1", label: "built-in browser", hasFrame: true },
     { source: "simulator", targetId: "sim-iphone-16", label: "iPhone 16 Pro", hasFrame: true },
   ],
   reason: null,
@@ -830,7 +830,7 @@ describe("PRO-643: Previews & Remote Visual Snapshot Sheet", () => {
 
     expect(byId("preview-port-port-cloud-3000")).not.toBeNull();
     expect(byId("preview-port-open-port-cloud-3000")).not.toBeNull();
-    // Non-HTTP tcp:// port must NOT offer Open in Browser, and path must be sanitized
+    // Non-HTTP tcp:// port must NOT offer Open in browser, and path must be sanitized
     expect(byId("preview-port-open-port-tcp-5432")).toBeNull();
     expect(container.textContent).not.toContain("/usr/local/bin/");
 

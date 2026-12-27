@@ -201,8 +201,10 @@ describe("local Git recovery", () => {
     repo();
     await screen.findByTitle("Modified · src/recovery.ts");
     const unstaged = within(screen.getByRole("region", { name: "Unstaged" }));
-    fireEvent.click(unstaged.getByRole("radio", { name: "Folders" }));
-    fireEvent.click(unstaged.getByRole("button", { name: "Filter files" }));
+    fireEvent.pointerDown(unstaged.getByRole("button", { name: "List options" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "By folder" }));
+    fireEvent.pointerDown(unstaged.getByRole("button", { name: "List options" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Filter files…" }));
     fireEvent.change(unstaged.getByRole("searchbox", { name: "Filter changed files" }), { target: { value: "recovery" } });
     expect(screen.queryByRole("button", { name: /README.md/ })).toBeNull();
     expect(screen.getByRole("checkbox", { name: "Viewed src/recovery.ts" })).toHaveProperty("disabled", true);
@@ -216,7 +218,7 @@ describe("local Git recovery", () => {
     expect(backend.invoke).toHaveBeenCalledWith("git_add_remote", { cwd, url: "https://github.com/owner/repo.git" });
     expect(backend.invoke.mock.calls.some(([command]) => command === "git_push")).toBe(false);
     expect(unstaged.getByRole("searchbox", { name: "Filter changed files" })).toHaveProperty("value", "recovery");
-    expect(unstaged.getByRole("radio", { name: "Folders" }).getAttribute("aria-checked")).toBe("true");
+    expect(unstaged.getByRole("button", { name: "Folder src" })).toBeTruthy();
     expect(await screen.findByTitle("Modified · src/recovery.ts")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Push" }));
     await waitFor(() => expect(backend.invoke).toHaveBeenCalledWith("git_push", { cwd }));

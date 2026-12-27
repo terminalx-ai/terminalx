@@ -191,10 +191,10 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         if (!settled) result = { status: "unconfirmed" };
       }
       update({ notice: result.status === "archived" ? `Moved to ${thisComputer}. ${cloud.workspaceName} is archived.`
-        : result.status === "failed" ? `Moved to ${thisComputer}. The cloud workspace was not archived.`
-        : `Moved to ${thisComputer}. Archiving the cloud workspace could not be confirmed.` });
+        : result.status === "failed" ? `Moved to ${thisComputer}. The cloud VM was not archived.`
+        : `Moved to ${thisComputer}. Archiving the cloud VM could not be confirmed.` });
     } catch {
-      update({ notice: `Moved to ${thisComputer}. Archiving the cloud workspace could not be confirmed.` });
+      update({ notice: `Moved to ${thisComputer}. Archiving the cloud VM could not be confirmed.` });
     } finally {
       update({ archiving: false });
     }
@@ -233,12 +233,12 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
       }, current);
       rememberProject(repository, target);
       done = transfer;
-      update({ imported: transfer, notice: chosen === "keep" ? `Moved to ${thisComputer}. The cloud workspace keeps running.` : null });
+      update({ imported: transfer, notice: chosen === "keep" ? `Moved to ${thisComputer}. The cloud VM keeps running.` : null });
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : null;
       const detail = error && typeof error === "object" && "message" in error && typeof error.message === "string"
         ? error.message : String(error);
-      update({ notice: code === "transfer_too_large" ? "This workspace is too large to move."
+      update({ notice: code === "transfer_too_large" ? "This VM is too large to move."
         : code === "transfer_fetch_first" ? `${detail} Then try again.` : detail });
     } finally {
       update({ importing: false, progress: null });
@@ -296,7 +296,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         <ol className="flex flex-col gap-4 border-b border-hairline px-5 py-4" aria-label="What moves">
           {steps.map((step, index) => (
             <li key={step.title} className="flex items-start gap-3">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-[8px] bg-muted text-xs font-medium">
                 {imported ? <Check className="size-3.5" aria-label="Done" /> : index + 1}
               </span>
               <div className="flex min-w-0 flex-col">
@@ -313,7 +313,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         </ol>
         {!imported && (
           <fieldset className="flex flex-col gap-2 px-5 py-4" disabled={importing} aria-labelledby={`${key}-then`}>
-            <p id={`${key}-then`} className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">Then, in the cloud</p>
+            <p id={`${key}-then`} className="mb-1 text-xs font-medium text-muted-foreground">Then, in the cloud</p>
             {([
               ...(mayArchive ? [["archive", `Archive ${workspaceName}`, archiveDetail] as const] : []),
               ["keep", "Keep it running", "Both copies exist; changes don't sync between them."] as const,
@@ -339,7 +339,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           </fieldset>
         )}
         {state.confirming && !imported && (
-          <div ref={confirmation} role="alert" className="mx-5 mb-4 rounded-lg border border-destructive/50 bg-destructive/5 px-3 py-2.5 text-sm">
+          <div ref={confirmation} role="alert" className="mx-5 mb-4 rounded-lg border border-destructive/50 px-3 py-2.5 text-sm">
             {leftBehind === null
               ? `This runtime cannot say what the move leaves behind: uncommitted files, other agent tabs and notes stay in the cloud. Archiving ${workspaceName} deletes them after 30 days.`
               : `The move does not carry ${leftBehind.join(", ")}. Archiving ${workspaceName} deletes them after 30 days.`}
@@ -347,7 +347,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         )}
         {!imported && editors && (
           <div className="flex flex-col gap-2 px-5 pb-4">
-            <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
+            <p className="text-xs font-medium text-muted-foreground">Or keep it in the cloud and open it in an editor</p>
             <div className="grid grid-cols-3 gap-2">
               {SSH_EDITORS.map(({ id, label }) => (
                 <Button key={id} variant="outline" className="h-auto justify-between py-2" disabled={importing || editorOpening}
@@ -390,7 +390,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
           <Button variant="outline" disabled={importing} onClick={() => update({ opened: false })}>{imported ? "Close" : "Cancel"}</Button>
           {imported && localAvailable && mayArchive && !archiveChosen && then === "keep" && (
             <Button variant="outline" disabled={importing || archiving} onClick={() => void archive(imported)}>
-              {archiving ? <><ProcessingMark size="icon" tone="current" decorative /> Archiving…</> : "Archive cloud workspace"}
+              {archiving ? <><ProcessingMark size="icon" tone="current" decorative /> Archiving…</> : "Archive cloud VM"}
             </Button>
           )}
           {imported && localAvailable && (

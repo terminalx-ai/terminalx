@@ -46,7 +46,7 @@ try {
       await projectNav.getByRole("button", { name: "General", exact: true }).click();
       await page.getByText("/repos/p0/.raccoon/worktrees", { exact: true }).waitFor();
       if (shots && width === 1100) await page.getByRole("main", { name: "Settings", exact: true }).screenshot({ path: join(shots, `general-${mode}.png`) });
-      const paths = await page.getByRole("button", { name: /^(Root path|Worktree folder): / }).count();
+      const paths = await page.getByRole("button", { name: /^(Project folder|Workspace folder): / }).count();
       const navEntries = await projectNav.getByRole("button").allTextContents();
       await page.getByText(".env.local", { exact: true }).waitFor();
       // No Save button (PRO-387): a valid edit is saved on leaving the field; its preview alone saves nothing.
@@ -82,7 +82,7 @@ try {
       });
       failed += report(`${width}px ${mode}`, {
         "both paths are folder paths with a menu": paths === 2,
-        "Files to copy and Preview URLs have no nav entries": JSON.stringify(navEntries) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]),
+        "Files to copy and Preview URLs have no nav entries": JSON.stringify(navEntries) === JSON.stringify(["General", "Git", "Environment", "Scripts", "Actions", "Settings files"]),
         "a previewed edit is not saved while the field has focus, and there is no Save button": savesBeforeLeaving === 0 && noSaveButton,
         "leaving the field saves both patterns": JSON.stringify(measured.saves) === JSON.stringify([{ repositorySettings: { filesToCopy: [".env*", "config/local/**"] } }]),
         "repository file overrides the editor": measured.readOnly && measured.value === "config/local/**",
@@ -92,7 +92,7 @@ try {
 
       // Every section's tabs are drawn whole and can be pressed: none is scrolled out of its row or under Close.
       const hidden = [];
-      for (const section of ["General", "Application", "Models", "Environment", "Security & Sandbox", "Account"]) {
+      for (const section of ["General", "Updates and devices", "Agents and models", "Secrets and variables", "Limits and safety", "Account"]) {
         await openSettingsSection(page, section);
         hidden.push(...await settings.getByRole("tablist").evaluateAll((lists, name) => lists.flatMap((list) => {
           const row = list.getBoundingClientRect();

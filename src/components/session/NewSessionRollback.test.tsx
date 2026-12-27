@@ -233,7 +233,7 @@ describe("a failed optimistic start puts the whole form back", () => {
     // Refused again: Orchestrate is still chosen.
     expect(await screen.findByTestId("picked-orchestrate")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove Orchestrate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Plan a run" }));
     expect(screen.queryByTestId("picked-orchestrate")).toBeNull();
   });
 

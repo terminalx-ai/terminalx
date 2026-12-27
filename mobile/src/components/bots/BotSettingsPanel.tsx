@@ -273,7 +273,7 @@ export function BotSettingsPanel({
       <View style={styles.section}>
         <View style={styles.sectionHead}>
           <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-            {`SPEND · ${bot.name}`.toUpperCase()}
+            {`Spend · ${bot.name}`}
           </Text>
           <Text style={[styles.hint, { color: palette.faint }]}>
             Informational · No hard cap
@@ -306,7 +306,7 @@ export function BotSettingsPanel({
       {/* 2. Quiet Hours Editor */}
       <View style={styles.section}>
         <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-          QUIET HOURS
+          Quiet hours
         </Text>
         <Card testID="bot-quiet-hours-card" style={styles.cardPad}>
           <View style={styles.rowBetween}>
@@ -414,7 +414,7 @@ export function BotSettingsPanel({
       {/* 3. Slack & Telegram Chat-App Bridges (never exposing tokens) */}
       <View style={styles.section}>
         <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-          CHAT APPS · SLACK & TELEGRAM
+          Chat apps · Slack and Telegram
         </Text>
         {chatError ? (
           <Text style={[styles.errorText, { color: palette.danger }]}>{chatError}</Text>
@@ -467,8 +467,8 @@ export function BotSettingsPanel({
                         {
                           backgroundColor:
                             svc.service === "slack"
-                              ? `${palette.success}22`
-                              : `${palette.info}22`,
+                              ? "transparent"
+                              : "transparent",
                         },
                       ]}
                     >
@@ -481,7 +481,7 @@ export function BotSettingsPanel({
                     <View style={styles.flex1}>
                       <View style={styles.badgeRow}>
                         <Text style={[styles.rowTitle, { color: palette.ink }]}>{meta.label}</Text>
-                        <View style={[styles.pill, { backgroundColor: `${stateTone}22` }]}>
+                        <View style={[styles.pill]}>
                           <Text style={[styles.pillText, { color: stateTone }]}>{stateLabel}</Text>
                         </View>
                       </View>
@@ -518,7 +518,7 @@ export function BotSettingsPanel({
                         {madeForService.code}
                       </Text>
                     </View>
-                    <Pressable
+                    <Pressable hitSlop={5}
                       testID={`chat-app-copy-${svc.service}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Copy ${meta.label} link code`}
@@ -567,7 +567,7 @@ export function BotSettingsPanel({
                   <View style={styles.chatActions}>
                     {svc.connected ? (
                       <>
-                        <Pressable
+                        <Pressable hitSlop={5}
                           testID={`chat-app-link-${svc.service}`}
                           accessibilityRole="button"
                           disabled={controlsDisabled}
@@ -578,7 +578,7 @@ export function BotSettingsPanel({
                             Generate link code
                           </Text>
                         </Pressable>
-                        <Pressable
+                        <Pressable hitSlop={5}
                           testID={`chat-app-disconnect-${svc.service}`}
                           accessibilityRole="button"
                           disabled={controlsDisabled}
@@ -607,7 +607,7 @@ export function BotSettingsPanel({
       {canDrive ? (
         <View style={styles.section}>
           <Text accessibilityRole="header" style={[styles.sectionHeader, { color: palette.muted }]}>
-            BOT CONFIGURATION
+            Bot configuration
           </Text>
           <Card style={styles.cardPad}>
             <View style={styles.iconTitleRow}>
@@ -908,19 +908,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     gap: 8,
   },
-  sectionHeader: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, marginLeft: 4 },
-  hint: { fontSize: 11 },
+  sectionHeader: { fontSize: 12, fontWeight: "600", marginLeft: 4 },
+  hint: { fontSize: 12 },
   cardPad: { padding: 14, gap: 12 },
   spendGrid: { flexDirection: "row", gap: 10 },
   spendCell: { flex: 1, borderRadius: 12, padding: 12, gap: 4 },
   spendLabel: { fontSize: 12 },
   spendValue: {
     fontSize: 20,
-    fontWeight: "700",
+    fontWeight: "600",
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
   },
-  spendSub: { fontSize: 11 },
+  spendSub: { fontSize: 12 },
   rowBetween: {
     flexDirection: "row",
     alignItems: "center",
@@ -937,17 +937,17 @@ const styles = StyleSheet.create({
   fieldLabel: { fontSize: 12, fontWeight: "500" },
   textInput: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     fontSize: 15,
   },
   monoInput: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
-    fontSize: 14,
+    fontSize: 15,
     fontFamily: MONO_FONT,
   },
   errorText: { fontSize: 13 },
@@ -961,8 +961,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badgeRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  pill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
-  pillText: { fontSize: 11, fontWeight: "600" },
+  pill: {  },
+  pillText: { fontSize: 12, fontWeight: "600" },
   codeBox: {
     flexDirection: "row",
     alignItems: "center",
@@ -971,15 +971,15 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     padding: 10,
   },
-  codeLabel: { fontSize: 11 },
-  codeText: { fontSize: 14, fontWeight: "700", fontFamily: MONO_FONT, letterSpacing: 0.6 },
+  codeLabel: { fontSize: 12 },
+  codeText: { fontSize: 15, fontWeight: "600", fontFamily: MONO_FONT },
   chipBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
     minHeight: 34,
     paddingHorizontal: 10,
-    borderRadius: 9,
+    borderRadius: 10,
   },
   chipBtnText: { fontSize: 12, fontWeight: "600" },
   linksWrap: { gap: 6 },
@@ -987,7 +987,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -1011,10 +1011,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     padding: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  targetLabel: { fontSize: 14, fontWeight: "600" },
+  targetLabel: { fontSize: 15, fontWeight: "600" },
   targetSub: { fontSize: 12 },
   customMoveRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   confirmRow: { flexDirection: "row", gap: 8 },

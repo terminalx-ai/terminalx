@@ -65,9 +65,9 @@ const PR_EVENTS: readonly { key: PullRequestEvent; label: string }[] = [
 const EVENT_SOURCES: readonly { key: EventProviderKind; label: string }[] = [
   { key: "githubPullRequest", label: "GitHub PR" },
   { key: "githubMention", label: "GitHub @mention" },
-  { key: "githubSecurityAlert", label: "GitHub Security Alert" },
-  { key: "linearIssue", label: "Linear Issue" },
-  { key: "linearMention", label: "Linear Mention" },
+  { key: "githubSecurityAlert", label: "GitHub security alert" },
+  { key: "linearIssue", label: "Linear issue" },
+  { key: "linearMention", label: "Linear mention" },
 ];
 
 function cronPreview(
@@ -99,7 +99,7 @@ function parseClockField(value: string, max: number, fallback: number): number {
 }
 
 /**
- * Create / Edit Duty form (38.03) supporting Preset schedules, Custom Cron,
+ * Create / Edit Duty form (38.03) supporting Preset schedules, Custom cron,
  * and GitHub/Linear event triggers -> `bots.dutyCreate` / `bots.dutyUpdate`.
  */
 export default function BotDutyScreen() {
@@ -402,7 +402,7 @@ export default function BotDutyScreen() {
               accessibilityRole="alert"
               style={[
                 styles.errorBanner,
-                { backgroundColor: `${palette.danger}20`, borderColor: `${palette.danger}55` },
+                { borderColor: `${palette.danger}55` },
               ]}
             >
               <Text style={[styles.errorText, { color: palette.danger }]}>{formError}</Text>
@@ -420,7 +420,7 @@ export default function BotDutyScreen() {
                   setName(next);
                   setFormError(null);
                 }}
-                placeholder="e.g. Release Readiness Check"
+                placeholder="e.g. Release readiness check"
                 placeholderTextColor={palette.faint}
                 style={[
                   styles.input,
@@ -485,7 +485,7 @@ export default function BotDutyScreen() {
                 }}
                 options={[
                   { key: "preset", label: "Preset", testID: "duty-mode-preset" },
-                  { key: "cron", label: "Custom Cron", testID: "duty-mode-cron" },
+                  { key: "cron", label: "Custom cron", testID: "duty-mode-cron" },
                   { key: "events", label: "Events", testID: "duty-mode-events" },
                 ]}
               />
@@ -513,15 +513,15 @@ export default function BotDutyScreen() {
                         style={[
                           styles.chip,
                           {
-                            backgroundColor: selected ? palette.accent : palette.card,
-                            borderColor: selected ? palette.accent : palette.border,
+                            backgroundColor: selected ? palette.selected : palette.raised,
+                            borderColor: palette.border,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.chipText,
-                            { color: selected ? palette.accentInk : palette.ink },
+                            { color: selected ? palette.ink : palette.muted },
                           ]}
                         >
                           {opt.label}
@@ -607,7 +607,7 @@ export default function BotDutyScreen() {
 
                 <View style={[styles.previewRow, { borderTopColor: palette.border }]}>
                   <Text style={[styles.previewLabel, { color: palette.muted }]}>
-                    Cron equivalent
+                    As cron
                   </Text>
                   <Text style={[styles.previewMono, { color: palette.ink }]}>
                     {cronPreview(preset, parsedHour, parsedMinute, weekdays)}
@@ -616,7 +616,7 @@ export default function BotDutyScreen() {
               </View>
             ) : null}
 
-            {/* Custom Cron Controls */}
+            {/* Custom cron Controls */}
             {wakeMode === "cron" ? (
               <View
                 testID="duty-cron-panel"
@@ -693,15 +693,15 @@ export default function BotDutyScreen() {
                         style={[
                           styles.chip,
                           {
-                            backgroundColor: selected ? palette.accent : palette.card,
-                            borderColor: selected ? palette.accent : palette.border,
+                            backgroundColor: selected ? palette.selected : palette.raised,
+                            borderColor: palette.border,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.chipText,
-                            { color: selected ? palette.accentInk : palette.ink },
+                            { color: selected ? palette.ink : palette.muted },
                           ]}
                         >
                           {src.label}
@@ -754,7 +754,7 @@ export default function BotDutyScreen() {
                                 style={[
                                   styles.chip,
                                   {
-                                    backgroundColor: active ? `${palette.info}26` : palette.card,
+                                    backgroundColor: active ? "transparent" : palette.card,
                                     borderColor: active ? palette.info : palette.border,
                                   },
                                 ]}
@@ -894,15 +894,15 @@ export default function BotDutyScreen() {
                       style={[
                         styles.chip,
                         {
-                          backgroundColor: selected ? palette.accent : palette.raised,
-                          borderColor: selected ? palette.accent : palette.border,
+                          backgroundColor: selected ? palette.selected : palette.raised,
+                          borderColor: palette.border,
                         },
                       ]}
                     >
                       <Text
                         style={[
                           styles.chipText,
-                          { color: selected ? palette.accentInk : palette.ink },
+                          { color: selected ? palette.ink : palette.muted },
                         ]}
                       >
                         {opt.label}
@@ -917,7 +917,7 @@ export default function BotDutyScreen() {
               <Button label="Cancel" kind="secondary" onPress={() => router.back()} />
               <Button
                 testID="duty-save-button"
-                label={manage.mutating ? "Saving…" : isEdit ? "Save changes" : "Save Duty"}
+                label={manage.mutating ? "Saving…" : isEdit ? "Save changes" : "Save duty"}
                 disabled={!connected || manage.mutating}
                 onPress={() => void handleSave()}
                 style={styles.flex1}
@@ -927,7 +927,7 @@ export default function BotDutyScreen() {
             {isEdit ? (
               <Button
                 testID="duty-form-delete"
-                label="Delete Duty"
+                label="Delete duty"
                 kind="danger"
                 size="small"
                 disabled={!connected || manage.mutating}
@@ -953,7 +953,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   headerTitles: { flex: 1, gap: 1 },
-  headerTitle: { fontSize: 20, fontWeight: "700" },
+  headerTitle: { fontSize: 20, fontWeight: "600" },
   headerSub: { fontSize: 13 },
   fallbackWrap: { padding: 16, gap: 12 },
   content: { paddingHorizontal: 16, paddingTop: 6, gap: 12 },
@@ -964,26 +964,26 @@ const styles = StyleSheet.create({
   fieldLabel: { fontSize: 12, fontWeight: "500" },
   input: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     fontSize: 15,
   },
   monoInput: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
-    fontSize: 14,
+    fontSize: 15,
     fontFamily: MONO_FONT,
   },
   multiline: {
     minHeight: 96,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
   rowBetween: {
@@ -1004,7 +1004,7 @@ const styles = StyleSheet.create({
   chip: {
     paddingHorizontal: 10,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   dayChip: {

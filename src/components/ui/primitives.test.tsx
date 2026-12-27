@@ -20,9 +20,9 @@ describe("workbench UI primitives", () => {
         <Button variant="outline" size="icon" aria-label="Settings">S</Button>
       </>,
     );
-    expect(screen.getByRole("button", { name: "Primary" }).className).toContain("rounded-full");
-    expect(screen.getByRole("button", { name: "Secondary" }).className).toContain("rounded-full");
-    expect(screen.getByRole("button", { name: "Settings" }).className).toContain("rounded-full");
+    expect(screen.getByRole("button", { name: "Primary" }).className).toContain("rounded-[10px]");
+    expect(screen.getByRole("button", { name: "Secondary" }).className).toContain("rounded-[");
+    expect(screen.getByRole("button", { name: "Settings" }).className).toContain("rounded-[");
   });
 
   it("renders dialogs with 24px dialog radius and hairline rim", () => {
@@ -62,7 +62,7 @@ describe("workbench UI primitives", () => {
     expect(onToggle).toHaveBeenCalledWith(true);
 
     const group = screen.getByRole("radiogroup", { name: "Density" });
-    expect(group.className).toContain("rounded-full");
+    expect(group.className).toContain("rounded-[10px]");
     fireEvent.keyDown(group, { key: "ArrowRight" });
     expect(onSelect).toHaveBeenCalledWith("compact");
   });
@@ -86,11 +86,11 @@ describe("workbench UI primitives", () => {
     );
 
     const list = screen.getByRole("tablist");
-    expect(list.className).toContain("rounded-full");
+    expect(list.className).toContain("rounded-[10px]");
     expect(screen.getByText("Overview panel")).toBeTruthy();
 
     const membersTab = screen.getByRole("tab", { name: "Members" });
-    expect(membersTab.className).toContain("rounded-full");
+    expect(membersTab.className).toContain("rounded-[8px]");
     fireEvent.mouseDown(membersTab, { button: 0 });
     fireEvent.click(membersTab);
     expect(screen.getByText("Members panel")).toBeTruthy();
@@ -107,8 +107,8 @@ describe("workbench UI primitives", () => {
         <ChipButton>Branch main</ChipButton>
       </>,
     );
-    expect(screen.getByText("Read only").className).toContain("rounded-full");
-    expect(screen.getByRole("button", { name: "Branch main" }).className).toContain("rounded-full");
+    expect(screen.getByText("Read only").className).toContain("rounded-[7px]");
+    expect(screen.getByRole("button", { name: "Branch main" }).className).toContain("rounded-[7px]");
   });
 
   it("defines the token geometry, home glow, and persistent thin scrollbar tokens", () => {
@@ -117,14 +117,14 @@ describe("workbench UI primitives", () => {
 
     for (const token of [
       "--card-gap: 8px;",
-      "--card-radius: 12px;",
+      "--card-radius: 14px;",
       "--radius-pill: 9999px;",
-      "--radius-composer: 20px;",
-      "--radius-dialog: 24px;",
+      "--radius-composer: 18px;",
+      "--radius-dialog: 20px;",
       "--home-glow:",
       "inset 0 0 0 0.5px var(--card-edge)",
-      "--primary: #2F71E3;",
-      "--primary: #2F75C3;",
+      "--primary: oklch(1 0 0);",
+      "--primary: oklch(0 0 0);",
     ]) {
       expect(tokensCss, token).toContain(token);
     }

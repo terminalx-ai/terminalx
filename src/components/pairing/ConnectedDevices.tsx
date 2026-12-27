@@ -25,14 +25,14 @@ export function ConnectedDevices({ devices, busy, error, className }: { devices:
       ) : (
         <>
           <p className="text-xs text-muted-foreground">Connected phones can see and drive sessions on {thisComputer}.</p>
-          <ul className="flex flex-col gap-1.5">
+          <ul className="flex flex-col">
             {devices.map((device, index) => {
               const name = privacy.enabled ? `Phone ${index + 1}` : device.label;
               return (
-                <li key={device.id} className="flex items-center gap-2 rounded-md border border-hairline bg-veil-card px-2.5 py-1.5">
-                  <Smartphone className="size-3.5 shrink-0 text-add" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-xs text-foreground" title={name}>{name}</span>
-                  <Button variant="outline" size="xs" className="shrink-0" aria-label={`Disconnect ${name}`} disabled={busy} onClick={() => void disconnectDevice(device.id)}>
+                <li key={device.id} className="flex min-h-8 items-center gap-2">
+                  <Smartphone className="size-3.5 shrink-0 text-success" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate text-sm text-foreground" title={name}>{name}</span>
+                  <Button variant="ghost" size="xs" className="shrink-0" aria-label={`Disconnect ${name}`} disabled={busy} onClick={() => void disconnectDevice(device.id)}>
                     Disconnect
                   </Button>
                 </li>

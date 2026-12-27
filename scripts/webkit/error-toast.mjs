@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PRO-326: a failed action says so. A sidebar action that fails raises
-// "Something went wrong" in the toast area, in WebKit, light and dark: the
+// A failed action in the toast area, in WebKit, light and dark: the
 // sentence names what could not be done and the error, in monospace; it is
 // still there after 30 s; different errors stack without overlapping and a
 // repeat is counted, not copied; Copy error puts the whole sentence on the
@@ -39,7 +39,7 @@ try {
       await row.getByRole("button", { name: /^Menu for / }).click();
       await page.getByRole("menu").getByRole("menuitem", { name }).click();
     };
-    await choose(/^Pin This Conversation/);
+    await choose(/^Pin$/);
     const alerts = page.locator('[role="alert"][data-error-toast]');
     await alerts.first().waitFor();
     const first = alerts.first();
@@ -48,7 +48,7 @@ try {
     const bodyFont = await first.evaluate((node) => getComputedStyle(node).fontFamily);
 
     await choose(/^Archive/);
-    await choose(/^Pin This Conversation/);
+    await choose(/^Pin$/);
     await page.clock.runFor(30_000);
     const count = await alerts.count();
     const stack = page.locator("[data-notice-stack]");
@@ -91,7 +91,7 @@ try {
     const afterEscape = await alerts.count();
 
     failed += report(`error toast, ${colorScheme}`, {
-      "a failed pin raises \"Something went wrong\" naming the conversation and the error": text.startsWith("Something went wrong") && text.includes(`Couldn't pin “Local long session”:${CAUSE}`),
+      "a failed pin names the conversation, then the error": text.startsWith("Couldn't pin “Local long session”") && text.includes(CAUSE),
       "the error is set in monospace": /mono/i.test(mono) && mono !== bodyFont,
       "two different errors stack, the repeat is counted instead of copied": count === 2 && counted && collapsedState === "collapsed",
       "still on screen after 30 s": count === 2,

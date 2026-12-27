@@ -31,25 +31,25 @@ const FEEDBACK_TYPES: readonly {
 }[] = [
   {
     id: "bug",
-    label: "Bug Report",
+    label: "Bug report",
     placeholder: "Describe the bug you encountered...",
     showSteps: true,
   },
   {
     id: "feature",
-    label: "Feature Request",
+    label: "Feature request",
     placeholder: "Describe the feature you would like to see...",
     showSteps: false,
   },
   {
     id: "remote-control",
-    label: "Remote Control Issue",
+    label: "Remote control issue",
     placeholder: "Describe the remote control issue you encountered...",
     showSteps: true,
   },
   {
     id: "general",
-    label: "General Feedback",
+    label: "General feedback",
     placeholder: "Share your thoughts or suggestions...",
     showSteps: false,
   },
@@ -69,8 +69,8 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 /**
- * Settings → Give Feedback: embedded feedback form with Feedback Type radio
- * group, Description guidance, and Steps to Reproduce.
+ * Settings → Give Feedback: embedded feedback form with Feedback type radio
+ * group, Description guidance, and Steps to reproduce.
  */
 export function GiveFeedbackSettingsTab() {
   const [feedbackType, setFeedbackType] = useState<FeedbackTypeId>("bug");
@@ -153,7 +153,7 @@ export function GiveFeedbackSettingsTab() {
       const parts = [
         `[${selectedSpec.label}] ${firstLine.trim()}`,
         remainingBody || null,
-        selectedSpec.showSteps && steps.trim() ? `Steps to Reproduce:\n${steps.trim()}` : null,
+        selectedSpec.showSteps && steps.trim() ? `Steps to reproduce:\n${steps.trim()}` : null,
       ].filter(Boolean);
       const result = await sendLocalFeedback({
         message: parts.join("\n\n"),
@@ -182,7 +182,7 @@ export function GiveFeedbackSettingsTab() {
         setSteps("");
         setAttachments([]);
       } else {
-        setError("Could not submit feedback. Please try sending a support report instead.");
+        setError("Your feedback was not sent. Try again, or send a support report instead.");
       }
     } catch (failure) {
       setError(errorMessage(failure));
@@ -193,10 +193,10 @@ export function GiveFeedbackSettingsTab() {
 
   return (
     <div className="flex flex-col gap-6" data-testid="give-feedback-settings-tab">
-      {/* Feedback Type radio group */}
+      {/* Feedback type radio group */}
       <fieldset className="flex flex-col gap-2.5" disabled={busy}>
-        <legend className="mb-2 text-xs font-medium text-foreground">Feedback Type</legend>
-        <div role="radiogroup" aria-label="Feedback Type" className="flex flex-col gap-2">
+        <legend className="mb-2 text-xs font-medium text-foreground">Feedback type</legend>
+        <div role="radiogroup" aria-label="Feedback type" className="flex flex-wrap gap-x-6 gap-y-2">
           {FEEDBACK_TYPES.map((item) => {
             const checked = feedbackType === item.id;
             return (
@@ -231,15 +231,14 @@ export function GiveFeedbackSettingsTab() {
           })}
         </div>
         <p className="text-xs text-muted-foreground">
-          For private account, authentication, or billing issues, use{" "}
+          This is public. For your account, signing in or billing,{" "}
           <button
             type="button"
             onClick={openSupportReport}
             className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            Send a support report
-          </button>{" "}
-          instead of public feedback.
+            send a private support report
+          </button>.
         </p>
       </fieldset>
 
@@ -248,16 +247,6 @@ export function GiveFeedbackSettingsTab() {
         <label htmlFor="feedback-description" className="text-xs font-medium text-foreground">
           Description
         </label>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Please describe the issue in detail. The more actionable your feedback, the quicker our team can address your request. Some helpful information includes:
-        </p>
-        <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
-          <li>Steps to reproduce the issue</li>
-          <li>Expected behavior</li>
-          <li>Actual behavior</li>
-          <li>Any error messages</li>
-          <li>Any relevant information</li>
-        </ul>
         <textarea
           id="feedback-description"
           aria-label="Description"
@@ -267,26 +256,26 @@ export function GiveFeedbackSettingsTab() {
           maxLength={8000}
           disabled={busy}
           placeholder={selectedSpec.placeholder}
-          className="mt-1 w-full resize-y rounded-lg border border-hairline bg-well/60 px-3 py-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint focus:border-ring"
+          className="w-full resize-y tx-field rounded-[10px] bg-transparent px-3 py-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
         />
       </div>
 
-      {/* Steps to Reproduce */}
+      {/* Steps to reproduce */}
       {selectedSpec.showSteps && (
         <div className="flex flex-col gap-2">
           <label htmlFor="feedback-steps" className="text-xs font-medium text-foreground">
-            Steps to Reproduce
+            Steps to reproduce
           </label>
           <textarea
             id="feedback-steps"
-            aria-label="Steps to Reproduce"
+            aria-label="Steps to reproduce"
             value={steps}
             onChange={(event) => setSteps(event.target.value)}
             rows={4}
             maxLength={4000}
             disabled={busy}
             placeholder="Please list the steps to reproduce the issue"
-            className="w-full resize-y rounded-lg border border-hairline bg-well/60 px-3 py-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint focus:border-ring"
+            className="w-full resize-y tx-field rounded-[10px] bg-transparent px-3 py-2.5 text-xs leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
           />
         </div>
       )}
@@ -302,7 +291,7 @@ export function GiveFeedbackSettingsTab() {
               onChange={(event) => setIncludeLogs(event.target.checked)}
               className="size-3.5 rounded accent-accent"
             />
-            <span>Include recent redacted logs</span>
+            <span>Add recent logs, with private details removed</span>
           </label>
 
           <div className="flex items-center gap-2">
@@ -333,7 +322,7 @@ export function GiveFeedbackSettingsTab() {
             {attachments.map((item, index) => (
               <li
                 key={`${item.name}:${index}`}
-                className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline bg-well px-2 py-1 text-2xs"
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline bg-well px-2 py-1 text-xs"
               >
                 <span className="max-w-44 truncate">{item.name}</span>
                 <button
@@ -357,14 +346,7 @@ export function GiveFeedbackSettingsTab() {
         </p>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
-        <button
-          type="button"
-          onClick={openSupportReport}
-          className="text-xs text-muted-foreground outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          Send a support report instead
-        </button>
+      <div className="flex justify-end">
         <Button
           type="button"
           size="sm"
@@ -372,7 +354,7 @@ export function GiveFeedbackSettingsTab() {
           onClick={() => void handleSubmit()}
         >
           {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}
-          Submit Feedback
+          Send feedback
         </Button>
       </div>
     </div>

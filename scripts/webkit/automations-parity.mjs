@@ -2,12 +2,12 @@
 // Automations UI/UX & functional parity WebKit regression test:
 // - Dark + Light themes at wide (1280px) and narrow (520px) viewports
 // - Zero vertical & horizontal hover layout shift on automation cards
-// - Narrow (< 620px) outcome pill & overflow menu reachability
-// - Search ('/' focus, Escape clear), status filter, trigger filter, empty filter reset
-// - Detail view summary grid, full-row click-to-expand, Duplicate modal, Escape back-to-list
+// - The outcome and the row menu at every width; what failed first, what is off last
+// - Search ('/' focus, Escape clear), one Filter menu with chips, empty filter reset
+// - Detail view: last run in full, Duplicate, Escape back to the list
 // - Create/Edit modal 2-col (wide) / 1-col (narrow) grid, 0 empty spacers, 0 overlaps, 0 sideways overflow
 // - Starter templates, Advanced section, all 4 triggers, Precheck 'Try it', Cmd/Ctrl+Enter, dirty Escape guard
-// - Organization view: local row lastRun + actions, Pause all, and CloudSchedulesDialog (24px, 0 native checkboxes)
+// - Organization view: local row lastRun + actions, Pause all, and CloudSchedulesDialog (20px, 0 native checkboxes)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transformWithEsbuild } from "vite";
@@ -170,6 +170,7 @@ const list = [
     modified: '2026-11-30T10:00:00Z',
   },
 ];
+for (let n = 4; n <= 9; n++) list.push({ ...list[0], id: 'a-' + n, name: 'Upkeep ' + n, nextRunAt: '2027-12-07T09:00:00Z' });
 a.automations_list = () => list;
 a.automation_issue_states = () => [
   { automationId: 'a-2', lastPolledAt: '2026-12-05T08:55:00Z', lastPollError: 'Rate limit near threshold' },
@@ -306,14 +307,14 @@ try {
       await page.getByText(/Nightly visual regression/).first().waitFor();
 
       // Verify Windows path basename renders cleanly
-      await page.getByText("docs-site", { exact: true }).waitFor();
+      await page.getByText(/ · docs-site$/).waitFor();
 
       // Verify 0px vertical and horizontal hover shift on automation card
       const card = page.locator('[data-automation-card="a-1"]');
       const measureCard = () => page.evaluate(() => {
         const c1 = document.querySelector('[data-automation-card="a-1"]');
         const c2 = document.querySelector('[data-automation-card="a-2"]');
-        const title = c1?.querySelector('button span.truncate');
+        const title = c1?.querySelector('.tx-row-target');
         const r1 = c1?.getBoundingClientRect();
         const r2 = c2?.getBoundingClientRect();
         const rt = title?.getBoundingClientRect();
@@ -335,42 +336,35 @@ try {
       assert.equal(Math.abs(afterHover.tw - beforeHover.tw) <= 0.5, true, `${mode}/${width}px title width shift`);
       assert.equal(afterHover.overflowX, false, `${mode}/${width}px no horizontal page overflow`);
 
-      // Narrow width: verify outcome pill & overflow menu stay visible and actionable
-      if (width < 620) {
-        const narrowMenuBtn = page.getByTestId("narrow-actions-a-1");
-        assert.equal(await narrowMenuBtn.isVisible(), true, `${mode}/${width}px narrow overflow menu visible`);
-        assert.equal(await card.getByText("Completed").first().isVisible(), true, `${mode}/${width}px narrow outcome pill visible`);
-        await narrowMenuBtn.click();
-        await page.getByRole("menuitem", { name: "Duplicate" }).waitFor();
-        await page.keyboard.press("Escape");
-        await page.getByRole("menu").waitFor({ state: "detached" });
-        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      }
+      // The outcome and the menu stay on the row at every width.
+      assert.equal(await card.getByText(/^Completed/).first().isVisible(), true, `${mode}/${width}px outcome visible`);
+      await card.getByRole("button", { name: /^Actions for/ }).click();
+      await page.getByRole("menuitem", { name: "Duplicate" }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("menu").waitFor({ state: "detached" });
 
-      // Verify '/' search focus + Escape clear + status filter + reset
+      // What did not work stands first, with the reason and what is off last
+      const order = await page.locator("[data-automation-card]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-automation-card")));
+      assert.equal(order[0], "a-2", `${mode}/${width}px the failed one is first`);
+      assert.equal(order.at(-1), "a-3", `${mode}/${width}px the paused one is last`);
+      await page.getByText("Rate limit near threshold").waitFor();
+
+      // '/' focuses the search, Escape clears it; the filter shows as a chip that comes off
       await page.keyboard.press("/");
       const searchBox = page.getByRole("searchbox", { name: "Search automations" });
       assert.equal(await searchBox.evaluate((el) => document.activeElement === el), true, `${mode}/${width}px '/' focuses search`);
       await searchBox.fill("no-such-automation");
-      await page.getByText("No matching automations").waitFor();
+      await page.getByText("No automation is like that.").waitFor();
       await searchBox.press("Escape");
       await page.getByText(/Nightly visual regression/).first().waitFor();
-
-      await page.getByRole("radio", { name: "Paused" }).click();
+      await page.getByRole("button", { name: "Filter", exact: true }).click();
+      await page.getByRole("menuitemradio", { name: "Only off" }).click();
       await page.getByText(/Weekly dependency digest/).waitFor();
       assert.equal(await page.getByText(/Nightly visual regression/).count(), 0);
-      await page.getByRole("radio", { name: "All" }).click();
-
-      // Verify "Needs attention" quick filter pill + count badge
-      const attentionBtn = page.getByTestId("automations-needs-attention-filter");
-      await attentionBtn.waitFor();
-      assert.equal(await page.getByTestId("automations-needs-attention-count").textContent(), "1");
-      await attentionBtn.click();
-      await page.getByText(/Pull request review/).first().waitFor();
-      assert.equal(await page.getByText(/Nightly visual regression/).count(), 0);
+      await page.getByRole("button", { name: "Remove filter: Only off" }).click();
 
       // Open active-run detail view for a-2 and verify "Stop run" invokes stop_tab
-      await page.locator('[data-automation-card="a-2"] button').first().click();
+      await page.locator('[data-automation-card="a-2"] .tx-row-target').click();
       const stopBtn = page.getByTestId("stop-active-run");
       await stopBtn.waitFor();
       await stopBtn.click();
@@ -378,33 +372,31 @@ try {
       assert.equal(stoppedTabs.length >= 1, true, `${mode}/${width}px Stop run calls stop_tab`);
       await page.keyboard.press("Escape");
       await page.getByRole("heading", { name: "Automations" }).waitFor();
-      await attentionBtn.click();
       await page.getByText(/Nightly visual regression/).first().waitFor();
 
       // Capture unified column geometry on List view (for 0px width/X parity across List -> Detail -> Inline Create)
       const listCol = await page.evaluate(() => {
-        const col = document.querySelector(".automation-workspace .max-w-4xl");
+        const col = document.querySelector(".max-w-4xl");
         const r = col?.getBoundingClientRect();
         return r ? { x: r.left, w: r.width } : null;
       });
       assert.ok(listCol, `${mode}/${width}px List max-w-4xl column exists`);
 
       // Open detail view, verify 0px column width/X jump, Timeout 30m metadata, click full run row to expand, open inline Duplicate canvas, Escape back to list
-      await card.locator("button").first().click();
-      await page.getByRole("table", { name: "Automation runs" }).waitFor();
+      await card.locator(".tx-row-target").click();
+      await page.getByRole("region", { name: "Last run" }).waitFor();
       const detailCol = await page.evaluate(() => {
-        const col = document.querySelector(".automation-workspace .max-w-4xl");
+        const col = document.querySelector(".max-w-4xl");
         const r = col?.getBoundingClientRect();
         return r ? { x: r.left, w: r.width } : null;
       });
       assert.ok(detailCol, `${mode}/${width}px Detail max-w-4xl column exists`);
       assert.equal(Math.abs(detailCol.w - listCol.w) <= 0.5, true, `${mode}/${width}px Detail vs List width jump (${detailCol.w} vs ${listCol.w})`);
       assert.equal(Math.abs(detailCol.x - listCol.x) <= 0.5, true, `${mode}/${width}px Detail vs List X jump (${detailCol.x} vs ${listCol.x})`);
-      await page.getByTestId("automation-timeout-meta").waitFor();
-      assert.equal(await page.getByTestId("automation-timeout-meta").textContent(), "Timeout 30m");
-      await page.getByText("#42").click();
+      assert.equal(await page.getByTestId("automation-timeout").textContent(), "30 minutes");
       await page.getByText("All visual regression checks passed.").waitFor();
-      await page.getByRole("button", { name: "Duplicate automation" }).click();
+      await page.getByRole("button", { name: "More actions" }).click();
+      await page.getByRole("menuitem", { name: "Duplicate" }).click();
       await page.getByTestId("automation-editor-canvas").waitFor();
       assert.equal(await page.getByRole("textbox", { name: "Name" }).inputValue(), "Nightly visual regression & type-scale audit across workbench views copy");
       await page.getByRole("button", { name: "Cancel" }).click();
@@ -412,16 +404,16 @@ try {
       await page.keyboard.press("Escape");
       await page.getByRole("heading", { name: "Automations" }).waitFor();
 
-      // Verify zero native <select>s on list page, plus chat setup card & Create with Prompt CTA
+      // The one field to describe an automation, and zero native <select>s
       assert.equal(await page.locator("select").count(), 0, `${mode}/${width}px list page zero native <select>s`);
-      await page.getByTestId("automations-chat-setup-card").waitFor();
+      await page.getByTestId("automation-describe").waitFor();
 
       // Open inline New Automation canvas: verify 0 modal dialog, 0 native selects/time/date inputs, Radix comboboxes, dropdown popover, More options templates/precheck/Advanced, dirty Escape guard
-      await page.getByRole("button", { name: "New", exact: true }).click();
+      await page.getByRole("button", { name: "New automation" }).click();
       await page.getByTestId("automation-editor-canvas").waitFor();
       const editorLayout = await page.evaluate(() => {
         const scroller = document.querySelector(".automation-workspace .overflow-y-scroll, .automation-workspace .overflow-y-auto");
-        const col = document.querySelector(".automation-workspace .max-w-4xl");
+        const col = document.querySelector(".max-w-4xl");
         const colRect = col?.getBoundingClientRect();
         return {
           isModalDialog: !!document.querySelector('[role="dialog"]'),
@@ -482,10 +474,12 @@ try {
 
       // On wide viewport, also open More options and verify 0px horizontal scrollbar shift + Starter Template + Precheck 'Try it' + Run timeout + Base branch
       if (width >= 1000) {
-        const colXBeforeMore = await page.evaluate(() => document.querySelector(".automation-workspace .max-w-4xl")?.getBoundingClientRect().left ?? 0);
+        const colXBeforeMore = await page.evaluate(() => document.querySelector(".max-w-4xl")?.getBoundingClientRect().left ?? 0);
         await page.getByTestId("automation-more-options").locator("summary").click();
-        const colXAfterMore = await page.evaluate(() => document.querySelector(".automation-workspace .max-w-4xl")?.getBoundingClientRect().left ?? 0);
+        const colXAfterMore = await page.evaluate(() => document.querySelector(".max-w-4xl")?.getBoundingClientRect().left ?? 0);
         assert.equal(Math.abs(colXAfterMore - colXBeforeMore) <= 0.5, true, `${mode}/${width}px More options scrollbar horizontal shift (${colXBeforeMore} -> ${colXAfterMore})`);
+        // Templates stand under the instructions only while there are none to overwrite.
+        await page.getByRole("textbox", { name: "Instructions" }).fill("");
         await page.getByRole("button", { name: "Daily PR & diff review" }).click();
         assert.equal(await page.getByRole("textbox", { name: "Name" }).inputValue(), "Daily PR & diff review");
         await page.getByRole("switch", { name: "Run a first check" }).click();
@@ -516,17 +510,19 @@ try {
     await orgPage.addInitScript(`window.__PW_FIXTURE__={cloud:true,localProjects:1};${stub};${fixture}`);
     await orgPage.goto(`${baseUrl}?mode=${mode}&org=org-1`);
     await orgPage.getByText("Cloud PR triage & security scan").waitFor();
-    await orgPage.getByText("Production API").waitFor();
+    await orgPage.getByText(/ · Production API/).waitFor();
 
     // Local row has Last run pill + Actions menu
-    const localRow = orgPage.locator("tbody tr", { hasText: /Nightly visual regression/ });
-    await localRow.getByText("Completed").waitFor();
+    const localRow = orgPage.locator("[data-automation-card]", { hasText: /Nightly visual regression/ });
+    await localRow.getByText(/^Completed/).waitFor();
+    // The row's actions come in over its end once the pointer is on it.
+    await localRow.hover();
     await localRow.getByRole("button", { name: /^Actions for Nightly visual regression/ }).click();
     await orgPage.getByRole("menuitem", { name: "Duplicate" }).waitFor();
     await orgPage.keyboard.press("Escape");
     await orgPage.getByRole("menu").waitFor({ state: "detached" });
 
-    // Clicking cloud row opens the 24px CloudSchedulesDialog with resolved workspace name and 0 native checkboxes
+    // Clicking cloud row opens the 20px CloudSchedulesDialog with resolved workspace name and 0 native checkboxes
     await orgPage.getByRole("button", { name: "Cloud PR triage & security scan", exact: true }).click();
     const dlg = orgPage.getByTestId("cloud-schedules-dialog");
     await dlg.waitFor();
@@ -540,16 +536,16 @@ try {
       nativeTimeInputs: el.querySelectorAll('input[type="time"]').length,
       overflowX: el.scrollWidth > el.clientWidth + 1,
     }));
-    assert.equal(dlgAudit.borderRadius, "24px", `${mode} CloudSchedulesDialog 24px radius`);
+    assert.equal(dlgAudit.borderRadius, "20px", `${mode} CloudSchedulesDialog 20px radius`);
     assert.equal(dlgAudit.nativeCheckboxes, 0, `${mode} CloudSchedulesDialog zero native checkboxes`);
     assert.equal(dlgAudit.nativeSelects, 0, `${mode} CloudSchedulesDialog zero native selects`);
     assert.equal(dlgAudit.nativeTimeInputs, 0, `${mode} CloudSchedulesDialog zero native time inputs`);
     assert.equal(dlgAudit.overflowX, false, `${mode} CloudSchedulesDialog zero overflow`);
     assert.deepEqual(orgErrors, [], `${mode} Org/Cloud view zero page errors`);
     await orgPage.close();
-    console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 24px CloudSchedulesDialog (0 native checkboxes)`);
+    console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 20px CloudSchedulesDialog (0 native checkboxes)`);
 
-    // IssuePipelineSettingsDialog check (24px radius, 0 native selects, Reviewer AgentModelField)
+    // IssuePipelineSettingsDialog check (20px radius, 0 native selects, Reviewer AgentModelField)
     const issueDlgPage = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: mode });
     const issueDlgErrors = [];
     issueDlgPage.on("pageerror", (error) => issueDlgErrors.push(error.message));
@@ -563,13 +559,13 @@ try {
       nativeCheckboxes: el.querySelectorAll('input[type="checkbox"]').length,
       reviewerField: el.querySelectorAll('button[data-testid="reviewer-model"][aria-haspopup="menu"]').length,
     }));
-    assert.equal(issueDlgAudit.borderRadius, "24px", `${mode} IssuePipelineSettingsDialog 24px radius`);
+    assert.equal(issueDlgAudit.borderRadius, "20px", `${mode} IssuePipelineSettingsDialog 20px radius`);
     assert.equal(issueDlgAudit.nativeSelects, 0, `${mode} IssuePipelineSettingsDialog zero native selects`);
     assert.equal(issueDlgAudit.nativeCheckboxes, 0, `${mode} IssuePipelineSettingsDialog zero native checkboxes`);
     assert.equal(issueDlgAudit.reviewerField, 1, `${mode} IssuePipelineSettingsDialog has the shared agent, model and effort field for the reviewer`);
     assert.deepEqual(issueDlgErrors, [], `${mode} IssuePipelineSettingsDialog zero page errors`);
     await issueDlgPage.close();
-    console.log(`ok automations-parity ${mode} issue-pipeline: 24px dialog, 0 native selects, Reviewer AgentModelField`);
+    console.log(`ok automations-parity ${mode} issue-pipeline: 20px dialog, 0 native selects, Reviewer AgentModelField`);
   }
 } finally {
   await browser?.close();

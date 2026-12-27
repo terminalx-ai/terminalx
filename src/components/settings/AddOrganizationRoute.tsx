@@ -97,7 +97,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
       <DialogContent className="max-w-xl" data-testid="organization-route-form">
         <DialogHeader>
           <DialogTitle>Custom provider for {name}</DialogTitle>
-          <DialogDescription>{name} in workspaces on one repository calls its model through your endpoint.</DialogDescription>
+          <DialogDescription>{name} in VMs on one repository calls its model through your endpoint.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-xs">
           {agents.length > 1 && (
@@ -162,7 +162,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
               <p className="text-muted-foreground">Tested from {thisComputer}: {checkReason(failed.code, values.model)}.</p>
               <label className="flex items-start gap-2">
                 <input type="checkbox" checked={saveUnchecked} disabled={busy} onChange={(event) => setSaveUnchecked(event.target.checked)} />
-                <span>Save anyway: the endpoint may answer only the cloud. Workspaces test it again.</span>
+                <span>Save anyway: the endpoint may answer only the cloud. VMs test it again.</span>
               </label>
             </div>
           )}

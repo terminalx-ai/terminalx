@@ -224,7 +224,7 @@ function ScriptCard({ kind, project, resolved, reload, untrusted, environmentId 
       <CardHeader title={kind === "setup" ? "Setup" : "Archive"} description={kind === "setup" ? "runs once when a worktree is created" : "runs before a worktree is removed"}>
         {!locked && (dirty || busy) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : `Save ${kind} script`}</Button>}
         {locked && <Lock className="size-3.5 shrink-0 text-warning" aria-label="Locked" />}
-        {chip && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-mention/10 px-1.5 py-0.5 text-2xs text-mention"><FileLock className="size-3" aria-hidden />{chip}</span>}
+        {chip && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-mention/10 px-1.5 py-0.5 text-xs text-mention"><FileLock className="size-3" aria-hidden />{chip}</span>}
         {kind === "setup" ? <SetupEnvironmentInfo projectPath={project.path} environmentId={environmentId} /> : <label className="flex shrink-0 items-center gap-2 text-xs text-faint" title="If it fails or times out, TerminalX asks before removing the worktree.">timeout
           <select aria-label="Archive timeout" disabled={busy || timeoutLocked} value={draftTimeout} onChange={(event) => {
             const minutes = Number(event.target.value);

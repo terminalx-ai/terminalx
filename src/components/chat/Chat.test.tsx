@@ -1222,7 +1222,7 @@ describe("an empty chat", () => {
       act(() => { vi.advanceTimersByTime(8_100); });
       const slowStatus = screen.getByTestId("chat-load-slow");
       expect(slowStatus.textContent).toContain("Still loading the conversation…");
-      expect(slowStatus.textContent).toContain("Reconnecting to the cloud workspace and loading history…");
+      expect(slowStatus.textContent).toContain("Reconnecting to the cloud VM and loading history…");
       fireEvent.click(within(slowStatus).getByRole("button", { name: "Retry" }));
       expect(onRetryLoad).toHaveBeenCalledTimes(1);
 

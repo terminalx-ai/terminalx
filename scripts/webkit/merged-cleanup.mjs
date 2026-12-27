@@ -23,7 +23,10 @@ const browser = await launch();
 let failed = 0;
 const SLACK = 0.5;
 
-/** The elements of `selector` under `root` that leave it sideways. */
+/**
+ * The elements of `selector` under `root` that leave it sideways, by what they draw: a control without a fill or an
+ * edge (a fold's line) may be easier to press than its words are wide, so its padding does not count.
+ */
 const leaving = (page, root, selector) =>
   page.evaluate(
     ([root, selector, slack]) => {
@@ -31,7 +34,11 @@ const leaving = (page, root, selector) =>
       return [...document.querySelector(root).querySelectorAll(selector)]
         .filter((element) => {
           const rect = element.getBoundingClientRect();
-          return rect.width && (rect.left < box.left - slack || rect.right > box.right + slack);
+          const style = getComputedStyle(element);
+          const plain = style.backgroundColor === "rgba(0, 0, 0, 0)" && style.boxShadow === "none" && style.borderLeftWidth === "0px" && style.borderRightWidth === "0px";
+          const left = rect.left + (plain ? parseFloat(style.paddingLeft) : 0);
+          const right = rect.right - (plain ? parseFloat(style.paddingRight) : 0);
+          return rect.width && (left < box.left - slack || right > box.right + slack);
         })
         .map((element) => element.textContent.slice(0, 50));
     },
@@ -68,9 +75,11 @@ for (const width of [960, 720]) {
     "its notice is withdrawn and the removal's stays": (await notices.count()) === 1 && (await notices.getByRole("button", { name: "Undo" }).count()) === 1,
   });
 
-  await openSettingsSection(page, "Application", { subTab: "Storage" });
+  await openSettingsSection(page, "Updates and devices", { subTab: "Storage" });
   const section = '[data-testid="merged-cleanup-settings"]';
   await page.locator(section).getByRole("list", { name: "Workspaces removed after their pull request merged" }).waitFor();
+  // A project that does it differently is said under "By project", folded until asked for.
+  await page.locator(section).getByRole("button", { name: "By project", exact: true }).click();
   await page.locator(section).getByRole("button", { name: /Automatically delete head branches/ }).waitFor();
   await page.locator(section).scrollIntoViewIfNeeded();
   if (shots) await page.screenshot({ path: `${shots}/merged-${width}-settings.png`, fullPage: false });
@@ -89,7 +98,7 @@ for (const width of [960, 720]) {
   );
   const outside = await leaving(page, section, "li, button, p, span, [role=radiogroup], [role=switch]");
   failed += report(`settings at ${width}px`, {
-    "the projects and the cloud workspaces are listed": settings.projects === 5,
+    "the projects and the cloud VMs are listed": settings.projects === 5,
     "the removals are listed, and only what can be brought back offers Restore": settings.removed === 4 && settings.restore === 2,
     "nothing leaves the section": outside.length === 0 && settings.scroll === 0,
     "no row runs into its control": settings.overlapping.length === 0,

@@ -15,7 +15,7 @@ export interface PromptMapSheetProps {
 }
 
 /**
- * Prompt Map navigation sheet listing every top-level user turn in the conversation
+ * Prompt map navigation sheet listing every top-level user turn in the conversation
  * with status dot, checkpoint summary, and search hit count badges (PRO-631 `31.01`).
  */
 export function PromptMapSheet({
@@ -42,7 +42,7 @@ export function PromptMapSheet({
         <View style={styles.headerRow}>
           <View style={styles.titleRow}>
             <ListOrdered size={17} color={palette.accent} />
-            <Text style={[styles.title, { color: palette.ink }]}>Prompt Map</Text>
+            <Text style={[styles.title, { color: palette.ink }]}>Prompt map</Text>
           </View>
           <Text style={[styles.countMeta, { color: palette.muted }]}>
             {entries.length} {entries.length === 1 ? "turn" : "turns"}
@@ -96,7 +96,7 @@ export function PromptMapSheet({
                         {entry.status === "pending" ? <Text style={[styles.metaText, { color: palette.warning }]}>Waiting</Text> : null}
                         {entry.status === "error" ? <Text style={[styles.metaText, { color: palette.danger }]}>Error</Text> : null}
                         {entry.checkpoint ? (
-                          <View style={[styles.badge, { backgroundColor: palette.card }]}>
+                          <View style={[styles.badge]}>
                             <GitCommitHorizontal size={11} color={palette.muted} />
                             <Text style={[styles.badgeText, { color: palette.muted }]}>
                               cp #{entry.checkpoint.number} · {entry.checkpoint.fileCount} {entry.checkpoint.fileCount === 1 ? "file" : "files"}
@@ -104,7 +104,7 @@ export function PromptMapSheet({
                           </View>
                         ) : null}
                         {hitCount > 0 ? (
-                          <View style={[styles.badge, { backgroundColor: `${palette.accent}20` }]}>
+                          <View style={[styles.badge]}>
                             <Text style={[styles.badgeText, { color: palette.accent }]}>
                               {hitCount} {hitCount === 1 ? "hit" : "hits"}
                             </Text>
@@ -127,22 +127,22 @@ export function PromptMapSheet({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "82%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "82%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
   countMeta: { fontSize: 13, fontWeight: "500" },
-  empty: { fontSize: 14, textAlign: "center", paddingVertical: 18 },
+  empty: { fontSize: 15, textAlign: "center", paddingVertical: 18 },
   list: { maxHeight: 400 },
   group: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 12, paddingVertical: 11 },
   numCol: { alignItems: "center", gap: 6, minWidth: 28, paddingTop: 2 },
-  turnNum: { fontSize: 12, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  turnNum: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   rowBody: { flex: 1, gap: 5 },
-  preview: { fontSize: 14, lineHeight: 19, fontWeight: "500" },
+  preview: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
   metaRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
-  metaText: { fontSize: 11, fontWeight: "500" },
-  badge: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 7 },
-  badgeText: { fontSize: 11, fontWeight: "600" },
+  metaText: { fontSize: 12, fontWeight: "500" },
+  badge: { flexDirection: "row", alignItems: "center", gap: 4 },
+  badgeText: { fontSize: 12, fontWeight: "600" },
 });

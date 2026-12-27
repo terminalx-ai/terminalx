@@ -28,7 +28,7 @@ export function UserAvatar({ user, className }: { user?: IssueUser | null; class
     return <PrivacyImage src={user.avatarUrl} alt="" onError={() => setBroken(true)} className={cn("size-6 shrink-0 rounded-full bg-veil-raised object-cover", className)} />;
   }
   return (
-    <span aria-hidden className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-2xs font-medium uppercase text-muted-foreground", className)}>
+    <span aria-hidden className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-strong text-2xs font-medium text-muted-foreground", className)}>
       {name.slice(0, 1)}
     </span>
   );
@@ -237,7 +237,7 @@ export function IssueCommentThread({
 
   return (
     <section aria-label="Comments" className="min-w-0">
-      <h3 className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
+      <h3 className="flex items-center gap-1.5 text-2xs font-medium text-faint">
         Comments
         {comments && total > 0 && <span className="font-normal normal-case tracking-normal">{total + omitted}</span>}
         {loading && comments && <ProcessingMark tone="current" label="Refreshing comments" className="size-3" />}

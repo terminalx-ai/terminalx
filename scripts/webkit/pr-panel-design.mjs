@@ -76,7 +76,6 @@ try {
         const row = page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Push org events to the desktop/ }).first();
         await row.hover();
         await page.getByRole("button", { name: "Menu for Push org events to the desktop", exact: true }).click();
-        await page.getByRole("menuitem", { name: "More", exact: true }).hover();
         const issueItem = page.getByRole("menuitem", { name: "Issue and pull request" });
         await issueItem.waitFor();
         await issueItem.hover();
@@ -97,7 +96,7 @@ try {
           "centred on the conversation column": Math.abs(centre) <= 1,
           "inside the column": geometry.dialog[0] >= geometry.column[0] && geometry.dialog[1] <= geometry.column[1],
           "near the column's top": Math.abs(geometry.dialog[2] - geometry.column[2] - 104) <= 1,
-          "says where the action lives": (await dialog.getByTestId("link-pr-where").textContent()) === "Session more › Issue and pull request › Link pull request…",
+          "says where the action lives": (await dialog.getByTestId("link-pr-where").textContent()) === "Session menu › Issue and pull request › Link pull request…",
         }, geometry);
       } else {
         // The panel's tab is "Checks" since PRO-394 (design 05.02); it was "Branch".
@@ -112,7 +111,7 @@ try {
             // The method is said only when known (merged from here, or a merge commit); this one merged elsewhere.
             "merged into main with author, sha and age": /Merged into main\s*#14/.test(text) && text.includes("Merged by paresh · a91c3e0 · 12 min ago"),
             "remote branch state": text.includes("Remote branch deleted on GitHub"),
-            "WHAT NEXT, then one-line CHECKS and REVIEW only": /What next/i.test(text) && text.includes("5 of 5 passed") && text.includes("Approved by Aisha Khan") && !/Activity/i.test(text) && !/Description/i.test(text),
+            "What next, then one line each for review and checks": /What next/i.test(text) && text.includes("5 of 5 passed") && text.includes("Approved by Aisha Khan") && !/Activity/i.test(text) && !/Description/i.test(text),
             "archive wording": text.includes("Archive anyway") && text.includes("Keep") && !text.includes("workspace…"),
           }, text);
         } else {
@@ -135,22 +134,24 @@ try {
             "relative times": !/\d{1,2}\/\d{1,2}\/\d{4}/.test(text) && /4m/.test(text) && /1h/.test(text),
             "nothing leaves the panel": sizes.overflow <= 1,
             ...(mode === "open"
-              ? { "review summary and rows": /1 approved · 1 waiting · 0 unresolved/.test(text) && text.includes("Aisha Khan") && /Requested · 18h/.test(text) }
+              ? { "review summary and rows": /1 approved · 1 waiting(?! · 0)/.test(text) && text.includes("Aisha Khan") && /Requested · 18h/.test(text) }
               // The pill says the pull request's state, never its readiness (PRO-394): the header says who approved, and
               // the line under it that it can merge, with every check passed.
-              : { "Open pill, a header that says who approved, and Ready to merge with 7 of 7 passed": sizes.pill === "Open" && /Approved by aisha-khan/.test(sizes.header ?? "") && /Ready to merge\s*approved\s*Merge\s*Verify & Record PR\s*CHECKS\s*7 of 7 passed/.test(text) }),
+              : { "Open pill, a header that says who approved, and Ready to merge with 7 of 7 passed": sizes.pill === "Open" && /Approved by aisha-khan/.test(sizes.header ?? "") && /Ready to merge\s*approved\s*Merge\s*Checks\s*7 of 7 passed\s*Show/.test(text) }),
           }, { sizes, text });
           if (mode === "ready") {
             await section.getByRole("button", { name: "Merge", exact: true }).click();
-            const menu = page.getByRole("menu").filter({ hasText: "Merge method" });
-            await menu.waitFor();
+            const dialog = page.getByRole("dialog", { name: /^Merge #212 into main\?$/ });
+            await dialog.waitFor();
             await page.waitForTimeout(300);
-            const menuText = await menu.innerText();
-            failed += report(`merge menu ${colorScheme}`, {
-              "heading, methods with descriptions": /Merge method/i.test(menuText) && /Squash and merge\s*Repository default/.test(menuText) && /Rebase and merge\s*Keeps all 4 commits/.test(menuText) && /Merge commit\s*Not allowed in this repository/.test(menuText),
-              "current choice ticked": (await menu.locator("[data-current]").count()) === 1 && (await menu.locator("[data-current]").innerText()).includes("Squash and merge"),
-              "archive and delete-branch choices": menuText.includes("Archive this session after merge") && menuText.includes("Delete the branch after merge"),
-            }, menuText);
+            const dialogText = await dialog.innerText();
+            const methods = dialog.getByRole("radio");
+            failed += report(`merge question ${colorScheme}`, {
+              "says who gets the changes and that it is not undone": dialogText.includes("Everyone who works from main gets these changes."),
+              "methods with what each does, and what is refused": /Squash and merge\s*Usual here/.test(dialogText) && dialogText.includes("Your 4 commits become one on main.") && dialogText.includes("This repository doesn’t allow merge commits."),
+              "one method chosen, named on the button": (await methods.count()) === 2 && (await methods.first().getAttribute("aria-checked")) === "true" && (await dialog.getByRole("button", { name: "Squash and merge", exact: true }).count()) === 1,
+              "archive and delete-branch choices": dialogText.includes("Archive this session after merge") && dialogText.includes("Delete the branch after merge"),
+            }, dialogText);
           }
         }
       }

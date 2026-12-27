@@ -122,6 +122,7 @@ const measureSession = (page, id) =>
     const nextRow = nextLi?.querySelector("[data-row-sessions]") ?? nextLi;
     const title = row?.querySelector("[data-row-title]");
     const meta = row?.querySelector("[data-row-meta]");
+    const mark = row?.querySelector('[data-testid="row-status-dot"], [data-testid="row-status-signal"]');
     const actions = row?.querySelector("[data-row-actions]");
     const metaStyle = meta ? getComputedStyle(meta) : null;
     const actionsStyle = actions ? getComputedStyle(actions) : null;
@@ -130,6 +131,7 @@ const measureSession = (page, id) =>
       row: rect(row),
       title: rect(title),
       meta: meta ? { ...rect(meta), opacity: metaStyle.opacity, display: metaStyle.display } : null,
+      mark: mark ? { ...rect(mark), opacity: getComputedStyle(mark).opacity } : null,
       actions: actions ? { ...rect(actions), position: actionsStyle.position, opacity: actionsStyle.opacity, visibility: actionsStyle.visibility, pointerEvents: actionsStyle.pointerEvents, zIndex: Number(actionsStyle.zIndex) || 0 } : null,
       nextSibling: rect(nextRow),
       navOverflowX: nav ? nav.scrollWidth > nav.clientWidth + 1 : null,
@@ -181,6 +183,13 @@ try {
     await row.hover();
     await settle(page);
     const hov = await measureSession(page, "s2");
+    // A working row says that instead of its age; an idle one has its age there.
+    await page.mouse.move(1100, 600);
+    await settle(page);
+    const idleRest = await measureSession(page, "s3");
+    await list.locator('[data-row-sessions~="s3"]').hover();
+    await settle(page);
+    const idleHov = await measureSession(page, "s3");
 
     // 2. Project header hover shift = 0px
     await page.mouse.move(1100, 600);
@@ -272,7 +281,9 @@ try {
         "session row height delta is 0px on hover": rest.row.height === hov.row.height,
         "next sibling Y delta is 0px on hover": rest.nextSibling.top === hov.nextSibling.top,
         "session title X and width delta are 0px on hover": rest.title.x === hov.title.x && rest.title.width === hov.title.width,
-        "row meta X delta is 0px and fades via opacity": rest.meta.x === hov.meta.x && parseFloat(rest.meta.opacity) === 1 && parseFloat(hov.meta.opacity) === 0,
+        "row meta X delta is 0px and fades via opacity": !!idleRest.meta && idleRest.meta.x === idleHov.meta.x && parseFloat(idleRest.meta.opacity) === 1 && parseFloat(idleHov.meta.opacity) === 0,
+        "a working row has its mark in the place of the age, which fades the same way": !rest.meta && !!rest.mark && rest.mark.x === hov.mark.x && parseFloat(rest.mark.opacity) === 1 && parseFloat(hov.mark.opacity) === 0,
+        "an idle row keeps its height and title too": idleRest.row.height === idleHov.row.height && idleRest.title.x === idleHov.title.x && idleRest.title.width === idleHov.title.width,
         "RowActions is an absolute overlay with click-through scrim":
           hov.actions.position === "absolute" && parseFloat(hov.actions.opacity) === 1 && hov.actions.pointerEvents === "none",
         "clicking session row midpoint selects cleanly even at narrow width": s2SelectedOnClick,
@@ -290,7 +301,7 @@ try {
         "scrollTop is preserved across sidebar collapse/reopen": scrolledTo > 0 && restoredScroll === scrolledTo,
         "no browser errors": errors.length === 0,
       },
-      { rest, hov, s2SelectedOnClick, projRest, projHov, chrome, menuOpenVisible, movedToS2, focusRing, scrolledTo, restoredScroll, errors },
+      { rest, hov, idleRest, idleHov, s2SelectedOnClick, projRest, projHov, chrome, menuOpenVisible, movedToS2, focusRing, scrolledTo, restoredScroll, errors },
     );
 
     await page.close();

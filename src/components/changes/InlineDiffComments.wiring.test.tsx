@@ -129,8 +129,8 @@ describe("InlineDiffComments & ImageRegionAnnotator → Active Session Composer 
       );
 
       // Switch ChangesPanel to Combined diff mode once files load.
-      const combinedRadio = await screen.findByRole("radio", { name: "Combined" });
-      fireEvent.click(combinedRadio);
+      fireEvent.pointerDown(await screen.findByRole("button", { name: "Changes view" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Every diff, one after another" }));
 
       // Wait for diff lines to load and select lines 1..2 on src/app.ts.
       const line1Btn = await screen.findByRole("button", {
@@ -180,8 +180,8 @@ describe("InlineDiffComments & ImageRegionAnnotator → Active Session Composer 
       />,
     );
 
-    const combinedRadio = await screen.findByRole("radio", { name: "Combined" });
-    fireEvent.click(combinedRadio);
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Changes view" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Every diff, one after another" }));
 
     const line1Btn = await screen.findByRole("button", {
       name: "Comment on src/app.ts line 1 (new)",

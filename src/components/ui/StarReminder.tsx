@@ -52,7 +52,7 @@ export function StarNagCard({ view, onAction, onDismiss, variant = "card" }: {
         <p className="min-w-0 flex-1 truncate text-muted-foreground">TerminalX is open source, a star helps others find it</p>
         {view.error ? <p role="status" className="min-w-0 truncate text-warning">{view.error}</p> : null}
         <div className="flex shrink-0 items-center gap-1">
-          <Button size="xs" onClick={onAction} disabled={view.busy}>{actionIcon}{actionLabel}</Button>
+          <Button size="xs" variant="secondary" onClick={onAction} disabled={view.busy}>{actionIcon}{actionLabel}</Button>
           <Button size="xs" variant="ghost" onClick={onDismiss} disabled={view.busy}>Later</Button>
         </div>
       </aside>
@@ -64,7 +64,7 @@ export function StarNagCard({ view, onAction, onDismiss, variant = "card" }: {
       aria-labelledby="star-reminder-title"
       aria-describedby="star-reminder-description"
       aria-busy={view.busy}
-      className="pointer-events-auto max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-panel border border-hairline bg-popover p-4 text-popover-foreground shadow-elevated animate-fade-in"
+      className="pointer-events-auto max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-xl bg-popover p-3 text-popover-foreground tx-elevated animate-fade-in"
     >
       <div className="flex items-center gap-2">
         <Star aria-hidden className="size-4 shrink-0 text-warning" />
@@ -76,7 +76,7 @@ export function StarNagCard({ view, onAction, onDismiss, variant = "card" }: {
       </p>
       {view.error ? <p role="status" className="mt-2 text-xs text-warning">{view.error}</p> : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={onAction} disabled={view.busy}>{actionIcon}{actionLabel}</Button>
+        <Button size="sm" variant="secondary" onClick={onAction} disabled={view.busy}>{actionIcon}{actionLabel}</Button>
         <Button size="sm" variant="ghost" onClick={onDismiss} disabled={view.busy}>Later</Button>
       </div>
     </aside>

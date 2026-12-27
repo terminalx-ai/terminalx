@@ -122,12 +122,12 @@ describe("what a bot's items say of their runs (PRO-476)", () => {
     expect(runs.runPlanLine(planned)).toBe("3 pieces · est. $4–$6 · 40 min");
     expect(runs.runPlanLine({ ...planned, estimate: { low: 6, high: 6 }, minutes: null })).toBe("3 pieces · est. $6");
     expect(runs.runStateLine(planned)).toBe("plan waits for you");
-    expect(runs.runStateLine(running)).toBe("2 workers running");
+    expect(runs.runStateLine(running)).toBe("2 agents running");
     expect(runs.runStateLine({ ...running, state: "merging", holdMerge: true })).toBe("ready · asks you before merging");
     expect(runs.runStateLine({ ...running, state: "merging", holdMerge: true, mergeApproved: now })).toBe("merging");
     expect(runs.runStateLine({ gone: true })).toBe("no longer kept");
-    expect(runs.workerLabel("codex", [{ id: "codex", name: "Codex" }])).toBe("Codex · worker");
-    expect(runs.workerLabel("unknown-agent", undefined)).toBe("unknown-agent · worker");
+    expect(runs.workerLabel("codex", [{ id: "codex", name: "Codex" }])).toBe("Codex · agent");
+    expect(runs.workerLabel("unknown-agent", undefined)).toBe("unknown-agent · agent");
   });
 
   it("puts each hand-off to a worker among the item's activity in time order", () => {
@@ -142,7 +142,7 @@ describe("what a bot's items say of their runs (PRO-476)", () => {
 
   it("says when the bot checks back", () => {
     expect(runs.checkBackText(undefined)).toBeNull();
-    expect(runs.checkBackText({ onReport: true })).toBe("When a worker reports");
+    expect(runs.checkBackText({ onReport: true })).toBe("When an agent reports");
     expect(runs.checkBackText({ onReport: false })).toBeNull();
     const at = new Date();
     at.setHours(13, 40, 0, 0);
@@ -151,7 +151,7 @@ describe("what a bot's items say of their runs (PRO-476)", () => {
 
   it("gives a Home row its run chip: the plan while it waits, then the workers at work", () => {
     expect(runs.itemRunChip(asking)).toBe("Run plan · 3 pieces");
-    expect(runs.itemRunChip(working)).toBe("2 workers running");
+    expect(runs.itemRunChip(working)).toBe("2 agents running");
     expect(runs.itemRunChip({ runViews: [{ ...running, state: "done", pieces: [] }] })).toBe("done");
     expect(runs.itemRunChip({ runViews: [] })).toBeNull();
   });
@@ -179,9 +179,9 @@ describe("the run plan card in a bot's chat (23.04)", () => {
     expect(within(card).getByTestId("bot-run-plan-line").textContent).toBe("3 pieces · est. $4–$6 · 40 min");
     const pieces = within(card).getAllByTestId("bot-run-plan-piece");
     expect(pieces.map((piece) => piece.textContent)).toEqual([
-      "1Register the Mac mini as a runnerCodex · worker",
-      "2Point the macOS jobs at itCodex · worker",
-      "3Check the secrets reach no logClaude Code · worker",
+      "1Register the Mac mini as a runnerCodex · agent",
+      "2Point the macOS jobs at itCodex · agent",
+      "3Check the secrets reach no logClaude Code · agent",
     ]);
     expect(within(card).getByText("Approve the plan and start the run?")).toBeTruthy();
     const answers = within(card).getAllByTestId("needs-you-answer");
@@ -217,32 +217,32 @@ describe("an item that links a run (23.09)", () => {
     render(<BotItemPage bot={atlas} number={15} onBack={() => {}} />);
     const rows = await screen.findAllByTestId("bot-item-handoff-row");
     expect(rows).toHaveLength(3);
-    expect(rows[0].textContent).toContain("Handed Register the Mac mini as a runner to a worker");
+    expect(rows[0].textContent).toContain("Handed Register the Mac mini as a runner to an agent");
     expect(rows[0].textContent).toContain("Codex · worktree orch/run-1/p1 · done at");
     expect(rows[0].textContent).toContain("$1.90");
     // The worker's words are shown as its report, never as an approval.
-    expect(within(rows[0]).getByTestId("bot-item-handoff-report").textContent).toContain("the worker's report · not an approval");
+    expect(within(rows[0]).getByTestId("bot-item-handoff-report").textContent).toContain("the agent's report · not an approval");
     expect(rows[1].textContent).toContain("running");
     // TerminalX's own entries are named as TerminalX.
     expect(screen.getByText(/TerminalX woke Atlas/).closest("[data-by]")?.getAttribute("data-by")).toBe("terminalx");
     const waits = screen.getByTestId("bot-item-check-back");
     expect(waits.textContent).toContain("Atlas checks back at");
-    expect(waits.textContent).toContain("or sooner when a worker reports");
+    expect(waits.textContent).toContain("or sooner when an agent reports");
     expect(waits.textContent).toContain("Nothing runs and nothing is spent while it waits.");
     expect(screen.getByText("Checks back")).toBeTruthy();
-    expect(screen.getByTestId("bot-item-workers").textContent).toContain("2 workers");
+    expect(screen.getByTestId("bot-item-workers").textContent).toContain("2 agents");
   });
 
   it("links the run and each worker's session, and opens them", async () => {
     render(<BotItemPage bot={atlas} number={15} onBack={() => {}} />);
     const run = await screen.findByTestId("bot-item-run-link");
     expect(run.textContent).toContain("Run · Move macOS CI to our own runner");
-    expect(run.textContent).toContain("2 workers running · led in");
+    expect(run.textContent).toContain("2 agents running · led in");
     const workers = within(run).getAllByTestId("bot-item-run-worker");
     expect(workers.map((worker) => worker.textContent)).toEqual([
-      expect.stringContaining("Codex worker · done · 18 min"),
-      expect.stringContaining("Codex worker · running"),
-      expect.stringContaining("Claude Code worker · running"),
+      expect.stringContaining("Codex agent · done · 18 min"),
+      expect.stringContaining("Codex agent · running"),
+      expect.stringContaining("Claude Code agent · running"),
     ]);
     // A worker whose session is gone cannot be opened.
     expect((workers[2] as HTMLButtonElement).disabled).toBe(true);
@@ -267,7 +267,7 @@ describe("a bot's Home (23.01)", () => {
     await screen.findByTestId("needs-you-run-plan");
     expect(screen.getByTestId("needs-you-run-plan").textContent).toContain("Run plan · 3 pieces · est. $4–$6 · 40 min");
     const chips = (await screen.findAllByTestId("bot-item-run-chip")).map((chip) => chip.textContent);
-    expect(chips).toContain("2 workers running");
+    expect(chips).toContain("2 agents running");
   });
 });
 

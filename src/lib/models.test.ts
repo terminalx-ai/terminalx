@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelInfo } from "@/lib/api";
-import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, aliasRuns, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelLabel, modelNote, modelOptionText, offeredOn, onAgentSettingsRequest, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, upgradeHint } from "@/lib/models";
+import { foldedModels, BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, aliasRuns, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelLabel, modelNote, modelOptionText, offeredOn, onAgentSettingsRequest, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, upgradeHint } from "@/lib/models";
 
 const model = (id: string, label: string, upgrade: string | null = null): ModelInfo => ({
   id,
@@ -146,7 +146,7 @@ describe("a permission mode reported by the agent (#417)", () => {
     // What Claude Code calls it, and what older tabs stored.
     expect(modeLabel("default")).toBe("Ask every time");
     expect(modeLabel("ask")).toBe("Ask every time");
-    expect(modeLabel("")).toBe("Bypass permissions");
+    expect(modeLabel("")).toBe("Full access");
     expect(pickerMode("default")?.id).toBe("manual");
   });
 
@@ -156,9 +156,9 @@ describe("a permission mode reported by the agent (#417)", () => {
       ["manual", "Ask every time"],
       ["auto", "Auto"],
       ["acceptEdits", "Accept edits"],
-      [BYPASS_MODE, "Bypass permissions"],
+      [BYPASS_MODE, "Full access"],
     ]);
-    expect(pickerMode(BYPASS_MODE)?.hint).toBe("Runs every command and edit without asking. Only in a tree you can throw away.");
+    expect(pickerMode(BYPASS_MODE)?.hint).toBe("Runs every command and edit without asking. Best on a copy you can throw away.");
   });
 
   it("names a mode the picker does not offer as it was reported, never as Bypass", () => {
@@ -179,14 +179,14 @@ describe("a permission mode reported by the agent (#417)", () => {
     expect(pendingSettingsNote({ requestedPermissionMode: "plan" }, [], true)).toBe("Switching to Plan after this turn");
     expect(pendingSettingsNote({ requestedPermissionMode: "plan" }, [], false)).toBe("Switching to Plan…");
     expect(pendingSettingsNote({ requestedModel: "gpt-6-astra", requestedEffort: "high", requestedPermissionMode: BYPASS_MODE }, [], true)).toBe(
-      "Switching to GPT-6 Astra · High and Bypass permissions mode after this turn",
+      "Switching to GPT-6 Astra · High and Full access mode after this turn",
     );
     expect(pendingSettingsNote({ requestedEffort: "high", requestedPermissionMode: "auto" }, [], false)).toBe("Switching to High effort and Auto mode…");
     expect(pendingSettingsNote({}, [], true)).toBeNull();
   });
 });
 
-describe("the way from an empty model picker to Settings › Agents", () => {
+describe("the way from an empty model picker to Settings → Agents", () => {
   it("reaches whoever listens, and stops reaching one that has gone", () => {
     const open = vi.fn();
     const off = onAgentSettingsRequest(open);
@@ -195,5 +195,26 @@ describe("the way from an empty model picker to Settings › Agents", () => {
     off();
     requestAgentSettings();
     expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("which models a menu folds away", () => {
+  const plain = (id: string, more: Partial<ModelInfo> = {}) => ({ id, label: id, harness: "codex", efforts: [], defaultEffort: null, acceptsImages: true, isDefault: false, upgrade: null, description: null, alias: false, resolved: null, ...more }) as ModelInfo;
+  const ids = (list: ModelInfo[]) => list.map((m) => m.id);
+
+  it("shows the aliases, which follow the latest release, and folds the fixed versions", () => {
+    const { main, rest } = foldedModels([plain("opus", { alias: true }), plain("sonnet", { alias: true }), plain("opus-5"), plain("opus-4")], "opus");
+    expect([ids(main), ids(rest)]).toEqual([["opus", "sonnet"], ["opus-5", "opus-4"]]);
+  });
+
+  it("keeps the chosen model in view, wherever it belongs", () => {
+    const { main, rest } = foldedModels([plain("opus", { alias: true }), plain("opus-5"), plain("opus-4"), plain("opus-3")], "opus-4");
+    expect([ids(main), ids(rest)]).toEqual([["opus", "opus-4"], ["opus-5", "opus-3"]]);
+  });
+
+  it("shows the first five of an agent without aliases, and folds nothing to save one row", () => {
+    const six = ["a", "b", "c", "d", "e", "f"].map((id) => plain(id));
+    expect(foldedModels(six, null).rest).toEqual([]);
+    expect(ids(foldedModels([...six, plain("g")], null).rest)).toEqual(["f", "g"]);
   });
 });

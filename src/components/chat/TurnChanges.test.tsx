@@ -247,7 +247,7 @@ it("renders the compact file-count + diff-stat summary bar, toggles the file lis
   const toggle = screen.getByTestId("turn-changes-toggle");
   expect(toggle.textContent).toContain("4 files changed");
   expect(toggle.textContent).toContain("+18");
-  expect(toggle.textContent).toContain("-4");
+  expect(toggle.textContent).toContain("−4");
   expect(screen.queryByTestId("turn-changes-list")).toBeNull();
 
   // Expand and collapse file list
@@ -282,7 +282,7 @@ it("keeps inset focus rings, narrow-width truncation, and zero native form contr
 
   const cardEl = screen.getByTestId("turn-changes");
   expect(cardEl.className).toContain("rounded-xl");
-  expect(cardEl.className).toContain("border-border-subtle");
+  expect(cardEl.className).toContain("hairline");
   expect(container.querySelectorAll("select")).toHaveLength(0);
   expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
 
@@ -290,7 +290,7 @@ it("keeps inset focus rings, narrow-width truncation, and zero native form contr
   const reviewBtn = screen.getByTestId("turn-changes-review");
   expect(toggle.className).toContain("focus-visible:ring-inset");
   expect(toggle.className).toContain("min-w-0");
-  expect(reviewBtn.className).toContain("focus-visible:ring-inset");
+  expect(reviewBtn.className).toContain("focus-visible:ring-2");
 
   fireEvent.click(toggle);
   const fileRow = within(screen.getByTestId("turn-changes-list")).getByRole("button");

@@ -76,13 +76,13 @@ try {
     // Opens on General; Settings primary group as designed; Close Settings button with Escape shortcut.
     await settings.getByRole("heading", { level: 2, name: "General" }).waitFor();
     checks["opens on General"] = await nav.getByRole("button", { name: "General", exact: true }).getAttribute("aria-current") === "page";
-    const primary = await nav.getByRole("group", { name: "Settings", exact: true }).getByRole("button").allTextContents();
-    checks["Settings: General, Application, Appearance, Shortcuts, Notifications, Models, Environment, Security & Sandbox, Browser, Bots"] = JSON.stringify(primary) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Security & Sandbox", "Browser", "Bots"]);
+    const primary = await nav.getByRole("group", { name: "App", exact: true }).getByRole("button").allTextContents();
+    checks["App: General, Browser and links, Updates and devices"] = JSON.stringify(primary) === JSON.stringify(["General", "Browser and links", "Updates and devices"]);
     const closeBtn = settings.getByRole("button", { name: "Close Settings", exact: true });
     checks["Close Settings button with Escape shortcut"] = (await closeBtn.isVisible()) && (await closeBtn.getAttribute("aria-keyshortcuts")) === "Escape";
 
     // Menu: group labels, inset rounded selected row.
-    checks["group labels list Settings, Projects, Organizations, Not in Project"] = JSON.stringify(await nav.locator('[id^="settings-group-"]').allTextContents()) === JSON.stringify(["Settings", "Projects", "Organizations", "Not in Project"]);
+    checks["group labels list For you, Agents, App, Projects, Organizations"] = JSON.stringify(await nav.locator('[id^="settings-group-"]').allTextContents()) === JSON.stringify(["For you", "Agents", "App", "Projects", "Organizations"]);
     const selected = nav.getByRole("button", { name: "General", exact: true });
     checks["selected row is inset and rounded"] = await selected.evaluate((node) => {
       const row = node.getBoundingClientRect(), side = node.closest("aside").getBoundingClientRect();
@@ -91,16 +91,21 @@ try {
 
     // Page header: title anchored near the top of the modal, subtitle beneath.
     const title = settings.getByRole("heading", { level: 2, name: "General" });
-    checks["title at the design position, 22px semibold"] = await title.evaluate((node) => {
+    checks["title at the design position, 20px semibold"] = await title.evaluate((node) => {
       const modal = node.closest('[data-testid="settings-modal"]').getBoundingClientRect();
       const offsetTop = node.getBoundingClientRect().top - modal.top;
-      return offsetTop >= 32 && offsetTop <= 80 && getComputedStyle(node).fontSize === "22px" && Number(getComputedStyle(node).fontWeight) >= 600;
+      return offsetTop >= 32 && offsetTop <= 80 && getComputedStyle(node).fontSize === "20px" && Number(getComputedStyle(node).fontWeight) >= 600;
     });
-    checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "12px" && node.getBoundingClientRect().height <= 22);
+    checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "13px" && node.getBoundingClientRect().height <= 22);
 
     // Rows: titled cards with hairline dividers between non-last rows, ~ path, one “…” shown on hover only.
     const rows = settings.locator('[data-setting-id^="general."]');
-    checks["rows are split by a hairline"] = await settings.locator('[data-setting-id="general.linkActions"]').evaluate((node) => {
+    checks["no row shows two “…” menus"] = (await rows.evaluateAll((nodes) => nodes.every((node) => node.querySelectorAll('button[aria-label^="Actions for"]').length <= 1)));
+    await shoot("09.02-general");
+
+    // Browser and links holds the row the user's file has set.
+    await nav.getByRole("button", { name: "Browser and links", exact: true }).click();
+    checks["rows are split by a hairline"] = await settings.locator('[data-setting-id="general.websiteLinks"]').evaluate((node) => {
       const card = node.closest("[data-settings-card]");
       const inner = node.firstElementChild;
       const last = card?.lastElementChild;
@@ -113,23 +118,15 @@ try {
         && lastHasNoBottomDivider
         && parseFloat(getComputedStyle(inner).paddingTop) >= 12;
     });
-    checks["user settings file shows the ~ path"] = (await settings.locator('[data-setting-id="general.settingsFile"]').textContent()).includes("~/.raccoon/settings.json");
-    checks["no row shows two “…” menus"] = (await rows.evaluateAll((nodes) => nodes.every((node) => node.querySelectorAll('button[aria-label^="Actions for"]').length <= 1)));
     const linkRow = settings.locator('[data-setting-id="general.linkActions"]');
-    const linkMenu = linkRow.getByRole("button", { name: "Actions for Link actions" });
+    const linkMenu = linkRow.getByRole("button", { name: "Actions for Offer both browsers on every link" });
     checks["“…” is hidden at rest"] = await linkMenu.evaluate((node) => getComputedStyle(node).opacity === "0");
     await linkRow.hover();
     await page.waitForTimeout(200);
     checks["“…” shows on hover"] = await linkMenu.evaluate((node) => getComputedStyle(node).opacity === "1");
 
-    // Switch: 36×20, the off track visible on the page.
-    const off = settings.locator('[role="switch"][aria-checked="false"]').first();
-    await off.scrollIntoViewIfNeeded();
-    checks["switch is 36×20"] = await off.evaluate((node) => { const r = node.getBoundingClientRect(); return Math.round(r.width) === 36 && Math.round(r.height) === 20; });
-    checks["off track is visible"] = await visibleOnPage(off, 40);
     await page.mouse.move(0, 0);
     await settings.locator("section").first().evaluate((node) => { node.scrollTop = 0; });
-    await shoot("09.02-general");
 
     // 09.04: the one row menu.
     await linkRow.hover();
@@ -141,18 +138,21 @@ try {
     await page.keyboard.press("Escape");
 
     // 09.23: the branch prefix as a choice, with the next branch; 13px labels.
+    await nav.getByRole("button", { name: "General", exact: true }).click();
+    await settings.getByRole("button", { name: "Settings file", exact: true }).click();
+    checks["user settings file shows the ~ path"] = (await settings.locator('[data-setting-id="general.settingsFile"]').textContent()).includes("~/.raccoon/settings.json");
     const editor = settings.locator('[data-setting-id="general.layeredConfiguration"]');
     const group = editor.getByRole("radiogroup", { name: "Branch prefix" });
     await group.scrollIntoViewIfNeeded();
     checks["branch prefix is four choices"] = JSON.stringify(await group.getByRole("radio").evaluateAll((nodes) => nodes.map((node) => node.value))) === JSON.stringify(["default", "github", "custom", "none"]);
     checks["TerminalX default names its prefix"] = (await group.locator("label").first().textContent()) === "TerminalX defaultraccoon/";
     checks["next branch preview"] = (await group.getByText(/^Next branch:/).textContent()) === "Next branch: me/fix-login-bug";
-    checks["Layered configuration labels are 12px"] = await editor.getByText("Repository", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize === "12px")
-      && await editor.locator("select").first().evaluate((node) => getComputedStyle(node).fontSize === "12px");
+    checks["Layered configuration labels are 13px"] = await editor.getByText("Project", { exact: true }).evaluate((node) => getComputedStyle(node).fontSize === "13px")
+      && await editor.locator("select").first().evaluate((node) => getComputedStyle(node).fontSize === "13px");
     await shoot("09.23-branch-prefix");
 
     // 09.32: the popover's footer on one line, and the legend on the same page.
-    await editor.getByLabel("Repository", { exact: true }).selectOption("/repos/p0");
+    await editor.getByLabel("Project", { exact: true }).selectOption("/repos/p0");
     const badge = editor.getByRole("button", { name: "Branch prefix: where this value comes from" });
     await badge.filter({ hasText: "tx/ · overrides project" }).waitFor();
     await badge.click();
@@ -168,6 +168,11 @@ try {
     // Experimental: sub-tab of General, subtitle, short descriptions, dividers.
     await settings.getByRole("tab", { name: "Experimental", exact: true }).click();
     checks["Experimental subtitle"] = (await settings.locator("#settings-section-subtitle").textContent()) === "Early features. They may change or go away.";
+    // Switch: 36×20, the off track visible on the page.
+    const off = settings.locator('[role="switch"][aria-checked="false"]').first();
+    await off.scrollIntoViewIfNeeded();
+    checks["switch is 36×20"] = await off.evaluate((node) => { const r = node.getBoundingClientRect(); return Math.round(r.width) === 36 && Math.round(r.height) === 20; });
+    checks["off track is visible"] = await visibleOnPage(off, 40);
     checks["Experimental descriptions stay compact"] = await settings.locator('[data-setting-id^="experimental."]').evaluateAll((nodes) => nodes.every((node) => {
       const text = node.querySelector(".text-xs");
       return !text || text.getBoundingClientRect().height <= 3 * parseFloat(getComputedStyle(text).lineHeight) + 1;
@@ -178,12 +183,12 @@ try {
     await page.keyboard.press("Meta+F");
     const search = settings.getByRole("combobox", { name: "Search settings" });
     await search.fill("read-only");
-    const result = settings.getByRole("row", { name: /Allow read-only commands/ });
+    const result = settings.getByRole("row", { name: /Run harmless commands without asking/ });
     await result.waitFor();
     checks["result description is one line"] = await result.locator("[title]").evaluate((node) => node.getBoundingClientRect().height <= 20);
-    checks["result rows are about 50px"] = (await result.boundingBox()).height <= 60;
-    await search.fill("link actions");
-    const linkResult = settings.getByRole("row", { name: /Link actions/ });
+    checks["result rows are about 60px"] = (await result.boundingBox()).height <= 70;
+    await search.fill("both browsers");
+    const linkResult = settings.getByRole("row", { name: /Offer both browsers on every link/ });
     await linkResult.getByRole("switch").waitFor();
     checks["result row carries its live switch"] = await linkResult.getByRole("switch").isVisible();
     const before = await linkResult.getByRole("switch").getAttribute("aria-checked");

@@ -197,7 +197,7 @@ export function BotBacklogPanel({
             styles.feedbackBox,
             {
               backgroundColor:
-                feedback.tone === "danger" ? `${palette.danger}20` : `${palette.success}20`,
+                feedback.tone === "danger" ? `${palette.danger}20` : "transparent",
               borderColor:
                 feedback.tone === "danger" ? `${palette.danger}55` : `${palette.success}55`,
             },
@@ -246,8 +246,8 @@ export function BotBacklogPanel({
                             {
                               backgroundColor:
                                 item.state === "inProgress"
-                                  ? `${palette.info}24`
-                                  : `${palette.muted}22`,
+                                  ? "transparent"
+                                  : "transparent",
                             },
                           ]}
                         >
@@ -283,7 +283,7 @@ export function BotBacklogPanel({
                       style={[
                         styles.undeliveredStrip,
                         {
-                          backgroundColor: `${palette.warning}20`,
+                          backgroundColor: "transparent",
                           borderColor: `${palette.warning}55`,
                         },
                       ]}
@@ -330,7 +330,7 @@ export function BotBacklogPanel({
                           },
                         ]}
                       />
-                      <Pressable
+                      <Pressable hitSlop={3}
                         testID={`item-comment-send-${item.number}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Send comment on #${item.number}`}
@@ -352,7 +352,7 @@ export function BotBacklogPanel({
                         <Text style={[styles.smallActionText, { color: palette.ink }]}>Comment</Text>
                       </Pressable>
                       {undeliveredCount === 0 ? (
-                        <Pressable
+                        <Pressable hitSlop={3}
                           testID={`item-resend-${item.number}`}
                           accessibilityRole="button"
                           accessibilityLabel={`Resend item #${item.number}`}
@@ -362,7 +362,7 @@ export function BotBacklogPanel({
                             styles.smallAction,
                             {
                               backgroundColor: palette.raised,
-                              opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                              opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                             },
                           ]}
                         >
@@ -371,7 +371,7 @@ export function BotBacklogPanel({
                           </Text>
                         </Pressable>
                       ) : null}
-                      <Pressable
+                      <Pressable hitSlop={3}
                         testID={`item-stop-${item.number}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Stop item #${item.number}`}
@@ -381,7 +381,7 @@ export function BotBacklogPanel({
                           styles.smallAction,
                           {
                             backgroundColor: `${palette.danger}22`,
-                            opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                            opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                           },
                         ]}
                       >
@@ -422,7 +422,7 @@ export function BotBacklogPanel({
                     </Text>
                   </View>
                   {canDrive ? (
-                    <Pressable
+                    <Pressable hitSlop={4}
                       testID={`item-reopen-${item.number}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Reopen item #${item.number}`}
@@ -433,7 +433,7 @@ export function BotBacklogPanel({
                         {
                           backgroundColor: palette.raised,
                           borderColor: palette.border,
-                          opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                          opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}
                     >
@@ -466,7 +466,7 @@ const styles = StyleSheet.create({
   composerCard: { padding: 14, gap: 10 },
   input: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -474,7 +474,7 @@ const styles = StyleSheet.create({
   },
   summaryInput: {
     minHeight: 54,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -499,8 +499,8 @@ const styles = StyleSheet.create({
   itemHeadLeft: { flex: 1, gap: 4 },
   badgeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   itemNum: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
-  statePill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
-  stateText: { fontSize: 11, fontWeight: "600" },
+  statePill: {  },
+  stateText: { fontSize: 12, fontWeight: "600" },
   itemTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   itemSummary: { fontSize: 13, lineHeight: 18 },
   spendText: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
@@ -548,7 +548,7 @@ const styles = StyleSheet.create({
   },
   closedInfo: { flex: 1, gap: 2 },
   closedMeta: { fontSize: 12 },
-  closedTitle: { fontSize: 14, fontWeight: "500" },
+  closedTitle: { fontSize: 15, fontWeight: "500" },
   reopenBtn: {
     flexDirection: "row",
     alignItems: "center",

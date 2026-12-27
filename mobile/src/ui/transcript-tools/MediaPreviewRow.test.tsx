@@ -193,7 +193,7 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     expect(container.querySelector('[data-testid="artifact-published-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="artifact-card-title"]')?.textContent).toBe("Google E2E recording");
     expect(container.querySelector('[data-testid="artifact-card-version"]')?.textContent).toBe("v2");
-    expect(container.textContent).toContain("VIDEO");
+    expect(container.textContent).toContain("Video");
     // Must never leak raw PC path into the card UI.
     expect(container.textContent).not.toContain("C:\\Users\\secret");
 

@@ -142,7 +142,7 @@ export function LinkDirectoryDialog({
         <div className="max-h-72 space-y-3 overflow-y-auto scrollbar-thin">
           {worktrees.length > 0 && (
             <div>
-              <div className="px-1 pb-1 text-2xs font-medium uppercase tracking-wide text-faint">
+              <div className="px-1 pb-1 text-2xs font-medium text-faint">
                 Other sessions’ worktrees
               </div>
               <div className="space-y-0.5">
@@ -168,7 +168,7 @@ export function LinkDirectoryDialog({
 
           {recentFolders.length > 0 && (
             <div>
-              <div className="px-1 pb-1 text-2xs font-medium uppercase tracking-wide text-faint">
+              <div className="px-1 pb-1 text-2xs font-medium text-faint">
                 Recent folders
               </div>
               <div className="space-y-0.5">

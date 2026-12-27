@@ -1,4 +1,4 @@
-import { familyNow } from "@/lib/platform";
+import { ThisComputer } from "@/lib/platform";
 import type { BotPlace } from "@/types/bots";
 import type { PlaceChoice } from "./useBotPlace";
 
@@ -16,20 +16,6 @@ export interface BotHostOption {
   machineId?: string;
 }
 
-export function localHostLabel(): string {
-  const family = familyNow();
-  if (family === "windows") return "Local Windows";
-  if (family === "macos") return "Local Mac";
-  return "Local Linux";
-}
-
-function localPlatformDetail(): string {
-  const family = familyNow();
-  if (family === "windows") return "This Windows PC";
-  if (family === "macos") return "This Mac";
-  return "This Linux machine";
-}
-
 /** Build ready-first host options from local computer, paired machines, and cloud workspaces. */
 export function buildBotHostOptions(
   machineChoices: readonly PlaceChoice[],
@@ -38,11 +24,10 @@ export function buildBotHostOptions(
   const ready: BotHostOption[] = [
     {
       key: "local",
-      label: localHostLabel(),
+      label: ThisComputer,
       kind: "local",
       group: "ready",
       place: { kind: "thisMac" },
-      detail: localPlatformDetail(),
     },
   ];
   const unavailable: BotHostOption[] = [];
@@ -73,7 +58,7 @@ export function buildBotHostOptions(
       kind: "cloud",
       group: isBlocked ? "unavailable" : "ready",
       place: cloud.place,
-      detail: cloud.unavailable ?? cloud.note ?? "Cloud workspace",
+      detail: cloud.unavailable ?? cloud.note ?? "Cloud VM",
       unavailable: cloud.unavailable,
     };
     if (isBlocked) unavailable.push(entry);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CircleDot, FolderGit2, ListChecks, Search } from "@/icons";
+import { ChevronRight, CircleDot, FolderGit2, ListChecks, Search } from "@/icons";
 import { AutomationReadinessNote, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
 import { AUTOMATION_WARNING_NOTE } from "@/components/automations/automationFormStyles";
 import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
@@ -7,6 +7,7 @@ import { SessionAgentControls } from "@/components/session/SessionAgentControls"
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
+import { Row, Rows } from "@/components/ui/page";
 import { OnyxSelect } from "@/components/ui/select";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { automationsApi, errorMessage, issues as issuesApi } from "@/lib/api";
@@ -32,28 +33,23 @@ const STARTERS: { kind: StarterKind | "prepare"; title: string; words: string; a
 ];
 
 /** The automations most projects want, each a sentence away. */
-export function AutomationStarters({ heading, onChoose }: { heading: string; onChoose: (kind: StarterKind) => void }) {
+export function AutomationStarters({ onChoose }: { onChoose: (kind: StarterKind) => void }) {
   return (
-    <section aria-label={heading} data-testid="automation-starters">
-      <h2 className="mb-2 px-1 text-xs font-medium text-muted-foreground">{heading}</h2>
-      <ul className="grid gap-2.5 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
+    <div data-testid="automation-starters">
+      <Rows label="Examples">
         {STARTERS.map(({ kind, title, words, action, Icon }) => (
-          <li key={kind} className="flex flex-col rounded-2xl border border-hairline bg-card/60 px-4 py-3.5">
-            <div className="flex items-center gap-2 text-sm font-medium text-foreground"><Icon aria-hidden className="size-4 shrink-0 text-accent" /> {title}</div>
-            <p className="mt-1 flex-1 text-xs leading-relaxed text-muted-foreground">{words}</p>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="mt-3 self-start rounded-full px-3.5"
-              aria-label={`${action}: ${title}`}
-              onClick={() => (kind === "prepare" ? openNewSessionWithPrompt(PREPARE_PROMPT) : onChoose(kind))}
-            >
-              {action}
-            </Button>
-          </li>
+          <Row
+            key={kind}
+            lead={<Icon aria-hidden />}
+            title={title}
+            openLabel={`${action}: ${title}`}
+            note={<span className="whitespace-normal">{words}</span>}
+            onOpen={() => (kind === "prepare" ? openNewSessionWithPrompt(PREPARE_PROMPT) : onChoose(kind))}
+            meta={<ChevronRight aria-hidden className="size-4" />}
+          />
         ))}
-      </ul>
-    </section>
+      </Rows>
+    </div>
   );
 }
 
@@ -80,7 +76,7 @@ function LabelInput({ value, onChange, name }: { value: string; onChange: (next:
       autoCorrect="off"
       aria-invalid={!!labelProblem(value, TICKET_LABEL_LIMIT) || undefined}
       onChange={(event) => onChange(event.target.value)}
-      className="h-8 min-w-0 rounded-xl border border-hairline bg-card/80 px-3 font-mono text-xs text-foreground outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60"
+      className="tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
     />
   );
 }
@@ -243,7 +239,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
 
   return (
     <Dialog open onOpenChange={(open) => !saving && onOpenChange(open)}>
-      <DialogContent layout="pinned" width="max-w-[38rem]" className="rounded-[24px] border border-hairline-strong bg-popover p-0 shadow-elevated">
+      <DialogContent layout="pinned" width="max-w-[38rem]" className="p-0">
         <div className="px-6 pt-5">
           <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
           <DialogDescription className="mt-1 text-xs text-muted-foreground">
@@ -272,7 +268,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
             <Sentence>
               Every <OnyxSelect aria-label="Day" variant="pill" value={day} onValueChange={setDay} options={DAYS} /> an agent looks through {projectPicker} for rules that are no longer true, tests that do not hold, risky dependencies and dead code. At most{" "}
               <OnyxSelect aria-label="Tickets open at once" variant="pill" value={String(maxOpen)} onValueChange={(next) => setMaxOpen(Number(next))} options={[1, 2, 3, 5, 10].map((count) => ({ value: String(count), label: count === 1 ? "1 ticket" : `${count} tickets` }))} />{" "}
-              of its own are open at once, with the label <code className="rounded-lg bg-well px-2 py-0.5 font-mono text-xs">{UPKEEP_LABEL}</code>.
+              of its own are open at once, with the label <code className="font-mono text-xs">{UPKEEP_LABEL}</code>.
             </Sentence>
           )}
 
@@ -324,7 +320,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
             )}
             <SessionAgentControls selection={selection} disabled={saving} />
           </div>
-          <p className="mt-2 text-2xs leading-relaxed text-faint">
+          <p className="mt-2 text-xs leading-relaxed text-faint">
             Runs in {modeLabel(chosen.mode)}, each time in a worktree of its own. {here ? "Only while this computer is awake." : `On ${place.name}, also with this computer asleep.`}
           </p>
           </fieldset>
@@ -332,7 +328,7 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
         </DialogScrollArea>
         <div className="flex flex-wrap items-center gap-2 border-t border-hairline px-6 py-3.5">
           <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => onAllSettings({ ...input, enabled: true })}>All settings</Button>
-          <span role="status" className={cn("min-w-0 flex-1 text-right text-2xs", error ? "text-destructive" : "text-muted-foreground")}>{error ?? problem}</span>
+          <span role="status" className={cn("min-w-0 flex-1 text-right text-xs", error ? "text-destructive" : "text-muted-foreground")}>{error ?? problem}</span>
           <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button type="button" size="sm" disabled={!!problem || saving} onClick={() => void save()}>
             {saving && <ProcessingMark tone="current" decorative className="size-3" />} {readiness.held ? "Save switched off" : "Turn on"}

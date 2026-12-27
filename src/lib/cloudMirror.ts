@@ -361,7 +361,7 @@ async function scan(target: CloudTarget, run: Running): Promise<void> {
         phase: "failed",
         progress: null,
         skipped,
-        error: "The workspace has more files than a mirror holds (50,000). Exclude folders in .terminalx-mirror-ignore.",
+        error: "The VM has more files than a mirror holds (50,000). Exclude folders in .terminalx-mirror-ignore.",
       });
       return;
     }
@@ -692,10 +692,10 @@ export async function ensureCloudSyncReady(target: CloudTarget): Promise<string>
     throw new Error(after.error ?? "Sync failed before the local folder was ready.");
   }
   if (after.phase === "unsupported") {
-    throw new Error("This workspace's runtime is too old for local file sync.");
+    throw new Error("This VM's runtime is too old for local file sync.");
   }
   if (!after.root || !after.revision) {
-    throw new Error("Connect to the workspace so its files can finish copying to this computer.");
+    throw new Error("Connect to the VM so its files can finish copying to this computer.");
   }
   return after.root;
 }
@@ -757,7 +757,7 @@ export async function applyCloudConflictChoices(
   const key = cloudWorkspaceKey(target.orgId, target.workspaceId);
   const run = running.get(key);
   const client = connectedCloudClient(key) ?? run?.client ?? null;
-  if (!client) throw new Error("Connect to the workspace to apply conflict choices.");
+  if (!client) throw new Error("Connect to the VM to apply conflict choices.");
   const manifestEntries = new Map(run?.manifest?.entries.map((entry) => [entry.path, entry]) ?? []);
   const conflictsByPath = new Map(cloudMirrorState(key).conflicts.map((conflict) => [conflict.path, conflict]));
   const cloudCopies: string[] = [];
@@ -863,7 +863,7 @@ export async function applyCloudConflictChoices(
 export async function resolveCloudMirror(target: CloudTarget, resolution: "discard" | "export"): Promise<string | null> {
   const key = cloudWorkspaceKey(target.orgId, target.workspaceId);
   const run = running.get(key);
-  if (!run?.manifest) throw new Error("Open the workspace to resolve its mirror: the workspace's current files are needed.");
+  if (!run?.manifest) throw new Error("Open the VM to resolve its mirror: the VM's current files are needed.");
   await run.scanning;
   const resolved = await api.cloudMirrorResolve(target.orgId, target.workspaceId, run.manifest, resolution);
   await scanNow(target, run);

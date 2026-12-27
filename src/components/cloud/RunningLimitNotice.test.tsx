@@ -19,7 +19,7 @@ describe("RunningLimitNotice", () => {
   it("lists running workspaces and stops one through the usual confirmation", () => {
     catalog.value = { orgs: { "org-a": { workspaces: [item("a", "ready"), item("b", "suspended"), item("c", "provisioning")], quota: null } } };
     render(<RunningLimitNotice orgId="org-a" />);
-    const list = screen.getByRole("group", { name: "Running cloud workspaces" });
+    const list = screen.getByRole("group", { name: "Running cloud VMs" });
     expect(within(list).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["a-vm Stop", "c-vmStarting or stopping"]);
     fireEvent.click(within(list).getByRole("button", { name: "Stop" }));
     expect(screen.getByRole("dialog").textContent).toBe("stop a-vm");

@@ -49,7 +49,7 @@ describe("CloudStartProgress & cloudStartProgress", () => {
     expect(steps.map((s) => [s.label, s.state])).toEqual([
       ["Wake the cloud machine", "done"],
       ["Connect the runtime through Relay", "current"],
-      ["Restore workspace session", "waiting"],
+      ["Restore VM session", "waiting"],
     ]);
 
     render(
@@ -62,7 +62,7 @@ describe("CloudStartProgress & cloudStartProgress", () => {
         error={null}
       />,
     );
-    expect(screen.getByText("Resuming alpha-vm")).toBeTruthy();
+    expect(screen.getByText("Waking alpha-vm")).toBeTruthy();
     const doneRow = screen.getByText("Wake the cloud machine").closest("li")!;
     expect(doneRow.getAttribute("data-state")).toBe("done");
     const doneIcon = doneRow.querySelector("svg")!;
@@ -97,7 +97,7 @@ describe("CloudStartProgress & cloudStartProgress", () => {
     } as unknown as CloudWorkspaceStartProgress;
 
     const steps = cloudStartSteps(item, "booting", "Boat", progress, 7500);
-    expect(steps[0]).toMatchObject({ label: "Check workspace requirements", state: "done", duration: "00:00:00" });
+    expect(steps[0]).toMatchObject({ label: "Check VM requirements", state: "done", duration: "00:00:00" });
     expect(steps[1]).toMatchObject({ label: "Allocate the cloud machine", state: "current", duration: "00:00:06" });
   });
 });

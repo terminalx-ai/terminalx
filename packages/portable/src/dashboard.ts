@@ -57,7 +57,7 @@ export interface DashboardFilters {
   harnesses: string[];
   columns: ColumnId[];
   owners?: string[];
-  /** Sessions an automation started. Absent: hidden, as the toolbar's "Hiding automations" says, but for those `automationStaysInSight` names. */
+  /** Sessions an automation started. Absent: hidden, but for those `automationStaysInSight` names. */
   automations?: Inclusion;
   /** Archived sessions. Absent: hidden. */
   archived?: Inclusion;
@@ -65,7 +65,7 @@ export interface DashboardFilters {
 
 export const NO_FILTERS: DashboardFilters = { projects: [], harnesses: [], columns: [] };
 
-/** The Filter menu's own choices: project, agent and status. Owners, automations and archives have their own chips. */
+/** The Filter menu's own choices: project, agent and status. Owners, automations and archives are kept apart from them. */
 export function hasFilters(filters: DashboardFilters): boolean {
   return filters.projects.length > 0 || filters.harnesses.length > 0 || filters.columns.length > 0;
 }
@@ -189,16 +189,17 @@ export function filterSessions<T extends DashboardSession>(sessions: readonly T[
 
 /**
  * The overview table's columns in the order shown (02.01, 02.05). `menu` is
- * the Display menu's name where the header's is too short to stand alone.
+ * the table menu's name where the header's is too short to stand alone.
  * Status is the session's own status (Checks failing · PR #781), not the board bucket.
  */
 export const TABLE_COLUMNS = [
   { id: "name", label: "Session", menu: "Session" },
+  // Beside the name, so a narrow window that scrolls the table still shows how each session stands.
+  { id: "status", label: "Status", menu: "Status" },
   { id: "project", label: "Project", menu: "Project" },
   { id: "where", label: "Where", menu: "Where" },
   { id: "branch", label: "Branch", menu: "Branch" },
   { id: "changes", label: "Changes", menu: "Line changes" },
-  { id: "status", label: "Status", menu: "Status" },
   { id: "agent", label: "Agent", menu: "Agent" },
   { id: "pr", label: "PR", menu: "Pull request" },
   { id: "owner", label: "Owner", menu: "Owner" },
@@ -227,7 +228,8 @@ export const DEFAULT_HIDDEN_COLUMNS: TableColumnId[] = ["pr", "created"];
 const COLUMN_SET = 2;
 export interface DashboardSort { column: TableColumnId; direction: "asc" | "desc" }
 export interface DashboardPreferences {
-  view: "board" | "table";
+  /** The list answers which sessions need the reader now; the board lays them side by side; the table is for sorting and comparing. */
+  view: "list" | "board" | "table";
   sort: DashboardSort;
   hiddenColumns: TableColumnId[];
   /** 36px rows instead of 44px. */
@@ -237,7 +239,7 @@ export interface DashboardPreferences {
   columnSet: number;
 }
 export const DEFAULT_DASHBOARD_PREFERENCES: DashboardPreferences = {
-  view: "board", sort: { column: "updated", direction: "desc" }, hiddenColumns: DEFAULT_HIDDEN_COLUMNS, compact: false, owners: [], columnSet: COLUMN_SET,
+  view: "list", sort: { column: "updated", direction: "desc" }, hiddenColumns: DEFAULT_HIDDEN_COLUMNS, compact: false, owners: [], columnSet: COLUMN_SET,
 };
 const isTableColumn = (value: unknown): value is TableColumnId => TABLE_COLUMNS.some((column) => column.id === value);
 
@@ -248,7 +250,7 @@ export function dashboardPreferences(value: unknown): DashboardPreferences {
   const current = typeof saved.columnSet === "number" && saved.columnSet >= COLUMN_SET;
   const hidden = [...new Set(current ? listed : [...listed, ...DEFAULT_HIDDEN_COLUMNS])].filter((id) => id !== REQUIRED_COLUMN);
   return {
-    view: saved.view === "table" ? "table" : "board",
+    view: saved.view === "table" || saved.view === "board" ? saved.view : "list",
     sort: isTableColumn(saved.sort?.column) && (saved.sort?.direction === "asc" || saved.sort?.direction === "desc")
       ? { column: saved.sort.column, direction: saved.sort.direction } : DEFAULT_DASHBOARD_PREFERENCES.sort,
     hiddenColumns: hidden,

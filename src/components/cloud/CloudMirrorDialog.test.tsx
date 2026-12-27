@@ -79,7 +79,7 @@ describe("the local mirror dialog", () => {
   it("is off until the person turns it on, and explains sync and safety boundaries", async () => {
     show({ phase: "off" });
     const dialog = screen.getByTestId("cloud-mirror-dialog");
-    expect(dialog.textContent).toContain("local saves sync back to the cloud workspace");
+    expect(dialog.textContent).toContain("local saves sync back to the cloud VM");
     expect(dialog.textContent).toContain("Viewers receive a one-way copy only");
     expect(dialog.textContent).toContain("not a backup");
     expect(screen.getByTestId("cloud-mirror-state").textContent).toBe("Off");
@@ -131,7 +131,7 @@ describe("the local mirror dialog", () => {
       cleanup();
     }
     show({ phase: "paused", pendingUploads: 2, revision });
-    expect(screen.getByTestId("cloud-mirror-dialog").textContent).toContain("never starts a stopped workspace");
+    expect(screen.getByTestId("cloud-mirror-dialog").textContent).toContain("never wakes a stopped VM");
     expect(screen.getByTestId("cloud-mirror-state").textContent).toContain("2 local edits queued");
   });
 
@@ -149,13 +149,13 @@ describe("the local mirror dialog", () => {
       divergedTotal: 5,
     });
     const panel = screen.getByTestId("cloud-mirror-diverged");
-    expect(panel.textContent).toContain("nothing here was overwritten or sent to the workspace");
+    expect(panel.textContent).toContain("nothing here was overwritten or sent to the VM");
     expect(panel.textContent).toContain("src/a.ts");
     expect(panel.textContent).toContain("edited here");
     expect(panel.textContent).toContain("deleted here");
     expect(panel.textContent).toContain("and 2 more");
     expect(mocks.resolveCloudMirror).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Keep a copy, then use the workspace's files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep a copy, then use the VM's files" }));
     await waitFor(() => expect(mocks.resolveCloudMirror).toHaveBeenCalledWith(target, "export"));
     await waitFor(() => expect(screen.getByTestId("cloud-mirror-exported").textContent).toContain("exports/1"));
     fireEvent.click(screen.getByRole("button", { name: "Discard my changes" }));
@@ -184,10 +184,10 @@ describe("the local mirror dialog", () => {
     expect(text).toContain("Not mirrored: 2 secret files, 3 tool settings that run commands (agent, editor and Git hook configuration), 5 inside a folder Git would treat as a repository");
     expect(text).toContain("1 whose name is taken by another file on this disk, 1 link, 2 other.");
     expect(text).toContain("treat them like a download");
-    expect(text).toContain("may still build or index it, which runs the workspace's code on this computer");
+    expect(text).toContain("may still build or index it, which runs the VM's code on this computer");
     expect(text).toContain("files you edited in it are kept aside");
     expect(text).toContain("cannot be opened as a project or used by an agent here");
-    expect(text).toContain("removed from this computer if you lose access to the workspace, sign out, or the workspace is deleted");
+    expect(text).toContain("removed from this computer if you lose access to the VM, sign out, or the VM is deleted");
     cleanup();
     show({ phase: "unsupported" });
     expect(screen.getByTestId("cloud-mirror-state").textContent).toContain("too old for a mirror");

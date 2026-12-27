@@ -10,24 +10,27 @@ export function GithubConnectWaiting({ attempt, busy, open, cancel }: {
 }) {
   const { installUrl, resumeUrl } = attempt;
   return (
-    <div className="rounded-lg bg-well p-3 text-xs" role="status">
-      <div className="flex items-start gap-2 text-muted-foreground">
-        <ProcessingMark tone="current" decorative className="mt-0.5 size-3.5 shrink-0" />
-        <span>
-          {attempt.browserOpened
-            ? "Finish in your browser by confirming the GitHub account and organization on the TerminalX page."
-            : "Your browser did not open. Choose a link below to continue."}
-          {resumeUrl && " If GitHub shows settings, choose Connect existing installation using the GitHub account linked to your TerminalX sign-in."}
-        </span>
+    <div className="text-xs" role="status">
+      <div className="flex items-start gap-2.5">
+        <ProcessingMark tone="info" decorative className="mt-0.5 size-4 shrink-0" />
+        <div className="min-w-0 text-muted-foreground">
+          <p className="text-sm font-medium text-foreground">{attempt.browserOpened ? "Finish in your browser" : "Your browser did not open"}</p>
+          <p className="mt-0.5">
+            {attempt.browserOpened
+              ? "Confirm the GitHub account and organization on the TerminalX page."
+              : "Choose a link below to continue."}
+            {resumeUrl && " If GitHub shows settings, choose Connect existing installation using the GitHub account linked to your TerminalX sign-in."}
+          </p>
+        </div>
       </div>
-      <div className="mt-2 flex flex-wrap gap-2 pl-5.5">
+      <div className="mt-3 flex flex-wrap gap-1.5 ps-6.5">
         {resumeUrl && (
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => open(resumeUrl)}>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => open(resumeUrl)}>
             Connect existing installation
           </Button>
         )}
         {installUrl && (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => open(installUrl)}>
+          <Button variant={resumeUrl ? "ghost" : "secondary"} size="sm" disabled={busy} onClick={() => open(installUrl)}>
             Open install page
           </Button>
         )}

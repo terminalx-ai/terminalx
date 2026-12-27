@@ -25,11 +25,11 @@ export function LocalVmTaskQuestion({ question, disabled, onAnswer }: {
       return { ...current, [item.question]: next };
     });
   }
-  return <section aria-label="Guest question" className="space-y-2 rounded border border-warning/50 p-2">
-    {question.questions.map((item, index) => <fieldset key={item.question} className="space-y-1">
-      <legend className="font-medium">{item.header ? `${item.header}: ` : ""}{item.question}</legend>
-      {item.options.map((option) => <label key={option} className="flex items-center gap-2">
-        <input type={item.multiSelect ? "checkbox" : "radio"} name={`${question.requestId}-${index}`} disabled={disabled}
+  return <section aria-label="Guest question" className="space-y-3 border-s-2 border-warning ps-3">
+    {question.questions.map((item, index) => <fieldset key={item.question} className="space-y-1.5">
+      <legend className="mb-1.5 text-sm font-medium">{item.header ? `${item.header}: ` : ""}{item.question}</legend>
+      {item.options.map((option) => <label key={option} className="flex min-h-6 items-center gap-2.5">
+        <input className="size-3.5 accent-(--color-accent)" type={item.multiSelect ? "checkbox" : "radio"} name={`${question.requestId}-${index}`} disabled={disabled}
           checked={(chosen[item.question] ?? []).includes(option)} onChange={(event) => choose(item, option, event.target.checked)} />
         {option}
       </label>)}
@@ -38,6 +38,6 @@ export function LocalVmTaskQuestion({ question, disabled, onAnswer }: {
           onChange={(event) => setWritten((current) => ({ ...current, [item.question]: event.target.value }))} />
       </label> : null}
     </fieldset>)}
-    <Button size="xs" variant="outline" disabled={disabled || !complete} onClick={() => onAnswer(answers)}>Send answers</Button>
+    <Button size="sm" disabled={disabled || !complete} onClick={() => onAnswer(answers)}>Send answers</Button>
   </section>;
 }

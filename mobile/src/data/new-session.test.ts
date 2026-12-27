@@ -23,7 +23,7 @@ const options: NewSessionOptions = {
       { id: "gpt-5.6", label: "GPT-5.6", isDefault: true, efforts: ["medium", "high", "xhigh"], defaultEffort: "medium" },
     ] },
   ],
-  modes: [{ id: "plan", label: "Plan" }, { id: "bypassPermissions", label: "Bypass permissions" }],
+  modes: [{ id: "plan", label: "Plan" }, { id: "bypassPermissions", label: "Full access" }],
   defaultMode: "bypassPermissions",
   nativeCodex: false,
 };

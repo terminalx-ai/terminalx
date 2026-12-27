@@ -6,16 +6,16 @@ import { BYPASS_NOT_FROM_PHONE, PHONE_DEFAULT_MODE, effortLabel, isPhoneMode, ph
 describe("the modes a phone offers", () => {
   it("are the desktop's four guarded modes, in its order, with its names and hints", () => {
     expect(phoneModes()).toEqual([
-      { id: "plan", label: "Plan", hint: "Read and plan only; no edits or commands." },
-      { id: "manual", label: "Ask every time", hint: "Every edit and command waits for you." },
-      { id: "auto", label: "Auto", hint: "Routine actions are approved; risky ones ask." },
-      { id: "acceptEdits", label: "Accept edits", hint: "File edits go through; commands still ask." },
+      { id: "plan", label: "Plan", hint: "Reads and plans. Changes nothing." },
+      { id: "manual", label: "Ask every time", hint: "Each edit and command waits for you." },
+      { id: "auto", label: "Auto", hint: "Routine steps run. Risky ones ask." },
+      { id: "acceptEdits", label: "Accept edits", hint: "File edits run. Commands ask." },
     ]);
-    // The desktop's list has five: the one left out is Bypass permissions.
+    // The desktop's list has five: the one left out is Full access.
     expect(PERMISSION_MODES.filter((mode) => !phoneModes().some((offered) => offered.id === mode.id)).map((mode) => mode.id)).toEqual(["bypassPermissions"]);
   });
 
-  it("offer only what an agent lists, and never Bypass permissions even when it is listed first", () => {
+  it("offer only what an agent lists, and never Full access even when it is listed first", () => {
     expect(phoneModes(["bypassPermissions", "manual", "acceptEdits"]).map((mode) => mode.id)).toEqual(["manual", "acceptEdits"]);
     expect(phoneModes(["bypassPermissions"])).toEqual([]);
     expect(phoneModes([])).toEqual([]);
@@ -35,8 +35,8 @@ describe("the mode a phone sends", () => {
   });
 });
 
-it("says why Bypass permissions is missing in the owner's words", () => {
-  expect(BYPASS_NOT_FROM_PHONE).toBe("Bypass permissions can't be chosen from a phone.");
+it("says why Full access is missing in the owner's words", () => {
+  expect(BYPASS_NOT_FROM_PHONE).toBe("Full access can't be chosen from a phone.");
 });
 
 it("names efforts as the app's pickers do", () => {

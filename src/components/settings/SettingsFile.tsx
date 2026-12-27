@@ -2,7 +2,7 @@ import { useState } from "react";
 import { RegisteredSetting } from "./settingsRegistry";
 import { Button } from "@/components/ui/button";
 import { createSettingsFile, useSettingsFile } from "@/lib/settingsFile";
-import { shownPath } from "./SettingSources";
+import { OpenSettingsFileButton, shownPath } from "./SettingSources";
 
 /**
  * A settings file that could not be read at all. A file with a known problem (a line and a key) is named only by
@@ -18,11 +18,11 @@ export function SettingsFileRow() {
   const { file } = useSettingsFile();
   const [busy, setBusy] = useState(false);
   if (!file) return null;
-  return <RegisteredSetting setting="general.settingsFile" description={<span className="font-mono">{shownPath(file)}</span>} control={
-    file.exists ? <span className="text-xs text-muted-foreground">Reloads when edited</span> :
-      <Button size="sm" variant="outline" className="rounded-full" disabled={busy} onClick={() => {
+  return <RegisteredSetting setting="general.settingsFile" description={<><span className="font-mono">{shownPath(file)}</span>{file.exists && <span className="block">Reloads when edited</span>}</>} control={
+    file.exists ? <OpenSettingsFileButton /> :
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => {
         setBusy(true);
         void createSettingsFile().finally(() => setBusy(false));
-      }}>Create settings file</Button>
+      }}>Create file</Button>
   } />;
 }

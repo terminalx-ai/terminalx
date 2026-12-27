@@ -39,13 +39,13 @@ export function ValueSource({ value, label, repository, files, onReset }: {
         {rows.map((row) => {
           const file = row.layer === "repositoryLocal" || row.layer === "repositoryShared" ? fileOf(row.layer) : undefined;
           return <li key={row.layer} data-layer={row.layer} aria-current={row.winning ? "true" : undefined}
-            className={cn("flex min-h-8 items-center gap-2 rounded-md px-2 text-xs", row.winning && "bg-warning/10 ring-1 ring-warning/40")}>
+            className={cn("flex min-h-8 items-center gap-2 rounded-md px-2 text-xs", row.winning && "font-medium text-foreground")}>
             <span className="shrink-0">{row.title}</span>
             {file?.displayPath && <span className="min-w-0 truncate font-mono text-xs text-faint">{shortFileName(file.displayPath)}</span>}
             <span className={cn("ml-auto max-w-[45%] shrink-0 truncate text-xs", row.value === null ? "text-faint" : "font-mono", row.overridden && "text-faint line-through")}>
               {row.value ?? "not set"}
             </span>
-            {row.winning && <Check aria-label="Applies" className="size-3.5 shrink-0 text-warning" />}
+            {row.winning && <Check aria-label="Applies" className="size-3.5 shrink-0 text-foreground" />}
           </li>;
         })}
       </ol>

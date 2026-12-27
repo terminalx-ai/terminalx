@@ -1,13 +1,14 @@
 import { basename } from "@/lib/paths";
-import { MultiOrgPresenceFaces, PresenceFaces, OwnerProfile, useTeamOverview } from "./TeamOverview";
+import { MultiOrgPresenceFaces, OwnerProfile, PresenceFaces, TEAM_VIEWS, ownerFilterText, useTeamOverview, type OwnerFilter } from "./TeamOverview";
 import { ThisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { loadRosterIn, usePeople, userIdForEmail } from "@/lib/cloudPeople";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Cloud, Laptop, Monitor, X } from "@/icons";
+import { Check, Cloud, Laptop, LayoutList, Monitor } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/menu";
+import { Blank, Notice, PageHeader, Toolbar } from "@/components/ui/page";
 import { AgentCard, AgentCardSkeleton, CloudAgentCard, MachineAgentCard } from "@/components/dashboard/AgentCard";
 import { MachineIcon, MachineStateMark } from "@/components/machines/connectionStatus";
 import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
@@ -23,15 +24,14 @@ import {
   nextDashboardSort,
   sortDashboardRows,
   DONE_PAGE,
-  hasFilters,
   NO_FILTERS,
   toggleFilter,
   type ColumnId,
   type DashboardState,
   type DashboardFilters,
   type DashboardSort,
+  type Inclusion,
 } from "@/lib/dashboard";
-import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { sessionStatus, statusText } from "@terminalx/portable/sessionStatus";
 import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -42,7 +42,9 @@ import { DEFAULT_DASHBOARD_PREFERENCES } from "@terminalx/portable/dashboard";
 import { useDashboardPrs } from "@/lib/dashboardPrs";
 import { pipelineStatusText } from "./AutopilotCard";
 import { SessionTable, type SessionPlace, type SessionTableRow, type SessionTableHandle } from "./SessionTable";
-import { ActiveNow, PeopleChip, type OverviewPerson, DisplayMenu, FilterChip, InclusionChip, NewSessionButton, SearchField, SortChip } from "./OverviewToolbar";
+import { ActiveNow, FilterCheck, FilterGroup, FilterMenu, InclusionFilter, inclusionText, isActive, OwnerItems, TableOptions, TeamViewItems, type OverviewPerson } from "./OverviewToolbar";
+import { BoardColumn, OverviewList, type EntryContext, type OverviewEntry } from "./OverviewList";
+import { readyToReview, type OverviewSession } from "./sessionFacts";
 import { TicketCard, ticketOpens } from "./TicketCard";
 import { TicketDay } from "./TicketDay";
 import { TicketTable } from "./TicketTable";
@@ -53,12 +55,11 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { dismissTicket, useTickets } from "@/lib/tickets";
 import type { TicketPlace } from "@terminalx/portable/tickets";
 import { cn } from "@/lib/cn";
-import { isCloudDashboardSession, openCloudSession, attentionTab, useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
-import { isMachineDashboardSession, machineAttentionTab, openMachineSession, useMachineDashboard, type MachineDashboardSession } from "@/lib/machineDashboard";
+import { isCloudDashboardSession, openCloudSession, attentionTab, useCloudDashboard } from "@/lib/cloudDashboard";
+import { isMachineDashboardSession, machineAttentionTab, openMachineSession, useMachineDashboard } from "@/lib/machineDashboard";
 import { useMachineConnections } from "@/lib/machineConnections";
 import { machineSectionKey } from "@/types/target";
-import type { SessionEntry } from "@/types/session";
-import { isQuickChat, QUICK_CHATS_LABEL } from "@/lib/quickChats";
+import { isQuickChat, QUICK_CHATS_LABEL, sessionProjectName } from "@/lib/quickChats";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { visibleDashboardSessions } from "@/lib/organizationSessions";
@@ -67,8 +68,7 @@ import { teamArtifactOrg, useOpenTeamArtifact } from "@/lib/teamArtifacts";
 import { TeamPanel, TeamPanelShowStrip } from "@/components/teamArtifacts/TeamPanel";
 import { ArtifactHistory, ArtifactViewer } from "@/components/teamArtifacts/ArtifactViewer";
 
-/** A card: a local session, a cloud one (PRO-23 CS-19) or one on a paired machine (PRO-346), in the same columns. */
-type CardSession = (SessionEntry | CloudDashboardSession | MachineDashboardSession) & { ownerId?: string | null; pipeline?: PipelineSummary | null };
+type CardSession = OverviewSession;
 
 function openCard(session: CardSession) {
   // A cloud card opens its session on the tab that wants the reader, and only looks: nothing wakes it.
@@ -78,8 +78,7 @@ function openCard(session: CardSession) {
   else selectSession(session.id);
 }
 
-/** What a column holds: a session, or a ticket in place of the sessions that work on it. */
-type BoardEntry = { id: string; at: string } & ({ ticket: TicketView<CardSession>; session?: undefined } | { session: CardSession; ticket?: undefined });
+type BoardEntry = OverviewEntry;
 
 function openTicket(view: TicketView<CardSession>) {
   if (view.session) openCard(view.session);
@@ -103,14 +102,9 @@ function placeOf(session: CardSession): Exclude<Place, "all"> {
 }
 
 /**
- * Every session at once: what needs the reader, what is running, what is done,
- * and what has not started. The sidebar answers "what is in this project"; this
- * answers "where should I be looking", which is a different question once more
- * than a couple of agents are working.
- *
- * The columns scroll on their own so the header and counts stay put,
- * and the page never scrolls sideways: under 1000px of room — narrower than
- * four readable cards — they stack and the whole area scrolls instead.
+ * The Overview: which sessions need the reader now, then what is being worked on, what is ready to look at, and the
+ * rest. The sidebar answers "what is in this project"; this answers "where should I be looking", over every project,
+ * the cloud and paired machines. As a list it is in that order; as a board side by side; as a table to sort.
  */
 /** The dashboard filter that stands for every quick chat: no project path can be this. */
 const QUICK_CHATS_FILTER = "quick:";
@@ -119,7 +113,8 @@ export function AgentDashboard() {
   const store = useSessionStore();
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<DashboardFilters>(NO_FILTERS);
-  const [doneLimit, setDoneLimit] = useState(DONE_PAGE);
+  const [limits, setLimits] = useState<Partial<Record<DashboardState, number>>>({});
+  const listRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableNavigation = useRef<SessionTableHandle>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -173,7 +168,7 @@ export function AgentDashboard() {
   const localLive = useMemo(() => sessions.filter((s) => !isCloudDashboardSession(s) && !isMachineDashboardSession(s) && !s.archived && s.tabs.length > 0), [sessions]);
   const archivedShown = (filters.archived ?? "hide") !== "hide";
   const summarySessions = useMemo(() => store.sessions.filter((s) => s.tabs.length && (!s.archived || archivedShown)), [store.sessions, archivedShown]);
-  const summaries = useSessionSummaries(summarySessions, store.loaded && preferences.view === "board");
+  const summaries = useSessionSummaries(summarySessions, store.loaded && preferences.view !== "table");
   const remoteLive = useMemo(() => sessions.filter((s) => (isCloudDashboardSession(s) || isMachineDashboardSession(s)) && !s.archived && s.tabs.length > 0), [sessions]);
   // Cloud projects to filter by and name: `cloud:<orgId>:<identity>` → "acme/api · Acme".
   const cloudProjects = useMemo(() => {
@@ -242,21 +237,13 @@ export function AgentDashboard() {
     return id && owners.has(id) ? [[id, owners.get(id)!] as const] : [];
   })) : owners;
   const tickets = useTickets();
-  const [only, setOnly] = useState<"everything" | "tickets">("everything");
-  const ticketsOnly = tickets.inUse && only === "tickets";
+  const [onlyTickets, setOnlyTickets] = useState(false);
+  const ticketsOnly = tickets.inUse && onlyTickets;
   const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness, {
     ownerFilter: teamPresenceReady ? "internal" : "external",
     counts: !ticketsOnly,
   });
   const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation && !automationStaysInSight(session));
-  const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
-  const clearScope = () => {
-    setQuery("");
-    setFilters({ ...NO_FILTERS, automations: "show", archived: "show" });
-    if (showLegacyPeople) setPreferences({ ...preferences, owners: [] });
-    setPlace("all");
-    team.clearScope();
-  };
   // Tickets of every place, each in place of the sessions that work on it.
   const lookedAt = useLastLooked();
   const [earlierDays, setEarlierDays] = useState(false);
@@ -298,7 +285,14 @@ export function AgentDashboard() {
   }, [filtered, shownTickets]);
   const archivedState = DASHBOARD_STATES.filter((state) => state.id === "archived");
   const boardColumns = filters.archived === "only" ? archivedState : filters.archived === "show" ? [...COLUMNS, ...archivedState] : COLUMNS;
-  const shown = useMemo(() => ({ ...buckets, done: buckets.done.slice(0, doneLimit) }), [buckets, doneLimit]);
+  const shown = useMemo(() => Object.fromEntries(DASHBOARD_STATES.map(({ id }) => [id, id === "done" ? buckets.done.slice(0, limits.done ?? DONE_PAGE) : buckets[id]])) as typeof buckets, [buckets, limits.done]);
+  // The list splits what is done: something to look at stays in sight, the rest is history.
+  const groups = useMemo(() => {
+    const at = now.getTime();
+    const review = buckets.done.filter(({ session, ticket }) => (ticket ? ticket.fresh : readyToReview(session, at)));
+    const kept = new Set(review.map(({ id }) => id));
+    return { needs: buckets.needs, working: buckets.working, review, rest: [...buckets.done.filter(({ id }) => !kept.has(id)), ...buckets["not-started"]].sort((a, b) => b.at.localeCompare(a.at)), archived: buckets.archived };
+  }, [buckets, now]);
   // Everyone with a session here, and how recently they worked: the people picker and Active now.
   const people = useMemo<OverviewPerson[]>(() => {
     const ids = new Set(legacySessions.map((session) => cloudOwners.get(session.id)?.userId ?? session.ownerId));
@@ -409,6 +403,15 @@ export function AgentDashboard() {
       if (id) tableNavigation.current?.focusRow(id);
       return true;
     }
+    if (preferences.view === "list") {
+      if (!dRow) return false;
+      const rows = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].filter((row) => !row.closest("[inert]"));
+      const index = rows.findIndex((row) => row.contains(document.activeElement));
+      const next = rows[index < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, index + dRow))];
+      next?.querySelector<HTMLElement>(".tx-row-target")?.focus();
+      next?.scrollIntoView({ block: "nearest" });
+      return true;
+    }
     const currentColumn = boardColumns.find(({ id }) => shown[id].some((s) => s.id === cursor))?.id;
     if (!currentColumn) {
       const firstId = boardColumns.flatMap(({ id }) => shown[id])[0]?.id ?? null;
@@ -455,206 +458,181 @@ export function AgentDashboard() {
   const tabbableCardId = boardCards.some((s) => s.id === cursor) ? cursor : (boardCards[0]?.id ?? null);
 
   const total = localLive.length + remoteLive.length + (archivedShown ? sessions.filter((s) => s.archived && s.tabs.length).length : 0);
-  const loading = !store.loaded || (preferences.view === "board" && summaries.loading && total > 0);
+  const loading = !store.loaded || (preferences.view !== "table" && summaries.loading && total > 0);
+  const counted = boardCards.length;
 
+  const legacyOwners: OwnerFilter = {
+    people: people.map((person) => ({ id: person.id, name: person.name, active: isActive(person) })),
+    selected: preferences.owners, choose: (owners) => setPreferences({ ...preferences, owners }), saved: true,
+  };
+  const teamOwnerFilter = teamPresenceReady ? team.ownerFilter : null;
+  const teamName = (status.state === "signed-in" && status.organizations?.find((org) => org.id === teamOrg)?.name) || "Organization";
+  const automations = filters.automations ?? "hide";
+  const archived = filters.archived ?? "hide";
+  const clearFilters = () => {
+    setFilters(NO_FILTERS);
+    setPlace("all");
+    setOnlyTickets(false);
+    if (preferences.owners.length) setPreferences({ ...preferences, owners: [] });
+    team.clearScope();
+  };
+  const without = <K extends "projects" | "harnesses" | "columns">(key: K, value: DashboardFilters[K][number]) => () => setFilters((f) => ({ ...f, [key]: (f[key] as string[]).filter((each) => each !== value) }));
+  const ownerChip = (id: string, filter: OwnerFilter | null) => {
+    const label = filter && ownerFilterText(filter);
+    return label ? [{ id, label, onRemove: () => filter.choose([]) }] : [];
+  };
+  const inclusionChip = (kind: "automations" | "archived", value: Inclusion) => {
+    const label = inclusionText(kind, value);
+    return label ? [{ id: kind, label, onRemove: () => setFilters((f) => ({ ...f, [kind]: "hide" })) }] : [];
+  };
+  const chips = [
+    ...(ticketsOnly ? [{ id: "tickets", label: "Only tickets", onRemove: () => setOnlyTickets(false) }] : []),
+    ...filters.columns.map((id) => ({ id, label: COLUMNS.find((column) => column.id === id)!.label, onRemove: without("columns", id) })),
+    ...filters.projects.map((path) => ({ id: path, label: path === QUICK_CHATS_FILTER ? QUICK_CHATS_LABEL : projectName(path), onRemove: without("projects", path) })),
+    ...filters.harnesses.map((id) => ({ id, label: harnesses.find((each) => each.id === id)?.name ?? id, onRemove: without("harnesses", id) })),
+    ...(team.view !== "everyone" ? [{ id: "view", label: TEAM_VIEWS.find(({ id }) => id === team.view)!.label, onRemove: () => team.chooseView("everyone") }] : []),
+    ...ownerChip("owners", showLegacyPeople ? legacyOwners : null),
+    ...ownerChip("team-owners", teamOwnerFilter),
+    ...(place !== "all" ? [{ id: "place", label: placeLabel(place, machineById), onRemove: () => setPlace("all") }] : []),
+    ...inclusionChip("automations", automations),
+    ...inclusionChip("archived", archived),
+  ];
+  const several = (names: string[]) => (names.length === 0 ? "Any" : names.length === 1 ? names[0] : String(names.length));
+  // Whose they are is a question only where there is somebody else, or where a choice from before still holds.
+  const othersHere = people.some((person) => !person.you) || visibleIds.size > 0 || preferences.owners.length > 0;
+  const needsCount = buckets.needs.length;
+  const lead = !store.loaded ? null
+    : [needsCount > 0 && `${needsCount} ${needsCount === 1 ? "needs" : "need"} you`, groups.working.length > 0 && `${groups.working.length} working`, groups.review.length > 0 && `${groups.review.length} ready to review`].filter(Boolean).join(", ")
+      || (counted ? "Nothing is waiting for you." : null);
+  const nothingYet = store.loaded && !everywhere.some((session) => session.tabs.length) && !tickets.inUse;
+  const narrowed = !!query.trim() || chips.length > 0;
+
+  const context: EntryContext = {
+    projectName: (session) => (isCloudDashboardSession(session) || isMachineDashboardSession(session) ? session.projectName : sessionProjectName(session, store.projects.find((project) => project.path === session.projectPath))),
+    machineOf: (session) => (isMachineDashboardSession(session) ? machineById.get(session.machineId) ?? null : null),
+    summaryOf: summaries.get,
+    ticketPlace: (view) => ticketPlaceName(view.ticket.place),
+    ticketMachine: (view) => ticketMachine(view.ticket.place),
+    onOpen: ({ ticket, session }) => (ticket ? openTicket(ticket) : openCard(session)),
+    onDismiss: (view) => dismissTicket(view.ticket.id),
+  };
+
+  const filterMenu = (
+    <FilterMenu count={chips.length} onClear={clearFilters}>
+      {tickets.inUse && <FilterCheck checked={onlyTickets} onChange={() => setOnlyTickets((on) => !on)}>Only tickets</FilterCheck>}
+      <FilterGroup label="Status" value={several(filters.columns.map((id) => COLUMNS.find((column) => column.id === id)!.label))}>
+        {COLUMNS.map((c) => <FilterCheck key={c.id} checked={filters.columns.includes(c.id)} onChange={() => setFilters((f) => ({ ...f, columns: toggleFilter(f.columns, c.id) }))}>{c.label}</FilterCheck>)}
+      </FilterGroup>
+      <FilterGroup label="Project" value={several(filters.projects.map((path) => (path === QUICK_CHATS_FILTER ? QUICK_CHATS_LABEL : projectName(path))))}>
+        {[...(hasQuickChats ? [[QUICK_CHATS_FILTER, QUICK_CHATS_LABEL]] : []), ...store.projects.map((p) => [p.path, p.name]), ...cloudProjects].map(([key, name]) => (
+          <FilterCheck key={key} checked={filters.projects.includes(key)} onChange={() => setFilters((f) => ({ ...f, projects: toggleFilter(f.projects, key) }))}><span className="truncate">{name}</span></FilterCheck>
+        ))}
+      </FilterGroup>
+      <FilterGroup label="Agent" value={several(filters.harnesses.map((id) => harnesses.find((each) => each.id === id)?.name ?? id))}>
+        {harnesses.map((h) => (
+          <FilterCheck key={h.id} checked={filters.harnesses.includes(h.id)} onChange={() => setFilters((f) => ({ ...f, harnesses: toggleFilter(f.harnesses, h.id) }))}><AgentMark id={h.id} decorative brand /><span className="truncate">{h.name}</span></FilterCheck>
+        ))}
+      </FilterGroup>
+      {othersHere && (
+        <FilterGroup label="People" wide value={several([...(team.view !== "everyone" ? [TEAM_VIEWS.find(({ id }) => id === team.view)!.label] : []), ...[showLegacyPeople ? legacyOwners : null, teamOwnerFilter].flatMap((filter) => (filter && ownerFilterText(filter)) || [])])}>
+          <TeamViewItems view={team.view} views={team.views} onChoose={team.chooseView} />
+          {showLegacyPeople && people.length > 0 && <><DropdownMenuSeparator /><OwnerItems filter={legacyOwners} title="Whose session" /></>}
+          {teamOwnerFilter && <><DropdownMenuSeparator /><OwnerItems filter={teamOwnerFilter} title={mixedReadiness ? `Whose session in ${teamName}` : "Whose session"} /></>}
+        </FilterGroup>
+      )}
+      {/* Where sessions run (PRO-346): only once a machine is paired. */}
+      {hasPairedMachines && (
+        <FilterGroup label="Where" value={place === "all" ? "Any" : placeLabel(place, machineById)} wide>
+          <PlaceItem label="All machines" icon={<Monitor />} count={placeCounts.get("all") ?? 0} selected={place === "all"} onSelect={() => setPlace("all")} />
+          <DropdownMenuSeparator />
+          <PlaceItem label={ThisComputer} icon={<Laptop />} count={placeCounts.get("local") ?? 0} selected={place === "local"} onSelect={() => setPlace("local")} />
+          {pairedMachines.map((machine) => {
+            const key = machineSectionKey(machine.machineId);
+            return <PlaceItem key={key} label={machine.name} icon={<MachineIcon machine={machine} />} count={placeCounts.get(key) ?? 0} selected={place === key} onSelect={() => setPlace(key)}
+              mark={<MachineStateMark state={machineStates[machine.machineId] ?? { state: "idle" }} />} />;
+          })}
+          {hasCloud && <PlaceItem label="Cloud" icon={<Cloud />} count={placeCounts.get("cloud") ?? 0} selected={place === "cloud"} onSelect={() => setPlace("cloud")} />}
+        </FilterGroup>
+      )}
+      <InclusionFilter kind="automations" value={automations} onChange={(value) => setFilters((f) => ({ ...f, automations: value }))} />
+      <InclusionFilter kind="archived" value={archived} onChange={(value) => setFilters((f) => ({ ...f, archived: value }))} />
+    </FilterMenu>
+  );
+
+  const card = ({ ticket, session: s }: BoardEntry, column: DashboardState, index: number) => {
+    const id = ticket?.id ?? s!.id;
+    const frame = { focused: cursor === id, tabbable: tabbableCardId === id, focusSignal: boardFocusSignal, onFocus: () => setCursor(id) };
+    if (ticket) return (
+      <TicketCard key={id} {...frame} view={ticket} placeName={ticketPlaceName(ticket.ticket.place)} machine={ticketMachine(ticket.ticket.place)} now={now}
+        otherPlaces={[...new Set(ticket.ticket.others.filter((run) => ticketPlaceName(run.place) !== ticketPlaceName(ticket.ticket.place)).map((run) => ticketPlaceName(run.place)))]}
+        onDismiss={() => dismissTicket(ticket.ticket.id)} onOpen={() => openTicket(ticket)} />
+    );
+    if (isMachineDashboardSession(s)) return <MachineAgentCard key={id} {...frame} session={s} machine={machineById.get(s.machineId) ?? null} column={column} agentName={agentName(s)} onOpen={() => openCard(s)} />;
+    if (isCloudDashboardSession(s)) return <CloudAgentCard key={id} {...frame} session={s} column={column} agentName={agentName(s)} onOpen={() => openCard(s)} />;
+    return <AgentCard key={id} {...frame} session={s} summary={summaries.get(s.id)} column={column} project={store.projects.find((p) => p.path === s.projectPath)} agentName={agentName(s)} answers={index < ANSWERS_ON_BOARD} />;
+  };
+
+  const list = preferences.view === "list";
   return (
     <TeamArtifactsFrame>
-    <div className="@container flex min-h-0 flex-1 flex-col">
-      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-hairline px-4 py-2.5 @min-[1100px]:gap-1.5">
-        <SearchField inputRef={searchRef} query={query} onQuery={setQuery} />
-        {tickets.inUse && <Segmented aria-label="Show" value={only} onChange={setOnly} options={[{ value: "everything", label: "Everything" }, { value: "tickets", label: "Tickets" }]} />}
-        <div className="order-3 flex w-full flex-wrap items-center gap-1.5 @min-[1100px]:order-none @min-[1100px]:w-auto @min-[1100px]:flex-nowrap">
-        {showLegacyPeople && <PeopleChip people={people} selected={preferences.owners} onChange={(owners) => setPreferences({ ...preferences, owners })} />}
-        {teamPresenceReady && team.controls}
-        <InclusionChip kind="automations" value={filters.automations ?? "hide"} onChange={(automations) => setFilters((f) => ({ ...f, automations }))} />
-        <InclusionChip kind="archived" value={filters.archived ?? "hide"} onChange={(archived) => setFilters((f) => ({ ...f, archived }))} />
-        <SortChip sort={sort} columns={columns} onChange={(sort) => setPreferences({ ...preferences, sort })} />
-        <DisplayMenu preferences={preferences} columns={columns} onChange={setPreferences} />
-        {/* Where sessions run (PRO-346): only once a machine is paired. */}
-        {hasPairedMachines && <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant={place === "all" ? "ghost" : "secondary"} size="sm" className="gap-1.5">
-              <Monitor />
-              {placeLabel(place, machineById)}
-              <ChevronDown className="size-3 text-faint" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            <PlaceItem label="All machines" icon={<Monitor />} count={placeCounts.get("all") ?? 0} selected={place === "all"} onSelect={() => setPlace("all")} />
-            <DropdownMenuSeparator />
-            <PlaceItem label={ThisComputer} icon={<Laptop />} count={placeCounts.get("local") ?? 0} selected={place === "local"} onSelect={() => setPlace("local")} />
-            {pairedMachines.map((machine) => {
-              const key = machineSectionKey(machine.machineId);
-              return (
-                <PlaceItem key={key} label={machine.name} icon={<MachineIcon machine={machine} />} count={placeCounts.get(key) ?? 0} selected={place === key} onSelect={() => setPlace(key)}
-                  mark={<MachineStateMark state={machineStates[machine.machineId] ?? { state: "idle" }} />} />
-              );
-            })}
-            {hasCloud && <PlaceItem label="Cloud" icon={<Cloud />} count={placeCounts.get("cloud") ?? 0} selected={place === "cloud"} onSelect={() => setPlace("cloud")} />}
-          </DropdownMenuContent>
-        </DropdownMenu>}
-        <FilterChip count={filters.projects.length + filters.harnesses.length + filters.columns.length}>
-          <DropdownMenuLabel>Project</DropdownMenuLabel>
-          {hasQuickChats && (
-            <DropdownMenuCheckboxItem
-              checked={filters.projects.includes(QUICK_CHATS_FILTER)}
-              onSelect={(e) => e.preventDefault()}
-              onCheckedChange={() => setFilters((f) => ({ ...f, projects: toggleFilter(f.projects, QUICK_CHATS_FILTER) }))}
-            >
-              <span className="truncate">{QUICK_CHATS_LABEL}</span>
-            </DropdownMenuCheckboxItem>
-          )}
-          {store.projects.map((p) => (
-            <DropdownMenuCheckboxItem
-              key={p.path}
-              checked={filters.projects.includes(p.path)}
-              onSelect={(e) => e.preventDefault()}
-              onCheckedChange={() => setFilters((f) => ({ ...f, projects: toggleFilter(f.projects, p.path) }))}
-            >
-              <span className="truncate">{p.name}</span>
-            </DropdownMenuCheckboxItem>
-          ))}
-          {[...cloudProjects].map(([key, name]) => (
-            <DropdownMenuCheckboxItem
-              key={key}
-              checked={filters.projects.includes(key)}
-              onSelect={(e) => e.preventDefault()}
-              onCheckedChange={() => setFilters((f) => ({ ...f, projects: toggleFilter(f.projects, key) }))}
-            >
-              <span className="truncate">{name}</span>
-            </DropdownMenuCheckboxItem>
-          ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel>Agent</DropdownMenuLabel>
-          {harnesses.map((h) => (
-            <DropdownMenuCheckboxItem
-              key={h.id}
-              checked={filters.harnesses.includes(h.id)}
-              onSelect={(e) => e.preventDefault()}
-              onCheckedChange={() => setFilters((f) => ({ ...f, harnesses: toggleFilter(f.harnesses, h.id) }))}
-            >
-              <AgentMark id={h.id} decorative brand />
-              <span className="truncate">{h.name}</span>
-            </DropdownMenuCheckboxItem>
-          ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel>Status</DropdownMenuLabel>
-          {COLUMNS.map((c) => (
-            <DropdownMenuCheckboxItem
-              key={c.id}
-              checked={filters.columns.includes(c.id)}
-              onSelect={(e) => e.preventDefault()}
-              onCheckedChange={() => setFilters((f) => ({ ...f, columns: toggleFilter(f.columns, c.id) }))}
-            >
-              {c.label}
-            </DropdownMenuCheckboxItem>
-          ))}
-          {hasFilters(filters) && (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setFilters((f) => ({ ...NO_FILTERS, automations: f.automations, archived: f.archived }))}>
-                <X /> Clear filters
-              </DropdownMenuItem>
-            </>
-          )}
-        </FilterChip>
-        </div>
-        {/* On one line this takes what it needs first, down to New session alone, and the search the rest; with no room for that much the line breaks. */}
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 @min-[1100px]:max-w-max @min-[1100px]:grow-[1000] @min-[1100px]:basis-[140px] @min-[1100px]:flex-nowrap @min-[1100px]:justify-end">
-          <MultiOrgPresenceFaces orgIds={[...visibleIds]} />
-          {showLegacyPeople && <ActiveNow people={people} />}
-          <NewSessionButton onClick={() => openNewSession()} />
-        </div>
-      </header>
-
-      {tickets.inUse && <TicketDay views={allTickets.views.filter(({ ticket }) => ticket.column !== "done" || ticket.endedAt === null || ticket.endedAt >= startOfDay(now))} unread={tickets.unread} hidden={hiddenOrganizations} placeName={ticketPlaceName} now={now}>
-        {ticketsOnly && (allTickets.earlier > 0 || earlierDays) && <button type="button" aria-pressed={earlierDays} className="text-info hover:underline focus-visible:outline focus-visible:outline-ring" onClick={() => setEarlierDays((on) => !on)}>{earlierDays ? "Only today" : `${allTickets.earlier} from earlier days`}</button>}
-      </TicketDay>}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col @min-[600px]:flex-row">
-      {team.views}
-      {preferences.view === "table" && ticketsOnly ? (
-        <TicketTable navigationRef={tableNavigation} rows={ticketRows} selectedId={cursor} onFocus={setCursor} onOpen={openRow} placeName={ticketPlaceName} machineOf={ticketMachine} now={now} />
-      ) : preferences.view === "table" ? (
-        <SessionTable navigationRef={tableNavigation} containerRef={tableRef} rows={tableRows} hiddenColumns={preferences.hiddenColumns} sort={sort} where={showWhere} compact={preferences.compact}
-          onSort={(column) => setPreferences({ ...preferences, sort: nextDashboardSort(sort, column) })}
-          selectedId={cursor} onFocus={setCursor}
-          onOpen={openRow}
-          loading={loading}
-        />
-      ) : <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin px-4 pt-3 pb-4 @min-[1000px]:overflow-x-auto @min-[1000px]:overflow-y-hidden">
-        <div className="flex flex-col gap-4 @min-[1000px]:h-full @min-[1000px]:flex-row @min-[1000px]:gap-3">
-          {boardColumns.map((c) => (
-            <Column key={c.id} id={c.id} label={c.label} count={buckets[c.id].length} loading={loading} clearScope={c.id === "working" && scoped ? clearScope : undefined}>
-              {shown[c.id].map(({ ticket, session: s }) =>
-                ticket ? (
-                  <TicketCard
-                    key={ticket.id}
-                    view={ticket}
-                    placeName={ticketPlaceName(ticket.ticket.place)}
-                    machine={ticketMachine(ticket.ticket.place)}
-                    now={now}
-                    otherPlaces={[...new Set(ticket.ticket.others.filter((run) => ticketPlaceName(run.place) !== ticketPlaceName(ticket.ticket.place)).map((run) => ticketPlaceName(run.place)))]}
-                    onDismiss={() => dismissTicket(ticket.ticket.id)}
-                    focused={cursor === ticket.id}
-                    tabbable={tabbableCardId === ticket.id}
-                    focusSignal={boardFocusSignal}
-                    onFocus={() => setCursor(ticket.id)}
-                    onOpen={() => openTicket(ticket)}
-                  />
-                ) : isMachineDashboardSession(s) ? (
-                  <MachineAgentCard
-                    key={s.id}
-                    session={s}
-                    machine={machineById.get(s.machineId) ?? null}
-                    column={c.id}
-                    agentName={agentName(s)}
-                    focused={cursor === s.id}
-                    tabbable={tabbableCardId === s.id}
-                    focusSignal={boardFocusSignal}
-                    onFocus={() => setCursor(s.id)}
-                    onOpen={() => openCard(s)}
-                  />
-                ) : isCloudDashboardSession(s) ? (
-                  <CloudAgentCard
-                    key={s.id}
-                    session={s}
-                    column={c.id}
-                    agentName={agentName(s)}
-                    focused={cursor === s.id}
-                    tabbable={tabbableCardId === s.id}
-                    focusSignal={boardFocusSignal}
-                    onFocus={() => setCursor(s.id)}
-                    onOpen={() => openCard(s)}
-                  />
-                ) : (
-                  <AgentCard
-                    key={s.id}
-                    session={s}
-                    summary={summaries.get(s.id)}
-                    column={c.id}
-                    project={store.projects.find((p) => p.path === s.projectPath)}
-                    agentName={agentName(s)}
-                    focused={cursor === s.id}
-                    tabbable={tabbableCardId === s.id}
-                    focusSignal={boardFocusSignal}
-                    onFocus={() => setCursor(s.id)}
-                  />
-                ),
-              )}
-              {c.id === "done" && buckets.done.length > shown.done.length && (
-                <Button variant="ghost" size="sm" className="w-full shrink-0" onClick={() => setDoneLimit((n) => n + DONE_PAGE)}>
-                  Show {Math.min(DONE_PAGE, buckets.done.length - shown.done.length)} more
-                </Button>
-              )}
-            </Column>
-          ))}
-        </div>
-      </div>}
+    <div ref={listRef} data-testid="overview" className={cn("@container/page flex min-h-0 min-w-0 flex-1 flex-col", list && "overflow-y-scroll scrollbar-gutter-stable scrollbar-thin")}>
+      <div className={cn("mx-auto flex w-full shrink-0 flex-col gap-4 px-4 pt-6 @min-[640px]/page:px-8 @min-[640px]/page:pt-8 [@media(max-height:560px)]:gap-2 [@media(max-height:560px)]:pt-3!", list ? "max-w-4xl" : "max-w-none")}>
+        <PageHeader title="Overview" lead={lead} actions={<><MultiOrgPresenceFaces orgIds={[...visibleIds]} />{showLegacyPeople && <ActiveNow people={people} />}</>} />
+        {!nothingYet && (
+          <Toolbar searchRef={searchRef} search={query} onSearch={setQuery} searchLabel="Search sessions" placeholder="Search sessions, branches, PRs" filters={chips} onClear={clearFilters}>
+            <Segmented aria-label="Show as" value={preferences.view} onChange={(view) => setPreferences({ ...preferences, view })} options={[{ value: "list", label: "List" }, { value: "board", label: "Board" }, { value: "table", label: "Table" }]} />
+            {preferences.view === "table" && !ticketsOnly && <TableOptions preferences={preferences} sort={sort} columns={columns} onChange={setPreferences} />}
+            {filterMenu}
+          </Toolbar>
+        )}
+        {team.viewUnknown && <Notice action={<Button size="sm" variant="secondary" onClick={() => team.chooseView("everyone")}>Show everyone</Button>}>Some sessions may be missing: {team.view === "active" ? "who is active" : "whose they are"} cannot be read right now.</Notice>}
+        {tickets.inUse && <TicketDay views={allTickets.views.filter(({ ticket }) => ticket.column !== "done" || ticket.endedAt === null || ticket.endedAt >= startOfDay(now))} unread={tickets.unread} hidden={hiddenOrganizations} placeName={ticketPlaceName} now={now}>
+          {ticketsOnly && (allTickets.earlier > 0 || earlierDays) && <Button variant="link" size="xs" className="px-0" aria-pressed={earlierDays} onClick={() => setEarlierDays((on) => !on)}>{earlierDays ? "Only today" : `${allTickets.earlier} from earlier days`}</Button>}
+        </TicketDay>}
+        {hiddenWorkingAutomations && !ticketsOnly && archived !== "only" && (
+          <p className="text-xs text-muted-foreground">An automation is working too, and is hidden. <Button variant="link" size="xs" className="h-auto px-0" onClick={() => setFilters((f) => ({ ...f, automations: "show" }))}>Show automations</Button></p>
+        )}
       </div>
+      {preferences.view === "table" && !nothingYet ? (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-3 @min-[640px]/page:px-4">
+          {ticketsOnly
+            ? <TicketTable navigationRef={tableNavigation} rows={ticketRows} selectedId={cursor} onFocus={setCursor} onOpen={openRow} placeName={ticketPlaceName} machineOf={ticketMachine} now={now} />
+            : <SessionTable navigationRef={tableNavigation} containerRef={tableRef} rows={tableRows} hiddenColumns={preferences.hiddenColumns} sort={sort} where={showWhere} compact={preferences.compact}
+              onSort={(column) => setPreferences({ ...preferences, sort: nextDashboardSort(sort, column) })}
+              selectedId={cursor} onFocus={setCursor} onOpen={openRow} loading={loading} />}
+        </div>
+      ) : counted === 0 ? (
+        loading ? <div role="status" aria-label="Loading sessions" className="mx-auto mt-6 flex w-full max-w-4xl flex-col gap-2 px-4 @min-[640px]/page:px-8"><AgentCardSkeleton /><AgentCardSkeleton /></div>
+          : nothingYet || !narrowed ? (
+            <Blank icon={LayoutList} title={nothingYet ? "No sessions yet" : "Nothing to show"} action={<Button variant="accent" onClick={() => openNewSession()}>New session</Button>}>
+              Every session you start is here, from every project. The ones that need you come first.
+            </Blank>
+          ) : <Blank title="No sessions match" action={<Button variant="secondary" onClick={() => { setQuery(""); clearFilters(); }}>Show all sessions</Button>}>Nothing fits this search and these filters.</Blank>
+      ) : list ? (
+        <div className="mx-auto w-full max-w-4xl px-4 pt-6 pb-16 @min-[640px]/page:px-8"><OverviewList groups={groups} context={context} narrowed={narrowed} /></div>
+      ) : (
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin px-4 pt-2 pb-2 @min-[640px]/page:px-8 @min-[860px]/page:overflow-x-auto @min-[860px]/page:overflow-y-hidden" data-testid="overview-board">
+          <div className="flex flex-col gap-5 @min-[860px]/page:h-full @min-[860px]/page:flex-row @min-[860px]/page:gap-4">
+            {boardColumns.map((c) => (
+              <BoardColumn key={c.id} id={c.id} label={c.label} count={buckets[c.id].length}>
+                {shown[c.id].map((entry, index) => card(entry, c.id, index))}
+                {c.id === "done" && buckets.done.length > shown.done.length && (
+                  <Button variant="ghost" size="sm" className="w-full shrink-0" onClick={() => setLimits({ done: (limits.done ?? DONE_PAGE) + DONE_PAGE })}>
+                    Show {Math.min(DONE_PAGE, buckets.done.length - shown.done.length)} more
+                  </Button>
+                )}
+              </BoardColumn>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
     </TeamArtifactsFrame>
   );
 }
+
+/** How many of a column's cards read their open request and offer its answers: what fits a tall screen. */
+const ANSWERS_ON_BOARD = 8;
 
 const TEAM_PANEL_KEY = "terminalx.overview.teamPanel.v1";
 
@@ -729,62 +707,4 @@ function PlaceItem({ label, icon, mark, count, selected, onSelect }: { label: st
 function overlayIsOpen(): boolean {
   if (typeof document === "undefined") return false;
   return !!document.querySelector('[role="menu"][data-state="open"]') || hasEscapeOverlay();
-}
-
-const EMPTY: Record<DashboardState, string> = {
-  archived: "No archived sessions.",
-  needs: "None",
-  working: "Nothing running.",
-  done: "Nothing finished yet.",
-  "not-started": "No sessions waiting to start.",
-};
-
-function Column({
-  id,
-  label,
-  count,
-  loading,
-  children,
-  clearScope,
-}: {
-  id: DashboardState;
-  label: string;
-  count: number;
-  loading: boolean;
-  children: ReactNode;
-  clearScope?: () => void;
-}) {
-  const empty = count === 0 && !loading;
-  return (
-    // Columns share the width evenly but never squeeze below a readable card;
-    // below the breakpoint they stack and the whole area scrolls instead.
-    <section aria-label={label} className="flex min-w-0 flex-col @min-[1000px]:min-h-0 @min-[1000px]:min-w-[220px] @min-[1000px]:flex-1">
-      <header className="flex shrink-0 items-center gap-1.5 px-1 pb-1.5">
-        <span
-          aria-hidden
-          className={cn(
-            "size-1.5 rounded-full",
-            id === "needs" && "bg-warning",
-            id === "working" && "bg-info",
-            id === "done" && "bg-add",
-            (id === "not-started" || id === "archived") && "bg-faint",
-          )}
-        />
-        <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
-        <span className="rounded-full bg-veil-raised px-1.5 text-2xs text-faint tabular-nums">{count}</span>
-      </header>
-      <div className="flex flex-col gap-1.5 pr-0.5 @min-[1000px]:min-h-0 @min-[1000px]:flex-1 @min-[1000px]:overflow-y-auto scrollbar-thin">
-        {loading && count === 0 ? (
-          <>
-            <AgentCardSkeleton />
-            <AgentCardSkeleton />
-          </>
-        ) : empty ? (
-          <div className="rounded-lg px-2 py-3 text-xs text-faint">{clearScope ? <>No running sessions in the current view. <button type="button" className="underline" onClick={clearScope}>Show all sessions</button></> : EMPTY[id]}</div>
-        ) : (
-          children
-        )}
-      </div>
-    </section>
-  );
 }

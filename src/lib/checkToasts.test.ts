@@ -30,7 +30,7 @@ it("says nothing reached the agent, with Try again first and the log on GitHub",
   expect(getErrorToasts()).toHaveLength(1);
   showFixFailed({ key: "t", error: "The log for lint / eslint didn't download: GitHub timed out after 30 s", retry, logUrl: "https://github.com/o/r/actions/runs/1/job/2" });
   const toast = getErrorToasts().at(-1)!;
-  expect(toast).toMatchObject({ title: "Couldn't start Fix errors", action: "The log for lint / eslint didn't download: GitHub timed out after 30 s. Nothing was sent to the agent" });
+  expect(toast).toMatchObject({ title: "Couldn't start fixing the checks", action: "The log for lint / eslint didn't download: GitHub timed out after 30 s. Nothing was sent to the agent" });
   expect(toast.actions?.map((action) => [action.label, !!action.primary])).toEqual([["Try again", true], ["Open log on GitHub", false]]);
 });
 

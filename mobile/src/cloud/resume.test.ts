@@ -13,10 +13,10 @@ describe("what a failed resume request says (#1290)", () => {
   it("says a timeout, a network failure and an unreadable error answer apart, each with Try again", () => {
     const timeout = resumeFailure(new ResumeUnconfirmed(new CloudApiError("cloud_workspace_unavailable", null, "timeout"), true));
     expect(timeout).toMatchObject({ stage: "request", code: "timeout", retry: true });
-    expect(timeout.text).toMatch(/did not answer in time, and the list does not show the workspace starting/);
+    expect(timeout.text).toMatch(/did not answer in time, and the list does not show the VM starting/);
     // The list was not read to check (that read failed, or nothing asked it): not said to be checked.
     for (const unchecked of [new ResumeUnconfirmed(new CloudApiError("cloud_workspace_unavailable", null, "timeout"), false), new CloudApiError("cloud_workspace_unavailable", null, "timeout")]) {
-      expect(resumeFailure(unchecked).text).toBe("The service did not answer in time, and the list could not be read to check whether the workspace is starting. If it stays stopped, try again.");
+      expect(resumeFailure(unchecked).text).toBe("The service did not answer in time, and the list could not be read to check whether the VM is starting. If it stays stopped, try again.");
     }
     const network = resumeFailure(new CloudApiError("cloud_workspace_unavailable", null, "network"));
     expect(network).toMatchObject({ stage: "request", code: "network", retry: true });
@@ -50,7 +50,7 @@ describe("what a failed resume request says (#1290)", () => {
 
   it("says a code shared with other requests for a resume, and an unknown code without showing it", () => {
     const forbidden = resumeFailure(new CloudApiError("cloud_workspace_forbidden", 403));
-    expect(forbidden).toMatchObject({ code: "cloud_workspace_forbidden", retry: false, text: "The workspace was not started: you do not have access to this workspace." });
+    expect(forbidden).toMatchObject({ code: "cloud_workspace_forbidden", retry: false, text: "The VM was not started: you do not have access to this VM." });
     const unknown = resumeFailure(new CloudApiError("cloud_something_new", 409));
     expect(unknown).toMatchObject({ code: "cloud_something_new", retry: true });
     expect(unknown.text).toMatch(/open it on the desktop to see why/);
@@ -127,10 +127,10 @@ describe("a workspace that needs attention after a failed resume (#1290)", () =>
 
 describe("a refused connect after a resume (#1290)", () => {
   it("says why the service refused, never a bare 'Not connected.'", () => {
-    expect(openRefusalText("cloud_workspace_forbidden")).toBe("You do not have access to this workspace.");
-    expect(openRefusalText("cloud_something_new")).toBe("The service would not connect this phone to the workspace.");
+    expect(openRefusalText("cloud_workspace_forbidden")).toBe("You do not have access to this VM.");
+    expect(openRefusalText("cloud_something_new")).toBe("The service would not connect this phone to the VM.");
     const stopped = { state: "stopped" } as const;
-    expect(connectionLine(stopped, "ready", { kind: "api", code: "cloud_something_new", unreachable: false }).text).toBe("The service would not connect this phone to the workspace.");
-    expect(connectionLine(stopped, "ready", null).text).toBe("Not connected to this workspace.");
+    expect(connectionLine(stopped, "ready", { kind: "api", code: "cloud_something_new", unreachable: false }).text).toBe("The service would not connect this phone to the VM.");
+    expect(connectionLine(stopped, "ready", null).text).toBe("Not connected to this VM.");
   });
 });

@@ -428,7 +428,7 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
     ]);
   });
 
-  it("classifies, counts, and groups sessions by live runtime status (Needs attention → Running → Unread → Idle)", () => {
+  it("classifies, counts, and groups sessions by live runtime status (Needs you → Running → Unread → Idle)", () => {
     const liveRows = chatRows([
       session("s-wait", { tabs: [{ id: "t1", harness: "claude", status: "waiting" }] }),
       session("s-run", { tabs: [{ id: "t2", harness: "codex", status: "in_progress" }] }),
@@ -445,7 +445,7 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
     expect(liveStatusCounts(liveRows)).toEqual({ needs_attention: 1, running: 1, unread: 1, idle: 1 });
     const sections = liveStatusSections(liveRows);
     expect(sections.map((s) => [s.key, s.title, liveStatusFromSectionKey(s.key), s.data.map((r) => r.key)])).toEqual([
-      ["live-status:needs_attention", "Needs attention", "needs_attention", ["s-wait"]],
+      ["live-status:needs_attention", "Needs you", "needs_attention", ["s-wait"]],
       ["live-status:running", "Running", "running", ["s-run"]],
       ["live-status:unread", "Unread", "unread", ["s-unread"]],
       ["live-status:idle", "Idle", "idle", ["s-idle"]],

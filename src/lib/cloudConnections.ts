@@ -659,7 +659,7 @@ export async function wakeCloudConnection(target: CloudTarget): Promise<CloudLea
 /** The start a wait was for failed. `refused` is the server's code when it would not start it; else the workspace list has why. */
 export class CloudStartFailed extends Error {
   constructor(readonly refused: string | null = null) {
-    super("The cloud workspace did not start. Try again.");
+    super("The cloud VM did not start. Try again.");
   }
 }
 

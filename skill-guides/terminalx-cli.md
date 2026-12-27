@@ -127,7 +127,7 @@ only failing check fails the same way on the commit it started from), `leadWhenL
 (hand a piece to the lead when no model is left above its last try's) and `resumeAfterReset`
 (go on when the usage window the run's points were spent in resets). Off, the run waits for
 the person at that stop. `leadTakesOver` (app-wide only, on unless the person turned it off)
-lets a run's own lead take a blocked piece over itself, also in a run a person approved. These are the person's to change, in Settings → Orchestrator: do not edit
+lets a run's own lead take a blocked piece over itself, also in a run a person approved. These are the person's to change, in Settings → Runs: do not edit
 them to get a plan accepted. `experimental.orchestratorRuns` shows the Run view and that
 settings page in the app; the `runs` commands work either way.
 
@@ -792,7 +792,7 @@ piece in `details.piece`, and nothing is stored:
 - `no_kind`: a piece has no `kind`. `unknown_kind`: it names one that does not exist
   (`details.kinds` lists the eight).
 - `too_many_pieces`: more pieces than the limit (`details.limit`; 8 unless the person changed
-  it in Settings → Orchestrator, for the app or for the project). Merge pieces; do not split
+  it in Settings → Runs, for the app or for the project). Merge pieces; do not split
   the plan into two runs to get around it.
 - `mode_not_allowed`: a piece asks for a mode that allows more than the project's workers
   run in, in a project that starts runs without approval. Use the project's mode or a
@@ -819,7 +819,7 @@ both agents, and a worker uses the column of the agent it runs on:
 | large | Opus | Sol | `code`, at medium |
 | top | Fable | Astra | `refactor`, `research`, at medium |
 
-That is the built-in table. The person may have changed rows in Settings → Orchestrator, for
+That is the built-in table. The person may have changed rows in Settings → Runs, for
 the app or for the project, and the project's table is the one used. `runs create` resolves
 each tier against the models the agent has installed, and the run then shows every piece's
 `model`, `effort` and `tier`. When an agent has no model of a tier, the piece runs on your
@@ -1733,7 +1733,7 @@ command; an app that does not know one answers `unsupported`.
 **The person decides whether the command line may touch the cloud.** These commands run with the
 signed-in person's account, and any agent in a local session can run them. They are all refused
 with `cloud_control_disabled` until the person turns on "Let agents in local sessions control
-cloud workspaces" in Settings (`cloud status` then says `enabled: false`). Turning it on
+cloud VMs" in Settings (`cloud status` then says `enabled: false`). Turning it on
 authorizes routine compute within the person's existing organization and workspace permissions:
 session launches, resume, send-wake and new workspace creation can incur billing without another
 native confirmation. The switch does not grant a new role or repository access.

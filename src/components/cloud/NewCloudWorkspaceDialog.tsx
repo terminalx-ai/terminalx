@@ -159,27 +159,27 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
   return (
     <Dialog open onOpenChange={(next) => !next && close()}>
       <DialogContent
-        width="max-w-[40rem]"
+        width="max-w-[34rem]"
         layout="pinned"
         className="max-h-[min(85dvh,calc(100dvh-2rem))]"
         data-testid="cloud-new-workspace-dialog"
       >
         <DialogHeader>
           <DialogTitle className="pr-7 text-base font-semibold tracking-tight text-foreground">
-            New cloud workspace
+            New cloud VM
           </DialogTitle>
-          <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-            A new machine in {targetOrgName}, with its price shown before anything is created.
+          <DialogDescription className="text-sm text-muted-foreground">
+            A machine in {targetOrgName}. You see its price before it is created.
           </DialogDescription>
         </DialogHeader>
 
         {showOrgPicker && (
-          <div className="mb-3 flex shrink-0 items-center justify-between gap-3 text-xs">
+          <div className="mb-4 flex shrink-0 items-center justify-between gap-3 text-sm">
             <span className="font-medium text-foreground">Organization</span>
             <OnyxSelect
               aria-label="Organization"
               data-testid="cloud-new-workspace-org-select"
-              className="h-8 w-56 rounded-md bg-transparent px-2 text-xs"
+              className="h-8 w-56 px-3 text-xs"
               value={targetOrgId}
               disabled={anyActivating}
               onValueChange={(next) => {
@@ -194,11 +194,11 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
 
         {!targetOrgId ? (
           <div
-            className="flex flex-col gap-3 rounded-lg border border-hairline bg-well p-4 text-xs"
+            className="flex flex-col gap-3 text-sm"
             data-testid="cloud-new-workspace-no-org"
           >
             <p className="text-muted-foreground">
-              No organization is active for cloud workspaces yet. Finish setting up cloud compute for an organization to launch a Cloud VM.
+              No organization is active for cloud VMs yet. Finish setting up cloud compute for an organization to launch a cloud VM.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -212,14 +212,14 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
               >
                 Set up cloud compute
               </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => void refreshAccount()}>
+              <Button type="button" size="sm" variant="ghost" onClick={() => void refreshAccount()}>
                 Refresh
               </Button>
             </div>
           </div>
         ) : needsSelection ? (
           <div
-            className="flex flex-col gap-3 rounded-lg border border-hairline bg-well p-4 text-xs"
+            className="flex flex-col gap-3 text-sm"
             data-testid="cloud-new-workspace-org-activation"
           >
             {showingPending ? (
@@ -241,7 +241,7 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
             ) : (
               <>
                 <p className="text-muted-foreground">
-                  Switch your active organization to {targetOrgName} to load its compute providers and create a workspace.
+                  Switch your active organization to {targetOrgName} to load its compute providers and create a VM.
                   {!isMultiOrg(status) && activeOrg?.cloud?.enabled ? ` Cloud sessions open in ${activeOrg.name} will close.` : ""}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">

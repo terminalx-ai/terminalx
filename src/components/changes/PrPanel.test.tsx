@@ -97,6 +97,12 @@ function mockBackend(disposition: WorkspaceDisposition, shouldFailDisposition: (
   });
 }
 
+/** A pull request's own menu, opened. */
+const more = (number: number) => {
+  fireEvent.pointerDown(screen.getByRole("button", { name: `More for #${number}` }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  return within(screen.getByRole("menu"));
+};
+
 afterEach(() => {
   cleanup();
   closeWorkspaceRemove();
@@ -269,7 +275,7 @@ describe("merged workspace action", () => {
     expect(await screen.findByText("This branch has been merged.")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Archive the session" })).toBeTruthy();
     // Its failing checks are shown, but not sent to this session's agent to fix.
-    expect(screen.queryByRole("button", { name: /Fix errors/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Fix / })).toBeNull();
   });
 
   it.each([
@@ -397,13 +403,13 @@ it("pins inline publishing to the selected checkout and fixes checks through the
   await selectRepository(".");
   showChecks();
   await submit();
-  await screen.findByRole("button", { name: "Fix errors" });
+  await screen.findByRole("button", { name: /^Fix \d+ failing checks?$/ });
   expect(mutate).toHaveBeenLastCalledWith("git.prCreateForSession", expect.objectContaining({ repo: ".", sessionId: "session", branch: own.head, pushHead: "a".repeat(40) }));
   expect(mutate).toHaveBeenCalledTimes(2);
 
   await selectRepository(otherRepo);
   showChecks();
-  const fix = await screen.findByRole("button", { name: "Fix errors" });
+  const fix = await screen.findByRole("button", { name: /^Fix \d+ failing checks?$/ });
   expect(screen.queryByText(other.title)).toBeNull();
   call.mockClear();
   fireEvent.click(fix);
@@ -655,6 +661,7 @@ it.each([true, false])("shows a linked machine PR without offering a desktop unl
   render(<PrPanel source={source} sessionId={`${workspaceKey}:author`} branch="feature" active busy={false} inline={inline} />);
   expect((await screen.findByTestId("pr-linked")).textContent).toBe("Linked");
   expect(screen.queryByRole("button", { name: `Unlink #${followup.number}` })).toBeNull();
+  if (inline && screen.queryByRole("button", { name: `More for #${followup.number}` })) expect(more(followup.number).queryByRole("menuitem", { name: /Unlink/ })).toBeNull();
   expect(mocks.invoke.mock.calls.some(([method]) => method === "pr_unlink")).toBe(false);
 });
 
@@ -710,9 +717,8 @@ it.each([false, true])("links an existing Enterprise PR and ignores a withdrawn 
   await waitFor(() => expect(mutate).toHaveBeenLastCalledWith("git.prReady", {
     repo: "feature-tree", url: legacy.url, ...(urlCapability ? {} : { number: legacy.number }),
   }));
-  const unlink = await screen.findByRole("button", { name: `Unlink #${legacy.number}` });
-  await waitFor(() => expect((unlink as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(unlink);
+  await waitFor(() => expect((screen.queryByRole("button", { name: "Mark ready" }) as HTMLButtonElement | null)?.disabled ?? false).toBe(false));
+  fireEvent.click(more(legacy.number).getByRole("menuitem", { name: `Unlink #${legacy.number}` }));
   expect(await screen.findByRole("button", { name: "Link existing branch PR" })).toBeTruthy();
   expect(mutate).toHaveBeenLastCalledWith("git.prUnlink", {
     sessionId: "author", repo: "feature-tree", url: legacy.url,
@@ -816,7 +822,8 @@ it("opens a PR from its header and refreshes the same identity after the checkou
     throw new Error(`Unexpected command: ${command}`);
   });
   const panel = render(<PrPanel cwd={cwd} branch="new-branch" active busy={false} inline />);
-  fireEvent.click(await screen.findByRole("button", { name: "Open PR #62 in its own tab" }));
+  await screen.findByRole("button", { name: "More for #62" });
+  fireEvent.click(more(62).getByRole("menuitem", { name: "Open in its own tab" }));
   const entry = getEditors().editors.find((e) => e.kind === "pr" && e.root === cwd)!;
   expect(entry.name).toBe("PR #62");
   if (entry.kind !== "pr") throw new Error("Expected PR entry");
@@ -1124,7 +1131,7 @@ describe("a GitLab project", () => {
     await screen.findByText(mr.title);
     await act(async () => {});
     expect(screen.queryByRole("button", { name: "Add to merge queue" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /in its own tab/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /in its own tab|^More for/ })).toBeNull();
     for (const command of ["pr_conversation", "pr_review_threads", "pr_stack"]) expect(called(command), command).toBe(false);
     if (inline) expect(screen.getByRole("button", { name: `Open #${mr.number} on GitLab` })).toBeTruthy();
     else {

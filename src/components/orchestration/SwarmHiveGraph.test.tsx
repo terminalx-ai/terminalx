@@ -16,7 +16,7 @@ const worker = (name: string): SwarmWorker => ({
 
 it("zooms by growing the graph from its top-left, so every part stays inside the scroll area", () => {
   render(<SwarmHoneycombGraph workers={[worker("coordinator"), worker("ui"), worker("rpc")]} />);
-  const svg = screen.getByRole("img", { name: "Swarm hive honeycomb grid" });
+  const svg = screen.getByRole("img", { name: "Agents of the team" });
   const stage = screen.getByTestId("swarm-honeycomb-stage");
 
   // A centred flex box clips what overflows to the left and top; auto margins centre without that.
@@ -33,11 +33,11 @@ it("zooms by growing the graph from its top-left, so every part stays inside the
   expect(svg.style.transform).toBe("");
   expect(svg.style.width).toBe("130%");
   expect(svg.style.height).toBe("130%");
-  expect(svg.style.maxHeight).toBe("26rem");
+  expect(svg.style.maxHeight).toBe("33.8rem");
 
   fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
   expect(svg.style.width).toBe("100%");
-  expect(svg.style.maxHeight).toBe("20rem");
+  expect(svg.style.maxHeight).toBe("26rem");
 });
 
 const overviewWith = (
@@ -332,7 +332,7 @@ it("derives replay-accurate worker active/retired state per frame instead of sho
   expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("opacity")).toBe("0.45");
 });
 
-it("spaces 5 worker labels in a multi-column hex cleanly without horizontal or vertical collisions", () => {
+it("names one worker at a time where five share a hexagon, so that no two names run into each other", () => {
   const handles = ["fix-shell", "fix-desktop", "fix-chat", "fix-panes", "fix-sidebar"];
   const workers: SwarmWorker[] = [
     worker("coordinator"),
@@ -357,28 +357,16 @@ it("spaces 5 worker labels in a multi-column hex cleanly without horizontal or v
     />,
   );
 
-  const labelNodes = handles.map((h) => {
-    const cell = screen.getByTestId(`swarm-honeycomb-cell-${h}`);
-    const text = cell.querySelector("text")!;
-    return {
-      handle: h,
-      x: Number(text.getAttribute("x")),
-      y: Number(text.getAttribute("y")),
-      text: text.textContent ?? "",
-    };
-  });
-
-  // Row 0 has 3 labels, Row 1 has 2 labels
-  const row0 = labelNodes.slice(0, 3).sort((a, b) => a.x - b.x);
-  const row1 = labelNodes.slice(3, 5).sort((a, b) => a.x - b.x);
-
-  expect(row0[1].x - row0[0].x).toBeGreaterThanOrEqual(38);
-  expect(row0[2].x - row0[1].x).toBeGreaterThanOrEqual(38);
-  expect(row1[1].x - row1[0].x).toBeGreaterThanOrEqual(38);
-  expect(row1[0].y - row0[0].y).toBeGreaterThanOrEqual(28);
-  for (const label of labelNodes) {
-    expect(label.text.length).toBeLessThanOrEqual(8);
-  }
+  const cell = (name: string) => screen.getByTestId(`swarm-honeycomb-cell-${name}`);
+  // Too many for a readable name under each: the one pointed at is named, at the size every label has.
+  for (const name of handles) expect(cell(name).querySelector("text")).toBeNull();
+  fireEvent.mouseEnter(cell(handles[3]!));
+  const label = cell(handles[3]!).querySelector("text")!;
+  expect(Number(label.getAttribute("font-size"))).toBeGreaterThanOrEqual(12);
+  expect(handles[3]!.startsWith((label.textContent ?? "").replace("…", ""))).toBe(true);
+  for (const name of handles.filter((other) => other !== handles[3])) expect(cell(name).querySelector("text")).toBeNull();
+  fireEvent.mouseLeave(cell(handles[3]!));
+  expect(cell(handles[3]!).querySelector("text")).toBeNull();
 });
 
 it("gives nested StatusPinwheel SVGs explicit numeric user-space width/height so done/working/failed marks never expand across the Hive canvas", () => {
@@ -495,4 +483,14 @@ it("keeps 11-worker done/working/failed Hive pinwheels bounded and preserves hex
     "true",
   );
   expect(screen.getByTestId("swarm-honeycomb-detail")).toBeTruthy();
+});
+
+it("gives labels back what fitting the drawing into a narrow panel takes from them, up to what a hexagon holds", async () => {
+  const { labelUnits } = await import("./SwarmHiveGraph");
+  expect(labelUnits(1)).toBe(12);
+  expect(labelUnits(2)).toBe(12);
+  expect(labelUnits(0.85) * 0.85).toBeCloseTo(12);
+  expect(labelUnits(0.8) * 0.8).toBeCloseTo(12);
+  expect(labelUnits(0.4)).toBe(15);
+  expect(labelUnits(0)).toBe(12);
 });

@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronUp, Eye, Hand, Search, Shield, Zap } from "@/icons";
+import { Check, ChevronDown, ChevronUp, Search, Zap } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { Switch } from "@/components/ui/controls";
 import type { ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { EFFORT_LABEL, prettyModelId } from "@/lib/models";
-import type { BotAccess } from "@/types/bots";
 
 /** Agents the runtime supports for bots (role, memory & access enforcement). */
 export const BOT_SUPPORTED_HARNESSES = new Set(["claude", "codex", "antigravity"]);
@@ -43,18 +42,6 @@ const EFFORT_OPTIONS: readonly { value: string; label: string }[] = [
   { value: "max", label: "Max" },
 ];
 
-export const BOT_PERMISSION_OPTIONS: readonly { value: BotAccess; label: string; note: string }[] = [
-  { value: "askOutward", label: "Ask outward", note: "Works locally; asks before pushing or messaging." },
-  { value: "readReport", label: "Read & report", note: "Reads code and writes reports only." },
-  { value: "full", label: "Full access", note: "Runs commands, edits files, and acts without asking." },
-];
-
-function PermissionIcon({ access, className = "size-3.5 shrink-0" }: { access: BotAccess; className?: string }) {
-  if (access === "full") return <Shield className={cn(className, "text-warning")} />;
-  if (access === "askOutward") return <Hand className={cn(className, "text-muted-foreground")} />;
-  return <Eye className={cn(className, "text-muted-foreground")} />;
-}
-
 function shortModelLabel(id: string, displayName?: string): string {
   const raw = (displayName || prettyModelId(id) || id).trim();
   if (/opus/i.test(raw) && raw.length > 18) return "Opus";
@@ -78,13 +65,11 @@ export function BotAgentPicker({
   selectedModel,
   effort,
   fastMode,
-  access,
   disabled = false,
   onSelectChatDefault,
   onSelectModel,
   onEffortChange,
   onFastModeChange,
-  onAccessChange,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -95,22 +80,17 @@ export function BotAgentPicker({
   selectedModel: string;
   effort: string;
   fastMode: boolean;
-  access: BotAccess;
   disabled?: boolean;
   onSelectChatDefault: () => void;
   onSelectModel: (harness: string, modelId: string) => void;
   onEffortChange: (effort: string) => void;
   onFastModeChange: (fast: boolean) => void;
-  onAccessChange: (access: BotAccess) => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const permTriggerRef = useRef<HTMLButtonElement>(null);
   const [activeHarness, setActiveHarness] = useState<string>(selectedHarness || "claude");
   const [search, setSearch] = useState("");
-  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
-  const [permPos, setPermPos] = useState<{ left: number; bottom: number } | null>(null);
 
   const harnessChoices = useMemo(() => {
     const byId = new Map<string, BotAgentChoice>();
@@ -133,7 +113,6 @@ export function BotAgentPicker({
   useEffect(() => {
     if (!open) {
       setSearch("");
-      setPermissionsOpen(false);
       return;
     }
     const id = window.setTimeout(() => searchRef.current?.focus(), 10);
@@ -155,8 +134,8 @@ export function BotAgentPicker({
       const preferredLeft = rect.right - width;
       const left = Math.max(pad, Math.min(preferredLeft, vw - width - pad));
       // Prefer opening right below the trigger; if the viewport is tight, nudge up just enough
-      // so the full 3-pane Effort/Fast card and Permissions footer stay completely on-screen.
-      const desiredHeight = 356;
+      // so the full 3-pane Effort/Fast card stays completely on-screen.
+      const desiredHeight = 316;
       const belowTop = rect.bottom + 6;
       const maxTopForFit = Math.max(pad, vh - desiredHeight - pad);
       const top = belowTop + desiredHeight <= vh - pad ? belowTop : Math.max(pad, Math.min(belowTop, maxTopForFit));
@@ -171,31 +150,6 @@ export function BotAgentPicker({
       window.removeEventListener("scroll", update, true);
     };
   }, [open]);
-
-  useLayoutEffect(() => {
-    if (!open || !permissionsOpen) {
-      setPermPos(null);
-      return;
-    }
-    const update = () => {
-      const rect = permTriggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const vw = window.innerWidth || 1280;
-      const vh = window.innerHeight || 800;
-      const pad = 12;
-      const menuWidth = 256;
-      const left = Math.max(pad, Math.min(rect.left, vw - menuWidth - pad));
-      const bottom = Math.max(pad, vh - rect.top + 6);
-      setPermPos({ left, bottom });
-    };
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [open, permissionsOpen, pos]);
 
   const allSupportedModels = useMemo(() => {
     const items: { harness: string; harnessName: string; id: string; label: string; fullName: string; efforts?: string[] }[] = [];
@@ -252,105 +206,15 @@ export function BotAgentPicker({
 
   const effectiveHarness = useDefaultAgent ? activeHarness : (selectedHarness || activeHarness);
   const fastAvailable = supportsFastMode(effectiveHarness, selectedModel || null);
-  const activePermission = BOT_PERMISSION_OPTIONS.find((p) => p.value === access) ?? BOT_PERMISSION_OPTIONS[2]!;
-  const defaultPermission = BOT_PERMISSION_OPTIONS.find((p) => p.value === "full")!;
 
   const triggerSummary = useMemo(() => {
-    if (useDefaultAgent || !selectedModel) return "Chat default";
+    if (useDefaultAgent || !selectedModel) return "The default agent";
     const found = allSupportedModels.find((m) => m.id === selectedModel);
     const parts = [shortModelLabel(selectedModel, found?.fullName)];
     if (effort) parts.push(EFFORT_LABEL[effort] ?? effort);
     if (fastMode && fastAvailable) parts.push("Fast");
     return parts.join(" · ");
   }, [useDefaultAgent, selectedModel, allSupportedModels, effort, fastMode, fastAvailable]);
-
-  const permissionsMenu =
-    open && permissionsOpen && typeof document !== "undefined"
-      ? createPortal(
-          <div
-            role="listbox"
-            aria-label="Bot permissions"
-            data-new-bot-popover="permissions"
-            data-testid="new-bot-permissions-menu"
-            style={
-              permPos
-                ? { left: permPos.left, bottom: permPos.bottom }
-                : { left: 0, bottom: 0, visibility: "hidden" }
-            }
-            className="pointer-events-auto fixed z-(--z-tooltip) w-64 overflow-hidden rounded-xl border border-hairline-strong bg-popover p-1 shadow-elevated"
-          >
-            {/* Default choice row at top */}
-            <button
-              type="button"
-              role="option"
-              aria-selected={access === "full"}
-              title={defaultPermission.note}
-              onClick={() => {
-                onAccessChange("full");
-                setPermissionsOpen(false);
-              }}
-              data-testid="new-bot-permission-default"
-              className={cn(
-                "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
-                access === "full" ? "bg-selected/60 font-medium text-warning" : "text-warning hover:bg-surface-hover",
-              )}
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  access === "full" ? "bg-foreground" : "bg-transparent",
-                )}
-              />
-              <Shield className="size-3.5 shrink-0 text-warning" />
-              <span className="min-w-0 flex-1 truncate">{defaultPermission.label}</span>
-              <span className="shrink-0 rounded border border-hairline bg-well px-1.5 py-px text-2xs font-normal text-muted-foreground">
-                Default
-              </span>
-            </button>
-
-            <div className="my-1 h-px bg-hairline" />
-
-            {/* Explicit permission options */}
-            <div className="flex flex-col gap-0.5">
-              {BOT_PERMISSION_OPTIONS.map((option) => {
-                const selected = option.value === access;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    title={option.note}
-                    onClick={() => {
-                      onAccessChange(option.value);
-                      setPermissionsOpen(false);
-                    }}
-                    data-testid={`new-bot-permission-${option.value}`}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                      selected ? "bg-selected font-medium" : "hover:bg-surface-hover",
-                      option.value === "full" ? "text-warning" : "text-foreground",
-                    )}
-                  >
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        selected ? "bg-foreground" : "bg-transparent",
-                      )}
-                    />
-                    <PermissionIcon access={option.value} />
-                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                    {selected && <Check className="size-3.5 shrink-0 text-foreground" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>,
-          document.body,
-        )
-      : null;
 
   const popover =
     open && typeof document !== "undefined"
@@ -363,7 +227,7 @@ export function BotAgentPicker({
                 ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
                 : { top: 0, left: 0, visibility: "hidden" }
             }
-            className="pointer-events-auto fixed z-(--z-menu) flex flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"
+            className="pointer-events-auto fixed z-(--z-menu) flex flex-col overflow-hidden rounded-xl bg-popover shadow-elevated hairline"
           >
             {/* Leading Chat default choice */}
             <button
@@ -379,19 +243,19 @@ export function BotAgentPicker({
               )}
             >
               <span aria-hidden className="size-2 shrink-0 rounded-full bg-muted-foreground/70" />
-              <span className="flex-1">Chat default</span>
+              <span className="flex-1">The default agent</span>
               {useDefaultAgent && <Check className="size-4 text-foreground" />}
             </button>
 
             {/* Search models across all supported agents */}
             <div className="shrink-0 p-2 pb-1.5">
-              <label className="flex h-8 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 text-xs focus-within:border-ring/50">
+              <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-xs">
                 <Search className="size-3.5 shrink-0 text-faint" />
                 <input
                   ref={searchRef}
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search all agents & models..."
+                  placeholder="Search agents and models"
                   aria-label="Search all agents and models"
                   spellCheck={false}
                   data-testid="new-bot-agent-search"
@@ -468,7 +332,7 @@ export function BotAgentPicker({
                           <span className="min-w-0 flex-1">
                             <span className="block truncate">{item.label}</span>
                             {query && (
-                              <span className="block truncate text-2xs text-faint">{item.harnessName}</span>
+                              <span className="block truncate text-xs text-faint">{item.harnessName}</span>
                             )}
                           </span>
                         </span>
@@ -481,7 +345,7 @@ export function BotAgentPicker({
 
               {/* Effort + Fast column (kept like before: Default through Max + Fast) */}
               <div className="flex w-36 shrink-0 flex-col rounded-xl border border-hairline bg-card/50 p-1.5">
-                <span className="px-2 pb-1 pt-0.5 text-2xs font-medium text-faint">Effort</span>
+                <span className="px-2 pb-1 pt-0.5 text-xs font-medium text-faint">Effort</span>
                 <div className="flex flex-col gap-0.5">
                   {EFFORT_OPTIONS.map((opt) => {
                     const picked = effort === opt.value;
@@ -524,33 +388,6 @@ export function BotAgentPicker({
               </div>
             </div>
 
-            {/* Permissions footer bar below the 3-pane card */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-card/40 px-3.5 py-2">
-              <span className="text-xs text-muted-foreground">Permissions</span>
-              <button
-                ref={permTriggerRef}
-                type="button"
-                onClick={() => setPermissionsOpen((prev) => !prev)}
-                aria-expanded={permissionsOpen}
-                aria-haspopup="listbox"
-                title={activePermission.note}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline-strong bg-well px-2.5 py-1 text-xs text-foreground transition-colors hover:border-foreground/30"
-                data-testid="new-bot-permissions-trigger"
-              >
-                {access === "full" && (
-                  <span className="rounded bg-card px-1.5 py-px text-2xs text-muted-foreground">Default</span>
-                )}
-                <PermissionIcon access={access} />
-                <span className={cn("font-medium", access === "full" ? "text-warning" : "text-foreground")}>
-                  {activePermission.label}
-                </span>
-                {permissionsOpen ? (
-                  <ChevronUp className="size-3 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="size-3 text-muted-foreground" />
-                )}
-              </button>
-            </div>
           </div>,
           document.body,
         )
@@ -567,9 +404,7 @@ export function BotAgentPicker({
         onClick={() => onOpenChange(!open)}
         aria-expanded={open}
         className={cn(
-          "flex h-10 w-full items-center gap-2.5 rounded-xl border bg-well/50 px-3 text-left text-sm outline-none transition-colors hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-          open ? "border-ring/70 ring-2 ring-ring/20" : "border-hairline-strong",
-          useDefaultAgent ? "text-muted-foreground" : "text-foreground",
+          "tx-control tx-pressable flex h-9 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 text-foreground",
         )}
         data-testid="new-bot-agent-trigger"
       >
@@ -586,7 +421,6 @@ export function BotAgentPicker({
         )}
       </button>
       {popover}
-      {permissionsMenu}
     </div>
   );
 }

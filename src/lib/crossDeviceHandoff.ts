@@ -639,7 +639,7 @@ async function launchDestinationSession(params: {
 
   // Cloud destination
   if (typeof destination.client.createAgentTab !== "function") {
-    throw new Error("Destination Cloud VM does not expose remote session creation.");
+    throw new Error("Destination cloud VM does not expose remote session creation.");
   }
   const cloudItem = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
   const repoIdentity = cloudItem?.workspace.repositories?.[0]?.identity ?? undefined;
@@ -664,13 +664,13 @@ async function launchDestinationSession(params: {
     throw new Error(String((created as { startError?: string }).startError));
   }
   if (!created?.sessionId) {
-    throw new Error("Destination Cloud VM did not return a created session ID.");
+    throw new Error("Destination cloud VM did not return a created session ID.");
   }
   if (deferPromptForCwdCheck) {
     const actualCwd = (created.session as { cwd?: string } | undefined)?.cwd;
     if (actualCwd && actualCwd !== outcome.worktreePath) {
       throw new Error(
-        `Destination Cloud VM runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
+        `Destination cloud VM runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
       );
     }
     if (prompt && created.tabId && typeof destination.client.mutate === "function") {

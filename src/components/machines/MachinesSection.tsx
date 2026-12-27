@@ -143,7 +143,7 @@ function MachineSection({ machine, state, client, attachError, selected, archive
           </button>
         </div>
         {attachError && formattedError && (
-          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md border border-destructive/25 bg-destructive/8 px-2 py-1.5 text-2xs text-destructive" role="alert" title={attachError}>
+          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md border border-destructive/25 px-2 py-1.5 text-xs text-destructive" role="alert" title={attachError}>
             <span className="min-w-0 flex-1 leading-snug">{formattedError.message}</span>
             {formattedError.action === "pair-again" ? (
               <button

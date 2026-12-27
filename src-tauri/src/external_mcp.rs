@@ -1,6 +1,6 @@
 //! Desktop lifecycle manager, optional local `cloudflared` HTTPS quick-tunnel
 //! supervisor, and Tauri commands for the External MCP HTTP + OAuth 2.1 server
-//! (Settings › MCP › External MCP Server).
+//! (Settings → MCP servers → Let other apps use TerminalX).
 //!
 //! Security invariants:
 //! - Always binds strictly to loopback (`127.0.0.1:<port>`, `allow_remote = false`).

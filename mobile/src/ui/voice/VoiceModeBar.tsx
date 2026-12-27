@@ -75,11 +75,11 @@ export function voiceBackendLabel(
     case "two-way-audio-apple-speech":
       return echoCancellationActive ? "Apple Speech · AEC" : "Apple Speech";
     case "two-way-audio-remote-stt":
-      return echoCancellationActive ? "Duplex · AEC" : "Duplex Audio";
+      return echoCancellationActive ? "Duplex · AEC" : "Duplex audio";
     case "os-speech-fallback":
-      return "OS Speech";
+      return "OS speech";
     default:
-      return "Voice Fallback";
+      return "Voice fallback";
   }
 }
 
@@ -131,13 +131,13 @@ function phaseDescription(
       subtitle: "Initializing microphone and host audio stream",
     };
   }
-  const modeCopy = vadMode === "push_to_talk" ? "Push-to-Talk" : "Hands-Free VAD";
+  const modeCopy = vadMode === "push_to_talk" ? "Push-to-talk" : "Hands-free";
   switch (phase) {
     case "listening":
       if (isMuted && vadMode === "push_to_talk") {
         return {
           title: latestTranscript ? `“${latestTranscript}”` : "Hold to talk when ready",
-          subtitle: "Push-to-Talk · Release to send",
+          subtitle: "Push-to-talk · Release to send",
         };
       }
       if (isMuted) {
@@ -231,11 +231,10 @@ export function VoiceModeBar({
     }
   })();
 
-  const phaseSoftBg = paletteTint(accentTone, "24") ?? palette.raised;
   const phaseBorder = paletteTint(accentTone, "57") ?? palette.border;
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "5c") ?? palette.border;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
+  const infoSoft = "transparent";
   const infoBorder = paletteTint(palette.info, "57") ?? palette.border;
   const rateKhz = snapshot.sampleRateHz ? `${Math.round(snapshot.sampleRateHz / 1000)} kHz` : "16 kHz";
   const badgeText = phaseLabel(snapshot.phase, snapshot.starting);
@@ -249,7 +248,7 @@ export function VoiceModeBar({
   );
   const showMainCard = snapshot.active || snapshot.starting || showWhenIdle;
   const isPtt = snapshot.vadMode === "push_to_talk";
-  const settingsTitle = Platform.OS === "ios" ? "Open iOS Settings" : "Open Settings";
+  const settingsTitle = Platform.OS === "ios" ? "Open iOS settings" : "Open Settings";
 
   const handleOpenSettings = () => {
     if (onOpenSettings) {
@@ -300,14 +299,14 @@ export function VoiceModeBar({
         <View
           testID="voice-mic-denied-banner"
           accessibilityRole="alert"
-          style={[styles.recoveryBanner, { backgroundColor: dangerSoft, borderColor: dangerBorder }]}
+          style={[styles.recoveryBanner, { borderColor: dangerBorder }]}
         >
           <View style={styles.bannerTopRow}>
             <MicOff size={17} color={palette.danger} />
             <View style={styles.flex}>
               <Text style={[styles.bannerTitle, { color: palette.danger }]}>Microphone access denied</Text>
               <Text style={[styles.bannerBody, { color: palette.ink }]}>
-                {snapshot.lastError || "Enable Microphone in Settings to use Full-Duplex Voice Mode or dictation."}
+                {snapshot.lastError || "Enable Microphone in Settings to use voice mode or dictation."}
               </Text>
             </View>
             {onDismissError ? (
@@ -324,7 +323,7 @@ export function VoiceModeBar({
             ) : null}
           </View>
           <View style={styles.bannerActions}>
-            <Pressable
+            <Pressable hitSlop={5}
               testID="voice-open-settings"
               accessibilityRole="button"
               accessibilityLabel={settingsTitle}
@@ -335,7 +334,7 @@ export function VoiceModeBar({
               <Text style={[styles.bannerActionText, { color: palette.ink }]}>{settingsTitle}</Text>
             </Pressable>
             {onStart ? (
-              <Pressable
+              <Pressable hitSlop={5}
                 testID="voice-retry-start"
                 accessibilityRole="button"
                 accessibilityLabel="Try again"
@@ -367,7 +366,7 @@ export function VoiceModeBar({
             <Text numberOfLines={2} style={[styles.routeDetail, { color: palette.muted }]}>{routeDetail}</Text>
           </View>
           {(snapshot.interruptionReason === "capture_paused" || snapshot.interruptionReason === "blocked") && (onResume || onStart) ? (
-            <Pressable
+            <Pressable hitSlop={5}
               testID="voice-route-resume"
               accessibilityRole="button"
               accessibilityLabel="Resume voice mode"
@@ -385,12 +384,12 @@ export function VoiceModeBar({
         <View
           testID="voice-generic-error-banner"
           accessibilityRole="alert"
-          style={[styles.routeBanner, { backgroundColor: dangerSoft, borderColor: dangerBorder }]}
+          style={[styles.routeBanner, { borderColor: dangerBorder }]}
         >
           <MicOff size={16} color={palette.danger} />
           <Text style={[styles.flex, styles.bannerBody, { color: palette.ink }]}>{snapshot.lastError}</Text>
           {onStart ? (
-            <Pressable
+            <Pressable hitSlop={5}
               testID="voice-error-retry"
               accessibilityRole="button"
               accessibilityLabel="Retry voice mode"
@@ -433,12 +432,12 @@ export function VoiceModeBar({
             <View style={styles.badgeGroup}>
               <View
                 testID="voice-mode-phase-badge"
-                style={[styles.phaseBadge, { backgroundColor: phaseSoftBg, borderColor: phaseBorder }]}
+                style={[styles.phaseBadge]}
               >
                 {renderPhaseIcon()}
                 <Text style={[styles.phaseBadgeText, { color: accentTone }]}>{badgeText}</Text>
               </View>
-              <View style={[styles.metaPill, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+              <View style={[styles.metaPill]}>
                 <Cpu size={11} color={palette.muted} />
                 <Text style={[styles.metaPillText, { color: palette.muted }]}>
                   {`${voiceBackendLabel(snapshot.backend, snapshot.echoCancellationActive)} · ${rateKhz}`}
@@ -447,18 +446,18 @@ export function VoiceModeBar({
             </View>
 
             {snapshot.active || snapshot.starting ? (
-              <Pressable
+              <Pressable hitSlop={6}
                 testID="voice-mode-stop"
                 accessibilityRole="button"
                 accessibilityLabel="Stop voice mode"
                 onPress={onStop}
-                style={[styles.endPill, { backgroundColor: dangerSoft, borderColor: dangerBorder }]}
+                style={[styles.endPill, { borderColor: dangerBorder }]}
               >
                 <Radio size={12} color={palette.danger} />
-                <Text style={[styles.endPillText, { color: palette.danger }]}>End Voice</Text>
+                <Text style={[styles.endPillText, { color: palette.danger }]}>End voice</Text>
               </Pressable>
             ) : onStart ? (
-              <Pressable
+              <Pressable hitSlop={6}
                 testID="voice-mode-start"
                 accessibilityRole="button"
                 accessibilityLabel="Start voice mode"
@@ -522,7 +521,7 @@ export function VoiceModeBar({
             >
               <Mic size={17} color={palette.accentInk} />
               <Text style={[styles.pttButtonText, { color: palette.accentInk }]}>
-                {pttPressed ? "Listening… Release to Send" : "Hold to Talk · Release to Send"}
+                {pttPressed ? "Listening… Release to send" : "Hold to talk · Release to send"}
               </Text>
             </Pressable>
           ) : null}
@@ -530,21 +529,21 @@ export function VoiceModeBar({
           {/* Bottom Controls: Hands-Free / Push-to-Talk Toggle, Mute, Barge-In Interrupt */}
           {snapshot.active ? (
             <View style={styles.controlsRow}>
-              <Pressable
+              <Pressable hitSlop={3}
                 testID="voice-mode-vad-toggle"
                 accessibilityRole="button"
-                accessibilityLabel={isPtt ? "Switch to Hands-Free VAD" : "Switch to Push-to-Talk"}
+                accessibilityLabel={isPtt ? "Switch to hands-free" : "Switch to push-to-talk"}
                 accessibilityState={{ selected: isPtt }}
                 onPress={() => onChangeVadMode(isPtt ? "hands_free" : "push_to_talk")}
                 style={[styles.controlBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
               >
                 <Waves size={14} color={palette.accent} />
                 <Text style={[styles.controlBtnText, { color: palette.ink }]}>
-                  {isPtt ? "Push-to-Talk" : "Hands-Free"}
+                  {isPtt ? "Push-to-talk" : "Hands-Free"}
                 </Text>
               </Pressable>
 
-              <Pressable
+              <Pressable hitSlop={3}
                 testID="voice-mode-mute"
                 accessibilityRole="button"
                 accessibilityLabel={snapshot.isMuted ? "Unmute microphone" : "Mute microphone"}
@@ -568,7 +567,7 @@ export function VoiceModeBar({
                 </Text>
               </Pressable>
 
-              <Pressable
+              <Pressable hitSlop={3}
                 testID="voice-mode-interrupt"
                 accessibilityRole="button"
                 accessibilityLabel={snapshot.phase === "processing" ? "Cancel voice turn" : "Interrupt"}
@@ -620,52 +619,38 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
   },
-  badgeGroup: {
-    flexDirection: "row",
+  badgeGroup: { flexDirection: "row",
     alignItems: "center",
     flexWrap: "wrap",
     gap: 6,
-    flexShrink: 1,
-  },
-  phaseBadge: {
-    flexDirection: "row",
+    flexShrink: 1 },
+  phaseBadge: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  phaseBadgeText: { fontSize: 12, fontWeight: "700" },
-  metaPill: {
-    flexDirection: "row",
+    gap: 5 },
+  phaseBadgeText: { fontSize: 12, fontWeight: "600" },
+  metaPill: { flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  metaPillText: { fontSize: 11.5, fontWeight: "500" },
+    gap: 4 },
+  metaPillText: { fontSize: 12, fontWeight: "500" },
   endPill: {
     minHeight: 32,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
-  endPillText: { fontSize: 12, fontWeight: "700" },
+  endPillText: { fontSize: 12, fontWeight: "600" },
   startPill: {
     minHeight: 32,
     paddingHorizontal: 12,
     paddingVertical: 5,
-    borderRadius: 9,
+    borderRadius: 10,
     justifyContent: "center",
   },
-  startPillText: { fontSize: 12, fontWeight: "700" },
+  startPillText: { fontSize: 12, fontWeight: "600" },
   statusStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -676,7 +661,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   statusTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
-  statusSubtitle: { fontSize: 11.5, lineHeight: 16, marginTop: 1 },
+  statusSubtitle: { fontSize: 12, lineHeight: 16, marginTop: 1 },
   waveBox: {
     width: 108,
     height: 26,
@@ -689,7 +674,7 @@ const styles = StyleSheet.create({
   waveBar: { width: 3, borderRadius: 1.5 },
   pttButton: {
     minHeight: 46,
-    borderRadius: 13,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 10,
     flexDirection: "row",
@@ -697,7 +682,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  pttButtonText: { fontSize: 14.5, fontWeight: "700" },
+  pttButtonText: { fontSize: 15, fontWeight: "600" },
   controlsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -708,29 +693,29 @@ const styles = StyleSheet.create({
     minHeight: 38,
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
   },
-  controlBtnText: { fontSize: 12.5, fontWeight: "600" },
+  controlBtnText: { fontSize: 13, fontWeight: "600" },
   interruptBtn: {
     flex: 1,
     minWidth: 96,
     minHeight: 38,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  interruptBtnText: { fontSize: 13, fontWeight: "700" },
+  interruptBtnText: { fontSize: 13, fontWeight: "600" },
   recoveryBanner: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: 1,
     padding: 12,
     gap: 10,
@@ -740,8 +725,8 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     gap: 10,
   },
-  bannerTitle: { fontSize: 13.5, fontWeight: "700", lineHeight: 18 },
-  bannerBody: { fontSize: 12.5, lineHeight: 17, marginTop: 2 },
+  bannerTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
+  bannerBody: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   bannerActions: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -757,7 +742,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  bannerActionText: { fontSize: 12.5, fontWeight: "600" },
+  bannerActionText: { fontSize: 13, fontWeight: "600" },
   routeBanner: {
     borderRadius: 14,
     borderWidth: 1,
@@ -767,16 +752,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 9,
   },
-  routeTitle: { fontSize: 13, fontWeight: "600", lineHeight: 17 },
+  routeTitle: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
   routeDetail: { fontSize: 12, lineHeight: 16, marginTop: 1 },
   resumeBtn: {
     minHeight: 34,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
-  resumeBtnText: { fontSize: 12.5, fontWeight: "700" },
+  resumeBtnText: { fontSize: 13, fontWeight: "600" },
   dismissBtn: { padding: 4 },
 });

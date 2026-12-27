@@ -11,11 +11,11 @@ import { phase2Ready } from "@/lib/phase2Readiness";
 import { openOrganizationSettings } from "@/lib/settingsLinks";
 import { cloudWorkspaceKey } from "@/types/target";
 
-const ABOUT = "Agents in this workspace’s tabs can open pages, click and type in Chrome on the cloud desktop. Tabs that ask show one approval per browser session.";
+const ABOUT = "Agents in this VM’s tabs can open pages, click and type in Chrome on the cloud desktop. Tabs that ask show one approval per browser session.";
 /** The one thing a person must know before turning it on (PRO-209 review). */
 const SIGNED_IN = "It uses the desktop’s Chrome, with any sites signed in there.";
 /** What the approval card is not (PRO-209 review). */
-const NOT_A_BOUNDARY = "The approval card governs this tool; it is not a boundary against other programs the workspace runs, which can already reach the desktop.";
+const NOT_A_BOUNDARY = "The approval card governs this tool; it is not a boundary against other programs the VM runs, which can already reach the desktop.";
 const RESTARTS = "Turning it on or off restarts Chrome on a running desktop, which closes its open tabs.";
 
 function errorCode(error: unknown): string | null {
@@ -71,7 +71,7 @@ export function CloudAgentBrowserSwitch({ item }: { item: CloudWorkspaceListItem
     try { setState(await api.cloudWorkspaceAgentBrowser(w.id, w.orgId, enabled)); }
     catch (error) {
       setFailure(errorCode(error) === "cloud_workspace_agent_browser_forbidden"
-        ? "Only the workspace owner and admins can change this." : "Could not change it. Try again.");
+        ? "Only the VM owner and admins can change this." : "Could not change it. Try again.");
     } finally { setBusy(false); }
   };
   const on = !!state?.enabled && !missing;
@@ -82,7 +82,7 @@ export function CloudAgentBrowserSwitch({ item }: { item: CloudWorkspaceListItem
         : state.enabled ? enabledLine(state, viewerUserId) : "Off · agents here can’t use the desktop’s browser";
 
   return <section aria-label="Agent tools" className="space-y-2 border-t border-hairline pt-3" data-testid="agent-tools">
-    <h4 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Agent tools</h4>
+    <h4 className="text-xs font-medium text-muted-foreground">Agent tools</h4>
     <div className="flex items-start gap-2">
       <Globe className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">
@@ -100,11 +100,11 @@ export function CloudAgentBrowserSwitch({ item }: { item: CloudWorkspaceListItem
     <p className="text-muted-foreground">{ABOUT}</p>
     <p className="text-muted-foreground" data-testid="agent-browser-signed-in">{SIGNED_IN}</p>
     <p className="text-muted-foreground" data-testid="agent-browser-limits">{NOT_A_BOUNDARY} {RESTARTS}</p>
-    {missing && <div className="space-y-2 rounded-md border border-warning/40 bg-warning/5 px-3 py-2" data-testid="agent-browser-missing">
-      <p>This environment was built without the Linux desktop and Chrome. Add them in Cloud compute › Environment, then restart the workspace.</p>
+    {missing && <div className="space-y-2 rounded-md border border-warning/40 px-3 py-2" data-testid="agent-browser-missing">
+      <p>This environment was built without the Linux desktop and Chrome. Add them in Cloud compute › Environment, then restart the VM.</p>
       <Button size="xs" variant="outline" onClick={() => openOrganizationSettings(w.orgId)}><ExternalLink /> Open Cloud compute</Button>
     </div>}
-    {state && !state.canChange && <p className="text-muted-foreground">Only the workspace owner and admins can change this.</p>}
+    {state && !state.canChange && <p className="text-muted-foreground">Only the VM owner and admins can change this.</p>}
     {state && failure && <p role="alert" className="text-destructive">{failure}</p>}
     <ConfirmDialog
       open={confirmOff}

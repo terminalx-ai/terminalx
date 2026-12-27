@@ -107,12 +107,12 @@ export function CreatePrSheet({
       >
         <View style={[styles.header, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
           <View style={styles.headerMeta}>
-            <Text style={[styles.title, { color: palette.ink }]}>Create Pull Request</Text>
+            <Text style={[styles.title, { color: palette.ink }]}>Create pull request</Text>
             <Text style={[styles.subtitle, { color: palette.muted }]}>
               {base.trim() || "main"} ← {branch ?? "HEAD"}
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close create PR sheet"
             onPress={onClose}
@@ -136,7 +136,7 @@ export function CreatePrSheet({
           ) : null}
 
           <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.muted }]}>TITLE</Text>
+            <Text style={[styles.label, { color: palette.muted }]}>Title</Text>
             <TextInput
               accessibilityLabel="PR title"
               value={title}
@@ -151,7 +151,7 @@ export function CreatePrSheet({
           </View>
 
           <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.muted }]}>BASE BRANCH</Text>
+            <Text style={[styles.label, { color: palette.muted }]}>Base branch</Text>
             <TextInput
               accessibilityLabel="PR base branch"
               value={base}
@@ -169,7 +169,7 @@ export function CreatePrSheet({
           </View>
 
           <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.muted }]}>DESCRIPTION</Text>
+            <Text style={[styles.label, { color: palette.muted }]}>Description</Text>
             <TextInput
               accessibilityLabel="PR description"
               value={body}
@@ -198,7 +198,7 @@ export function CreatePrSheet({
             ]}
           >
             <View style={styles.draftCopy}>
-              <Text style={[styles.draftTitle, { color: palette.ink }]}>Create as Draft PR</Text>
+              <Text style={[styles.draftTitle, { color: palette.ink }]}>Create as draft PR</Text>
               <Text style={[styles.draftSub, { color: palette.muted }]}>
                 Keep review requests and merge disabled until marked ready.
               </Text>
@@ -235,7 +235,7 @@ export function CreatePrSheet({
           >
             <GitPullRequest size={16} color={palette.accentInk} />
             <Text style={[styles.submitText, { color: palette.accentInk }]}>
-              {prSync.busy ? "Creating…" : draft ? "Create Draft PR" : "Create PR"}
+              {prSync.busy ? "Creating…" : draft ? "Create draft PR" : "Create PR"}
             </Text>
           </Pressable>
         </View>
@@ -257,7 +257,7 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, fontWeight: "600" },
-  subtitle: { fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 1 },
+  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -269,25 +269,25 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   errorBox: { padding: 11, borderRadius: 12, borderWidth: 1 },
-  errorText: { fontSize: 12.5, fontWeight: "500" },
+  errorText: { fontSize: 13, fontWeight: "500" },
   field: { gap: 6 },
-  label: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  label: { fontSize: 12, fontWeight: "600" },
   input: {
     minHeight: 42,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    fontSize: 14,
+    fontSize: 15,
   },
   monoInput: { fontFamily: MONO_FONT, fontSize: 13 },
   textarea: {
     minHeight: 110,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    fontSize: 13.5,
+    fontSize: 13,
     textAlignVertical: "top",
   },
   draftRow: {
@@ -296,16 +296,16 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 12,
     padding: 13,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
   },
   draftCopy: { flex: 1, gap: 2 },
-  draftTitle: { fontSize: 13.5, fontWeight: "600" },
+  draftTitle: { fontSize: 13, fontWeight: "600" },
   draftSub: { fontSize: 12, lineHeight: 17 },
   checkbox: {
     width: 22,
     height: 22,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: 1.5,
     alignItems: "center",
     justifyContent: "center",
@@ -326,7 +326,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelText: { fontSize: 14, fontWeight: "600" },
+  cancelText: { fontSize: 15, fontWeight: "600" },
   submitBtn: {
     flex: 1,
     minHeight: 44,
@@ -337,5 +337,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  submitText: { fontSize: 14.5, fontWeight: "600" },
+  submitText: { fontSize: 15, fontWeight: "600" },
 });

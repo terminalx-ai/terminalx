@@ -87,7 +87,7 @@ describe("deleting", () => {
   it("asks a second time with the machine's own reason, and only then deletes what is not safe elsewhere", async () => {
     m.remove.mockRejectedValueOnce(new Error(REASON));
     await askToDeleteMachineSession(ROW);
-    expect(m.confirm.mock.calls[1]).toEqual([expect.objectContaining({ title: 'Delete "Add read markers" and its worktree anyway?', body: `${REASON}\n\nNothing was deleted.` })]);
+    expect(m.confirm.mock.calls[1]).toEqual([expect.objectContaining({ title: 'Delete “Add read markers” and its worktree anyway?', body: `${REASON}\n\nNothing was deleted.` })]);
     expect(m.remove.mock.calls).toEqual([[ROW], [ROW, { confirmedUnsafe: true }]]);
   });
 

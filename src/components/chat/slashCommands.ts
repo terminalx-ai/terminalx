@@ -58,7 +58,7 @@ export const SNIPPET_PREFIX = "snippet:";
 /** Swarm Mode slash command surfaced in the composer palette (PRO-616). */
 export const SWARM_SLASH_COMMAND = {
   name: "swarm",
-  description: "Launch a multi-agent swarm board for a goal",
+  description: "Start a team of agents on a goal",
   argumentHint: "<goal> [--workers N]",
 } as const;
 

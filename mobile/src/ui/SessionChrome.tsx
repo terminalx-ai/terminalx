@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Bell, BellOff, ChevronLeft, FileDiff, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, X } from "lucide-react-native";
+import { Bell, BellOff, ChevronLeft, FileDiff, MessageSquare, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, X } from "lucide-react-native";
 import { providerName } from "@mobile/data/conversations";
 import type { NewTabSettings, SessionSummary } from "@mobile/data/host-api";
 import { branchChats } from "@mobile/data/session-list";
@@ -22,7 +22,7 @@ import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
  * and on the right one glass button to the other view: Terminal from the
  * chat, Chat from the terminal.
  */
-export function SessionHeader({ title, subtitle, connection, onBack, view, onView, muted, onNotifications, onChanges }: {
+export function SessionHeader({ title, subtitle, connection, onBack, view, onView, muted, onNotifications, onChanges, onMenu }: {
   title: string;
   subtitle?: string;
   /** While not simply connected, the connection takes the subtitle's place, in the shared words (#983); connected says nothing. */
@@ -35,21 +35,23 @@ export function SessionHeader({ title, subtitle, connection, onBack, view, onVie
   muted?: boolean;
   /** Opens "Notifications for this session"; absent, no bell. */
   onNotifications?(): void;
-  /** Opens the Changes / Files diff & file viewer modal (PRO-609). */
+  /** Opens the Changes / files diff & file viewer modal (PRO-609). */
   onChanges?(): void;
+  /** Opens the session's menu: everything it offers that is not read or answered here. */
+  onMenu?(): void;
 }) {
   const { palette } = useTheme();
-  const changes = onChanges ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={onChanges} /> : null;
+  const changes = onChanges ? <GlassIconButton label="Changes / files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={onChanges} /> : null;
   // The session's bell (22.07 frame 5) beside the view switch.
   const bell = onNotifications ? <GlassIconButton label="Notifications for this session" size={40} icon={muted ? <BellOff size={18} color={palette.ink} strokeWidth={1.9} /> : <Bell size={18} color={palette.ink} strokeWidth={1.9} />} onPress={onNotifications} /> : null;
   return <ScreenHeader title={title} onBack={onBack}
     subtitle={connection && connection !== "connected" && connection !== "none" ? <ConnectionLine state={connection} /> : subtitle}
-    trailing={<>{changes}{bell}{view ? <GlassIconButton label={view === "chat" ? "Terminal" : "Chat"} size={40} icon={view === "chat" ? <SquareTerminal size={19} color={palette.ink} strokeWidth={1.9} /> : <MessageSquare size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => onView(view === "chat" ? "terminal" : "chat")} /> : null}</>} />;
+    trailing={<>{changes}{bell}{view ? <GlassIconButton label={view === "chat" ? "Terminal" : "Chat"} size={40} icon={view === "chat" ? <SquareTerminal size={19} color={palette.ink} strokeWidth={1.9} /> : <MessageSquare size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => onView(view === "chat" ? "terminal" : "chat")} /> : null}{onMenu ? <GlassIconButton testID="session-menu" label="Session menu" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={onMenu} /> : null}</>} />;
 }
 
 /**
  * A conversation's bar (22.03, 22.06): a glass back button, the title over one
- * quiet line, and at most one glass button on the right. A string subtitle is
+ * quiet line, and its buttons on the right: what is opened often, then the menu. A string subtitle is
  * drawn as that line; anything else is drawn as it is.
  */
 export function ScreenHeader({ title, subtitle, onBack, trailing, embedded }: { title: string; subtitle?: ReactNode; onBack?: () => void; trailing?: ReactNode; embedded?: boolean }) {
@@ -112,7 +114,7 @@ export function ChatTabs({ session, selectedTabId, onSelect, onAdd, onClose, act
         const selected = chat.id === selectedTabId;
         return <View key={chat.id} onLayout={({ nativeEvent }) => { offsets.current[chat.id] = nativeEvent.layout.x; }} style={styles.tab}>
           <View style={styles.tabLabel}>
-            <Pressable accessibilityRole="tab" accessibilityLabel={selected ? `${chat.name}, open` : `Open ${chat.name}`} accessibilityState={{ selected }} onPress={() => { if (!selected) onSelect(chat.id); }} style={styles.tabMain}>
+            <Pressable hitSlop={4} accessibilityRole="tab" accessibilityLabel={selected ? `${chat.name}, open` : `Open ${chat.name}`} accessibilityState={{ selected }} onPress={() => { if (!selected) onSelect(chat.id); }} style={styles.tabMain}>
               <AgentMark id={chat.harness} size={14} color={selected ? palette.ink : palette.muted} />
               <Text numberOfLines={1} style={[styles.tabName, { color: selected ? palette.ink : palette.muted, fontWeight: selected ? "600" : "400" }]}>{chat.name}</Text>
               <StateMark state={chat.state} info={palette.info} warning={palette.warning} />
@@ -125,7 +127,7 @@ export function ChatTabs({ session, selectedTabId, onSelect, onAdd, onClose, act
           <View style={[styles.underline, { backgroundColor: selected ? palette.ink : "transparent" }]} />
         </View>;
       })}
-      {onAdd ? <Pressable accessibilityRole="button" accessibilityLabel="New chat in this branch" accessibilityState={{ disabled: actionsDisabled }} disabled={actionsDisabled} hitSlop={8} onPress={onAdd} style={({ pressed }) => [styles.add, { opacity: actionsDisabled ? 0.4 : pressed ? 0.5 : 1 }]}>
+      {onAdd ? <Pressable accessibilityRole="button" accessibilityLabel="New chat in this branch" accessibilityState={{ disabled: actionsDisabled }} disabled={actionsDisabled} hitSlop={8} onPress={onAdd} style={({ pressed }) => [styles.add, { opacity: actionsDisabled ? 0.4 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
         <Plus size={18} color={palette.muted} strokeWidth={2} />
       </Pressable> : null}
     </ScrollView>
@@ -220,11 +222,11 @@ const styles = StyleSheet.create({
   underline: { height: 2, borderRadius: 1, marginTop: 8 },
   add: { width: 40, alignItems: "center", justifyContent: "center", paddingBottom: 2 },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 14 },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 14 },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   sheetTitle: { fontSize: 17, fontWeight: "600", letterSpacing: -0.4 },
   agents: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  agent: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
+  agent: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
   agentName: { fontSize: 15 },
   prompt: { minHeight: 96, maxHeight: 180, borderRadius: 14, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, fontSize: 16, textAlignVertical: "top" },
   error: { fontSize: 13, lineHeight: 18 },

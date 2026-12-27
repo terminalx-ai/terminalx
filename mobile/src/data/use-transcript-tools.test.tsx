@@ -58,7 +58,7 @@ function makeApi(
   return { api, request };
 }
 
-describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpers", () => {
+describe("PRO-631 pure transcript search, Prompt map, and path-confinement helpers", () => {
   const events: AgentEvent[] = [
     makeEvent(1, { type: "user_message", text: "Fix the auth Token bug", queued: false }),
     makeEvent(2, { type: "assistant_text", text: "Inspecting token refresh logic in auth.ts" }),
@@ -84,7 +84,7 @@ describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpe
     expect(noTools.map((h) => h.seq)).toEqual([1, 2, 5]);
   });
 
-  it("builds Prompt Map entries with status derivation and matched turn checkpoints", () => {
+  it("builds Prompt map entries with status derivation and matched turn checkpoints", () => {
     const cp: TurnCheckpointSummary = {
       seq: 1,
       number: 1,

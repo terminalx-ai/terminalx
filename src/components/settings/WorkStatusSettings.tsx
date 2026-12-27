@@ -1,7 +1,7 @@
 import { useSettingsFile } from "@/lib/settingsFile";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
-import { SettingRow, Switch } from "@/components/ui/controls";
+import { SettingRow, Switch, TextField } from "@/components/ui/controls";
 import { Button } from "@/components/ui/button";
 import { errorMessage, workStatus, type OrganizationSummary, type OrganizationWorkStatus, type OrganizationWorkStatusPatch } from "@/lib/api";
 
@@ -117,7 +117,7 @@ function OrganizationSwitch({ organization }: { organization: OrganizationSummar
   const typed = workspaces ?? declared;
   const keys = linearWorkspaceKeys(typed);
   return (
-    <div className="rounded-lg border border-hairline px-3 py-2" data-testid="organization-work-status">
+    <div data-testid="organization-work-status">
       <SettingRow
         label={`Work status in ${organization.name}`}
         description={error ?? "Members see who works on the issues of the organization’s repositories. Off, nobody in it is shown anyone else’s work; each person’s own machines still are."}
@@ -137,13 +137,13 @@ function OrganizationSwitch({ organization }: { organization: OrganizationSummar
                 if (keys) void save({ linearWorkspaces: keys });
               }}
             >
-              <input
+              <TextField
                 aria-label={`Linear workspaces of ${organization.name}`}
                 value={typed}
                 placeholder="acme"
                 spellCheck={false}
                 onChange={(event) => setWorkspaces(event.target.value)}
-                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none focus:border-border"
+                className="h-8 max-w-sm flex-1 rounded-[10px] font-mono"
               />
               <Button type="submit" size="sm" variant="secondary" disabled={saving || !keys || typed === declared}>
                 Save

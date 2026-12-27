@@ -18,9 +18,9 @@ it("counts an apply_patch edit from its patch body, matching its file chip", () 
   expect(container.textContent).toContain("+24 −1");
   const turn: Turn = { key: "turn", seq: 1, ts: "2026-11-05T12:00:00Z", work: [{ kind: "tool", key: "patch", call }], live: false, toolCount: 1, editedFiles: 1 };
   render(<TurnChanges changes={turnFileChanges(turn)} cwd="/repo" />);
-  expect(screen.getByTestId("turn-changes-toggle").textContent).toContain("1 file changed+24-1");
+  expect(screen.getByTestId("turn-changes-toggle").textContent).toContain("1 file changed+24−1");
   fireEvent.click(screen.getByTestId("turn-changes-toggle"));
-  expect(screen.getByTestId("turn-changes-list").textContent).toContain("app.ts+24 -1");
+  expect(screen.getByTestId("turn-changes-list").textContent).toContain("app.ts+24 −1");
 });
 
 it("adds counts across files and hunks without counting patch headers or context", () => {
@@ -62,9 +62,9 @@ it("counts and displays increment/decrement statements and Markdown separators a
   expect(screen.getByText("---")).toBeDefined();
   const turn: Turn = { key: "turn", seq: 1, ts: "2026-11-05T12:00:00Z", work: [{ kind: "tool", key: "patch", call }], live: false, toolCount: 1, editedFiles: 1 };
   render(<TurnChanges changes={turnFileChanges(turn)} cwd="/repo" />);
-  expect(screen.getByTestId("turn-changes-toggle").textContent).toContain("1 file changed+1-2");
+  expect(screen.getByTestId("turn-changes-toggle").textContent).toContain("1 file changed+1−2");
   fireEvent.click(screen.getByTestId("turn-changes-toggle"));
-  expect(screen.getByTestId("turn-changes-list").textContent).toContain("app.ts+1 -2");
+  expect(screen.getByTestId("turn-changes-list").textContent).toContain("app.ts+1 −2");
 });
 
 // PRO-378: what each kind of row says after its target.
@@ -211,11 +211,11 @@ it("joins backslash-newline continuations and keeps the cd target", () => {
 });
 
 it("humanizes MCP tool verbs and streaming tool previews", () => {
-  expect(toolVerb("mcp__terminalx__manage_swarm", false)).toBe("Updating swarm");
-  expect(toolVerb("mcp__terminalx__manage_swarm", true)).toBe("Updated swarm");
+  expect(toolVerb("mcp__terminalx__manage_swarm", false)).toBe("Updating the team");
+  expect(toolVerb("mcp__terminalx__manage_swarm", true)).toBe("Updated the team");
   expect(toolVerb("mcp__github__list_issues", false)).toBe("GitHub · list issues");
   expect(humanizeStreamingTool("ToolSearch", "select:mcp__terminalx__manage_swarm,mcp__terminalx__post_message")).toEqual({
-    verb: "Loading swarm tools",
+    verb: "Loading team tools",
     preview: "",
   });
   expect(
@@ -233,7 +233,7 @@ it("humanizes MCP tool verbs and streaming tool previews", () => {
   expect(
     humanizeStreamingTool("mcp__terminalx__manage_swarm", "", '{"action":"add","name":"worker-1"}'),
   ).toEqual({
-    verb: "Spawning worker",
+    verb: "Starting an agent",
     preview: "",
   });
 });
@@ -362,7 +362,7 @@ it("humanizes Codex and ACP tool verbs and swarm kill/read_board/post_message ro
     </>,
   );
 
-  expect(screen.getByTestId("swarm-manage-tool-card").textContent).toContain("Killed worker");
+  expect(screen.getByTestId("swarm-manage-tool-card").textContent).toContain("Ended an agent");
   expect(screen.getByTestId("swarm-manage-tool-card").textContent).toContain("@hip4-markets");
   expect(screen.getByTestId("swarm-read-tool-card").textContent).toContain("2 messages (#192–#197)");
   expect(screen.getByTestId("swarm-post-tool-card").textContent).toContain("#198");

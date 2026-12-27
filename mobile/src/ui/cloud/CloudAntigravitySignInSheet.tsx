@@ -31,7 +31,7 @@ const MAX_START_WAIT_MS = 20_000;
 
 function errorText(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return "Could not reach this workspace. Try again in a moment.";
+  return "Could not reach this VM. Try again in a moment.";
 }
 
 /**
@@ -260,12 +260,12 @@ export function CloudAntigravitySignInSheet({
               {loading && !status ? (
                 <View style={styles.center}>
                   <Spinner size={20} color={palette.accent} />
-                  <Text style={[styles.detail, { color: palette.muted }]}>Checking Antigravity on this workspace…</Text>
+                  <Text style={[styles.detail, { color: palette.muted }]}>Checking Antigravity on this VM…</Text>
                 </View>
               ) : !cliAvailable ? (
                 <Notice
                   tone="warning"
-                  text="Antigravity CLI (agy) is not installed on this workspace yet."
+                  text="Antigravity CLI (agy) is not installed on this VM yet."
                   testID="antigravity-cli-missing"
                 />
               ) : phase === "starting" ? (
@@ -297,7 +297,7 @@ export function CloudAntigravitySignInSheet({
                     paste
                     disabled={submitting || canceling}
                     mono
-                    helper="Sent directly to agy acp --login inside this workspace."
+                    helper="Sent directly to agy acp --login inside this VM."
                     onFilledChange={(value) => {
                       setFilled(value);
                       if (value) setError(null);
@@ -322,7 +322,7 @@ export function CloudAntigravitySignInSheet({
                 </View>
               ) : (
                 <Text style={[styles.detail, { color: palette.muted }]}>
-                  Sign in with your Google subscription directly on {workspaceName} using its own Antigravity CLI (agy acp --login). Credentials stay inside this workspace.
+                  Sign in with your Google subscription directly on {workspaceName} using its own Antigravity CLI (agy acp --login). Credentials stay inside this VM.
                 </Text>
               )}
 
@@ -383,7 +383,7 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.45)" },
   scrim: { flex: 1 },
   sheetWrap: { maxHeight: "88%" },
-  sheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderTopWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, borderTopWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth, gap: 12 },
   headerTitleWrap: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
   title: { fontSize: 16, fontWeight: "600" },
@@ -391,6 +391,6 @@ const styles = StyleSheet.create({
   body: { padding: 16, gap: 14 },
   center: { alignItems: "center", gap: 8, paddingVertical: 20, paddingHorizontal: 12 },
   sectionTitle: { fontSize: 16, fontWeight: "600", textAlign: "center" },
-  detail: { fontSize: 14, lineHeight: 20, textAlign: "center" },
+  detail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   footer: { paddingHorizontal: 16, paddingTop: 12, gap: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

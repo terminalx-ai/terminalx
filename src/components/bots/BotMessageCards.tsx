@@ -214,7 +214,7 @@ function IncomingCard({ card, text, seq, ts, queued, className }: { card: BotMes
                 <span className="hidden @max-[28rem]/botcard:inline">{from?.roleTitle && messageTime(ts) ? " · " : ""}<At ts={ts} /></span>
               </span>
             </span>
-            <span className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-border px-1.5 text-2xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
+            <span className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-border px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
               <CornerDownRight className="size-3 shrink-0 @max-[28rem]/botcard:mt-0.5" />
               <span className="min-w-0 break-words">{kindWords(card, toName)} · {BOT_WORDS}</span>
             </span>
@@ -362,7 +362,7 @@ function MentionCard({ card, source, text, seq, ts, queued, className }: { card:
                 <span className="hidden @max-[28rem]/botcard:inline">{messageTime(ts) ? " · " : ""}<At ts={ts} /></span>
               </span>
             </span>
-            <span className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-border px-1.5 text-2xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
+            <span className="inline-flex min-h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-border px-1.5 text-xs text-faint @max-[28rem]/botcard:basis-full @max-[28rem]/botcard:items-start @max-[28rem]/botcard:whitespace-normal @max-[28rem]/botcard:py-0.5" data-testid="bot-card-label">
               <CornerDownRight className="size-3 shrink-0 @max-[28rem]/botcard:mt-0.5" />
               <span className="min-w-0 break-words">mentioned {toName}{where ? ` (${where})` : ""} · {REQUEST_WORDS}</span>
             </span>
@@ -443,7 +443,7 @@ function LegacyCard({ message, ts, className }: { message: CardMessage; ts?: str
         )}
         <div className="min-w-0 flex-1">
           <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <span className="inline-flex min-h-5 min-w-0 items-start gap-1 rounded-[5px] border border-border px-1.5 py-0.5 text-2xs text-faint" data-testid="bot-card-label">
+            <span className="inline-flex min-h-5 min-w-0 items-start gap-1 rounded-[5px] border border-border px-1.5 py-0.5 text-xs text-faint" data-testid="bot-card-label">
               <CornerDownRight className="mt-0.5 size-3 shrink-0" />
               <span className="min-w-0 break-words">{message.author?.displayName}</span>
             </span>

@@ -17,9 +17,10 @@ describe("flat status pills", () => {
     expect(app.slice(pill, app.indexOf("}", pill))).toMatch(/box-shadow: inset 0 0 0 1px/);
   });
 
-  it("flattens the chat's compacting and retrying pills", () => {
+  it("says compacting and retrying in the chat as plain words, and flattens any pill it still draws", () => {
+    expect(chat).toContain("{transcript.compacting && (");
+    expect(chat).toContain("{transcript.retry && progressing && (");
     const pills = chat.match(/className="[^"]*tx-status-pill[^"]*"/g) ?? [];
-    expect(pills.length).toBeGreaterThanOrEqual(2);
     for (const pill of pills) expect(pill).toContain("tx-pill-flat");
   });
 });

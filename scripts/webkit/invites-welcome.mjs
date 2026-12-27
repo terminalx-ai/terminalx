@@ -59,7 +59,9 @@ async function layout(page, selector) {
       }
     const outside = [...root.querySelectorAll("button, li, h1, h2")].filter((element) => {
       const box = element.getBoundingClientRect();
-      return box.width > 0 && (box.left < bounds.left - 1 || box.right > bounds.right + 1 || box.right > window.innerWidth + 1);
+      // A row's fill hangs 8 px outside its column, so that its words line up with the heading.
+      const hang = element.tagName === "LI" ? 9 : 1;
+      return box.width > 0 && (box.left < bounds.left - hang || box.right > bounds.right + hang || box.right > window.innerWidth + 1);
     }).map((element) => element.getAttribute("aria-label") ?? element.textContent.trim().slice(0, 30));
     const truncated = [...root.querySelectorAll("li")].filter((li) => li.scrollWidth > li.clientWidth + 1).map((li) => li.textContent.slice(0, 30));
     return { found: true, overlaps, outside, truncated, text: root.textContent };
@@ -104,7 +106,7 @@ try {
     await page.getByRole("button", { name: "Decide later" }).click();
     const kept = page.getByRole("status", { name: "Invitation kept for later" });
     await kept.waitFor();
-    failed += report(`decide later ${tag}`, { "the card closed": (await card.count()) === 0, "the notice says where it waits": /It waits in Settings › Organizations until/.test(await kept.textContent()) });
+    failed += report(`decide later ${tag}`, { "the card closed": (await card.count()) === 0, "the notice says where it waits": /It waits in Settings → Organizations until/.test(await kept.textContent()) });
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("main", { name: "Settings", exact: true });
@@ -117,7 +119,7 @@ try {
     await page.getByText(/are ready for you · Codex needs a login · The cloud computer is building/).waitFor();
     await page.waitForTimeout(250);
     await page.screenshot({ path: `${shots}/pro-175-invitations-${tag}.png` });
-    const listed = await layout(page, '[aria-labelledby="organization-invitations-title"]');
+    const listed = await layout(page, '[data-testid="organization-invitations"]');
     failed += report(`invitations list ${tag} (12.20)`, {
       "it fits the column": listed.found && listed.outside.length === 0,
       "no two buttons overlap": listed.overlaps.length === 0,

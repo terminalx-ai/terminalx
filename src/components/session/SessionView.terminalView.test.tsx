@@ -60,7 +60,7 @@ vi.mock("@/lib/models", async (original) => ({
   ...(await original<typeof import("@/lib/models")>()),
   EFFORT_LABEL: {},
   DEFAULT_PERMISSION_MODE: "bypassPermissions",
-  PERMISSION_MODES: [{ id: "bypassPermissions", label: "Bypass permissions", hint: "" }],
+  PERMISSION_MODES: [{ id: "bypassPermissions", label: "Full access", hint: "" }],
   useModels: () => [],
   loadModels: vi.fn(),
 }));
@@ -282,7 +282,9 @@ describe("the chat / terminal switch on a local agent tab", () => {
     upsertSession(local);
     selectSessionTab(local.id, { kind: "agent", id: "lt-memory" });
     render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
-    fireEvent.click(await screen.findByTestId("session-shared-memory-button"));
+    fireEvent.pointerDown(await screen.findByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click((await screen.findByTestId("session-menu")).querySelector('[data-row="view"]')!);
+    fireEvent.click(await screen.findByTestId("session-menu-shared-memory"));
     expect(await screen.findByRole("heading", { name: "Shared memory" })).toBeTruthy();
   });
 
@@ -473,14 +475,14 @@ describe("a local session's row of tabs under the title bar", () => {
     await waitFor(() => expect(within(header).getByRole("button", { name: "Show terminal view" })).toBeTruthy());
   });
 
-  it("simplifies the default local header to project / title + Context Handoff + Session actions + Toggle panel and hides the duplicate tab strip for a single tab", () => {
+  it("simplifies the default local header to project / title + Session actions + Toggle panel and hides the duplicate tab strip for a single tab", () => {
     const singleHeader = show({ tabs: [tab("st-1", "claude", "Investigate")] });
     expect(screen.getByTestId("session-project").textContent).toBe("project");
     expect(screen.getByTestId("session-title").textContent).toBe("Fix the login loop");
     expect(within(singleHeader).getByRole("button", { name: "Session actions" })).toBeTruthy();
     expect(within(singleHeader).getByRole("button", { name: "Show panel" })).toBeTruthy();
-    expect(within(singleHeader).queryByRole("button", { name: "Share session…" })).toBeNull();
-    expect(within(singleHeader).getByRole("button", { name: "Hand off context…" })).toBeTruthy();
+    expect(within(singleHeader).queryByRole("button", { name: "Share…" })).toBeNull();
+    expect(within(singleHeader).queryByRole("button", { name: "Hand off context…" })).toBeNull();
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
   });
 
@@ -502,7 +504,7 @@ describe("a local session's row of tabs under the title bar", () => {
     const openIn = within(header).getByTestId("open-in-split-button");
     const continuation = within(header).getByRole("button", { name: "Hand off context…" });
     expect(openIn.nextElementSibling).toBe(continuation);
-    expect(within(header).getByRole("button", { name: "Share session…" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Share…" })).toBeTruthy();
     // The title bar is where the window is dragged from.
     expect(header.getAttribute("data-tauri-drag-region")).toBe("deep");
   });
@@ -516,11 +518,11 @@ describe("a local session's row of tabs under the title bar", () => {
       fireEvent.pointerDown(menu, { button: 0, pointerType: "mouse" });
       fireEvent.pointerUp(menu, { button: 0, pointerType: "mouse" });
       fireEvent.click(menu);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Continue in New Session…" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Continue in a new session…" }));
     } else {
       fireEvent.click(within(header).getByRole("button", { name: "Hand off context…" }));
     }
-    const dialog = await screen.findByRole("dialog", { name: "Continue in New Session" });
+    const dialog = await screen.findByRole("dialog", { name: "Continue in a new session" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(guard.calls.filter((call) => call.command === "prepare_continuation").map((call) => call.args)).toEqual([
       { sessionId: "strip-1", tabId: "st-2" },
@@ -766,9 +768,9 @@ describe("a quick chat in the floating window's compact chrome", () => {
     const view = render(wrap(<SessionView session={session} sidebarOpen={false} onToggleSidebar={() => undefined} chrome={compact} />));
     const button = screen.getByRole("button", { name: "Hand off context…" });
     expect(view.container.querySelector("header")!.lastElementChild!.firstElementChild).toBe(button);
-    expect(screen.queryByRole("button", { name: "Share session…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Share…" })).toBeNull();
     fireEvent.click(button);
-    await screen.findByRole("dialog", { name: "Continue in New Session" });
+    await screen.findByRole("dialog", { name: "Continue in a new session" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(guard.calls.filter((call) => call.command === "prepare_continuation").map((call) => call.args)).toEqual([
       { sessionId: session.id, tabId: session.activeTab },
@@ -1081,7 +1083,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     showTerminal();
     expect(await screen.findByTestId("cloud-agent-terminal")).toBeTruthy();
     expect(screen.getByTestId("cloud-terminal-view-title").textContent).toBe("Terminal view · Stopped");
-    expect(status()).toBe("Stopped: the workspace is asleep. Typing here wakes it, as sending a message does.");
+    expect(status()).toBe("Stopped: the VM is asleep. Typing here wakes it, as sending a message does.");
     await settle();
     // Looking: a connect that never wakes, no resume, nothing asked of the runtime.
     expect(mocks.workspaceConnection.mock.calls.map((call) => call[1])).toEqual(["connect"]);
@@ -1093,7 +1095,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     for (const key of ["l", "s", "\r"]) await act(async () => void (await typeIntoCloudTerminal(WORKSPACE, TERMINAL, key)));
     await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
     expect(activate).toHaveBeenCalledWith("wake");
-    expect(status()).toBe("The workspace is starting. The agent's terminal appears once it runs.");
+    expect(status()).toBe("The VM is starting. The agent's terminal appears once it runs.");
     await settle();
     expect(activate).toHaveBeenCalledTimes(1);
     expect(enqueued).toEqual([]);
@@ -1119,7 +1121,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     for (const report of ["\x1b[I", "\x1b[O", "\x1b[I", "\x1b[<0;10;5M", "\x1b[?1;2c"]) act(() => xterm.report(report));
     await settle();
     expect(activate).not.toHaveBeenCalled();
-    expect(status()).toBe("Stopped: the workspace is asleep. Typing here wakes it, as sending a message does.");
+    expect(status()).toBe("Stopped: the VM is asleep. Typing here wakes it, as sending a message does.");
     expect(mocks.workspaceConnection.mock.calls.map((call) => call[1])).toEqual(["connect"]);
     act(() => xterm.type("x"));
     await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
@@ -1158,7 +1160,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     await screen.findByText("cached question");
     showTerminal();
     await screen.findByTestId("cloud-agent-terminal");
-    expect(status()).toBe("Stopped: nothing runs while the workspace is stopped.");
+    expect(status()).toBe("Stopped: nothing runs while the VM is stopped.");
     await act(async () => void (await typeIntoCloudTerminal(WORKSPACE, TERMINAL, "x")));
     await settle();
     expect(activate).not.toHaveBeenCalled();
@@ -1260,21 +1262,21 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     it.each([
       ["a key on a keyboard", (text: string) => xterm.type(text)],
       ["text inserted by an accessibility tool, which leaves it in xterm's hidden field", (text: string) => xterm.insert(text)],
-    ])("the key that wakes a stopped workspace is never typed into the agent: %s (F1)", async (_how, press) => {
+    ])("the key that wakes a stopped VM is never typed into the agent: %s (F1)", async (_how, press) => {
       await open();
       await typeBeforeStop();
       const writesBefore = runtime.methods("pty.write").length;
       setCatalog(workspaceItem("suspended"));
       await act(async () => runtime.emit({ state: "reconnecting", attempt: 1, reason: "1006", retryInMs: 250 }));
       await act(async () => runtime.emit({ state: "suspended" }));
-      await waitFor(() => expect(status()).toBe("Stopped: the workspace is asleep. Typing here wakes it, as sending a message does."));
+      await waitFor(() => expect(status()).toBe("Stopped: the VM is asleep. Typing here wakes it, as sending a message does."));
       // Return, or `y`, would answer a waiting permission prompt: it wakes, once, and goes nowhere.
       act(() => press("y"));
       await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
       act(() => press("k"));
       await settle();
       expect(activate).toHaveBeenCalledTimes(1);
-      expect(status()).toBe("The workspace is starting. The agent's terminal appears once it runs.");
+      expect(status()).toBe("The VM is starting. The agent's terminal appears once it runs.");
       expect(notice()).toBeNull();
       expect(runtime.methods("pty.write")).toHaveLength(writesBefore);
       expect(xterm.term.textarea!.value).toBe("");
@@ -1298,7 +1300,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
       setCatalog(workspaceItem("suspended"));
       await act(async () => runtime.emit({ state: "reconnecting", attempt: 1, reason: "1006", retryInMs: 250 }));
       await act(async () => runtime.emit({ state: "suspended" }));
-      await waitFor(() => expect(status()).toBe("Stopped: the workspace is asleep. Typing here wakes it, as sending a message does."));
+      await waitFor(() => expect(status()).toBe("Stopped: the VM is asleep. Typing here wakes it, as sending a message does."));
       act(() => xterm.type("k"));
       await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
       await act(async () => runtime.emit({ state: "waitingForRuntime" }));

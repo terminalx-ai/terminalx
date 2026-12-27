@@ -87,11 +87,11 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
       <DialogContent data-testid="cloud-add-repository">
         <DialogHeader>
           <DialogTitle>Add a project from a repository</DialogTitle>
-          <DialogDescription>Repositories {orgName} selected for cloud workspaces. Adding one creates nothing until you start a session in it.</DialogDescription>
+          <DialogDescription>Repositories {orgName} selected for cloud VMs. Adding one creates nothing until you start a session in it.</DialogDescription>
         </DialogHeader>
         {notConnected ? (
           <div className="flex flex-col gap-3 text-sm" data-testid="cloud-github-not-connected">
-            <p>The GitHub App is not connected for {orgName}, so cloud workspaces cannot reach any repository yet.</p>
+            <p>The GitHub App is not connected for {orgName}, so cloud VMs cannot reach any repository yet.</p>
             <p className="text-xs text-muted-foreground">An owner or admin installs it and chooses repositories on {orgName}'s page in Settings → Organizations, under GitHub, or in the {orgName} console. You can still start a blank project with “New project…”.</p>
             {openGithubSettings}
           </div>
@@ -181,7 +181,7 @@ export function NewBlankProjectDialog({ orgId, orgName, onClose }: { orgId: stri
         <DialogHeader>
           <DialogTitle>New project in {orgName} cloud</DialogTitle>
           <DialogDescription>
-            A project with no repository: an empty folder on a cloud workspace, set up with Git so changes can be tracked. Its workspace is created when you start its first session.
+            A project with no repository: an empty folder on a cloud VM, set up with Git so changes can be tracked. Its VM is created when you start its first session.
           </DialogDescription>
         </DialogHeader>
         <form

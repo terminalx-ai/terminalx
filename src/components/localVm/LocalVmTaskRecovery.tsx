@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
 import { localVmModelLabel, localVmRequest, taskFinished } from "@/lib/localVm";
@@ -51,23 +52,26 @@ export function LocalVmTaskRecovery({ task, busy, readOnly, run }: {
     });
   }
 
-  return <section aria-label="Interrupted task recovery" className="space-y-2 rounded-md border border-warning/40 p-2">
-    {pending ? <p role="status">Recovery acknowledgment pending. The new instructions may have arrived; the same text and key are retained until a matching acknowledgment appears in task history.</p> : null}
+  return <section aria-label="Interrupted task recovery" className="space-y-2 border-s-2 border-warning ps-3">
+    {pending ? <p role="status">Recovery acknowledgment pending. Your new instructions may have arrived; they are kept, unchanged, until the task’s history says so.</p> : null}
     {saved.error ? <p role="alert" className="text-destructive">{saved.error}</p> : null}
-    <Button size="xs" variant="outline" disabled={busy || readOnly || !!saved.error} onClick={() => { setConfirmed(false); setOpen(true); }}>{pending ? "Review saved recovery request…" : "Resolve interrupted task…"}</Button>
+    <Button size="xs" variant="secondary" disabled={busy || readOnly || !!saved.error} onClick={() => { setConfirmed(false); setOpen(true); }}>{pending ? "Review saved recovery request…" : "Resolve interrupted task…"}</Button>
     {pending ? <Button size="xs" variant="ghost" disabled={busy} onClick={() => void reconcileLocalVmState()}>Check recovery acknowledgment</Button> : null}
     {error && !open ? <p role="alert" className="text-destructive">{error}</p> : null}
     <Dialog open={open} onOpenChange={setOpen}><DialogContent>
-      <DialogHeader><DialogTitle>Resolve interrupted task</DialogTitle><DialogDescription>Inspect previous effects in the guest, artifacts and retained events first. Recovery never replays the original prompt. Enter new, explicit follow-up instructions to resume this same provider conversation with its inherited settings. If process exit is unconfirmed, the guest OS must restart first; the backend requires persisted proof of a different guest boot and refuses recovery on the same boot.</DialogDescription></DialogHeader>
-      <div className="space-y-2 text-xs">
-        <p className="break-all">{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
-        <p className="break-all">Provider resume ID: {task.providerConversationId ?? "Not retained; recovery is unavailable"}</p>
-        <p>Inherited settings: {task.input.harness} · {localVmModelLabel(task.input.model)} · {task.input.effort ?? "default effort"} · {task.input.permissionMode}</p>
-        <label className="block space-y-1"><span>New recovery instructions</span><textarea className={localVmFieldClass} rows={4} value={text} disabled={busy || !!pending || readOnly} onChange={(event) => setText(event.target.value)} /></label>
+      <DialogHeader><DialogTitle>Resolve interrupted task</DialogTitle><DialogDescription>The task stopped and nobody knows how far it got. Look at what it already did, then tell it how to go on. Its first message is never sent again.</DialogDescription></DialogHeader>
+      <div className="space-y-4 text-xs">
+        <label className="block space-y-1.5 font-medium text-foreground"><span>New recovery instructions</span><textarea className={`${localVmFieldClass} font-normal`} rows={4} value={text} disabled={busy || !!pending || readOnly} onChange={(event) => setText(event.target.value)} /></label>
         {text && instructionsError ? <p role="alert" className="text-destructive">{instructionsError}</p> : null}
-        {pending ? <p className="break-all text-warning">Saved recovery key: {pending.request.idempotencyKey}. Retrying preserves the exact instructions and task target. A response alone does not confirm recovery.</p> : null}
-        <label className="flex items-start gap-2 leading-relaxed"><input type="checkbox" checked={confirmed} disabled={busy || readOnly} onChange={(event) => setConfirmed(event.target.checked)} /><span>I inspected the previous effects and confirm sending only these new recovery instructions to the same provider conversation.</span></label>
+        <p className="text-muted-foreground">Goes on in the same conversation with {task.input.harness} · {localVmModelLabel(task.input.model)} · {task.input.effort ?? "default effort"} · {task.input.permissionMode}.{!task.providerConversationId && " That conversation was not kept, so this task cannot be recovered."}</p>
+        {pending ? <p className="break-all text-warning">Saved recovery key: {pending.request.idempotencyKey}. Retrying sends exactly the same instructions. A reply alone does not mean it recovered.</p> : null}
+        <Checkbox checked={confirmed} disabled={busy || readOnly} onChange={setConfirmed} label="I looked at what it already did. Send only these new instructions, to the same conversation." className="items-start gap-2.5 text-foreground"><span className="-mt-0.5">I looked at what it already did. Send only these new instructions, to the same conversation.</span></Checkbox>
         {error ? <p role="alert" className="text-destructive">{error}</p> : null}
+        <details className="text-muted-foreground"><summary className="cursor-pointer hover:text-foreground">If its process may still be running</summary>
+          <p className="mt-2">Then the guest OS has to start again first. TerminalX refuses to recover on the same start.</p>
+          <p className="mt-2 break-all font-mono">{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId} / {task.target.taskId}</p>
+          <p className="break-all font-mono">Provider resume ID: {task.providerConversationId ?? "Not retained; recovery is unavailable"}</p>
+        </details>
       </div>
       <DialogFooter><Button variant="ghost" onClick={() => setOpen(false)}>Close</Button><Button disabled={!maySend || !confirmed || !!instructionsError} onClick={() => void sendRecovery()}>{pending ? "Retry same recovery request" : "Confirm recovery instructions"}</Button></DialogFooter>
     </DialogContent></Dialog>

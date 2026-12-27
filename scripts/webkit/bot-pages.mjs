@@ -94,10 +94,11 @@ async function botItems() {
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
       }
       const buttons = shown.filter((element) => element.tagName === "BUTTON");
+      const label = (element) => (element.getAttribute("aria-label") || element.textContent).trim().slice(0, 30);
       for (let i = 0; i < buttons.length; i++) for (let j = i + 1; j < buttons.length; j++) {
         if (buttons[i].contains(buttons[j]) || buttons[j].contains(buttons[i])) continue;
         const [a, b] = [visible(buttons[i]), visible(buttons[j])];
-        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${buttons[i].textContent.trim().slice(0, 30)}" overlaps "${buttons[j].textContent.trim().slice(0, 30)}"`);
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${label(buttons[i])}" overlaps "${label(buttons[j])}"`);
       }
       // Item rows: the title truncates inside its row.
       for (const row of view.querySelectorAll("[data-testid=bot-item-row]")) {
@@ -120,27 +121,28 @@ async function botItems() {
       const view = await openSession(page, "bot-home", "Kestrel, CTO");
       const selector = "main[aria-label='Kestrel, CTO']";
 
-      // Bots V2.1: Inspector Home tab (Needs you, Active work, Give task) + item sheet + Bots Needs you queue.
+      // Bots V2.1: the band over the chat, the panel's Work tab (its items, Give a task) + item sheet + Bots Needs you queue.
       if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
         await view.getByTestId("bot-inspector-toggle").click();
       }
       await view.getByTestId("inspector-tab-home").click();
       const work = view.getByTestId("inspector-home");
-      await work.getByTestId("inspector-needs-item").first().waitFor();
+      const band = view.getByTestId("bot-needs-you-bar");
+      await band.waitFor();
       await work.getByText("Sort the open issues by area").waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-home-${viewport.width}-${colorScheme}.png` });
       const homeProblems = await measure(page, viewport.width < 1024 ? "[data-testid=bot-inspector-panel]" : selector);
-      const [needsBox, backlogBox] = await Promise.all(["inspector-needs-you", "inspector-backlog"].map((id) => box(work.getByTestId(id))));
-      const workBadge = await view.getByTestId("inspector-work-badge").textContent();
+      const [bandBox, emptyBox] = await Promise.all([band, view.getByTestId("bot-home-empty-state")].map(box));
+      const panelCount = await view.getByTestId("bot-inspector-count").textContent();
       const railCount = await rail.getByTestId("bot-row-needs-you").count();
       failed += report(`bot inspector work ${name}`, {
         "fits the view": homeProblems.length === 0,
-        "Needs you sits above Active work without overlap": needsBox.bottom <= backlogBox.top + 0.5,
-        "the recommended answer button is shown": (await work.getByTestId("inspector-needs-recommended").count()) === 1,
-        "the Inspector Home tab and the sidebar row count it": workBadge?.trim() === "1" && railCount === 1,
+        "what needs you stands over the chat and does not cover it": bandBox.bottom <= emptyBox.top + 0.5,
+        "the recommended answer is there, and the question is asked once": (await band.getByTestId("bot-needs-you-quick-answer").count()) === 1 && (await view.getByText("Approve it, or say what to change?").count()) <= 1,
+        "the panel's button and the sidebar row count it": panelCount?.trim() === "1" && railCount === 1,
         "the inline give-task form is present": (await work.getByTestId("inspector-give-task").count()) === 1,
         "no page errors": errors.length === 0,
-      }, { homeProblems, workBadge, railCount, errors });
+      }, { homeProblems, bandBox, emptyBox, panelCount, railCount, errors });
 
       // 23.09: the item detail sheet opened from Active work.
       await work.getByText("Phase 2: merge main into phase-2 and fix what breaks").click();
@@ -167,9 +169,6 @@ async function botItems() {
       const queue = page.locator("main [data-testid=bots-needs-you]");
       await queue.getByTestId("needs-you-row").first().waitFor();
       await page.evaluate(() => window.__askCutQuestion());
-      const expandQueue = queue.getByTestId("bots-needs-you-expand");
-      await expandQueue.waitFor();
-      await expandQueue.click();
       await queue.getByTestId("needs-you-read").waitFor();
       const queueProblems = await page.evaluate(() => {
         const main = document.querySelector("main").getBoundingClientRect();
@@ -286,10 +285,11 @@ async function botHandoffs() {
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
       }
       const buttons = shown.filter((element) => element.tagName === "BUTTON");
+      const label = (element) => (element.getAttribute("aria-label") || element.textContent).trim().slice(0, 30);
       for (let i = 0; i < buttons.length; i++) for (let j = i + 1; j < buttons.length; j++) {
         if (buttons[i].contains(buttons[j]) || buttons[j].contains(buttons[i])) continue;
         const [a, b] = [visible(buttons[i]), visible(buttons[j])];
-        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${buttons[i].textContent.trim().slice(0, 30)}" overlaps "${buttons[j].textContent.trim().slice(0, 30)}"`);
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${label(buttons[i])}" overlaps "${label(buttons[j])}"`);
       }
       // Hand-off lines: the title, the state chip and Stop stay inside the line, side by side, and the line inside the strip.
       for (const line of view.querySelectorAll("[data-testid=bot-handoff-line]")) {
@@ -397,7 +397,7 @@ async function botHandoffs() {
         await view.getByTestId("bot-inspector-toggle").click();
       }
       await view.getByTestId("inspector-tab-files").click();
-      await view.getByTestId("inspector-brief-open").click();
+      await view.getByTestId("inspector-setup-brief").click();
       const briefDrawer = page.getByTestId("bot-drawer-brief");
       const brief = briefDrawer.getByTestId("bot-team-brief");
       await brief.getByTestId("bot-team-brief-outside").waitFor();
@@ -421,7 +421,7 @@ async function botHandoffs() {
       const [formBox, titleBox] = await Promise.all([itemPage.getByTestId("bot-hand-form"), itemPage.getByRole("heading", { level: 1 })].map(box));
       failed += report(`hand to another bot ${name}`, {
         "fits the sheet": handProblems.length === 0,
-        "the form stands above the title, not over it": formBox.bottom <= titleBox.top + 0.5,
+        "the form stands under the title, not over it": formBox.top >= titleBox.bottom - 0.5,
         "no page errors": errors.length === 0,
       }, { handProblems, formBox, titleBox, errors });
       await page.close();
@@ -530,10 +530,11 @@ async function botRuns() {
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
       }
       const buttons = shown.filter((element) => element.tagName === "BUTTON");
+      const label = (element) => (element.getAttribute("aria-label") || element.textContent).trim().slice(0, 30);
       for (let i = 0; i < buttons.length; i++) for (let j = i + 1; j < buttons.length; j++) {
         if (buttons[i].contains(buttons[j]) || buttons[j].contains(buttons[i])) continue;
         const [a, b] = [visible(buttons[i]), visible(buttons[j])];
-        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${buttons[i].textContent.trim().slice(0, 30)}" overlaps "${buttons[j].textContent.trim().slice(0, 30)}"`);
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${label(buttons[i])}" overlaps "${label(buttons[j])}"`);
       }
       // Run plan cards: the header, the pieces and the answers stay inside the card.
       for (const card of view.querySelectorAll("[data-testid=bot-run-plan]")) {
@@ -582,7 +583,7 @@ async function botRuns() {
         "fits the view": planProblems.length === 0 && listProblems.length === 0,
         "the card leaves room for the chat": plansBox.height <= panel.height * 0.6,
         "three answers, the first recommended": (await plans.getByTestId("needs-you-answer").count()) === 3 && (await plans.getByTestId("needs-you-answer").first().textContent())?.includes("recommended"),
-        "each run is one row with its state": startedRuns.length === 2 && startedRuns[0].includes("plan waits for you") && startedRuns[1].includes("2 workers running"),
+        "each run is one row with its state": startedRuns.length === 2 && startedRuns[0].includes("plan waits for you") && startedRuns[1].includes("2 agents running"),
         "the leads and workers fold under their run": !(await view.getByTestId("inspector-sessions").getByText("Register the Mac mini as a runner", { exact: true }).count()),
         "no page errors": errors.length === 0,
       }, { planProblems, listProblems, plansBox, panel, startedRuns, errors });
@@ -691,16 +692,17 @@ async function botSuggestions() {
         }
         return { left: rect.left, right: rect.right, top, bottom, width: rect.width, height: Math.max(0, bottom - top) };
       };
-      const shown = [...view.querySelectorAll("button, h2, li, p")].filter((element) => visible(element).width > 0 && visible(element).height > 0 && element.checkVisibility({ visibilityProperty: true }));
+      const shown = [...view.querySelectorAll("button, h2, li, p")].filter((element) => visible(element).width > 0 && visible(element).height > 0 && element.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
       for (const element of shown) {
         const rect = visible(element);
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
       }
       const buttons = shown.filter((element) => element.tagName === "BUTTON");
+      const label = (element) => (element.getAttribute("aria-label") || element.textContent).trim().slice(0, 30);
       for (let i = 0; i < buttons.length; i++) for (let j = i + 1; j < buttons.length; j++) {
         if (buttons[i].contains(buttons[j]) || buttons[j].contains(buttons[i])) continue;
         const [a, b] = [visible(buttons[i]), visible(buttons[j])];
-        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${buttons[i].textContent.trim().slice(0, 30)}" overlaps "${buttons[j].textContent.trim().slice(0, 30)}"`);
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push(`"${label(buttons[i])}" overlaps "${label(buttons[j])}"`);
       }
       // Up next: the name truncates inside its row, the time stays whole.
       for (const row of view.querySelectorAll("[data-testid=bot-up-next-row]")) {
@@ -742,7 +744,29 @@ async function botSuggestions() {
         "no page errors": errors.length === 0,
       }, { problems, asideBox, statusLine, errors });
 
+      // A duty's Run comes in over the end of its row with the pointer, clear of the switch: both can be pressed.
+      const duties = [];
+      for (const row of await aside.getByTestId("inspector-duty-row").all()) {
+        await row.hover();
+        await row.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+        duties.push(await row.evaluate((element) => {
+          const [run, toggle] = ["inspector-duty-run", "inspector-duty-switch"].map((id) => element.querySelector(`[data-testid=${id}]`));
+          const reached = (control) => {
+            const rect = control.getBoundingClientRect();
+            const at = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            // A disabled button lets the pointer through to what holds it.
+            return control.contains(at) || (control.disabled && control.parentElement.contains(at));
+          };
+          const [a, b] = [run.getBoundingClientRect(), toggle.getBoundingClientRect()];
+          return { name: toggle.getAttribute("aria-label"), apart: a.right <= b.left + 0.5, inside: b.right <= element.getBoundingClientRect().right + 0.5, run: reached(run), toggle: reached(toggle) };
+        }));
+      }
+      failed += report(`bot duties ${name}`, {
+        "Run and the switch of every duty stand apart and can be pressed": duties.length === 3 && duties.every((duty) => duty.apart && duty.inside && duty.run && duty.toggle),
+      }, duties);
+
       // Start and Dismiss: each suggestion leaves the list.
+      await page.mouse.move(0, 0);
       await aside.getByTestId("bot-suggestion").first().getByTestId("bot-suggestion-start").click();
       await page.waitForFunction(() => document.querySelectorAll("[data-testid=bot-suggestion]").length === 2);
       await aside.getByTestId("bot-suggestion").first().getByTestId("bot-suggestion-dismiss").click();

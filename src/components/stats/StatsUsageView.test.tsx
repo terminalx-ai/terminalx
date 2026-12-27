@@ -63,14 +63,14 @@ describe("StatsUsageView", () => {
     vi.mocked(api.statsUsageSnapshot).mockResolvedValue(partial);
     vi.mocked(api.statsUsageRefresh).mockResolvedValue(partial);
     render(<StatsUsageView />);
-    expect(await screen.findByText("Partial estimated cost")).toBeTruthy();
-    expect(screen.getByText(/Partial estimate: usage with unknown model prices/)).toBeTruthy();
-    expect(screen.getByText(/cost is unknown and excluded: unmapped-model/)).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain("Incomplete location coverage");
-    expect(screen.getAllByText("n/a").length).toBeGreaterThan(0);
+    expect(await screen.findByText(/What it would cost at list prices is not known/)).toBeTruthy();
+    expect(screen.getByText(/Use of a model whose price is not known is in the tokens and not in the dollars/)).toBeTruthy();
+    expect(screen.getByText("Without a known price: unmapped-model")).toBeTruthy();
+    expect(screen.getByText("Fixture worktree discovery failed")).toBeTruthy();
+    expect(screen.getByText("price not known")).toBeTruthy();
+    // One that is known is still less than everything there may be.
+    expect(screen.getByText("at least $4,296.16")).toBeTruthy();
     expect(screen.queryByText("$0.00")).toBeNull();
-    expect(screen.getByText(/Last successful refresh/)).toBeTruthy();
-    expect(screen.getByText(/Local transcripts and previously recorded usage/)).toBeTruthy();
   });
 
   it("renders a persisted snapshot before a delayed refresh finishes, without dimming", async () => {
@@ -91,11 +91,11 @@ describe("StatsUsageView", () => {
     vi.mocked(api.statsUsageRefresh).mockReturnValue(refresh.promise);
     const first = render(<StatsUsageView />);
     await screen.findByText("12.7B");
-    const oldTimestamp = screen.getByText(/ · Last successful refresh /).textContent;
+    const oldTimestamp = screen.getByText(/^Read .* \d/).textContent;
     first.unmount();
     const second = render(<StatsUsageView />);
     expect(screen.getByText("12.7B")).toBeTruthy();
-    expect(screen.getByText(/ · Last successful refresh /).textContent).toBe(oldTimestamp);
+    expect(screen.getByText(/^Read .* \d/).textContent).toBe(oldTimestamp);
     expect(api.statsUsageRefresh).toHaveBeenCalledTimes(1);
     second.unmount();
     const updated = {
@@ -110,25 +110,25 @@ describe("StatsUsageView", () => {
     render(<StatsUsageView />);
     expect(screen.getByText("42K")).toBeTruthy();
     expect(screen.getByText("99")).toBeTruthy();
-    expect(screen.getByText("2 sessions")).toBeTruthy();
-    expect(screen.getByText(/ · Last successful refresh /).textContent).not.toBe(oldTimestamp);
+    expect(screen.getAllByText(/^1 session last with /)).toHaveLength(2);
+    expect(screen.getByText(/^Read .* \d/).textContent).not.toBe(oldTimestamp);
   });
 
   it.each(["refresh", "read", "persist"])("retains saved data and its timestamp after a %s failure, with Retry", async (failure) => {
     render(<StatsUsageView />);
     await screen.findByText("12.7B");
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
-    const timestamp = screen.getByText(/ · Last successful refresh /).textContent;
+    const timestamp = screen.getByText(/^Read .* \d/).textContent;
     if (failure === "read") vi.mocked(api.statsUsageSnapshot).mockRejectedValueOnce(new Error("read failed"));
     else if (failure === "refresh") vi.mocked(api.statsUsageRefresh).mockRejectedValueOnce(new Error("scan failed"));
     else vi.mocked(api.statsUsageRefresh).mockResolvedValueOnce(saved({ error: "persist failed" }));
     fireEvent.click(screen.getByRole("button", { name: "Refresh local analytics" }));
     await screen.findByRole("alert");
     expect(screen.getByText("12.7B")).toBeTruthy();
-    expect(screen.getByText(/Saved usage — could not refresh/)).toBeTruthy();
-    expect(screen.getByText(/ · Last successful refresh /).textContent).toBe(timestamp);
+    expect(screen.getByText(/reading it again did not work$/)).toBeTruthy();
+    expect(screen.getByText(/^Read .* \d/).textContent).toBe(`${timestamp}; reading it again did not work`);
     expect(screen.getByRole("status").textContent).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
@@ -154,11 +154,12 @@ describe("StatsUsageView", () => {
     expect(screen.getByRole("button", { name: "Refresh local analytics" })).toBeTruthy();
     expect(await screen.findByText("12.7B")).toBeTruthy();
     expect(screen.getByText("98%")).toBeTruthy();
-    expect(screen.getByText("423 sessions")).toBeTruthy();
-    expect(screen.getByText("gpt-5.6-sol · ai/raccoon")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Enable" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText(/Agents spawned counts each live start of work/)).toBeTruthy();
-    expect(screen.getByText(/Latest 30 local calendar dates/)).toBeTruthy();
+    expect(screen.getByText("267 sessions last with gpt-5.6-sol in ai/raccoon")).toBeTruthy();
+    // An agent that cannot be counted is said to be so, and is no button that does nothing.
+    expect(screen.getByText("OpenCode cannot be counted yet.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Enable" })).toBeNull();
+    expect(screen.getByText(/counts every start of work/)).toBeTruthy();
+    expect(screen.getByRole("figure").getAttribute("aria-label")).toMatch(/^Tokens a day\. The busiest was .* with 100\.$/);
   });
 
   it("shows lifetime counters without a provider cache, through a failed refresh", async () => {
@@ -169,13 +170,13 @@ describe("StatsUsageView", () => {
     render(<StatsUsageView />);
     expect(await screen.findByText("7")).toBeTruthy();
     expect(screen.getByText("Reading local transcripts…")).toBeTruthy();
-    expect(screen.queryByText("Total tokens")).toBeNull();
+    expect(screen.queryByText("The last 30 days")).toBeNull();
     await act(async () => refresh.resolve({ ...appOnly, error: "Provider history is unreadable" }));
     expect(screen.getByRole("alert").textContent).toContain("Provider history is unreadable");
     expect(screen.getByText("7")).toBeTruthy();
-    expect(screen.getByText("PRs created")).toBeTruthy();
+    expect(screen.getByText(/pull requests?\./)).toBeTruthy();
     expect(screen.queryByText("Reading local transcripts…")).toBeNull();
-    expect(screen.queryByText("Total tokens")).toBeNull();
+    expect(screen.queryByText("The last 30 days")).toBeNull();
   });
 
   it("keeps known totals visible alongside an accounting error", async () => {
@@ -187,7 +188,7 @@ describe("StatsUsageView", () => {
     render(<StatsUsageView />);
     expect((await screen.findByRole("alert")).textContent).toContain("Activity recovery is incomplete: unreadable history");
     // Reading again cannot fix what the runtime accounts for itself.
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByText("7")).toBeTruthy();
   });
 
@@ -200,8 +201,7 @@ describe("StatsUsageView", () => {
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("alert").textContent).toBe(notice);
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.queryByText(/Saved activity — could not refresh/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByText("9")).toBeTruthy();
     vi.mocked(api.statsUsageSnapshot).mockResolvedValue(saved());
     vi.mocked(api.statsUsageRefresh).mockResolvedValue(saved());
@@ -227,18 +227,16 @@ describe("StatsUsageView", () => {
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("alert").textContent).toContain(notice);
-    expect(screen.getByText(/Saved activity — could not refresh/)).toBeTruthy();
     expect(screen.getByText("12.7B")).toBeTruthy();
     expect(screen.getByText("7")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(api.statsUsageRefresh).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     vi.mocked(api.statsUsageSnapshot).mockResolvedValue(saved());
     vi.mocked(api.statsUsageRefresh).mockResolvedValue(saved());
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(screen.queryByText(/Saved activity — could not refresh/)).toBeNull();
   });
 
 

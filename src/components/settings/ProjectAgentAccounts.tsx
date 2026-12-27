@@ -3,6 +3,7 @@ import { ThisComputer, thisComputer } from "@/lib/platform";
 import { ChevronDown } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { ACCOUNT_AGENTS, accountLabel, agentAccounts, showsAccounts, type AgentAccountAgent, type AgentAccounts } from "@/lib/agentAccounts";
@@ -105,10 +106,7 @@ function ProjectAccountRow({ agent, agentName, view, projectPath }: { agent: Age
       </DropdownMenu>
       {/* A project with an account of its own may keep its tabs there (#981). */}
       {view.autoSwitch?.offered && (own || never) && (
-        <label className="flex basis-full items-center gap-2 pl-5.5 text-xs text-muted-foreground">
-          <input type="checkbox" checked={never} disabled={busy} onChange={(e) => void neverSwitch(e.target.checked)} />
-          Never switch accounts in this project
-        </label>
+        <Checkbox label="Never switch accounts in this project" checked={never} disabled={busy} onChange={(on) => void neverSwitch(on)} className="basis-full gap-2 ps-5.5">Never switch accounts in this project</Checkbox>
       )}
       {error && <p role="alert" className="basis-full text-xs text-destructive">{error}</p>}
     </div>

@@ -1,35 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
-import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
-import {
-  ArrowRight,
-  CircleAlert,
-  Cloud,
-  GitBranch,
-  Lock,
-  MessageSquare,
-  Monitor,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings2,
-  UserPlus,
-  Users,
-  X,
-} from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { Cloud, EllipsisVertical, ListFilter, Lock, MessageSquare, Monitor, Pause, Play, Plus, RefreshCw, Settings2, UserPlus, X } from "@/icons";
 import { useTick } from "@/components/machines/connectionStatus";
 import { resumeProgress, resumeReason } from "@/lib/cloudResuming";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuSeparator, DropdownMenuTrigger, MenuItemText,
+} from "@/components/ui/menu";
+import { Blank, Notice, Page, PageHeader, Row, Rows, StateWord, Toolbar, type Tone } from "@/components/ui/page";
 import { OnyxSelect } from "@/components/ui/select";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import { CloudShareDialog } from "@/components/cloud/CloudShareDialog";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
-import { WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
+import { WorkspaceActionItems, WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { useAccount } from "@/lib/account";
 import { useHeldOrder } from "@/lib/heldOrder";
 import { organizationName } from "@/lib/organizationName";
@@ -37,6 +24,7 @@ import type { CloudWorkspaceListItem, OrganizationSummary } from "@/lib/api";
 import { openCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import {
   blankIdentity,
+  catalogErrorText,
   defaultOrgId,
   lastActivity,
   liveCloudOrgIds,
@@ -58,7 +46,7 @@ import {
 } from "@/lib/cloudConnections";
 import { useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
 import { archiving, deletion, isArchived, lifecycleErrorMessage, machineRunning, machineStarting, resuming as workspaceResuming } from "@/lib/cloudLifecycle";
-import { cloudProviderIcon, cloudProviderLabel, learnCloudProviders, useCloudProviderDescriptors } from "@/lib/cloudProviders";
+import { cloudProviderLabel, learnCloudProviders, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { deriveCloudActivity, type ActivityInput, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
 import { CloudWorkspaceAttention } from "./CloudWorkspaceAttention";
@@ -66,7 +54,6 @@ import { COMPUTE_QUOTA_EXCEEDED_CODE, ComputeQuotaBanner } from "./ComputeQuotaB
 import { openCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { errorCode } from "@/lib/cloudTerminals";
 import { workspaceLabel, workspaceOwner, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
-import { cn } from "@/lib/cn";
 import { hasEscapeOverlay } from "@/lib/hotkeys";
 import { setPrefs } from "@/lib/prefs";
 import { showPanelTab } from "@/lib/panelTab";
@@ -79,16 +66,30 @@ type VmFilter = "all" | "running" | "starting" | "shared" | "suspended";
 
 const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
 
-const STATUS_DOT: Record<RowTone, string> = {
-  ready: "bg-add",
-  idle: "bg-add",
-  done: "bg-add",
-  working: "bg-add",
-  changing: "bg-info",
-  "needs-you": "bg-warning",
-  attention: "bg-destructive",
-  stopped: "bg-faint",
-  archived: "bg-faint",
+/** With more VMs than this a list is searched rather than read: the search and the filter appear. */
+const READABLE = 8;
+
+/** Next to the row there is room for one control when the page is narrow; its menu holds these as well. */
+const WIDE_ONLY = "@max-[600px]/page:hidden";
+
+const STATE_TONE: Record<RowTone, Tone> = {
+  ready: "done",
+  idle: "done",
+  done: "done",
+  working: "working",
+  changing: "working",
+  "needs-you": "attention",
+  attention: "failed",
+  stopped: "neutral",
+  archived: "neutral",
+};
+
+const FILTER_LABEL: Record<VmFilter, string> = {
+  all: "All",
+  running: "Running",
+  starting: "Starting",
+  shared: "Shared with me",
+  suspended: "Stopped",
 };
 
 function isSharedWorkspace(item: CloudWorkspaceListItem): boolean {
@@ -175,7 +176,8 @@ function openVmChatWithDesktop(
 }
 
 /**
- * Cloud VMs Fleet Hub & Live Interactive Desktop Drawer.
+ * Where cloud work can run, and whether it is up. A row opens the chat of its VM; the desktop, the schedules and the
+ * rest of what a VM can do are in the row's menu.
  */
 export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: SettingsTab) => void } = {}) {
   const { status: accountStatus } = useAccount();
@@ -271,23 +273,20 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
     let running = 0;
     let starting = 0;
     let suspended = 0;
-    let shared = 0;
     let sharedWithMe = 0;
-    let activeSessions = 0;
     for (const item of scopedVms) {
       // Starting first: a resume that is not over yet can already read ready.
       if (machineStarting(item)) starting++;
       else if (machineRunning(item)) running++;
       else if (isSuspendedVm(item)) suspended++;
-      if (isSharedWorkspace(item)) shared++;
       if (isSharedWithMe(item, catalog.viewerUserId)) sharedWithMe++;
-      const wsSessions = sessionsByWorkspace.get(`${item.workspace.orgId}:${item.workspace.id}`) ?? [];
-      activeSessions += wsSessions.length;
     }
-    return { total: scopedVms.length, running, starting, suspended, shared, sharedWithMe, activeSessions };
-  }, [scopedVms, catalog.viewerUserId, sessionsByWorkspace]);
+    return { all: scopedVms.length, running, starting, shared: sharedWithMe, suspended } satisfies Record<VmFilter, number>;
+  }, [scopedVms, catalog.viewerUserId]);
 
-  const showSearch = scopedVms.length > 3;
+  const narrowed = filter !== "all" || query.trim() !== "";
+  // Still there while it narrows, so that what someone chose can be taken off again.
+  const showToolbar = scopedVms.length > READABLE || narrowed;
 
   const filteredVms = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
@@ -360,6 +359,15 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
   /** The start refused because its organization is out of included compute. */
   const [outOfCompute, setOutOfCompute] = useState<{ orgId: string; name: string } | null>(null);
 
+  /** What the page says when a VM's action was refused: its organization is out of compute, or what went wrong. */
+  const refuse = useCallback((item: CloudWorkspaceListItem, cause: unknown): string => {
+    const code = errorCode(cause);
+    const message = lifecycleErrorMessage(code);
+    if (code === COMPUTE_QUOTA_EXCEEDED_CODE) setOutOfCompute({ orgId: item.workspace.orgId, name: workspaceLabel(item.workspace) });
+    else setError(message);
+    return message;
+  }, []);
+
   const handleWake = useCallback(async (item: CloudWorkspaceListItem) => {
     setError(null);
     setWakeError((current) => (current?.workspaceId === item.workspace.id ? null : current));
@@ -368,14 +376,18 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
     try {
       await resumeCloudWorkspace(item);
     } catch (cause) {
-      const message = lifecycleErrorMessage(errorCode(cause));
-      if (errorCode(cause) === COMPUTE_QUOTA_EXCEEDED_CODE) setOutOfCompute({ orgId: item.workspace.orgId, name: workspaceLabel(item.workspace) });
-      else setError(message);
+      const message = refuse(item, cause);
       setWakeError({ workspaceId: item.workspace.id, message });
     } finally {
       setWakingId((current) => (current === item.workspace.id ? null : current));
     }
-  }, []);
+  }, [refuse]);
+
+  const runAction = useCallback((item: CloudWorkspaceListItem, work: () => Promise<void>) => {
+    setError(null);
+    setOutOfCompute(null);
+    void work().catch((cause: unknown) => refuse(item, cause));
+  }, [refuse]);
 
   const handleOpenDesktop = useCallback((item: CloudWorkspaceListItem) => {
     setError(null);
@@ -398,274 +410,171 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [desktopTarget]);
 
-  const filterTabs: { id: VmFilter; label: string; count: number }[] = [
-    { id: "all", label: "All", count: counts.total },
-    { id: "running", label: "Running", count: counts.running },
-    { id: "starting", label: "Starting", count: counts.starting },
-    { id: "shared", label: "Shared with me", count: counts.sharedWithMe },
-    { id: "suspended", label: "Suspended", count: counts.suspended },
-  ];
+  const filterChoices = (Object.keys(FILTER_LABEL) as VmFilter[]).filter((id) => id === "all" || id === filter || counts[id] > 0);
+
+  const scopedOrgs = effectiveOrgScope === "all" ? Object.values(catalog.orgs) : [catalog.orgs[effectiveOrgScope]];
+  const unreachable = signedIn ? scopedOrgs.filter((org) => org?.error && orgById.has(org.orgId)) : [];
+  const loading = signedIn && scopedVms.length === 0
+    && (!catalog.loaded || scopedOrgs.some((org) => org && org.fetchedAt === null && !org.error));
+  const populated = signedIn && scopedVms.length > 0;
 
   const shareOrgSlug = shareItem ? orgById.get(shareItem.workspace.orgId)?.slug : undefined;
 
+  const summary = [
+    counts.running > 0 && `${counts.running} running`,
+    counts.starting > 0 && `${counts.starting} starting`,
+    counts.suspended > 0 && `${counts.suspended} stopped`,
+  ].filter(Boolean).join(", ");
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-testid="cloud-vms-view">
-      {/* Calm Header */}
-      <header className="shrink-0 border-b border-hairline px-6 py-2.5" data-testid="cloud-vms-header">
-        <div className="mx-auto flex min-h-8 w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="flex min-w-[min(100%,15rem)] flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <h1 className="shrink-0 text-sm font-semibold text-foreground">Cloud VMs</h1>
-            <p className="min-w-0 text-xs text-faint">
-              Interactive Linux desktops, agents, and multiplayer workspaces
-            </p>
-          </div>
-
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-            {signedIn && organizations.length > 0 && (
+      <Page>
+        <PageHeader
+          title="Cloud VMs"
+          lead={populated
+            ? <span data-testid="cloud-vms-summary">Computers in the cloud your agents work on. {summary && `${summary}.`}</span>
+            : "Computers in the cloud your agents work on, with a desktop you can watch and share."}
+          actions={signedIn && <>
+            {organizations.length > 1 && (
               <OnyxSelect
                 aria-label="Organization scope"
                 data-testid="cloud-vms-org-scope"
                 variant="compact"
                 value={effectiveOrgScope}
                 onValueChange={(next) => setOrgScope(next)}
-                className="h-7 max-w-44 bg-card px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                className="h-8 max-w-52 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
                 options={[
                   { value: "all", label: "All organizations" },
                   ...organizations.map((org) => ({ value: org.id, label: organizationName(org) })),
                 ]}
               />
             )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="More for cloud VMs" busy={refreshing} data-testid="cloud-vms-more"><EllipsisVertical /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem disabled={refreshing} onSelect={() => void handleRefresh()} data-testid="cloud-vms-refresh"><RefreshCw /> Refresh</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openCloudSetup(setupTarget)} data-testid="cloud-vms-setup-compute"><Settings2 /> Set up compute…</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {populated && (
+              <Button variant="accent" onClick={handlePrimaryNewVm} data-testid="cloud-vms-new">
+                {computeReady ? <><Plus /> New cloud VM</> : "Set up compute"}
+              </Button>
+            )}
+          </>}
+        />
 
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!signedIn || refreshing}
-              onClick={() => void handleRefresh()}
-              data-testid="cloud-vms-refresh"
-            >
-              {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
-              Refresh
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => openCloudSetup(setupTarget)}
-              data-testid="cloud-vms-setup-compute"
-            >
-              <Settings2 />
-              Set up compute
-            </Button>
-
-            <Button
-              variant="accent"
-              size="sm"
-              onClick={handlePrimaryNewVm}
-              data-testid="cloud-vms-new"
-            >
-              <Plus />
-              New Cloud VM
-            </Button>
+        {(outOfCompute || error || unreachable.length > 0) && (
+          <div className="flex flex-col gap-2">
+            {outOfCompute && (
+              <ComputeQuotaBanner
+                organizationId={outOfCompute.orgId}
+                message={`${outOfCompute.name} can't start: ${orgById.has(outOfCompute.orgId) ? organizationName(orgById.get(outOfCompute.orgId)!) : "its organization"} has used the TerminalX compute included in this billing period.`}
+                onDismiss={() => setOutOfCompute(null)}
+              />
+            )}
+            {error && <div data-testid="cloud-vms-error"><Notice tone="failed" onDismiss={() => setError(null)}>{error}</Notice></div>}
+            {!error && unreachable.map((org) => org && (
+              <Notice key={org.orgId} tone="attention" title={`${organizationName(orgById.get(org.orgId)!)} could not be updated`}
+                action={<Button variant="secondary" size="sm" busy={refreshing} onClick={() => void handleRefresh()}>Try again</Button>}>
+                {catalogErrorText(org.error!)}{org.workspaces.length > 0 && " Its VMs are shown as they were."}
+              </Notice>
+            ))}
           </div>
-        </div>
-      </header>
+        )}
 
-      <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
-        <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-4 px-6 py-4">
-          {outOfCompute && (
-            <div className="relative [&>[role=alert]]:pr-10">
-              <ComputeQuotaBanner organizationId={outOfCompute.orgId} message={`${outOfCompute.name} can't start: ${orgById.has(outOfCompute.orgId) ? organizationName(orgById.get(outOfCompute.orgId)!) : "its organization"} has used the TerminalX compute included in this billing period.`} />
-              <Button variant="ghost" size="icon-xs" className="absolute right-2 top-2" aria-label="Dismiss" onClick={() => setOutOfCompute(null)}>
-                <X />
-              </Button>
-            </div>
-          )}
-          {error && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2 text-xs text-destructive"
-              data-testid="cloud-vms-error"
-            >
-              <CircleAlert className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1">{error}</span>
-              <Button variant="ghost" size="icon-xs" aria-label="Dismiss error" onClick={() => setError(null)}>
-                <X />
-              </Button>
-            </div>
-          )}
-
-          {!signedIn ? (
-            <SignedOutEmptyState
-              onSignIn={() => {
-                if (onOpenSettings) onOpenSettings("account");
-                else openCloudSetup({ kind: "create" });
-              }}
-              onSetup={() => openCloudSetup({ kind: "create" })}
-            />
-          ) : scopedVms.length === 0 ? (
-            <ZeroVmsEmptyState
-              orgName={selectedOrg ? organizationName(selectedOrg) : null}
-              computeReady={computeReady}
-              refreshing={refreshing}
-              onPrimary={handlePrimaryNewVm}
-              onRefresh={() => void handleRefresh()}
-            />
-          ) : (
-            <>
-              {/* Calm Status Strip */}
-              <div
-                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-hairline bg-card/60 px-3.5 py-2 text-xs text-muted-foreground"
-                data-testid="cloud-vms-status-strip"
+        {!signedIn ? (
+          <Blank
+            icon={Cloud}
+            title="A computer for your agents that stays on"
+            data-testid="cloud-vms-signed-out"
+            action={<Button variant="accent" data-testid="cloud-vms-sign-in" onClick={() => {
+              if (onOpenSettings) onOpenSettings("account");
+              else openCloudSetup({ kind: "create" });
+            }}>Sign in</Button>}
+            secondary={<Button variant="ghost" data-testid="cloud-vms-setup-from-empty" onClick={() => openCloudSetup({ kind: "create" })}>Set up cloud VMs</Button>}
+          >
+            Agents keep working on a cloud VM while this computer is closed. You can watch its desktop, and work in the same session with your team.
+          </Blank>
+        ) : loading ? (
+          <div role="status" aria-label="Loading your cloud VMs" data-testid="cloud-vms-loading"><SkeletonRows rows={3} /></div>
+        ) : !populated ? (
+          <Blank
+            icon={Cloud}
+            title={selectedOrg ? `No cloud VMs in ${organizationName(selectedOrg)}` : "No cloud VMs yet"}
+            data-testid="cloud-vms-empty"
+            action={<Button variant="accent" onClick={handlePrimaryNewVm} data-testid="cloud-vms-empty-primary">
+              {computeReady ? <><Plus /> New cloud VM</> : "Set up cloud VMs"}
+            </Button>}
+          >
+            {computeReady
+              ? "Start one with a repository and a first task. The agent keeps working while this computer is closed."
+              : "First choose where the machines run and which repositories they may use. It takes a few minutes, once."}
+          </Blank>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {showToolbar && (
+              <Toolbar
+                search={query}
+                onSearch={setQuery}
+                placeholder="Name, repository, branch or person"
+                searchLabel="Search cloud VMs"
+                filters={filter === "all" ? [] : [{ id: filter, label: FILTER_LABEL[filter], onRemove: () => setFilter("all") }]}
               >
-                <span className="inline-flex items-center gap-1.5 font-medium text-foreground tabular-nums">
-                  <span aria-hidden className={cn("size-1.5 rounded-full", counts.running > 0 ? "bg-add" : "bg-faint")} />
-                  {counts.running} running
-                </span>
-                {counts.starting > 0 && (
-                  <>
-                    <span aria-hidden className="text-hairline-strong">·</span>
-                    <span className="inline-flex items-center gap-1.5 text-info tabular-nums">
-                      <ProcessingMark tone="current" decorative className="size-3" />
-                      {counts.starting} starting
-                    </span>
-                  </>
-                )}
-                <span aria-hidden className="text-hairline-strong">·</span>
-                <span className="tabular-nums">{counts.suspended} suspended</span>
-                <span aria-hidden className="text-hairline-strong">·</span>
-                <span className="tabular-nums">{counts.shared} shared</span>
-                <span aria-hidden className="text-hairline-strong">·</span>
-                <span className="tabular-nums">
-                  {counts.activeSessions === 1 ? "1 active session" : `${counts.activeSessions} active sessions`}
-                </span>
-              </div>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="secondary" data-testid="cloud-vms-filters"><ListFilter /> Filter</Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuRadioGroup value={filter} onValueChange={(next) => setFilter(next as VmFilter)}>
+                      {filterChoices.map((id) => (
+                        <DropdownMenuRadioItem key={id} value={id} data-testid={`cloud-vms-filter-${id}`}>
+                          {FILTER_LABEL[id]}<span className="text-faint tabular-nums">{counts[id]}</span>
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </Toolbar>
+            )}
 
-              {/* Filter Tabs + Search Input (when > 3 VMs) */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div
-                  role="tablist"
-                  aria-label="Filter Cloud VMs"
-                  className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-hairline bg-card/50 p-0.5"
-                  data-testid="cloud-vms-filters"
-                  onKeyDown={(event) => {
-                    const currentIndex = filterTabs.findIndex((t) => t.id === filter);
-                    let nextIndex = -1;
-                    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % filterTabs.length;
-                    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + filterTabs.length) % filterTabs.length;
-                    else if (event.key === "Home") nextIndex = 0;
-                    else if (event.key === "End") nextIndex = filterTabs.length - 1;
-                    if (nextIndex < 0) return;
-                    event.preventDefault();
-                    const nextTab = filterTabs[nextIndex]!;
-                    setFilter(nextTab.id);
-                    const tabs = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                    tabs[nextIndex]?.focus();
-                  }}
-                >
-                  {filterTabs.map((tab) => {
-                    const active = filter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        tabIndex={active ? 0 : -1}
-                        data-testid={`cloud-vms-filter-${tab.id}`}
-                        onClick={() => setFilter(tab.id)}
-                        className={cn(
-                          "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          active
-                            ? "bg-selected text-foreground shadow-hairline"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        <span>{tab.label}</span>
-                        <span className="font-mono text-2xs tabular-nums text-faint">{tab.count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {showSearch && (
-                  <label className="relative flex min-w-52 max-w-xs flex-1 items-center">
-                    <Search aria-hidden className="pointer-events-none absolute left-2.5 size-3.5 text-faint" />
-                    <input
-                      type="search"
-                      value={query}
-                      onChange={(event) => setQuery(event.target.value)}
-                      placeholder="Filter VMs, repos, branches…"
-                      aria-label="Search Cloud VMs"
-                      {...NO_AUTOCORRECT_INPUT_PROPS}
-                      data-testid="cloud-vms-search"
-                      className="h-8 w-full rounded-lg border border-hairline bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus:border-hairline-strong focus:ring-2 focus:ring-ring/30"
-                    />
-                  </label>
-                )}
-              </div>
-
-              {/* Single-Column Cloud VM Fleet List */}
-              {filteredVms.length === 0 ? (
-                <div
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-card/50 px-6 py-10 text-center"
-                  data-testid="cloud-vms-filter-empty"
-                >
-                  <p className="text-sm font-medium text-foreground">No Cloud VMs match this view</p>
-                  <p className="text-xs text-muted-foreground">Try switching filters or clearing your search query.</p>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="mt-1"
-                    onClick={() => {
-                      setFilter("all");
-                      setQuery("");
-                    }}
-                  >
-                    Show all VMs
-                  </Button>
-                </div>
-              ) : (
-                <div
-                  role="list"
-                  aria-label="Cloud VMs"
-                  className="flex min-w-0 flex-col gap-2"
-                  data-testid="cloud-vms-list"
-                  {...vmList}
-                >
+            {filteredVms.length === 0 ? (
+              <Blank title="No cloud VM matches" data-testid="cloud-vms-filter-empty" action={<Button variant="secondary" onClick={() => { setFilter("all"); setQuery(""); }}>Show all</Button>} />
+            ) : (
+              <div data-testid="cloud-vms-list" {...vmList}>
+                <Rows label="Cloud VMs">
                   {shownVms.map((item) => {
                     const key = vmKey(item);
                     const wsSessions = sessionsByWorkspace.get(key) ?? [];
                     const org = orgById.get(item.workspace.orgId);
-                    const orgName = org ? organizationName(org) : null;
-                    const repo = primaryRepositoryLabel(item, catalog.createMemory);
                     return (
-                      <CloudVmCard
+                      <CloudVmRow
                         key={key}
                         item={item}
-                        orgName={orgName}
-                        repo={repo}
+                        mine={!!catalog.viewerUserId && item.workspace.createdBy === catalog.viewerUserId}
+                        orgName={org && organizations.length > 1 && !selectedOrg ? organizationName(org) : null}
+                        repo={primaryRepositoryLabel(item, catalog.createMemory)}
                         sessions={wsSessions}
                         waking={wakingId === item.workspace.id}
-                        desktopOpen={
-                          desktopTarget?.orgId === item.workspace.orgId &&
-                          desktopTarget?.workspaceId === item.workspace.id
-                        }
+                        desktopOpen={desktopTarget?.orgId === item.workspace.orgId && desktopTarget?.workspaceId === item.workspace.id}
                         onOpenChat={() => openVmChat(item, wsSessions, catalog.createMemory)}
                         onOpenDesktop={() => handleOpenDesktop(item)}
                         onShare={() => setShareItem(item)}
                         onWake={() => void handleWake(item)}
-                        onStop={() => setLifecycleRequest({ item, action: "stop" })}
+                        onLifecycle={setLifecycleRequest}
+                        run={(work) => runAction(item, work)}
                       />
                     );
                   })}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+                </Rows>
+              </div>
+            )}
+          </div>
+        )}
+      </Page>
 
-      {/* Inline Live Interactive Desktop Drawer */}
       {activeDesktopItem && (
         <CloudVmDesktopDrawer
           key={`${activeDesktopItem.workspace.orgId}:${activeDesktopItem.workspace.id}`}
@@ -674,6 +583,9 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
           waking={wakingId === activeDesktopItem.workspace.id}
           wakeError={wakeError?.workspaceId === activeDesktopItem.workspace.id ? wakeError.message : null}
           onRetryWake={() => void handleWake(activeDesktopItem)}
+          onShare={() => setShareItem(activeDesktopItem)}
+          onLifecycle={setLifecycleRequest}
+          run={(work) => runAction(activeDesktopItem, work)}
           onClose={() => {
             setWakeError((current) => (current?.workspaceId === activeDesktopItem.workspace.id ? null : current));
             setDesktopTarget(null);
@@ -687,7 +599,6 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
         />
       )}
 
-      {/* Direct Multiplayer Share Dialog */}
       {shareItem && (
         <CloudShareDialog
           key={`${shareItem.workspace.orgId}:${shareItem.workspace.id}`}
@@ -702,7 +613,6 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
         />
       )}
 
-      {/* Workspace Stop / Lifecycle Dialog */}
       {lifecycleRequest && (
         <WorkspaceLifecycleDialog
           request={lifecycleRequest}
@@ -713,21 +623,16 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
   );
 }
 
-/** Single-column card for one Cloud VM with live status, metadata, and 1-click actions. */
-function CloudVmCard({
-  item,
-  orgName,
-  repo,
-  sessions,
-  waking,
-  desktopOpen,
-  onOpenChat,
-  onOpenDesktop,
-  onShare,
-  onWake,
-  onStop,
-}: {
+interface VmActionProps {
+  onShare: () => void;
+  onLifecycle: (request: LifecycleRequest) => void;
+  run: (work: () => Promise<void>) => void;
+}
+
+function CloudVmRow({ item, mine, orgName, repo, sessions, waking, desktopOpen, onOpenChat, onOpenDesktop, onShare, onWake, onLifecycle, run }: VmActionProps & {
   item: CloudWorkspaceListItem;
+  mine: boolean;
+  /** Said only where VMs of several organizations are listed together. */
   orgName: string | null;
   repo: string | null;
   sessions: readonly CloudDashboardSession[];
@@ -735,13 +640,10 @@ function CloudVmCard({
   desktopOpen: boolean;
   onOpenChat: () => void;
   onOpenDesktop: () => void;
-  onShare: () => void;
   onWake: () => void;
-  onStop: () => void;
 }) {
   const { workspace } = item;
-  const wsKey = cloudWorkspaceKey(workspace.orgId, workspace.id);
-  const connection = useCloudConnection(wsKey);
+  const connection = useCloudConnection(cloudWorkspaceKey(workspace.orgId, workspace.id));
   const input: ActivityInput = {
     connection: connection.refs > 0 || connection.state !== "idle" ? connection.state : null,
     tabs: sessions.flatMap((session) =>
@@ -753,280 +655,92 @@ function CloudVmCard({
   };
   const activity = deriveCloudActivity(item, input);
 
-  const ProviderIcon = cloudProviderIcon(workspace.provider);
-  const providerName = cloudProviderLabel(workspace.provider);
   const running = machineRunning(item);
   const suspended = isSuspendedVm(item);
   const changing = activity.tone === "changing" || waking;
   const authority = workspaceAuthority(workspace);
   const noAccess = workspace.you?.role === "none";
-  const branch = workspace.launch?.workBranch ?? null;
-  const owner = workspaceOwner(workspace);
+  const owner = mine ? "You" : workspaceOwner(workspace);
   const shared = isSharedWorkspace(item);
   const lastAt = lastActivity(workspace);
+  const facts = noAccess
+    ? [owner ? `Private to ${owner}. Ask them to share it.` : "Private. Ask its owner to share it."]
+    : [owner, shared ? (orgName ? `shared in ${orgName}` : "shared") : orgName, repo, workspace.launch?.workBranch].filter(Boolean);
+  const note = facts.join(" · ");
 
-  const desktopEnabled = !noAccess && !changing && (running || (suspended && authority.lifecycle));
-  const desktopLabel = suspended ? "Wake & Desktop" : "Desktop";
-  const desktopTitle = suspended && !authority.lifecycle ? "Only workspace managers can wake a suspended Cloud VM" : undefined;
+  const wakeRefused = suspended && !authority.lifecycle;
+  const desktopEnabled = !changing && (running || (suspended && authority.lifecycle));
 
   return (
-    <article
-      role="listitem"
-      className={cn(
-        "group flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5 rounded-xl border bg-card px-4 py-3 transition-colors",
-        desktopOpen
-          ? "border-accent/50 bg-card"
-          : suspended
-            ? "border-hairline bg-card/60 hover:border-hairline-strong"
-            : activity.tone === "attention"
-              ? "border-destructive/35 hover:border-destructive/50"
-              : activity.tone === "needs-you"
-                ? "border-warning/35 hover:border-warning/50"
-                : "border-hairline hover:border-hairline-strong",
-      )}
+    <Row
       data-testid="cloud-vm-card"
       data-workspace={workspace.id}
       data-state={workspace.state}
-    >
-      <div className="flex min-w-[min(100%,15rem)] flex-1 items-start gap-3">
-        {/* Cloud VM Icon + Status Dot */}
-        <button
-          type="button"
-          onClick={onOpenChat}
-          aria-label={`Open ${workspaceLabel(workspace)}`}
-          className="relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground transition-colors group-hover:border-hairline-strong group-hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          <ProviderIcon className="size-4" />
-          {waking || activity.tone === "changing" ? (
-            <span
-              aria-hidden
-              data-testid="cloud-vm-status-dot"
-              className="absolute -bottom-1 -right-1 flex size-3.5 items-center justify-center rounded-full bg-card"
-            >
-              <ProcessingMark state="processing" tone="info" decorative className="size-3" />
-            </span>
-          ) : (
-            <span
-              aria-hidden
-              data-testid="cloud-vm-status-dot"
-              className={cn("absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-card", STATUS_DOT[activity.tone])}
-            />
-          )}
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <button
-              type="button"
-              onClick={onOpenChat}
-              className="min-w-0 truncate rounded-sm text-left text-sm font-medium text-foreground group-hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              title={workspaceLabel(workspace)}
-            >
-              {workspaceLabel(workspace)}
-            </button>
-
-            <VmStatusPill item={item} activity={activity} waking={waking} />
-          </div>
-
-          {/* Mono metadata line (zero "—" placeholder cells) */}
-          <div
-            className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-faint"
-            data-testid="cloud-vm-meta"
-          >
-            <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
-              <Cloud className="size-3 shrink-0" />
-              <span className="truncate">{providerName.toLowerCase().includes("cloud") ? providerName : `Cloud · ${providerName}`}</span>
-            </span>
-
-            {(repo || branch) && (
-              <>
-                <span aria-hidden className="text-hairline-strong">·</span>
-                <span className="inline-flex min-w-0 items-center gap-1 truncate" title={[repo, branch].filter(Boolean).join(" · ")}>
-                  <GitBranch className="size-3 shrink-0" />
-                  <span className="truncate">{[repo, branch].filter(Boolean).join(" · ")}</span>
-                </span>
-              </>
-            )}
-
-            <span aria-hidden className="text-hairline-strong">·</span>
-            <span className="inline-flex items-center gap-1 truncate">
-              {shared ? (
-                <>
-                  <Users className="size-3 shrink-0" />
-                  <span className="truncate">
-                    {orgName ? `Shared · ${orgName}` : "Shared"}
-                    {owner ? ` · ${owner}` : ""}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Lock className="size-3 shrink-0" />
-                  <span>Private</span>
-                </>
-              )}
-            </span>
-
-            <span aria-hidden className="text-hairline-strong">·</span>
-            <span className="whitespace-nowrap tabular-nums" data-testid="cloud-vm-sessions-count">
-              {sessions.length === 1 ? "1 session" : `${sessions.length} sessions`}
-            </span>
-
-            {lastAt > 0 && (
-              <>
-                <span aria-hidden className="text-hairline-strong">·</span>
-                <span className="whitespace-nowrap">{relativeTime(new Date(lastAt).toISOString())}</span>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Right-side 1-click VM actions */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={noAccess}
-          onClick={onOpenChat}
-          data-testid="cloud-vm-open-chat"
-        >
-          <MessageSquare />
-          Open Chat
-        </Button>
-
-        <Button
-          variant={desktopOpen ? "default" : "outline"}
-          size="xs"
-          disabled={!desktopEnabled}
-          title={desktopTitle}
-          onClick={onOpenDesktop}
-          data-testid="cloud-vm-desktop"
-        >
-          <Monitor />
-          {desktopLabel}
-        </Button>
-
+      lead={noAccess ? <Lock aria-hidden /> : <Cloud aria-hidden />}
+      title={<span data-testid="cloud-vm-open-chat">{workspace.name}{workspace.number ? <span className="ms-2 text-xs font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</span>}
+      openLabel={`Open ${workspaceLabel(workspace)}`}
+      onOpen={noAccess ? undefined : onOpenChat}
+      note={<span data-testid="cloud-vm-meta" title={note}>{note.charAt(0).toUpperCase() + note.slice(1)}</span>}
+      state={<div className="relative flex w-32 items-center">
         {!noAccess && (
-          <Button
-            variant="ghost"
-            size="xs"
-            title={`Share ${workspace.name}`}
-            aria-label={`Share ${workspace.name}`}
-            onClick={onShare}
-            data-testid="cloud-vm-share"
-          >
-            <UserPlus />
-            Share
-          </Button>
+          <div className="tx-row-actions tx-vm-actions absolute inset-y-0 end-full z-10 [--row-actions-end:100%] me-2 flex items-center gap-1 ps-2">
+        <Button variant="ghost" size="sm" className={WIDE_ONLY} aria-label={`Share ${workspace.name}`} onClick={onShare} data-testid="cloud-vm-share"><UserPlus /> Share</Button>
+        {suspended && authority.lifecycle && (
+          <Button variant="ghost" size="sm" className={`min-w-20 ${WIDE_ONLY}`} busy={waking} disabled={changing && !waking} aria-label={`Wake ${workspace.name}`} onClick={onWake} data-testid="cloud-vm-wake"><Play /> Wake</Button>
         )}
-
-        {suspended && (
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={changing || !authority.lifecycle}
-            onClick={onWake}
-            data-testid="cloud-vm-wake"
-          >
-            {waking ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}
-            Wake
-          </Button>
+        {running && authority.lifecycle && (
+          <Button variant="ghost" size="sm" className={`min-w-20 ${WIDE_ONLY}`} disabled={changing} aria-label={`Stop ${workspace.name}`} onClick={() => onLifecycle({ item, action: "stop" })} data-testid="cloud-vm-stop"><Pause /> Stop</Button>
         )}
-
-        {running && (
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={changing || !authority.lifecycle}
-            onClick={onStop}
-            data-testid="cloud-vm-stop"
-          >
-            <Pause />
-            Stop
-          </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`More for ${workspace.name}`} data-testid="cloud-vm-more"><EllipsisVertical /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-w-72">
+            <DropdownMenuLabel>
+              {cloudProviderLabel(workspace.provider)}{sessions.length > 0 && ` · ${sessions.length === 1 ? "1 session" : `${sessions.length} sessions`}`}
+            </DropdownMenuLabel>
+            <DropdownMenuItem disabled={!desktopEnabled} onSelect={onOpenDesktop} data-testid="cloud-vm-desktop">
+              <Monitor />
+              {wakeRefused
+                ? <MenuItemText label="Open desktop" hint="Only its managers can wake a stopped VM." />
+                : suspended ? "Wake and open desktop" : "Open desktop"}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <WorkspaceActionItems item={item} onLifecycle={onLifecycle} run={run} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+          </div>
         )}
-      </div>
-
-      {/* Under the name, past the icon. */}
+        <VmState item={item} activity={activity} waking={waking} />
+      </div>}
+      meta={lastAt > 0 && <span className="inline-block min-w-12 text-end" title="Last used">{relativeTime(new Date(lastAt).toISOString())}</span>}
+      muted={noAccess}
+      selected={desktopOpen}
+    >
       {activity.tone === "attention" && !noAccess && (
-        <div className="basis-full pl-10">
-          <CloudWorkspaceAttention item={item} input={input} compact />
-        </div>
+        <div className="ps-5"><CloudWorkspaceAttention item={item} input={input} compact /></div>
       )}
-    </article>
+    </Row>
   );
 }
 
-function VmStatusPill({ item, activity, waking }: { item: CloudWorkspaceListItem; activity: CloudActivity; waking: boolean }) {
-  const resuming = activity.label === "Resuming";
+function VmState({ item, activity, waking }: { item: CloudWorkspaceListItem; activity: CloudActivity; waking: boolean }) {
+  const resuming = activity.label === "Waking";
   const now = useTick(resuming);
   const progress = resuming ? resumeProgress(item, now) : null;
-  if (waking || activity.tone === "changing") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
-        data-testid="cloud-vm-status-pill"
-        title={progress ? resumeReason(progress) : undefined}
-      >
-        <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
-        <span>{waking && !progress ? "Waking" : activity.label}{progress && <span aria-hidden className="tabular-nums"> · {progress.elapsed}</span>}</span>
-      </span>
-    );
-  }
-  if (activity.tone === "working") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
-        data-testid="cloud-vm-status-pill"
-      >
-        <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
-        <span>{activity.label}</span>
-      </span>
-    );
-  }
-  if (activity.tone === "needs-you") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2 py-0.5 text-2xs font-medium text-warning"
-        data-testid="cloud-vm-status-pill"
-      >
-        <CircleAlert className="size-3 shrink-0" />
-        <span>{activity.label}</span>
-      </span>
-    );
-  }
-  if (activity.tone === "attention") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-full border border-destructive/30 bg-destructive/15 px-2 py-0.5 text-2xs font-medium text-destructive"
-        data-testid="cloud-vm-status-pill"
-      >
-        <CircleAlert className="size-3 shrink-0" />
-        <span>{activity.label}</span>
-      </span>
-    );
-  }
-  if (activity.tone === "stopped" || activity.tone === "archived") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-full border border-hairline bg-veil px-2 py-0.5 text-2xs font-medium text-muted-foreground"
-        data-testid="cloud-vm-status-pill"
-      >
-        <span>Suspended</span>
-      </span>
-    );
-  }
+  const changing = waking || activity.tone === "changing";
+  const up = activity.tone === "ready" || activity.tone === "idle";
   return (
-    <span
-      className="inline-flex items-center gap-1 rounded-full border border-add/30 bg-add/10 px-2 py-0.5 text-2xs font-medium text-add"
-      data-testid="cloud-vm-status-pill"
-    >
-      <span>{activity.label === "Ready" || activity.label === "Idle" ? "Running" : activity.label}</span>
+    <span data-testid="cloud-vm-status-pill" title={progress ? resumeReason(progress) : undefined}>
+      <StateWord tone={changing ? "working" : STATE_TONE[activity.tone]} live={changing || activity.tone === "working"}>
+        {changing ? (waking ? "Waking" : activity.label) : up ? "Running" : activity.label}
+        {progress && <span aria-hidden className="tabular-nums"> · {progress.elapsed}</span>}
+      </StateWord>
     </span>
   );
 }
 
-/** Inline live interactive Desktop slide-over drawer inside CloudVmsView. */
+/** A VM's desktop, beside the list: watch it here, or go on to its chat with the desktop next to it. */
 function CloudVmDesktopDrawer({
   item,
   sessions,
@@ -1035,7 +749,10 @@ function CloudVmDesktopDrawer({
   onRetryWake,
   onClose,
   onOpenSideBySide,
-}: {
+  onShare,
+  onLifecycle,
+  run,
+}: VmActionProps & {
   item: CloudWorkspaceListItem;
   sessions: readonly CloudDashboardSession[];
   waking: boolean;
@@ -1110,83 +827,76 @@ function CloudVmDesktopDrawer({
   const displayError = (asleep && wakeError) ? wakeError : connectError;
   const statusText = asleep
     ? wakeError
-      ? "Wake failed"
-      : "Waking…"
+      ? "Could not wake"
+      : "Waking"
     : connState.state === "connected"
       ? "Connected"
       : connectError
-        ? "Connection error"
-        : "Connecting…";
+        ? "Could not connect"
+        : "Connecting";
+
+  const up = connState.state === "connected" && !asleep && !wakeError;
+  const sheet = useRef<HTMLElement | null>(null);
+  // The keyboard goes to the sheet that opened, and back to the row it came from.
+  useEffect(() => {
+    const from = document.activeElement;
+    sheet.current?.focus();
+    return () => { if (from instanceof HTMLElement && from.isConnected) from.focus(); };
+  }, []);
 
   return (
     <>
       <div
         aria-hidden
         onClick={onClose}
-        className="fixed inset-0 z-40 bg-background/60 backdrop-blur-[1px]"
+        className="fixed inset-0 z-40 animate-overlay-in bg-(--scrim)"
         data-testid="cloud-vm-desktop-backdrop"
       />
       <aside
+        ref={sheet}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={`Desktop for ${workspaceLabel(workspace)}`}
-        className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[780px] flex-col border-l border-hairline bg-background shadow-elevated"
+        className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[860px] animate-sheet-in flex-col border-l border-card-edge bg-popover shadow-elevated outline-none"
         data-testid="cloud-vm-desktop-drawer"
       >
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline px-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <Monitor className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate text-sm font-semibold text-foreground">{workspaceLabel(workspace)}</span>
-            <span
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium",
-                connState.state === "connected" && !asleep && !wakeError
-                  ? "bg-add/10 text-add"
-                  : displayError
-                    ? "bg-destructive/15 text-destructive"
-                    : "bg-info/15 text-info",
-              )}
-              data-testid="cloud-vm-desktop-status"
-            >
-              {statusText}
+        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 py-3 ps-5 pe-3">
+          <div className="min-w-0 flex-1 basis-40">
+            <h2 className="truncate text-base font-semibold tracking-tight text-foreground">{workspace.name}{workspace.number ? <span className="ms-2 text-xs font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</h2>
+            <span data-testid="cloud-vm-desktop-status">
+              <StateWord tone={up ? "done" : displayError ? "failed" : "working"} live={!up && !displayError}>{statusText}</StateWord>
             </span>
           </div>
-
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1">
+            <Button variant="ghost" size="sm" onClick={onShare} data-testid="cloud-vm-desktop-share"><UserPlus /> Share</Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label={`More for ${workspace.name}`} data-testid="cloud-vm-desktop-more"><EllipsisVertical /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-w-72">
+                <WorkspaceActionItems item={item} onLifecycle={onLifecycle} run={run} />
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
-              variant="outline"
-              size="xs"
+              variant="accent"
+              size="sm"
+              className="ms-1"
               onClick={onOpenSideBySide}
               data-testid="cloud-vm-open-side-by-side"
-              title={sessions.length > 0 ? "Jump to latest session with Desktop side-by-side" : "Open workspace with Desktop side-by-side"}
+              title={sessions.length > 0 ? "Open the latest session with this desktop beside it" : "Start a session with this desktop beside it"}
             >
-              Open Chat + Desktop side-by-side
-              <ArrowRight />
+              <MessageSquare /> Open chat beside it
             </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Close desktop drawer"
-              onClick={onClose}
-              data-testid="cloud-vm-desktop-close"
-            >
-              <X />
-            </Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Close desktop" onClick={onClose} data-testid="cloud-vm-desktop-close"><X /></Button>
           </div>
-        </div>
+        </header>
 
         {displayError && (
-          <div
-            role="alert"
-            className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive"
-            data-testid="cloud-vm-desktop-error"
-          >
-            <CircleAlert className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">{displayError}</span>
-            <Button variant="outline" size="xs" disabled={waking} onClick={asleep && wakeError ? onRetryWake : handleReconnect}>
-              {waking ? <ProcessingMark size="icon" tone="current" decorative /> : null}
-              Retry
-            </Button>
+          <div className="px-5 pb-3" data-testid="cloud-vm-desktop-error">
+            <Notice tone="failed" action={
+              <Button variant="secondary" size="sm" busy={waking} onClick={asleep && wakeError ? onRetryWake : handleReconnect}>Try again</Button>
+            }>{displayError}</Notice>
           </div>
         )}
 
@@ -1204,91 +914,5 @@ function CloudVmDesktopDrawer({
         </div>
       </aside>
     </>
-  );
-}
-
-function SignedOutEmptyState({ onSignIn, onSetup }: { onSignIn: () => void; onSetup: () => void }) {
-  return (
-    <div
-      className="mx-auto my-8 flex w-full max-w-lg flex-col items-center rounded-xl border border-hairline bg-card px-6 py-8 text-center"
-      data-testid="cloud-vms-signed-out"
-    >
-      <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-hairline bg-well text-muted-foreground">
-        <Cloud className="size-5" />
-      </div>
-      <h2 className="text-base font-semibold text-foreground">Cloud VMs with live Linux desktops</h2>
-      <p className="mt-1.5 max-w-md text-xs text-muted-foreground">
-        Sign in to launch persistent Cloud VMs with an interactive Chrome desktop, coding agents, and multiplayer sessions your team can share.
-      </p>
-      <div className="mt-4 flex flex-wrap justify-center gap-2 text-2xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2.5 py-1">
-          <Monitor className="size-3" /> Live interactive desktop
-        </span>
-        <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2.5 py-1">
-          <MessageSquare className="size-3" /> Same agent chat UX
-        </span>
-        <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2.5 py-1">
-          <Users className="size-3" /> Multiplayer sharing
-        </span>
-      </div>
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        <Button variant="accent" size="sm" onClick={onSignIn} data-testid="cloud-vms-sign-in">
-          Sign in to Account
-        </Button>
-        <Button variant="outline" size="sm" onClick={onSetup} data-testid="cloud-vms-setup-from-empty">
-          Set up Cloud VMs
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function ZeroVmsEmptyState({
-  orgName,
-  computeReady,
-  refreshing,
-  onPrimary,
-  onRefresh,
-}: {
-  orgName: string | null;
-  computeReady: boolean;
-  refreshing: boolean;
-  onPrimary: () => void;
-  onRefresh: () => void;
-}) {
-  return (
-    <div
-      className="mx-auto my-8 flex w-full max-w-lg flex-col items-center rounded-xl border border-hairline bg-card px-6 py-8 text-center"
-      data-testid="cloud-vms-empty"
-    >
-      <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-hairline bg-well text-muted-foreground">
-        <Cloud className="size-5" />
-      </div>
-      <h2 className="text-base font-semibold text-foreground">
-        {orgName ? `No Cloud VMs in ${orgName}` : "No Cloud VMs yet"}
-      </h2>
-      <p className="mt-1.5 max-w-md text-xs text-muted-foreground">
-        {computeReady
-          ? "Spin up a persistent Cloud VM with a live interactive Linux desktop, coding agents, and 1-click team sharing."
-          : "Finish setting up cloud compute for your organization to launch interactive Cloud VMs and multiplayer workspaces."}
-      </p>
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        <Button variant="accent" size="sm" onClick={onPrimary} data-testid="cloud-vms-empty-primary">
-          {computeReady ? (
-            <>
-              <Plus /> New Cloud VM
-            </>
-          ) : (
-            <>
-              <Settings2 /> Set up Cloud VMs
-            </>
-          )}
-        </Button>
-        <Button variant="outline" size="sm" disabled={refreshing} onClick={onRefresh} data-testid="cloud-vms-empty-refresh">
-          {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
-          Refresh
-        </Button>
-      </div>
-    </div>
   );
 }

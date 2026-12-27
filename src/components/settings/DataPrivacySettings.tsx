@@ -12,7 +12,7 @@ export function PrivacyEmptyState() {
 
 /** What data privacy mode turns off, each with what it covers (design 14.20). */
 const TURNED_OFF: readonly { label: string; detail: string }[] = [
-  { label: "Cloud workspaces", detail: "organisation sections in the sidebar, sharing, previews and the cloud desktop" },
+  { label: "Cloud VMs", detail: "organisation sections in the sidebar, sharing, previews and the cloud desktop" },
   { label: "Organisations", detail: "their pages, members and the work status teammates see" },
   { label: "Remote control and pairing", detail: "phones and other computers that control this one" },
   { label: "MCP servers from organisation config", detail: "servers an organisation adds to your agents" },
@@ -42,7 +42,7 @@ export function DataPrivacySettings({ inCard = false }: { inCard?: boolean } = {
       <RegisteredSetting
         setting="account.dataPrivacy"
         titleAccessory={privacy.managed ? (
-          <span className="inline-flex items-center gap-1 rounded-md bg-well px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
+          <span className="inline-flex items-center gap-1 rounded-md bg-well px-1.5 py-0.5 text-xs font-normal text-muted-foreground">
             <Lock className="size-3" aria-hidden /> Managed by your organisation
           </span>
         ) : undefined}
@@ -61,7 +61,7 @@ export function DataPrivacySettings({ inCard = false }: { inCard?: boolean } = {
       />
       {card && (
         <div className="pb-3.5">
-          <p className="mt-1 text-2xs font-medium uppercase tracking-wider text-faint">Turned off while it’s on</p>
+          <p className="mt-1 text-xs font-medium text-faint">Turned off while it’s on</p>
           <ul className="mt-2 flex flex-col gap-1.5 text-xs text-muted-foreground">
             {TURNED_OFF.map((item) => (
               <li key={item.label} className="flex items-start gap-2">

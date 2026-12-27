@@ -36,7 +36,7 @@ const server = await createCheckServer({ server: { host: "127.0.0.1" }, plugins:
 
 /** Sideways overflow of the editor, and pairs of fields drawn over each other. */
 const measure = () => {
-  const scroller = document.querySelector(".automation-workspace .overflow-y-auto");
+  const scroller = document.querySelector(".automation-workspace :is(.overflow-y-scroll, .overflow-y-auto)");
   const grid = document.querySelector(".automation-editor-grid");
   const fields = [...grid.children].filter((el) => el.getBoundingClientRect().height > 0);
   const overlaps = [];

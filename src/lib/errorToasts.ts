@@ -4,7 +4,7 @@ import { errorMessage } from "@/lib/api";
 /**
  * Failed actions, said where the reader will see them (PRO-326). Any part of
  * the app calls `showError` with what it could not do and the error it got;
- * the toast area shows it as "Something went wrong" until the reader closes
+ * the toast area shows it, headed by what failed, until the reader closes
  * it, with the full text one click from the clipboard for a bug report.
  *
  * Only what the failing call reported is shown: the action, written by the
@@ -20,7 +20,7 @@ export interface ErrorToast {
   count: number;
   at: number;
   /**
-   * The toast's own heading, in place of "Something went wrong" (PRO-291):
+   * The toast's own heading, in place of the action (PRO-291):
    * then `action` and `cause` are its body, said apart and not joined.
    */
   title?: string;

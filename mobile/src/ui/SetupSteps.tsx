@@ -48,8 +48,8 @@ export function SetupSteps({ steps, testID }: { steps: readonly SetupStep[]; tes
 
 function Mark({ state, number }: { state: SetupStepState; number: number }) {
   const { palette } = useTheme();
-  if (state === "done") return <View testID="setup-step-mark" style={[styles.mark, { backgroundColor: `${palette.success}29`, borderColor: "transparent" }]}><Check size={14} color={palette.success} /></View>;
-  if (state === "failed") return <View testID="setup-step-mark" style={[styles.mark, { backgroundColor: `${palette.danger}29`, borderColor: "transparent" }]}><TriangleAlert size={13} color={palette.danger} /></View>;
+  if (state === "done") return <View testID="setup-step-mark" style={[styles.mark, { backgroundColor: "transparent", borderColor: "transparent" }]}><Check size={14} color={palette.success} /></View>;
+  if (state === "failed") return <View testID="setup-step-mark" style={[styles.mark, { borderColor: "transparent" }]}><TriangleAlert size={13} color={palette.danger} /></View>;
   const next = state === "next";
   return <View testID="setup-step-mark" style={[styles.mark, next ? { backgroundColor: palette.accent, borderColor: "transparent" } : { backgroundColor: palette.raised, borderColor: palette.border }]}>
     {/* A number in a circle of fixed size, as the tick and the warning beside it are: it keeps its size (PRO-563). */}

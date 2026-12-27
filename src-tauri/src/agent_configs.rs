@@ -1,5 +1,5 @@
 //! Copy MCP servers, slash commands and skills between Claude Code and Codex
-//! (PRO-153, Settings › General › Copy agent configs, design 09.05).
+//! (PRO-153, Settings → General → Copy agent configs, design 09.05).
 //!
 //! What is compared, in the reader's own homes (`$CLAUDE_CONFIG_DIR` and
 //! `$CODEX_HOME` move them, as they move the CLIs):
@@ -1699,7 +1699,7 @@ pub(crate) fn install_skill(homes: &Homes, source: &Path, name: &str, side: Dire
 
 // ------------------------------------------------------------------ managed servers (PRO-239)
 
-/// How a server that Settings › MCP manages is reached. A secret is never
+/// How a server that Settings → MCP servers manages is reached. A secret is never
 /// written here: each is named by the variable TerminalX puts in the
 /// environment of the agents it starts, and the agents read it from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1729,7 +1729,7 @@ impl Managed {
     }
 }
 
-/// A server found in an agent's own file, for Settings › MCP's import.
+/// A server found in an agent's own file, for Settings → MCP servers's import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     pub name: String,
@@ -1752,7 +1752,7 @@ fn found_of(name: &str, server: &Server) -> Option<Found> {
     let target = match server.transport.as_ref().ok()? {
         Transport::Stdio { command, args, env } => FoundTarget::Command { command: command.clone(), args: args.clone(), env: env.iter().map(|(k, v)| (k.clone(), render(v))).collect() },
         Transport::Http { url, headers } => FoundTarget::Url { url: url.clone(), headers: headers.iter().map(|(k, v)| (k.clone(), render(v))).collect() },
-        // Settings › MCP writes streamable HTTP only; an SSE server stays as the person set it up.
+        // Settings → MCP servers writes streamable HTTP only; an SSE server stays as the person set it up.
         Transport::Sse { .. } => return None,
     };
     Some(Found { name: name.to_string(), target })
@@ -1890,7 +1890,7 @@ fn sync_file(path: &Path, servers: &[(String, Transport)], drop: &BTreeSet<Strin
     Ok(true)
 }
 
-/// The server names in the two files Settings › MCP writes (`~/.claude.json`,
+/// The server names in the two files Settings → MCP servers writes (`~/.claude.json`,
 /// Codex's `config.toml`), whoever added them; a file not there has none.
 pub(crate) fn managed_names(homes: &Homes) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let names = |path: &Path, parse: fn(&str) -> Result<BTreeMap<String, Server>>| -> Result<BTreeSet<String>> {
@@ -1902,7 +1902,7 @@ pub(crate) fn managed_names(homes: &Homes) -> Result<(BTreeSet<String>, BTreeSet
     Ok((names(&homes.claude_json, claude_servers_of)?, names(&homes.codex_toml(), codex_servers_of)?))
 }
 
-/// Bring Claude Code's and Codex's own files to the servers Settings › MCP
+/// Bring Claude Code's and Codex's own files to the servers Settings → MCP servers
 /// manages: `claude` and `codex` are what each should hold, and `drop` the
 /// names it wrote before and no longer wants in that agent. Servers the
 /// person added themselves are never touched: the caller leaves their names

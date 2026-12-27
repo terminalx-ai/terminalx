@@ -179,7 +179,7 @@ export function StatusStripe({ status }: { status: TabStatus }) {
 /** Small tag after a row's label, such as a workspace kind; `mono` draws a truncated branch name. */
 export function RowChip({ mono, title, children }: { mono?: boolean; title?: string; children: ReactNode }) {
   return (
-    <span title={title} className={mono ? "max-w-20 shrink-0 truncate rounded-sm bg-veil-raised px-1.5 font-mono text-xs text-faint" : "shrink-0 rounded-sm bg-veil-raised px-1.5 text-xs text-faint"}>
+    <span title={title} className={mono ? "max-w-20 shrink-0 truncate font-mono text-xs text-faint" : "shrink-0 text-xs text-faint"}>
       {children}
     </span>
   );

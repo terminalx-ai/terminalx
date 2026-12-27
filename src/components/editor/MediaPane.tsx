@@ -50,8 +50,8 @@ function DirectImagePane({ entry, visible }: { entry: FileEditorEntry; visible: 
   }, [visible]);
   const src = entry.previewSrc!;
   return (
-    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-card outline-none" data-testid="direct-media">
-      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
+    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-background outline-none" data-testid="direct-media">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.name}</span>
       </div>
       {error ? (
@@ -218,10 +218,10 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
     link.remove();
   };
   return (
-    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-card outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
+    <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-background outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
     }}>
-      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3 text-xs">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.rel}</span>
         <span className="ml-auto shrink-0 text-faint">Cloud · read-only</span>
         <Button variant="ghost" size="icon-xs" aria-label="Download media" disabled={!media} onClick={download}><Download /></Button>
@@ -231,7 +231,7 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
         File changed in the workspace. Reload to view the latest version.
         <Button variant="outline" size="xs" onClick={reload}>Reload</Button>
       </div>}
-      {!source ? <p role="status" className="p-4 text-sm text-muted-foreground">Open the cloud workspace to view {entry.name}.</p>
+      {!source ? <p role="status" className="p-4 text-sm text-muted-foreground">Open the cloud VM to view {entry.name}.</p>
         : error ? <div role="alert" className="space-y-3 p-4 text-sm text-muted-foreground">
           <p>Cannot preview {entry.name}.</p><p>{error}</p>
           <Button variant="outline" size="sm" onClick={reload}>Retry</Button>
@@ -255,7 +255,7 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
     setZoom((z) => Math.max(0.05, Math.min(8, (z ?? fit) * factor)));
   };
   return <>
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-card px-2.5 py-1 text-xs">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-background px-2.5 py-1 text-xs">
       <Button variant="ghost" size="xs" onClick={() => { setZoom(null); host.current?.scrollTo(0, 0); }}>Fit</Button>
       <Button variant="ghost" size="xs" onClick={() => setZoom(1)}>Actual size</Button>
       <Button variant="ghost" size="icon-xs" aria-label="Zoom out" disabled={!size} onClick={() => changeZoom(1 / 1.25)}><ZoomOut /></Button>

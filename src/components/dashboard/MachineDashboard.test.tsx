@@ -83,16 +83,19 @@ async function machineSessions(machine: PairedMachine, sessions: { id: string; s
 
 const rowNames = () => within(screen.getByRole("table", { name: "Sessions" })).getAllByRole("row").slice(1).map((r) => r.querySelector("[data-session-title]")?.textContent);
 const openMenu = (name: string | RegExp) => fireEvent.pointerDown(screen.getByRole("button", { name }), { button: 0, ctrlKey: false, pointerType: "mouse" });
-/** The view lives in the Display menu (02.15). */
 async function showTable() {
-  openMenu("Display");
-  fireEvent.click(await screen.findByRole("button", { name: "Table" }));
-  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+}
+/** The Filter button's Where line, with its places. */
+async function openWhere() {
+  openMenu(/^Filter/);
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Where/ }));
+  await screen.findByRole("menuitem", { name: /^All machines/ });
+  return within(screen.getAllByRole("menu").at(-1)!);
 }
 
 beforeEach(async () => {
-  setPrefs({ dashboard: DEFAULT_DASHBOARD_PREFERENCES });
+  setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "board" } });
   state.sessions = [local("Notarize release builds")];
   state.cloud = [cloudSession("Push org events")];
   state.machines = [MINI, SERVER];
@@ -135,8 +138,8 @@ it("adds a Where column after Project: This Mac, the machine's name, or Cloud", 
   await showTable();
   const table = within(screen.getByRole("table", { name: "Sessions" }));
   const headers = table.getAllByRole("columnheader").map((header) => header.textContent);
-  expect(headers.slice(0, 3)).toEqual(["Session", "Project", "Where"]);
-  const where = (name: string) => within(screen.getByRole("row", { name: new RegExp(name) })).getAllByRole("cell")[2];
+  expect(headers.slice(0, 4)).toEqual(["Session", "Status", "Project", "Where"]);
+  const where = (name: string) => within(screen.getByRole("row", { name: new RegExp(name) })).getAllByRole("cell")[3];
   expect(where("Notarize").textContent).toBe("This computer");
   expect(where("Bisect").textContent).toBe("Mac mini");
   expect(where("Bisect").querySelector('[data-icon="monitor"]')).not.toBeNull();
@@ -149,11 +152,10 @@ it("adds a Where column after Project: This Mac, the machine's name, or Cloud", 
   expect(rowNames()).toEqual(["Push org events", "Nightly soak run", "Add read markers", "Bisect the flaky relay e2e", "Notarize release builds"]);
 });
 
-it("filters by machine from the All machines menu, with a count for each", async () => {
+it("filters by machine from the Filter button, with a count for each", async () => {
   render(<AgentDashboard />);
   await showTable();
-  openMenu(/All machines/);
-  const menu = within(await screen.findByRole("menu"));
+  const menu = await openWhere();
   const count = (name: string) => menu.getByRole("menuitem", { name: new RegExp(name) }).getAttribute("data-place-count");
   expect(menu.getAllByRole("menuitem").map((item) => item.textContent?.replace(/\d+$/, ""))).toEqual(["All machines", "This computer", "Mac mini", "dev-server", "Cloud"]);
   expect([count("All machines"), count("This computer"), count("Mac mini"), count("dev-server"), count("Cloud")]).toEqual(["5", "1", "2", "1", "1"]);
@@ -162,21 +164,24 @@ it("filters by machine from the All machines menu, with a count for each", async
 
   fireEvent.click(menu.getByRole("menuitem", { name: /Mac mini/ }));
   expect(rowNames()?.sort()).toEqual(["Add read markers", "Bisect the flaky relay e2e"]);
-  expect(screen.getByRole("button", { name: /Mac mini/ })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Remove filter: Mac mini" })).toBeDefined();
 });
 
 it("leaves out Cloud when there is no cloud session", async () => {
   state.cloud = [];
   render(<AgentDashboard />);
-  openMenu(/All machines/);
-  const menu = within(await screen.findByRole("menu"));
+  const menu = await openWhere();
   expect(menu.queryByRole("menuitem", { name: /Cloud/ })).toBeNull();
 });
 
 it("looks as it always did while no machine is paired (PRO-360)", async () => {
   state.machines = [];
   render(<AgentDashboard />);
-  expect(screen.queryByRole("button", { name: /All machines/ })).toBeNull();
+  openMenu(/^Filter/);
+  await screen.findByRole("menuitem", { name: /^Project/ });
+  expect(screen.queryByRole("menuitem", { name: /^Where/ })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(screen.queryByText(/on Mac mini/)).toBeNull();
   await showTable();
   const table = within(screen.getByRole("table", { name: "Sessions" }));
@@ -188,7 +193,9 @@ it("keeps sessions from paired machines in Mine", async () => {
   state.cloud = [];
   setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table" } });
   render(<AgentDashboard />);
-  fireEvent.click(screen.getByRole("button", { name: /^Mine/ }));
+  openMenu(/^Filter/);
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^People/ }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Mine/ }));
   expect(rowNames()).toEqual(expect.arrayContaining([
     "Notarize release builds", "Bisect the flaky relay e2e", "Add read markers", "Nightly soak run",
   ]));

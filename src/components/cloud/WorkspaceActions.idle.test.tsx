@@ -108,7 +108,7 @@ describe("the workspace menu's Stop when idle", () => {
     await openIdleMenu();
     const choices = await screen.findAllByRole("menuitemradio");
     expect(choices.map((choice) => choice.textContent)).toEqual(["5 minutes", "10 minutes", "15 minutes", "30 minutes"]);
-    expect(screen.getByText("Your organization stops idle workspaces after at most 30 minutes, so Never is not offered.")).toBeTruthy();
+    expect(screen.getByText("Your organization stops idle VMs after at most 30 minutes, so Never is not offered.")).toBeTruthy();
   });
 
   it("shows a window set before the cap as it is, without offering it again", async () => {

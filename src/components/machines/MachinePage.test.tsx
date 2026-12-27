@@ -390,14 +390,13 @@ describe("the machine's projects (21.10, PRO-351)", () => {
     mocks.catalog = { entry: { source: "live" }, projects: [node("tx-review-lab", 2), node("terminalx-server", 0)], sessions: [] };
   };
 
-  it("lists them between Agents and Resources, each with its folder and sessions, with Add a project", async () => {
+  it("lists them first, before Agents and Resources, each with its folder and sessions, with Add a project", async () => {
     live();
     attach(DEV, fakeClient());
     render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
     const section = screen.getByTestId("machine-projects-section");
     const order = [...screen.getByTestId("machine-page").querySelectorAll("section")].map((el) => el.getAttribute("aria-label"));
-    expect(order.indexOf("Projects")).toBe(order.indexOf("Agents") + 1);
-    expect(order.indexOf("Resources")).toBe(order.indexOf("Projects") + 1);
+    expect(order.slice(0, 3)).toEqual(["Projects", "Agents", "Resources"]);
     const rows = within(section).getAllByTestId("machine-page-project");
     expect(rows.map((row) => within(row).getByTestId("machine-project-sessions").textContent)).toEqual(["2 sessions", "No sessions"]);
     expect(within(rows[0]).getByTestId("machine-project-path").textContent).toBe("/home/paresh/code/tx-review-lab");
@@ -586,7 +585,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
       }),
     );
     expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
-    expect(modal.textContent).toContain("terminalx://pair?code=PAIRCODE7");
+    expect(within(modal).getByRole("button", { name: "Copy pairing link" }).title).toBe("terminalx://pair?code=PAIRCODE7");
 
     // Incoming phone scan emits pending fingerprint -> user clicks Allow
     act(() =>
@@ -597,7 +596,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
         deviceName: "iPhone 16 Pro",
       }),
     );
-    expect((await within(modal).findByTestId("ssh-phone-pair-fingerprint")).textContent).toBe("CEF4·2468·FE26·9E4B");
+    expect(within(await within(modal).findByTestId("ssh-phone-pair-fingerprint")).getByLabelText("Fingerprint CEF4·2468·FE26·9E4B")).toBeTruthy();
     expect(modal.textContent).toContain("iPhone 16 Pro");
 
     fireEvent.click(within(modal).getByTestId("ssh-phone-pair-allow"));
@@ -703,14 +702,14 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     fireEvent.click(within(screen.getByTestId("machine-anywhere-access")).getByTestId("ssh-pair-phone-button"));
     const modal = await screen.findByTestId("ssh-pair-phone-modal");
     const callout = await within(modal).findByTestId("ssh-phone-loopback-callout");
-    expect(callout.textContent).toContain("This machine is locked to loopback-only SSH mode.");
-    expect(callout.textContent).toContain("Enable Relay & Anywhere Access so your phone can connect securely from anywhere.");
+    expect(callout.textContent).toContain("It answers only over SSH.");
+    expect(callout.textContent).toContain("your phone reaches it from anywhere through the encrypted relay.");
     expect(within(modal).queryByTestId("ssh-phone-qr-box")).toBeNull();
 
     // Secondary toggle reveals loopback QR anyway and allows returning to Relay setup
     fireEvent.click(within(modal).getByTestId("ssh-phone-show-loopback-toggle"));
     expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
-    fireEvent.click(within(modal).getByRole("button", { name: "Back to Relay setup" }));
+    fireEvent.click(within(modal).getByRole("button", { name: "Back to signing it in" }));
     expect(await within(modal).findByTestId("ssh-phone-loopback-callout")).toBeTruthy();
 
     // Trigger Relay & Anywhere Access inline from inside the Phone QR modal
@@ -736,7 +735,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() => expect(pairCalls).toBe(2));
     expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
     expect(within(modal).queryByTestId("ssh-phone-loopback-callout")).toBeNull();
-    expect(modal.textContent).toContain(relayOffer.link);
+    expect(within(modal).getByRole("button", { name: "Copy pairing link" }).title).toBe(relayOffer.link);
   });
 });
 
@@ -774,7 +773,7 @@ describe("Pairing a phone with a server paired by code (machine/11)", () => {
     await waitFor(() => expect(mocks.qr).toHaveBeenCalledWith(LINK, expect.anything()));
     expect(calls("machine_phone_decide")).toEqual([]);
     scanned = true;
-    expect((await screen.findByTestId("ssh-phone-pair-fingerprint", {}, { timeout: 3000 })).textContent).toBe(FINGERPRINT);
+    expect(within(await screen.findByTestId("ssh-phone-pair-fingerprint", {}, { timeout: 3000 })).getByLabelText(`Fingerprint ${FINGERPRINT}`)).toBeTruthy();
     // The question is the app's own: the page has no Allow of its own.
     expect(screen.getByTestId("machine-phone-asked")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();

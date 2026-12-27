@@ -496,7 +496,7 @@ describe("dashboard preferences", () => {
   });
   it("recovers from malformed dashboard preferences", async () => {
     localStorage.setItem("raccoon.prefs", JSON.stringify({ dashboard: { view: "unknown", sort: null, hiddenColumns: ["branch", "branch", 12] } }));
-    expect((await import("./prefs")).getPrefs().dashboard).toEqual({ view: "board", sort: { column: "updated", direction: "desc" }, hiddenColumns: ["branch", "pr", "created"], compact: false, owners: [], columnSet: 2 });
+    expect((await import("./prefs")).getPrefs().dashboard).toEqual({ view: "list", sort: { column: "updated", direction: "desc" }, hiddenColumns: ["branch", "pr", "created"], compact: false, owners: [], columnSet: 2 });
   });
 });
 

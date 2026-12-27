@@ -13,12 +13,12 @@ export interface ComposerPlaceholderState {
   editingHeldIndex?: number | null;
 }
 
-export const IDLE_PLACEHOLDER = "Ask, build, or describe the next step";
-export const WORKING_STEER_PLACEHOLDER = "Send a follow-up — it waits until the agent pauses";
-export const WORKING_HOLD_PLACEHOLDER = "Hold a follow-up until the turn ends";
-export const PLAN_OPEN_PLACEHOLDER = "Give feedback on the plan, or approve it above";
+export const IDLE_PLACEHOLDER = "Say what you want done";
+export const WORKING_STEER_PLACEHOLDER = "Add something. It reads this at its next pause";
+export const WORKING_HOLD_PLACEHOLDER = "Add something. It is sent when this turn ends";
+export const PLAN_OPEN_PLACEHOLDER = "Say what to change, or approve the plan above";
 export const VIEW_ONLY_PLACEHOLDER = "Only the person driving this tab can send";
-export const WAKING_PLACEHOLDER = "The cloud workspace is waking up; sending opens when it's ready";
+export const WAKING_PLACEHOLDER = "The cloud VM is waking up; sending opens when it's ready";
 
 export function editingHeldPlaceholder(index: number): string {
   return `Editing held message ${index} · esc cancels`;

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { setPrefs } from "@/lib/prefs";
 import { announceProjectAdded } from "@/lib/projectAdded";
+import { setupGuideUp } from "@/lib/quickSetup";
 import { addProject, startSessionIn } from "@/lib/sessions";
 import type { Project, SessionEntry } from "@/types/session";
 
@@ -130,13 +131,15 @@ function focusComposer() {
 
 /**
  * Attach the folder at `path` as a project and land on its new-session view, ready to type.
- * With `openSession: false` the project is only added (and announced): whatever is open stays.
+ * With `openSession: false` the project is only added (and announced): whatever is open stays. So it is by itself while
+ * the setup guide is up, which goes on with its next step.
  */
-export async function attachProject(path: string, { openSession = true }: { openSession?: boolean } = {}): Promise<Project> {
+export async function attachProject(path: string, { openSession = !setupGuideUp() }: { openSession?: boolean } = {}): Promise<Project> {
   const project = await addProject(path);
   setPrefs({ lastProject: project.path });
   if (openSession) startSessionIn(project.path, null);
-  announceProjectAdded(project);
+  // The guide ticks the step it was on, which says it better than a notice over it.
+  if (!setupGuideUp()) announceProjectAdded(project);
   if (openSession) focusComposer();
   return project;
 }
@@ -192,7 +195,7 @@ export async function chooseTemplateFolder(): Promise<string | null> {
 
 const templateSettingsListeners = new Set<() => void>();
 
-/** Ask the app shell to open Settings › Project templates, where the reader's own templates are added. */
+/** Ask the app shell to open Settings → Project templates, where the reader's own templates are added. */
 export function requestTemplateSettings() {
   for (const listener of [...templateSettingsListeners]) listener();
 }
@@ -204,10 +207,16 @@ export function onTemplateSettingsRequest(listener: () => void): () => void {
   };
 }
 
+/** Ask for the folder of a project. Null when the reader backed out. */
+export async function chooseProjectFolder(): Promise<string | null> {
+  const dir = await openDialog({ directory: true, multiple: false, title: "Open a project" });
+  return typeof dir === "string" ? dir : null;
+}
+
 /** "Open local project": the folder picker, then `attachProject`. Null when the reader backed out. */
 export async function openLocalProject(): Promise<Project | null> {
-  const dir = await openDialog({ directory: true, multiple: false, title: "Open a project" });
-  return typeof dir === "string" ? attachProject(dir) : null;
+  const dir = await chooseProjectFolder();
+  return dir ? attachProject(dir) : null;
 }
 
 /** Ask for a folder to put a project in, starting from `current`. Null when the reader backed out. */
@@ -216,19 +225,20 @@ export async function chooseProjectsDir(current: string | null): Promise<string 
   return typeof dir === "string" ? dir : null;
 }
 
-export type ProjectStartDialog = "github" | "quick";
+/** The ways into the "Add a project" dialog: a folder that is here, a repository to clone, a new project. */
+export type ProjectStartDialog = "local" | "github" | "quick";
 
 let dialog: ProjectStartDialog | null = null;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-/** Open "Open GitHub project" or "Create a project" (Quick start), or close whichever is open. */
+/** Open "Add a project" on one of its ways in, or close it. */
 export function openProjectStart(next: ProjectStartDialog | null) {
   dialog = next;
   for (const listener of [...listeners]) listener();
 }
 
-/** Whether one of the two dialogs is open. */
+/** Whether that dialog is open. */
 export function projectStartDialogOpen(): boolean {
   return dialog !== null;
 }
@@ -242,7 +252,7 @@ export function useProjectStartDialog(): ProjectStartDialog | null {
 }
 
 export interface StartAction {
-  id: "local" | ProjectStartDialog;
+  id: ProjectStartDialog;
   label: string;
   hint: string;
   run: () => void | Promise<unknown>;

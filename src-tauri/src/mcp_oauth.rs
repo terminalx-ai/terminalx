@@ -597,7 +597,7 @@ impl McpOAuthState {
         if !pin_ok {
             return Err(OAuthError::new(
                 "invalid_pin",
-                "Invalid or expired 6-digit TerminalX Consent PIN. Generate a fresh PIN in TerminalX Settings › MCP › External MCP Server.",
+                "Invalid or expired 6-digit TerminalX Consent PIN. Generate a fresh PIN in TerminalX Settings → MCP servers → Let other apps use TerminalX.",
             ));
         }
 
@@ -951,7 +951,7 @@ pub fn render_consent_html(
 <body>
   <div class="card">
     <h1>Authorize {client_name}</h1>
-    <p>An external agent is requesting MCP access to TerminalX on this computer. Enter the 6-digit Consent PIN from <strong>TerminalX → Settings → MCP → External MCP Server</strong> to approve.</p>
+    <p>An external agent is requesting MCP access to TerminalX on this computer. Enter the 6-digit Consent PIN from <strong>TerminalX → Settings → MCP servers → Let other apps use TerminalX</strong> to approve.</p>
     <div class="meta"><strong>Redirect URI:</strong> {redirect}</div>
     {error_html}
     <form method="POST" action="/oauth/authorize">

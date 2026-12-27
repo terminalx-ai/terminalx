@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // PRO-263: two live transcripts side by side, a divider moved by a real pointer
 // and a real xterm resizing with its pane, in the built app's WebKit. Since
-// 3a43c2eda the way in is the header's split button, not a dragged tab.
+// 3a43c2eda the way in is a menu of the title bar, not a dragged tab: Split pane under ⋮.
 // Run after pnpm build; PANE_SPLIT_SHOTS optionally captures light and dark.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openAgentTab, serve } from "./harness.mjs";
+import { launch, open, openAgentTab, pressSplit, serve } from "./harness.mjs";
 import { runParked } from "./parked.mjs";
 
 function setup() {
@@ -97,8 +97,7 @@ try {
 
     // Split right · Chat adds a pane that has the focus; the palette picks the chat it shows.
     await openReview(page);
-    await page.getByTestId("split-pane-trigger").click();
-    await page.getByTestId("split-horizontal-chat").click();
+    await pressSplit(page, "split-horizontal-chat");
     await paneHeaders.nth(1).waitFor();
     await openAgentTab(page, "Agent a2");
     await paneHeaders.nth(1).getByText("Agent a2", { exact: true }).waitFor();
@@ -137,8 +136,7 @@ try {
     // A terminal beside them is told its size when it opens, and again when its pane changes.
     await page.locator('[data-testid^="split-pane-close-"]').last().click();
     await paneHeaders.nth(1).waitFor({ state: "detached" });
-    await page.getByTestId("split-pane-trigger").click();
-    await page.getByTestId("split-horizontal-terminal").click();
+    await pressSplit(page, "split-horizontal-terminal");
     await paneHeaders.nth(1).waitFor();
     await page.waitForFunction(() => window.__RESIZES__.some((entry) => entry.cols > 0));
     const cols = await page.evaluate(() => window.__RESIZES__.findLast((entry) => entry.cols > 0).cols);
@@ -151,8 +149,7 @@ try {
     if (shots) await page.screenshot({ path: join(shots, `${colorScheme}-terminal.png`) });
 
     // Exit split layout puts the one chat back.
-    await page.getByTestId("split-pane-trigger").click();
-    await page.getByTestId("split-exit-layout").click();
+    await pressSplit(page, "split-exit-layout");
     await paneHeaders.first().waitFor({ state: "detached" });
     assert.equal((await chats()).length, 1);
     assert.deepEqual(errors, []);
@@ -167,8 +164,7 @@ try {
 
     const again = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra, colorScheme });
     await openReview(again);
-    await again.getByTestId("split-pane-trigger").click();
-    await again.getByTestId("split-horizontal-chat").click();
+    await pressSplit(again, "split-horizontal-chat");
     await again.locator('main [data-testid^="split-pane-header-"]').nth(1).waitFor();
     // A split is a layout someone made: it should still be there after a restart.
     await again.reload();

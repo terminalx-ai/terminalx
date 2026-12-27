@@ -192,7 +192,7 @@ describe("per-person Admin grants", () => {
     dialog();
     const select = await screen.findByRole("combobox", { name: "Role for Alice" });
     chooseRole(select, "driver");
-    expect(await screen.findByText("A workspace must have at least one admin.")).toBeTruthy();
+    expect(await screen.findByText("A VM must have at least one admin.")).toBeTruthy();
     expect(selectValue(select)).toBe("manager");
   });
 });
@@ -239,19 +239,19 @@ describe("General access", () => {
     }, "account-1");
   });
 
-  it.each(["different organization", "legacy response", "private workspace"])("hides controls for a %s", async (scenario) => {
+  it.each(["different organization", "legacy response", "private VM"])("hides controls for a %s", async (scenario) => {
     enable(scenario === "different organization" ? "org-2" : "org-1");
     if (scenario === "legacy response") listed.generalAccess = undefined;
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments"
-      accessMode={scenario === "private workspace" ? "private" : "organization"} onClose={() => undefined} />);
+      accessMode={scenario === "private VM" ? "private" : "organization"} onClose={() => undefined} />);
     await screen.findByTestId("cloud-share-row");
     expect(screen.queryByRole("heading", { name: "General access" })).toBeNull();
   });
 
-  it.each(["workspace capability", "share management"])("shows Everyone Read without edits when missing %s", async (authority) => {
+  it.each(["VM capability", "share management"])("shows Everyone Read without edits when missing %s", async (authority) => {
     enable();
     listed.generalAccess = everyone;
-    if (authority === "workspace capability") listed.capabilities!.canChangeGeneralAccess = false;
+    if (authority === "VM capability") listed.capabilities!.canChangeGeneralAccess = false;
     else listed.you = { role: "viewer", canManageShares: false, canApprove: false };
     dialog();
     expect(await screen.findByText("Everyone at org-1")).toBeTruthy();
@@ -267,7 +267,7 @@ describe("General access", () => {
     });
     dialog();
     fireEvent.click(await selectEveryone());
-    expect(await screen.findByText(/Workspace access changed/)).toBeTruthy();
+    expect(await screen.findByText(/VM access changed/)).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save General access" })).toBeNull());
     expect(mocks.shares).toHaveBeenCalledTimes(2);
     expect(mocks.generalAccessPut).toHaveBeenCalledTimes(1);
@@ -389,11 +389,11 @@ describe("share dialog", () => {
 
     mocks.put.mockRejectedValueOnce({ code: "cloud_workspace_share_requires_organization_access", status: 409 });
     fireEvent.click(screen.getByRole("button", { name: /Share/ }));
-    await waitFor(() => expect(screen.getByTestId("cloud-share-error").textContent).toBe("Make the workspace visible to the organization first."));
+    await waitFor(() => expect(screen.getByTestId("cloud-share-error").textContent).toBe("Make the VM visible to the organization first."));
 
     expect(shareErrorMessage({ code: "cloud_workspace_share_limit" })).toMatch(/maximum number of people \(64\)/);
     expect(shareErrorMessage({ code: "cloud_workspace_share_forbidden" })).toBe(
-      "Only organization admins and the workspace's creator can change who it is shared with.",
+      "Only organization admins and the VM's creator can change who it is shared with.",
     );
   });
 
@@ -465,14 +465,14 @@ describe("share dialog", () => {
     expect(withOptions(screen.getByRole("combobox", { name: "Add person" }), (listbox) => within(listbox).queryByText(/Bob/))).toBeNull();
     expect(shareErrorMessage({ code: "cloud_workspace_share_credential_restricted" })).toMatch(/agent login that only owners and admins may use/);
     // A creator's personal route credential (PRO-18) handed to the running workspace keeps it theirs alone until it restarts.
-    expect(shareErrorMessage({ code: "cloud_workspace_share_personal_route" })).toMatch(/handed its creator's own model credential.*can't be opened to the organization or shared with Can send yet.*stops and resumes the workspace/);
+    expect(shareErrorMessage({ code: "cloud_workspace_share_personal_route" })).toMatch(/handed its creator's own model credential.*can't be opened to the organization or shared with Can send yet.*stops and wakes the VM/);
   });
 
   it("tells the organization's owner they are the Owner, and an admin that they are an Admin", async () => {
     // The API's role for both is `manager`; the roster (or the account) says which.
     dialog();
     await waitFor(() => expect(screen.getByTestId("cloud-share-you").textContent).toBe("You are the owner"));
-    expect(screen.getByTestId("cloud-share-you").title).toBe("Owner (the organization's owner: manages this workspace and who it is shared with)");
+    expect(screen.getByTestId("cloud-share-you").title).toBe("Owner (the organization's owner: manages this VM and who it is shared with)");
     cleanup();
 
     // The account's own organization list wins over the roster, and is there before the roster loads.
@@ -480,7 +480,7 @@ describe("share dialog", () => {
     account.status = { ...account.status, identity: { organizationId: "org-1", email: "me@example.com", name: "Me", organization: "Acme" }, organizations: [{ id: "org-1", name: "Acme", role: "admin" }] };
     dialog();
     expect((await screen.findByTestId("cloud-share-you")).textContent).toBe("You are an admin");
-    expect(screen.getByTestId("cloud-share-you").title).toBe("Admin (an organization admin: manages this workspace and who it is shared with)");
+    expect(screen.getByTestId("cloud-share-you").title).toBe("Admin (an organization admin: manages this VM and who it is shared with)");
     account.status = before;
   });
 
@@ -489,20 +489,20 @@ describe("share dialog", () => {
     expect(yourAccessText(manager, "owner")).toMatch(/^Owner \(/);
     expect(yourAccessText(manager, "admin")).toMatch(/^Admin \(/);
     expect(yourAccessText(manager, null)).toMatch(/^Admin \(/);
-    expect(yourAccessText(manager, "member")).toMatch(/^Workspace Admin \(/);
+    expect(yourAccessText(manager, "member")).toMatch(/^VM admin \(/);
     expect(yourAccessText(manager, "owner", true)).toMatch(/^Creator \(/);
     expect(yourAccessText({ ...manager, canApprove: false }, null)).not.toContain("can approve");
     // A plain member who created the workspace drives it and manages its shares.
-    expect(yourAccessText({ role: "driver", canApprove: true, canManageShares: true }, "member", true)).toMatch(/^Creator \(you created this workspace/);
+    expect(yourAccessText({ role: "driver", canApprove: true, canManageShares: true }, "member", true)).toMatch(/^Creator \(you created this VM/);
     expect(yourAccessText({ role: "driver", canApprove: true, canManageShares: true }, "member")).toMatch(/^Driver \(/);
     expect(yourAccessText({ role: "driver", canApprove: false, canManageShares: true }, "member", true)).not.toContain("approve permissions and manage");
-    expect(shareErrorMessage({ code: "cloud_workspace_last_admin" })).toBe("A workspace must have at least one admin.");
+    expect(shareErrorMessage({ code: "cloud_workspace_last_admin" })).toBe("A VM must have at least one admin.");
     expect(shareErrorMessage({ code: "cloud_workspace_group_manager_unsupported" })).toBe("Admin access can only be granted to a person.");
     expect(shareErrorMessage({ code: "cloud_workspace_runtime_unsupported" })).toContain("not supported");
     expect(yourAccessText({ role: "driver", canApprove: false, canManageShares: false }, "member")).toBe("Driver (can send to agents; typing in terminals also needs the right to approve permissions)");
     expect(yourAccessText({ role: "driver", canApprove: true, canManageShares: false }, "member")).toBe("Driver (can send to agents and type in terminals), can approve permissions");
     expect(yourAccessText({ role: "viewer", canApprove: false, canManageShares: false }, "member")).toBe("Viewer (can read everything, not send)");
-    expect(yourAccessText({ role: "none", canApprove: false, canManageShares: false }, "member")).toBe("No access to this workspace's content");
+    expect(yourAccessText({ role: "none", canApprove: false, canManageShares: false }, "member")).toBe("No access to this VM's content");
   });
 
   it("shows a read-only list and their own role to someone who cannot manage shares", async () => {
@@ -551,7 +551,7 @@ describe("share dialog", () => {
     render(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" createdBy="u-me" onClose={() => undefined} />);
     expect((await screen.findByTestId("cloud-share-you")).textContent).toBe("You are an admin");
     await act(async () => resolveRoster({ members: [{ userId: "u-me", email: "me@example.com", displayName: "Me", role: "member" }], pendingInvites: [], viewerRole: "member", canManageMembers: false, contextRevision: "r1" }));
-    await waitFor(() => expect(screen.getByTestId("cloud-share-you").textContent).toBe("You created this workspace"));
+    await waitFor(() => expect(screen.getByTestId("cloud-share-you").textContent).toBe("You created this VM"));
     expect(screen.getByTestId("cloud-share-you").title).toMatch(/^Creator \(/);
   });
 
@@ -628,7 +628,7 @@ describe("sharing a private workspace", () => {
     privateDialog();
     const note = await screen.findByTestId("cloud-share-private");
     expect(note.textContent).toBe(
-      "This workspace is private: only you can see it. Sharing it makes it visible in the organization's sidebar. The people you add here and organization admins can open it; other members see only that it exists.",
+      "This VM is private: only you can see it. Sharing it makes it visible in the organization's sidebar. The people you add here and organization admins can open it; other members see only that it exists.",
     );
     // Nothing to make private while it already is.
     expect(screen.queryByRole("button", { name: /Make private again/ })).toBeNull();
@@ -684,7 +684,7 @@ describe("sharing a private workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     fireEvent.click(within(await screen.findByTestId("cloud-share-confirm")).getByRole("button", { name: "Make visible and share" }));
     expect((await screen.findByTestId("cloud-share-error")).textContent).toBe(
-      "Only an organization owner or admin can change whether a workspace is private or visible to the organization. Ask one to change it.",
+      "Only an organization owner or admin can change whether a VM is private or visible to the organization. Ask one to change it.",
     );
     expect(mocks.put).not.toHaveBeenCalled();
     expect(screen.getByTestId("cloud-share-private")).toBeTruthy();
@@ -743,7 +743,7 @@ describe("sharing a private workspace", () => {
     await screen.findByTestId("cloud-share-row");
     fireEvent.click(screen.getByRole("button", { name: /Make private again/ }));
     fireEvent.click(within(await screen.findByTestId("cloud-private-confirm")).getByRole("button", { name: "Revoke all and make private" }));
-    expect((await screen.findByTestId("cloud-share-error")).textContent).toMatch(/^Only an organization owner or admin can change whether a workspace is private/);
+    expect((await screen.findByTestId("cloud-share-error")).textContent).toMatch(/^Only an organization owner or admin can change whether a VM is private/);
     expect(screen.getAllByTestId("cloud-share-row")).toHaveLength(1);
     expect(screen.getByRole("button", { name: /Make private again/ })).toBeTruthy();
   });
@@ -808,7 +808,7 @@ describe("when making it visible and sharing do not both succeed", () => {
   it("does not share, and says it is still private, when the lost change did not go through", async () => {
     mocks.access.mockRejectedValueOnce({ code: "cloud_workspace_request_outcome_unknown", status: null });
     await open();
-    expect((await screen.findByTestId("cloud-share-error")).textContent).toBe("The server did not answer, and the workspace is still private. Try again.");
+    expect((await screen.findByTestId("cloud-share-error")).textContent).toBe("The server did not answer, and the VM is still private. Try again.");
     expect(mocks.put).not.toHaveBeenCalled();
     expect(screen.getByTestId("cloud-share-private")).toBeTruthy();
   });
@@ -818,7 +818,7 @@ describe("when making it visible and sharing do not both succeed", () => {
     mocks.workspaces.mockRejectedValueOnce({ code: "cloud_workspace_unavailable", status: null });
     await open();
     const unknown = await screen.findByTestId("cloud-share-access-unknown");
-    expect(unknown.textContent).toContain("It is not known whether this workspace is private or visible to the organization right now.");
+    expect(unknown.textContent).toContain("It is not known whether this VM is private or visible to the organization right now.");
     expect(mocks.put).not.toHaveBeenCalled();
     // Neither "private" nor "visible" is shown, and nothing can be shared or made private on a guess.
     expect(screen.queryByTestId("cloud-share-private")).toBeNull();
@@ -835,7 +835,7 @@ describe("when making it visible and sharing do not both succeed", () => {
 // Review D4: the creator of a workspace who is a plain member manages its shares, not its visibility.
 describe("a creator who is not an owner or admin", () => {
   const creator = { role: "driver", canApprove: true, canManageShares: true } as const;
-  const reason = "Only this workspace's creator or an organization owner or admin can change whether it is private or visible to the organization";
+  const reason = "Only this VM's creator or an organization owner or admin can change whether it is private or visible to the organization";
 
   it("cannot share a private workspace, and is told who can make it visible", async () => {
     listed = { shares: [], you: creator };
@@ -956,7 +956,7 @@ describe("organization workspace-group readiness", () => {
     await waitFor(() => expect(mocks.generalAccessPut).toHaveBeenCalledWith("ws-1", "org-1", {
       accessRevision: "9007199254740993", generalAccess: { mode: "organisation", role: "read" },
     }, revision));
-    await waitFor(() => expect((save() as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
     expect(mocks.apply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Revoke Alice" }));
     expect((screen.getByRole("combobox", { name: "General access" }) as HTMLButtonElement).disabled).toBe(true);
@@ -1021,7 +1021,7 @@ describe("organization workspace-group readiness", () => {
     fireEvent.change(search(), { target: { value: "Release" } });
     await waitFor(() => expect(respond).toBeTypeOf("function"));
     fireEvent.change(search(), { target: { value: "Something else" } });
-    await screen.findByText("No one matches the search. You can add members and groups of org-1.");
+    await screen.findByText("No one matches “Something else”. Only members and groups of org-1 can be added.");
     await act(async () => respond({ groups: [group], nextCursor: "more" }));
     expect(screen.queryByText("Release crew")).toBeNull();
     expect(screen.queryByText("More groups")).toBeNull();
@@ -1153,7 +1153,7 @@ describe("organization workspace-group readiness", () => {
     expect(mocks.apply).toHaveBeenCalledTimes(1);
     refresh(true);
     fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
-    await screen.findByText("Workspace group sharing is unavailable. Retry the same changes when it returns.");
+    await screen.findByText("VM group sharing is unavailable. Retry the same changes when it returns.");
     fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
     await screen.findByText("Access changes saved.");
     expect(mocks.apply.mock.calls).toEqual(Array(3).fill(mocks.apply.mock.calls[0]));
@@ -1174,7 +1174,7 @@ describe("organization workspace-group readiness", () => {
     account.status.phase2Readiness = {};
     rerender(<CloudShareDialog orgId="org-1" workspaceId="ws-1" name="Payments" onClose={onClose} />);
     await act(async () => reply());
-    expect(screen.getByText(outcome === "applied" ? "Access changes saved." : /Workspace access changed while you were editing/)).toBeTruthy();
+    expect(screen.getByText(outcome === "applied" ? "Access changes saved." : /VM access changed while you were editing/)).toBeTruthy();
     expect(screen.queryByText("Save outcome unknown")).toBeNull();
     expect(mocks.shares).toHaveBeenCalledTimes(1);
   });
@@ -1196,7 +1196,7 @@ describe("organization workspace-group readiness", () => {
     const confirm = screen.getByRole("dialog", { name: "Discard access changes?" });
     expect(within(confirm).getByText("The save may have reached the server. Closing ends this retry.")).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Keep editing" }));
-    expect(screen.getByRole("dialog", { name: "Workspace access" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "VM access" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
     expect(mocks.groups).not.toHaveBeenCalled();
     expect(mocks.shares).toHaveBeenCalledTimes(1);
@@ -1285,7 +1285,7 @@ describe("organization workspace-group readiness", () => {
     expect(withOptions(role("Alice"), (listbox) => within(listbox).getByRole("option", { name: "Admin" }).getAttribute("aria-disabled"))).toBe("true");
     expect(withOptions(role("Bob"), (listbox) => within(listbox).queryByRole("option", { name: "Admin" }))).toBeNull();
     expect(withOptions(role(group.name), (listbox) => within(listbox).queryByRole("option", { name: "Admin" }))).toBeNull();
-    expect((save() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(mocks.apply).not.toHaveBeenCalled();
   });
 
@@ -1309,9 +1309,11 @@ describe("organization workspace-group readiness", () => {
       workspaceId: change === "workspace" ? "ws-2" : props.workspaceId,
     };
     rerender(<CloudShareDialog {...next} />);
-    await waitFor(() => expect((save() as HTMLButtonElement).disabled).toBe(true));
-    expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
-    expect(mocks.shares).toHaveBeenLastCalledWith(next.workspaceId, next.orgId, account.status.context?.revision);
+    await waitFor(() => expect(mocks.shares).toHaveBeenLastCalledWith(next.workspaceId, next.orgId, account.status.context?.revision));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull());
+    // Nothing is staged for the new target, so there is nothing to save either.
+    await screen.findByTestId("cloud-share-you");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(mocks.apply).toHaveBeenCalledTimes(1);
   });
 
@@ -1354,7 +1356,7 @@ describe("organization workspace-group readiness", () => {
     fireEvent.change(search(), { target: { value: "Release" } });
     fireEvent.click(await screen.findByRole("button", { name: /Release crew/ }));
     fireEvent.click(save());
-    const confirmation = await screen.findByRole("dialog", { name: "Make workspace visible and save?" });
+    const confirmation = await screen.findByRole("dialog", { name: "Make VM visible and save?" });
     expect(mocks.access).not.toHaveBeenCalled();
     expect(mocks.apply).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole("button", { name: "Make visible and save" }));
@@ -1369,13 +1371,13 @@ describe("a share list that fails to load (3.7)", () => {
     const answer = mocks.shares.getMockImplementation();
     mocks.shares.mockRejectedValueOnce({ code: "cloud_workspace_unavailable" });
     dialog();
-    const alert = (await screen.findByText(/Could not load who this workspace is shared with/)).closest("[role=alert]") as HTMLElement;
+    const alert = (await screen.findByText(/Could not load who this VM is shared with/)).closest("[role=alert]") as HTMLElement;
     const before = mocks.shares.mock.calls.length;
     if (answer) mocks.shares.mockImplementation(answer);
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(mocks.shares.mock.calls.length).toBeGreaterThan(before));
     expect(await screen.findByTestId("cloud-share-row")).toBeTruthy();
-    expect(screen.queryByText(/Could not load who this workspace is shared with/)).toBeNull();
+    expect(screen.queryByText(/Could not load who this VM is shared with/)).toBeNull();
   });
 });
 

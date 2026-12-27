@@ -549,7 +549,7 @@ export function formatLoadoutSummary(slot: ModelLoadoutSlot): string {
     slot.sidekick.label || prettyModelId(slot.sidekick.model),
   ];
   if (slot.sidekick.effort) skParts.push(EFFORT_LABEL[slot.sidekick.effort] ?? slot.sidekick.effort);
-  return `${leadSummary} + Sidekick (${skParts.join(" · ")})`;
+  return `${leadSummary} + legwork (${skParts.join(" · ")})`;
 }
 
 export const DEFAULT_SIDEKICK_ROUTING_RULES: Readonly<SidekickRoutingRules> = Object.freeze({

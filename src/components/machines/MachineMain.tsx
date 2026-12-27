@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { thisComputer } from "@/lib/platform";
-import { PanelLeft, RotateCw } from "@/icons";
+import { PanelLeft, Unplug } from "@/icons";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
+import { SurfaceState } from "@/components/ui/SurfaceState";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { openSettingRow } from "@/lib/settingsLinks";
 import { TITLEBAR_INSET } from "@/components/layout/AppShell";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { WorkspaceView } from "@/components/cloud/CloudWorkspaceView";
@@ -90,27 +92,18 @@ export function MachineMain({ machineKey, sidebarOpen, onToggleSidebar }: { mach
     );
   } else {
     body = (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-xs text-muted-foreground" data-testid="machine-main-empty">
+      <div className="grid min-h-0 flex-1 place-items-center" data-testid="machine-main-empty">
         {!store.ready ? (
-          <span>Reading your machines…</span>
+          <SurfaceState status="loading" title="Reading your machines…" description="" />
         ) : !machine ? (
-          <span>This machine is no longer paired with {thisComputer}.</span>
+          <SurfaceState status="empty" icon={Unplug} title={`This machine is no longer paired with ${thisComputer}.`} description="Pair it again to see its sessions. They keep running there." action={{ label: "Open Machines", onAction: () => openSettingRow("machines.yours") }} />
         ) : attachError ? (
           (() => {
             const formatted = formatMachineAttachError(attachError, machine);
-            return (
-              <>
-                <span role="alert" title={attachError}>
-                  Could not connect to {name}: {formatted.message}
-                </span>
-                <Button size="sm" variant="secondary" onClick={() => void reconnectMachine(machineId)}>
-                  <RotateCw /> {formatted.action === "reconnect-ssh" ? "Reconnect over SSH" : "Try again"}
-                </Button>
-              </>
-            );
+            return <SurfaceState status="error" title={`Could not connect to ${name}: ${formatted.message}`} description="Sessions there keep running." action={{ label: formatted.action === "reconnect-ssh" ? "Reconnect over SSH" : "Try again", onAction: () => void reconnectMachine(machineId) }} />;
           })()
         ) : (
-          <span>Connecting to {name}…</span>
+          <SurfaceState status="loading" title={`Connecting to ${name}…`} description="Sessions there keep running." />
         )}
       </div>
     );

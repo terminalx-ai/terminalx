@@ -168,8 +168,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     : offer.message;
   const card = (
     <section aria-label="Session recovery" className={placement === "composer"
-      ? "max-h-[50vh] overflow-auto rounded-panel border border-pill-waiting-border bg-[color-mix(in_oklab,var(--color-warning)_9%,var(--color-chat))] px-4 py-3.5 text-xs shadow-elevated"
-      : "max-h-[50vh] shrink-0 overflow-auto border-b border-pill-waiting-border bg-pill-waiting-bg px-4 py-3 text-xs"}>
+      ? "max-h-[50vh] overflow-auto rounded-panel border border-pill-waiting-border px-4 py-3.5 text-xs shadow-elevated"
+      : "max-h-[50vh] shrink-0 overflow-auto border-b border-pill-waiting-border px-4 py-3 text-xs"}>
     <p className="text-sm font-medium leading-snug text-foreground">{orgText?.title ?? offer.title}</p>
     {(orgText || message !== transcriptFailure) && <p className="mt-1 leading-relaxed text-foreground/90" data-testid={org ? "org-usage-limit" : undefined}>{orgText ? orgText.body : message}</p>}
     {reset && !org && <p className="mt-1.5 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}

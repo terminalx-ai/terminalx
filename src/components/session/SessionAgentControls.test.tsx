@@ -150,7 +150,7 @@ describe("the launch form's shared model picker", () => {
     const pill = screen.getByTitle("Permissions");
     expect(pill.className).not.toContain("text-warning");
     fireEvent.click(pill);
-    const bypass = await screen.findByRole("menuitemradio", { name: /Bypass permissions/ });
+    const bypass = await screen.findByRole("menuitemradio", { name: /Full access/ });
     expect(bypass.className).toContain("text-warning");
     fireEvent.click(bypass);
     await waitFor(() => expect(screen.getByTestId("sent-launch").textContent).toMatch(/\/bypassPermissions$/));

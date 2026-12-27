@@ -244,7 +244,7 @@ describe("modelLoadouts (PRO-611)", () => {
     });
 
     setModelLoadoutSlot(1, slot);
-    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Sidekick");
+    expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("+ legwork (");
     expect(formatLoadoutSummary(getModelLoadoutSlot(1)!)).toContain("Ollama");
 
     // Verify persistence across storage reload.

@@ -112,7 +112,7 @@ export function setCloudControlPolicy(next: CloudControlPolicy = CLOUD_CONTROL_P
 /** Whether the shipped policy has the Settings switch. */
 export const CLOUD_CONTROL_HAS_SETTING = (CLOUD_CONTROL_POLICY as CloudControlPolicy) !== "confirm";
 
-export const CLOUD_CONTROL_SETTING = "Let agents in local sessions control cloud workspaces";
+export const CLOUD_CONTROL_SETTING = "Let agents in local sessions control cloud VMs";
 
 /**
  * The person's switch, as native code last said it. It lives in a file the
@@ -744,7 +744,7 @@ async function sendOnce(params: Params) {
   const known = getCloudAgents(scope).tabs.find((candidate) => candidate.tabId === tab.tabId) ?? tab;
   const knew = Math.max(known.info.lastSeq, lastSeq(target.sessionId, tab.tabId));
   // The message resumes a stopped workspace, which starts billing its compute.
-  const confirmResume = () => authorizeRoutineCompute(`send a message to the stopped cloud workspace ${target.item.workspace.name}. Sending resumes it, which starts billing its compute.`, "Resume and send");
+  const confirmResume = () => authorizeRoutineCompute(`send a message to the stopped cloud VM ${target.item.workspace.name}. Sending wakes it, which starts billing its compute.`, "Wake and send");
   if (getAccount().status.agentCommandWake === true) {
     // The server decides (PRO-89): posted so that it starts nothing, a workspace that is not running refuses it
     // and keeps nothing. No list read a moment ago can be stale. Then the Settings grant authorizes the wake.
@@ -985,7 +985,7 @@ async function sessionsCreate(params: Params) {
       throw new CloudControlError("cloud_workspace_stopped", `The project's workspace ${workspace.name} is stopped. A new session there resumes it, which starts billing its compute.`, "Pass --wake to resume it for this session, or resume it first with terminalx cloud resume.");
     }
     const resumes = plan.kind === "wake" && down;
-    if (resumes) await authorizeRoutineCompute(`start a session in the stopped cloud workspace ${workspace.name}. That resumes it, which starts billing its compute.`, "Resume and start");
+    if (resumes) await authorizeRoutineCompute(`start a session in the stopped cloud VM ${workspace.name}. That wakes it, which starts billing its compute.`, "Wake and start");
     let woke = resumes;
     let key: string;
     try {
@@ -998,7 +998,7 @@ async function sessionsCreate(params: Params) {
         },
         wakeIfStopped: async () => {
           if (params.wake !== true) return false;
-          await authorizeRoutineCompute(`start a session in the cloud workspace ${workspace.name}, which has stopped. That resumes it, which starts billing its compute.`, "Resume and start");
+          await authorizeRoutineCompute(`start a session in the cloud VM ${workspace.name}, which has stopped. That wakes it, which starts billing its compute.`, "Wake and start");
           woke = true;
           return true;
         },
@@ -1029,7 +1029,7 @@ async function sessionsCreate(params: Params) {
       "Pass --confirm-spend to create it.",
     );
   }
-  await authorizeRoutineCompute(`create a new cloud workspace for ${project.fullName} on ${prepared.providerLabel}. Its compute is billed while it runs.`, "Create workspace");
+  await authorizeRoutineCompute(`create a new cloud VM for ${project.fullName} on ${prepared.providerLabel}. Its compute is billed while it runs.`, "Create VM");
   const idempotencyKey = text(params, "idempotencyKey");
   if (idempotencyKey) {
     prepared.pending.idempotencyKey = idempotencyKey;
@@ -1117,7 +1117,7 @@ async function stop(params: Params, sleep: Sleep = pause, now: () => number = Da
   }
   // The caller must acknowledge that running agent turns end with the machine.
   if (params.confirmed !== true) throw new CloudControlError("confirmation_required", `Stopping ${item.workspace.name} ends any agent turn running in it. Everything is kept, and it can be resumed.`, "Pass --yes to stop it.");
-  await authorizeRoutineCompute(`stop the cloud workspace ${item.workspace.name}. Any agent turn running in it ends.`, "Stop workspace");
+  await authorizeRoutineCompute(`stop the cloud VM ${item.workspace.name}. Any agent turn running in it ends.`, "Stop VM");
   const requestedAt = Date.now();
   const snapshot = await api.cloudWorkspaceSuspend(target.workspaceId, cloudOrgArg(target.orgId));
   if (snapshot?.workspace) applyCloudSnapshot(snapshot, requestedAt);
@@ -1166,7 +1166,7 @@ async function resume(params: Params, sleep: Sleep = pause, now: () => number = 
   if (item.workspace.state !== "suspended" || isOpen(item.latestOperation)) {
     throw new CloudControlError("cloud_workspace_not_stopped", `This workspace is ${deriveCloudActivity(item).label.toLowerCase()}; only a stopped one can be resumed.`, stopping(item) ? "Run the command again once it has stopped." : null);
   }
-  await authorizeRoutineCompute(`resume the cloud workspace ${item.workspace.name}, which starts billing its compute.`, "Resume workspace");
+  await authorizeRoutineCompute(`wake the cloud VM ${item.workspace.name}, which starts billing its compute.`, "Wake VM");
   // The one explicit wake: the same call as the menu's Resume.
   await resumeCloudWorkspace(item);
   void refreshCloudCatalog(target.orgId);

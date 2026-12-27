@@ -112,7 +112,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
         <button
           type="button"
           onClick={onOpenOrganizations ?? (() => openOrganizationSettings(null))}
-          aria-label={`${cloud.hidden.length} organization${cloud.hidden.length === 1 ? "" : "s"} hidden${hiddenRunning ? `, ${hiddenRunning} running workspaces` : ""}`}
+          aria-label={`${cloud.hidden.length} organization${cloud.hidden.length === 1 ? "" : "s"} hidden${hiddenRunning ? `, ${hiddenRunning} running VMs` : ""}`}
           className="mb-3 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           data-testid="hidden-organizations"
         >
@@ -121,7 +121,7 @@ export function CloudOrganizations({ onOpenOrganizations }: { onOpenOrganization
             {cloud.hidden.length} organization{cloud.hidden.length === 1 ? "" : "s"} hidden
           </span>
           {hiddenRunning > 0 && (
-            <span title={`${hiddenRunning} workspaces keep running and costing money`} className="ml-auto flex shrink-0 items-center gap-1 text-warning">
+            <span title={`${hiddenRunning} VMs keep running and costing money`} className="ml-auto flex shrink-0 items-center gap-1 text-warning">
               <span className="size-1.5 rounded-full bg-warning" aria-hidden />
               {hiddenRunning} running
             </span>
@@ -249,7 +249,7 @@ function OrganizationSection({
         : `cloud · ${usage.running} running`}
     </span>
   ) : cloudEnabled ? "cloud" : (
-    <span data-testid="organization-no-cloud" title="Cloud workspaces are not enabled for this organization.">Cloud off</span>
+    <span data-testid="organization-no-cloud" title="Cloud VMs are not enabled for this organization.">Cloud off</span>
   );
 
   const actions = (
@@ -293,7 +293,7 @@ function OrganizationSection({
             {live ? (
               <>
                 <DropdownMenuItem onSelect={() => void refreshCloudWorkspaces(org.id)}>
-                  <RefreshCw /> Refresh cloud workspaces
+                  <RefreshCw /> Refresh cloud VMs
                 </DropdownMenuItem>
                 {/* The reader's own grouping of this organization's projects; it changes nothing for anyone else. */}
                 <DropdownMenuItem onSelect={() => createCloudSection(org.id)} data-testid="cloud-new-section">
@@ -302,7 +302,7 @@ function OrganizationSection({
                 {/* The full form (several repositories, the provider) works in the default organization. */}
                 {isDefault && mayCreate !== null && (
                   <DropdownMenuItem onSelect={() => openNewCloudWorkspace()} disabled={!mayCreate} title={mayCreate ? undefined : NEW_WORKSPACE_ADMIN_REASON} data-testid="cloud-new-workspace">
-                    <Plus /> New cloud workspace…
+                    <Plus /> New cloud VM…
                     {!mayCreate && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
                   </DropdownMenuItem>
                 )}

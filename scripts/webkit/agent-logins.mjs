@@ -82,7 +82,7 @@ const backend = `(() => {
 /** Whether the Agents panel and the toasts fit, with no two buttons on top of each other. */
 async function layout(page) {
   return page.evaluate(() => {
-    const panel = document.querySelector('[role="tabpanel"]').parentElement;
+    const panel = document.getElementById(document.querySelector('[data-harness-row][aria-expanded="true"]').getAttribute("aria-controls"));
     const main = panel.closest("main") ?? document.body;
     const scroller = [...document.querySelectorAll("*")].find((element) => element.contains(panel) && getComputedStyle(element).overflowY === "auto");
     const bounds = panel.getBoundingClientRect();
@@ -108,8 +108,9 @@ const browser = await launch();
 let failed = 0;
 try {
   const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: backend, colorScheme: "dark", locale: "en-US" });
-  await openSettingsSection(page, "Models", { subTab: "Agents" });
-  await page.getByRole("tablist", { name: "Agents" }).waitFor();
+  await openSettingsSection(page, "Agents and models", { subTab: "Agents" });
+  await page.getByRole("list", { name: "Agents", exact: true }).waitFor();
+  await page.locator('[data-harness-row="claude"]').click();
   const shoot = async (name) => {
     await page.waitForTimeout(250);
     await page.screenshot({ path: `${shots}/pro-306-${name}.png` });
@@ -120,7 +121,7 @@ try {
   };
 
   // Signed in with the subscription: which login, and where it came from.
-  await page.getByText("Claude Max · ada@example.com").waitFor();
+  await page.getByRole("region", { name: "Claude Code", exact: true }).getByText("Claude Max · ada@example.com").waitFor();
   await shoot("subscription");
   await check("Claude Code signed in", ({ text }) => ({
     "the sign-in choice names the variable": /Claude subscriptionclaude \/loginAPI keyANTHROPIC_API_KEY/.test(text),
@@ -181,7 +182,7 @@ try {
   await check("a key that is not verified", ({ text }) => ({ "says why": text.includes("Using an API key · not verified: api.anthropic.com refused this key (HTTP 401)") }));
 
   // 10.21: Codex, the login shell's key offered, then imported.
-  await page.getByRole("tab", { name: /Codex/ }).click();
+  await page.locator('[data-harness-row="codex"]').click();
   await page.getByText(/Found OPENAI_API_KEY in your login shell/).waitFor();
   await shoot("codex-offer");
   const importedByLooking = await page.evaluate(() => window.__AGENT_LOGINS__.calls.includes("import"));
@@ -199,7 +200,7 @@ try {
   await check("Codex key imported from the shell (10.21)", ({ text }) => ({
     "the From your shell note names the file": text.includes("From your shellFound in your login shell (~/.zshrc). A copy is now in the Keychain, so it works without that file."),
     "the key is masked with Remove": text.includes("sk-proj-••••••••••••••••••••••••9Qx1") && text.includes("Remove"),
-    "the Config and Executable rows": text.includes("Config~/.codex/config.toml") && text.includes("Executable/opt/homebrew/bin/codex"),
+    "the Config row and the Program under it": text.includes("Config~/.codex/config.toml") && text.includes("Program"),
     "no second Keychain note under the imported key (PRO-377)": !text.includes("Kept in the Keychain"),
     "the version names the newer release": text.includes("Version0.166.0 · 0.167.0 available"),
   }));
@@ -215,7 +216,7 @@ try {
   await check("Codex custom provider", ({ text }) => ({ "the address is shown": text.includes("https://llm.example.com/v1") && text.includes("Use OpenAI") }));
 
   // #980, This Mac's login only: the panel as before, with Add account below it.
-  await page.getByRole("tab", { name: /Claude Code/ }).click();
+  await page.locator('[data-harness-row="claude"]').click();
   await page.getByRole("button", { name: "Add account" }).waitFor();
   await check("Claude Code with This Mac's login only (#980)", ({ text }) => ({
     "no account list": !text.includes("Claude Code accounts") && !text.includes("Make default"),
@@ -239,7 +240,7 @@ try {
     ];
     state.tabs.claude = [{ sessionId: "s1", tabId: "t1", current: true, account: "1f0c9a7e3b2d4c5a" }, { sessionId: "s2", tabId: "t2", current: true, account: "local" }];
   });
-  await page.getByRole("button", { name: "Re-check" }).click();
+  await page.getByRole("button", { name: "Check again" }).click();
   const list = page.getByRole("list", { name: "Claude Code accounts" });
   await list.getByText("ada@work.example · Team · Acme Corporation Worldwide · Signed in").waitFor();
   await shoot("accounts-several");
@@ -259,7 +260,8 @@ try {
   await list.getByRole("button", { name: "Keep it" }).click();
 
   // Another agent: install and sign in, as before.
-  await page.getByRole("tab", { name: /OpenCode/ }).click();
+  await page.getByRole("button", { name: "More agents to install", exact: true }).click();
+  await page.locator('[data-harness-row="opencode"]').click();
   await page.getByRole("region", { name: "OpenCode setup" }).waitFor();
   await shoot("opencode");
   await check("an agent without a key choice", ({ text }) => ({ "shows its status and setup": text.includes("Not installed") && !text.includes("API key") }));
@@ -282,9 +284,8 @@ try {
         });
       })();`,
     });
-    const { settings: cloudSettings } = await openSettingsSection(cloud, "Account", { subTab: "Organizations" });
-    await cloudSettings.getByTestId("organization-switcher-trigger").click();
-    await cloud.getByRole("listbox", { name: "Organizations" }).getByRole("option", { name: /^D?Demo/ }).click();
+    const { settings: cloudSettings } = await openSettingsSection(cloud, /^All organizations/, { group: "Organizations" });
+    await cloudSettings.getByRole("navigation", { name: "Settings sections" }).getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^D?Demo/ }).click();
     await cloudSettings.getByRole("group", { name: "Demo settings", exact: true }).getByRole("button", { name: "Agent logins", exact: true }).click();
     await cloud.getByTestId("agent-logins").getByRole("button", { name: "Disconnect", exact: true }).click();
     if (!ready) {
@@ -305,7 +306,7 @@ try {
       failed += report("cloud login disconnect preview", {
         "confirmation waits for the preview": disabledWhileLoading && await confirm.isEnabled(),
         "both visible names and the hidden-workspace warning are shown": await dialog.getByText("API verification").count() === 1
-          && await dialog.getByText(/Other running workspaces/).count() === 1,
+          && await dialog.getByText(/Other running VMs/).count() === 1,
         "the dialog fits 960 × 600": !!bounds && bounds.x >= 0 && bounds.y >= 0
           && bounds.x + bounds.width <= 960 && bounds.y + bounds.height <= 600,
       });

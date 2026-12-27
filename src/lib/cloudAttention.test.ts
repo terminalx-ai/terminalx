@@ -87,16 +87,16 @@ describe("shared attention and recovery", () => {
     for (const detailCode of [undefined, "box_lost_without_checkpoint"]) {
       const row = item({ state: "attention-required" }, { state: "failed", action: "resume", errorCode: "cloud_provider_not_found", providerErrorCode: "not_found", detailCode });
       const attention = resolveCloudAttention(row)!;
-      expect(attention).toMatchObject({ code: "cloud_workspace_machine_gone", recovery: { action: "delete-workspace", label: "Delete workspace" }, alternatives: [{ action: "create-workspace", label: "Create new workspace" }] });
-      expect(attention.message).toBe("This workspace's machine no longer exists at the provider. It may have been deleted outside TerminalX. (Provider code: not_found)");
-      expect(attention.recovery.instructions).toContain("Resuming cannot bring it back.");
-      expect(attention.recovery.instructions).toContain("Conversations saved before it stopped can still be opened here until you delete the workspace.");
+      expect(attention).toMatchObject({ code: "cloud_workspace_machine_gone", recovery: { action: "delete-workspace", label: "Delete VM" }, alternatives: [{ action: "create-workspace", label: "Create new VM" }] });
+      expect(attention.message).toBe("This VM's machine no longer exists at the provider. It may have been deleted outside TerminalX. (Provider code: not_found)");
+      expect(attention.recovery.instructions).toContain("Waking it cannot bring it back.");
+      expect(attention.recovery.instructions).toContain("Conversations saved before it stopped can still be opened here until you delete the VM.");
       expect(attention.recovery.operationAction).toBeUndefined();
       expect(deriveCloudActivity(row).tone).toBe("attention");
     }
     // A missing environment image is not a missing machine: the usual retry stays.
     const image = item({ state: "attention-required" }, { state: "failed", action: "resume", errorCode: "cloud_provider_not_found", detailCode: "environment_image_missing" });
-    expect(resolveCloudAttention(image)).toMatchObject({ code: "cloud_provider_not_found", recovery: { action: "retry-operation", label: "Retry resume" } });
+    expect(resolveCloudAttention(image)).toMatchObject({ code: "cloud_provider_not_found", recovery: { action: "retry-operation", label: "Retry wake" } });
     // A stop or an archive of a missing machine keeps its retry: a resume may still restore it (TerminalX Cloud rebuilds from a checkpoint).
     for (const action of ["suspend", "archive"]) {
       const stopped = item({ state: "attention-required" }, { state: "failed", action, errorCode: "cloud_provider_not_found", detailCode: "box_missing" });
@@ -111,12 +111,12 @@ describe("shared attention and recovery", () => {
   it("reads the machine-gone fact the server sends, for a stop, a resume or an archive, or with no failed operation at all", () => {
     for (const action of ["suspend", "resume", "archive"]) {
       const row = item({ state: "attention-required" }, { state: "failed", action, errorCode: "cloud_provider_not_found", detailCode: "machine_missing" });
-      expect(resolveCloudAttention(row)).toMatchObject({ code: "cloud_workspace_machine_gone", message: "This workspace's machine no longer exists at the provider. It may have been deleted outside TerminalX.", recovery: { action: "delete-workspace" } });
+      expect(resolveCloudAttention(row)).toMatchObject({ code: "cloud_workspace_machine_gone", message: "This VM's machine no longer exists at the provider. It may have been deleted outside TerminalX.", recovery: { action: "delete-workspace" } });
     }
     // The background check marked it: the last operation is a stop that succeeded long before.
     const marked = item({ state: "attention-required", machineMissingAt: 1_795_305_607_000 }, { state: "succeeded", action: "suspend" });
     const attention = resolveCloudAttention(marked)!;
-    expect(attention).toMatchObject({ code: "cloud_workspace_machine_gone", message: "This workspace's machine no longer exists at the provider. It may have been deleted outside TerminalX.", recovery: { action: "delete-workspace", label: "Delete workspace" }, alternatives: [{ action: "create-workspace" }] });
+    expect(attention).toMatchObject({ code: "cloud_workspace_machine_gone", message: "This VM's machine no longer exists at the provider. It may have been deleted outside TerminalX.", recovery: { action: "delete-workspace", label: "Delete VM" }, alternatives: [{ action: "create-workspace" }] });
     expect(deriveCloudActivity(marked).tone).toBe("attention");
     expect(resolveCloudAttention(item({ state: "attention-required", machineMissingAt: 1_795_305_607_000 }))?.code).toBe("cloud_workspace_machine_gone");
     // Once it settles again the fact no longer applies.

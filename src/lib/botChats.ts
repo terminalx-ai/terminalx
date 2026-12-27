@@ -141,7 +141,7 @@ export function botDoing(sessions: readonly DoingSession[], botId: string): BotD
 
 /** A bot's doing in a line: "Working · Home chat · 2 workers", "Working · 1 worker", "Waiting for you · Review #12". */
 export function doingLine(doing: BotDoing): string {
-  const workers = doing.workers === 0 ? null : doing.workers === 1 ? "1 worker" : `${doing.workers} workers`;
+  const workers = doing.workers === 0 ? null : doing.workers === 1 ? "1 agent" : `${doing.workers} agents`;
   return [doing.state === "working" ? "Working" : "Waiting for you", doing.what, workers].filter(Boolean).join(" · ");
 }
 

@@ -165,6 +165,7 @@ const fits = (layout) => ({
   await composer.waitFor();
   const activePanel = page.locator('[role="tabpanel"]:not([aria-hidden="true"])');
   const plusMenu = await openComposerPlus(page, activePanel);
+  await plusMenu.getByRole("button", { name: /^More: voice/ }).click();
   await plusMenu.getByRole("button", { name: /^Dictate/ }).waitFor();
   await page.keyboard.press("Escape");
   await plusMenu.waitFor({ state: "hidden" });

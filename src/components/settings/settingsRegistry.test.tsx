@@ -17,10 +17,8 @@ describe("settings registry", () => {
     const rows = settingsInSection(section);
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      const legacyNotificationId = section === "notifications" && (
-        row.id === "general.notifications" || row.id === "general.sounds" || row.id === "general.mentionNotifications"
-      );
-      expect(row.id.startsWith(`${section}.`) || legacyNotificationId, row.id).toBe(true);
+      // An id is a promise to old links, so a row keeps the one it was born with when it moves to another page.
+      expect(row.id, row.id).toMatch(/^[a-zA-Z]+\.[a-zA-Z0-9.]+$/);
       expect(row.title.trim()).not.toBe("");
       expect(row.description.trim()).not.toBe("");
       expect(row.searchTerms.length).toBeGreaterThan(0);
@@ -61,11 +59,32 @@ describe("settings registry", () => {
   });
 
   it("resolves row links and safely defaults unknown legacy targets", () => {
-    expect(resolveSetting("general.textSize").section).toBe("general");
-    // PRO-377 moved these rows from Appearance: a link copied before still opens the row.
+    expect(resolveSetting("general.textSize").section).toBe("appearance");
+    // PRO-377 moved these rows once already: a link copied before still opens the row.
     expect(resolveSetting("appearance.textSize").id).toBe("general.textSize");
     expect(resolveSetting("appearance.statusBar").id).toBe("general.statusBar");
-    for (const value of [undefined, null, "missing", "toString", { type: "click" }]) expect(resolveSetting(value).id).toBe("general.websiteLinks");
+    for (const value of [undefined, null, "missing", "toString", { type: "click" }]) expect(resolveSetting(value).id).toBe("general.quickSetup");
+  });
+
+  // Each of these settings had two rows; the one that stayed answers to both ids.
+  it.each([
+    ["agents.followUps", "general.followUps"],
+    ["general.restartWhenIdle", "about.restartWhenIdle"],
+    ["account.github", "integrations.github"],
+    ["account.linear", "integrations.linear"],
+    ["advanced.claudeExecutable", "agents.executable"],
+    ["advanced.codexExecutable", "agents.executable"],
+  ])("sends the old id %s to the setting’s one home, %s", (old, now) => {
+    expect(resolveSetting(old).id).toBe(now);
+  });
+
+  it("gives each stored value one row", () => {
+    const homes = new Map<string, string[]>();
+    for (const row of SETTINGS_ROWS) {
+      if (row.section === "shortcuts" || !row.storage.location.includes("settings.json#preferences.")) continue;
+      homes.set(row.storage.location, [...homes.get(row.storage.location) ?? [], row.id]);
+    }
+    expect([...homes].filter(([, ids]) => ids.length > 1)).toEqual([]);
   });
 
   it("keeps the linkable allowlist to reversible, local display and sound switches", () => {

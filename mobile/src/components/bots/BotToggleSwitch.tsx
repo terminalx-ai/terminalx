@@ -37,13 +37,13 @@ export function BotToggleSwitch({
       style={({ pressed }) => [
         styles.switchTrack,
         {
-          backgroundColor: value ? palette.success : palette.selected,
+          backgroundColor: value ? palette.accent : palette.faint,
           justifyContent: value ? "flex-end" : "flex-start",
-          opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
+          opacity: disabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
         },
       ]}
     >
-      <View style={styles.switchKnob} />
+      <View style={[styles.switchKnob, { backgroundColor: palette.page }]} />
     </Pressable>
   );
 }
@@ -81,7 +81,7 @@ export function BotSegmentedControl<T extends string>({
       {options.map((option) => {
         const active = option.key === value;
         return (
-          <Pressable
+          <Pressable hitSlop={5}
             key={option.key}
             testID={option.testID}
             accessibilityRole="tab"
@@ -89,7 +89,7 @@ export function BotSegmentedControl<T extends string>({
             onPress={() => onChange(option.key)}
             style={({ pressed }) => [
               styles.segmentTab,
-              active && { backgroundColor: palette.card },
+              active && { backgroundColor: palette.thumb },
               pressed && !active && { opacity: 0.72 },
             ]}
           >
@@ -126,13 +126,12 @@ const styles = StyleSheet.create({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: "#ffffff",
   },
   segmentTrack: {
     flexDirection: "row",
     alignItems: "center",
     padding: 3,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 2,
   },

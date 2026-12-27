@@ -20,7 +20,7 @@ try {
       });
       const main = page.locator("main");
       await main.getByRole("heading", { name: "TerminalX Dev" }).waitFor();
-      const add = main.getByRole("button", { name: "Add Project", exact: true });
+      const add = main.getByRole("button", { name: "Add project", exact: true });
       const create = main.getByRole("button", { name: "New session", exact: true });
       const a = await add.boundingBox(), b = await create.boundingBox();
       assert.ok(a && b);

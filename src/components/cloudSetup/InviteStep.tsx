@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { Check, Circle, CircleAlert, CircleCheck, Link, PartyPopper, X } from "@/icons";
+import { Check, Link, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { Notice, Section } from "@/components/ui/page";
+import { NoAccessNote } from "@/components/ui/SurfaceState";
 import { OnyxSelect } from "@/components/ui/select";
 import { api, type CloudWorkspaceProviderId } from "@/lib/api";
 import { listedProviders } from "@/lib/hiddenProviders";
@@ -26,6 +28,7 @@ import { cn } from "@/lib/cn";
 import { FieldLabel, StepError, StepPage } from "./FlowLayout";
 import { FinishActions } from "./FinishActions";
 import type { StepProps } from "./stepProps";
+import type { FlowStep } from "@/lib/cloudSetupFlow";
 import { copyText } from "@/lib/clipboard";
 
 const ROLE_LABEL: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
@@ -94,44 +97,44 @@ export function personColor(email: string): string {
 
 const tint = (css: string) => ({ background: `color-mix(in oklab, ${css} 15%, transparent)`, color: css });
 
-function AreaRow({ title, area }: { title: string; area: Area | null }) {
+function AreaRow({ title, area, onGo }: { title: string; area: Area | null; onGo?: () => void }) {
   const mark = area?.mark;
   return (
-    <li className="flex items-start gap-2.5 py-2">
-      <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
+    <li className="flex min-h-9 items-center gap-3">
+      <span className="grid size-4 shrink-0 place-items-center">
         {!area ? (
           <ProcessingMark label="checking" className="size-3.5 text-faint" />
         ) : mark === "done" ? (
-          <CircleCheck className="size-4 text-add" aria-label="done" />
+          <Check className="size-4 text-success" aria-label="done" />
         ) : mark === "working" ? (
           <ProcessingMark state="processing" tone="info" label="in progress" className="size-4" />
-        ) : mark === "unknown" ? (
-          <CircleAlert className="size-4 text-faint" aria-label="unknown" />
         ) : (
-          <Circle className="size-4 text-faint" aria-label="not done" />
+          <span role="img" className="size-1.5 rounded-full bg-faint" aria-label={mark === "unknown" ? "unknown" : "not done"} />
         )}
       </span>
-      <div className="min-w-0">
-        <div className="text-xs font-medium">{title}</div>
-        <div className={cn("truncate text-xs leading-[18px]", mark === "unknown" ? "text-faint" : "text-muted-foreground")}>{area ? area.detail : "Checking…"}</div>
-      </div>
+      <span className="w-28 shrink-0 text-sm">{title}</span>
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{area ? area.detail : "Checking…"}</span>
+      {mark === "todo" && onGo && <Button size="xs" variant="ghost" aria-label={`Go to ${title}`} onClick={onGo}>Set up</Button>}
     </li>
   );
 }
 
 /**
- * "You're almost set" (12.06): each area of the setup as the service reports
- * it now, read live. A read that fails says so; it never shows as done.
+ * Each area of the setup as the service reports it now, read live (12.06). A
+ * read that fails says so; it never shows as done. What is missing leads back
+ * to its step.
  */
 function AlmostSet({
   organizationId,
   machine,
   roster,
+  onGo,
 }: {
   organizationId: string;
   machine: StepProps["record"]["machine"];
   /** The member roster as this step read it: null while loading, "failed" when it could not be read. */
   roster: OrganizationRoster | null | "failed";
+  onGo?: (step: FlowStep) => void;
 }) {
   const [github, setGithub] = useState<Area | null>(null);
   const [compute, setCompute] = useState<Area | null>(null);
@@ -229,7 +232,7 @@ function AlmostSet({
       const building = status.versions.find(isBuilding);
       setEnvironmentBuilding(Boolean(building));
       const active = status.activeVersion;
-      if (!status.supported) setEnvironment({ mark: "done", detail: `${name} starts workspaces from its base image` });
+      if (!status.supported) setEnvironment({ mark: "done", detail: `${name} starts VMs from its base image` });
       else if (building)
         setEnvironment({
           mark: "working",
@@ -268,22 +271,22 @@ function AlmostSet({
           : { mark: "todo", detail: "No one invited yet. Invites can wait." };
 
   return (
-    <div className="rounded-xl border border-hairline bg-card p-4" data-testid="cloud-setup-almost-set">
-      <div className="flex items-center gap-2 text-xs font-medium">
-        <PartyPopper className="size-4 text-warning" aria-hidden /> You're almost set
-      </div>
-      <p className="mt-1 border-b border-hairline pb-3 text-xs leading-[18px] text-muted-foreground">
-        Finish opens a setup check: an agent builds and tests every repository on the new computer, so the first member's session just works.
-      </p>
-      <ul className="mt-1">
-        <AreaRow title="GitHub" area={github} />
-        <AreaRow title="Compute" area={compute} />
-        <AreaRow title="Agent logins" area={logins} />
-        <AreaRow title="Environment" area={environment} />
+    <Section title="How things stand" className="mt-10" data-testid="cloud-setup-almost-set">
+      <ul>
+        <AreaRow title="GitHub" area={github} onGo={onGo && (() => onGo("github"))} />
+        <AreaRow title="Compute" area={compute} onGo={onGo && (() => onGo("compute"))} />
+        <AreaRow title="Agent logins" area={logins} onGo={onGo && (() => onGo("logins"))} />
+        <AreaRow title="Environment" area={environment} onGo={onGo && (() => onGo("environment"))} />
         <AreaRow title="Team" area={team} />
       </ul>
-    </div>
+    </Section>
   );
+}
+
+interface InviteStepProps extends StepProps {
+  onDone: () => void;
+  /** Back to a step that is not done yet. */
+  onGo?: (step: FlowStep) => void;
 }
 
 interface Chip {
@@ -298,13 +301,13 @@ interface Chip {
  * finished without inviting anyone. A link is offered only for an invite
  * sent from here, since the server gives no link for older ones.
  */
-export function InviteStep(props: StepProps & { onDone: () => void }) {
+export function InviteStep(props: InviteStepProps) {
   // Discard recipient tokens and pending clipboard feedback on any context change,
   // including when this step is mounted outside CloudSetupFlow.
   return <InviteStepContent key={JSON.stringify([props.organization.id, props.contextRevision, props.accountEmail])} {...props} />;
 }
 
-function InviteStepContent(props: StepProps & { onDone: () => void }) {
+function InviteStepContent(props: InviteStepProps) {
   const { organization, record, contextRevision } = props;
   const [roster, setRoster] = useState<OrganizationRoster | null>(null);
   const [rosterState, setRosterState] = useState<{ loading: boolean; error: string | null }>({ loading: true, error: null });
@@ -522,15 +525,8 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
 
   return (
     <StepPage
-      title="Invite your team"
-      description="Members use the organization's GitHub access, agent logins and cloud computer. There's nothing for them to set up."
-      aside={
-        <AlmostSet
-          organizationId={organization.id}
-          machine={record.machine}
-          roster={roster ?? (rosterState.error && !rosterState.loading ? "failed" : null)}
-        />
-      }
+      title="Who else should join?"
+      description="They work with the repositories, logins and machines you just set up, and have nothing to set up themselves. This can wait."
     >
       {!roster ? (
         rosterState.loading ? (
@@ -538,17 +534,12 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
             <ProcessingMark tone="current" decorative className="size-4" /> Loading members…
           </p>
         ) : (
-          <div className="flex items-center gap-2">
-            <p className="text-xs text-destructive">{rosterState.error}</p>
-            <Button size="sm" variant="outline" onClick={() => void load()}>
-              Try again
-            </Button>
-          </div>
+          <Notice tone="failed" title="The members could not be read" action={<Button size="sm" variant="secondary" onClick={() => void load()}>Try again</Button>}>{rosterState.error}</Notice>
         )
       ) : (
         <>
           {!manage ? (
-            <p className="text-xs text-muted-foreground">Only owners and admins can invite people to {organization.name}.</p>
+            <NoAccessNote>Only owners and admins can invite people to {organization.name}.</NoAccessNote>
           ) : !canInvite ? (
             <p className="text-xs text-muted-foreground">{organization.name} cannot invite members.</p>
           ) : (
@@ -556,7 +547,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
               <FieldLabel htmlFor="cloud-setup-invite-email">Invite by email</FieldLabel>
               <div className="flex flex-wrap items-start gap-2">
                 <div
-                  className="flex min-h-[68px] min-w-[260px] flex-1 cursor-text flex-wrap content-start gap-1.5 rounded-lg border border-hairline bg-card p-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30"
+                  className="tx-field flex min-h-9 min-w-[260px] flex-1 cursor-text flex-wrap content-start gap-1.5 rounded-[10px] p-1"
                   onClick={() => input.current?.focus()}
                 >
                   {chips.map((chip) => {
@@ -566,8 +557,8 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                         key={chip.email}
                         title={problem ?? undefined}
                         className={cn(
-                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border pr-1 pl-1.5 text-xs",
-                          problem ? "border-destructive/50 bg-destructive/10 text-destructive" : "border-hairline bg-raised",
+                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[8px] pr-1 pl-1.5 text-xs",
+                          problem ? "bg-destructive/14 text-destructive" : "bg-(--control)",
                         )}
                       >
                         <span
@@ -600,7 +591,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                     autoComplete="off"
                     autoFocus
                     placeholder={chips.length ? "" : "name@company.com"}
-                    className="h-7 min-w-[160px] flex-1 bg-transparent px-1 text-xs outline-none placeholder:text-faint"
+                    className="h-7 min-w-[160px] flex-1 bg-transparent px-2 text-sm outline-none placeholder:text-faint"
                     value={text}
                     maxLength={320}
                     disabled={busy === "send"}
@@ -625,7 +616,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                 <OnyxSelect
                   aria-label="Role for these invites"
                   variant="pill"
-                  className="h-9 w-[150px] shrink-0 rounded-md bg-card px-2 text-xs font-normal"
+                  className="h-9 w-[120px] shrink-0 px-3 text-sm font-normal"
                   value={role}
                   disabled={busy === "send"}
                   onValueChange={(next) => setRole(next === "admin" ? "admin" : "member")}
@@ -634,8 +625,7 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                     { value: "admin", label: "Admin" },
                   ]}
                 />
-                <Button className="h-9 px-3 text-xs" disabled={Boolean(busy) || (!sendable.length && !text.trim())} onClick={() => void send()}>
-                  {busy === "send" && <ProcessingMark size="icon" tone="current" decorative />}
+                <Button variant="secondary" className="h-9" busy={busy === "send"} disabled={(Boolean(busy) && busy !== "send") || (!sendable.length && !text.trim())} onClick={() => void send()}>
                   Send invites
                 </Button>
               </div>
@@ -647,13 +637,9 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                   })}
                 </ul>
               )}
-              <p className="mt-2 text-xs text-faint">Press Enter, a comma or a space after each address. Invitees get no access until they accept.</p>
-              {/* #1114: no domain-join policy exists in the accepted member contract.
-                  Keep this unavailable until the dependency in docs/ACCOUNTS.md ships. */}
-              <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Link className="size-3.5 shrink-0" aria-hidden />
-                Shared invite link unavailable. Invite each person by email.
-              </p>
+              <p className="mt-2 text-xs text-faint">Several addresses at once are fine. Nobody has access until they accept.</p>
+              {/* #1114: no domain-join policy exists in the accepted member contract, so no link for everyone is offered
+                  until the dependency in docs/ACCOUNTS.md ships. */}
               {outcome && (
                 <p role="status" className="mt-2 text-xs text-muted-foreground">
                   {outcome}
@@ -662,24 +648,21 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
             </>
           )}
 
-          <div className="mt-7 mb-2 flex items-baseline gap-2 text-xs">
-            <span className="font-medium">Pending invitations</span>
-            <span className="text-faint">{pending.length}</span>
-          </div>
-          {pending.length ? (
-            <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card" aria-label="Pending invitations">
+          {pending.length > 0 && <div className="mt-8">
+            <h2 className="mb-1 text-sm font-medium">Waiting for an answer <span className="ms-1 text-xs font-normal text-faint tabular-nums">{pending.length}</span></h2>
+            <ul aria-label="Pending invitations">
               {pending.map((invite) => {
                 const key = lower(invite.email);
                 const own = issued[key];
                 const expired = invite.status === "expired" || (invite.expiresAt !== undefined && invite.expiresAt <= now);
                 const copyable = canInvite && own?.inviteUrl && own.role === invite.role && !expired;
                 return (
-                  <li key={invite.email} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5" aria-label={invite.email}>
+                  <li key={invite.email} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2" aria-label={invite.email}>
                     <span className="grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold" style={tint(personColor(invite.email))} aria-hidden>
                       {initials(invite.email)}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs">{inviteeName(invite.email)}</div>
+                      <div className="truncate text-sm">{inviteeName(invite.email)}</div>
                       <div className="truncate text-xs text-muted-foreground">{invite.email}</div>
                       {copyable && <div className="text-xs text-muted-foreground">Only {invite.email} can accept this link, joining as {roleLabel(invite.role)}.</div>}
                       {copyable && !own.emailSent && <div className="text-xs text-warning">The email could not be sent. Copy the link and share it with them.</div>}
@@ -687,13 +670,13 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                     <span className="text-xs text-muted-foreground">{roleLabel(invite.role)}</span>
                     <span className={cn("text-xs", expired ? "text-warning" : "text-faint")}>{expired ? "Expired" : sentLabel(invite.createdAt, now)}</span>
                     {copyable && (
-                      <Button size="xs" variant="ghost" className="text-xs" disabled={Boolean(busy) || rosterState.loading} aria-label={`Copy invitation link for ${invite.email}`} onClick={() => void copyLink(key, own.inviteUrl!)}>
+                      <Button size="xs" variant="ghost" disabled={Boolean(busy) || rosterState.loading} aria-label={`Copy invitation link for ${invite.email}`} onClick={() => void copyLink(key, own.inviteUrl!)}>
                         {copied === key ? <Check /> : <Link />}
                         {copied === key ? "Copied" : "Copy link"}
                       </Button>
                     )}
                     {manage && (
-                      <Button size="xs" variant="ghost" className="text-xs" disabled={Boolean(busy)} aria-label={`Revoke invite to ${invite.email}`} onClick={() => void revoke(invite.email)}>
+                      <Button size="xs" variant="ghost" disabled={Boolean(busy)} aria-label={`Revoke invite to ${invite.email}`} onClick={() => void revoke(invite.email)}>
                         {busy === `revoke:${invite.email}` ? <ProcessingMark size="icon" tone="current" decorative /> : "Revoke"}
                       </Button>
                     )}
@@ -701,13 +684,17 @@ function InviteStepContent(props: StepProps & { onDone: () => void }) {
                 );
               })}
             </ul>
-          ) : (
-            <p className="text-xs text-muted-foreground">No invitations are pending. Inviting can wait: you can finish now and invite people later from Settings.</p>
-          )}
+          </div>}
         </>
       )}
       <StepError>{error}</StepError>
-      <div className="mt-8 border-t border-hairline/60 pt-5">
+      <AlmostSet
+        organizationId={organization.id}
+        machine={record.machine}
+        roster={roster ?? (rosterState.error && !rosterState.loading ? "failed" : null)}
+        onGo={props.onGo}
+      />
+      <div className="mt-8">
         <FinishActions {...props} onDone={props.onDone} />
       </div>
     </StepPage>

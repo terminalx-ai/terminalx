@@ -113,18 +113,18 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
   it("says what a cloud workspace is and offers the first step, with the organization the account already has", async () => {
     const catalog = account([entry(personal)]);
     await show(<CloudScreen />);
-    expect(text()).toContain("A cloud workspace is a machine where your agents keep working while your phone is in your pocket. Four steps set one up.");
-    expect(said("organization")).toBe("Step 1 of 4, next: Organization. Workspaces belong to an organization. Yours is Personal (alex@example.com).");
-    expect(said("compute")).toBe("Step 2 of 4, not started: Connect compute. The provider account your workspaces run on.");
+    expect(text()).toContain("A cloud VM is a machine where your agents keep working while your phone is in your pocket. Four steps set one up.");
+    expect(said("organization")).toBe("Step 1 of 4, next: Organization. VMs belong to an organization. Yours is Personal (alex@example.com).");
+    expect(said("compute")).toBe("Step 2 of 4, not started: Connect compute. The provider account your VMs run on.");
     expect(said("agents")).toBe("Step 3 of 4, not started: Sign your agents in. What Codex, Claude Code, Antigravity and Cursor sign in with there.");
-    expect(said("launch")).toBe("Step 4 of 4, not started: Launch a workspace. Pick a size, see the price, start working.");
+    expect(said("launch")).toBe("Step 4 of 4, not started: Launch a VM. Pick a size, see the price, start working.");
     // Only the step to do opens; the others wait, with no chevron.
     expect(step("organization").getAttribute("role")).toBe("button");
     expect(step("compute").getAttribute("role")).toBeNull();
     expect(page.container.querySelectorAll('[data-icon="ChevronRight"]')).toHaveLength(1);
     // The old empty page is gone, and so is its folded row for the one organization.
-    expect(text()).not.toContain("No cloud workspaces you can see.");
-    expect(text()).not.toContain("with no workspaces");
+    expect(text()).not.toContain("No cloud VMs you can see.");
+    expect(text()).not.toContain("with no VMs");
     // Its lists are read, to find a setup begun on another phone (PRO-569); the service holds nothing of one.
     expect(catalog.api.providers).toHaveBeenCalledWith("org-p");
     await page.press(button("Start setup"));
@@ -186,8 +186,8 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     account([entry(personal)], { providers: { "org-p": [provider("Boat")] }, logins: { "org-p": [login("codex")] } });
     await show(<CloudScreen />);
     expect(said("agents")).toBe("Step 3 of 4, done: Sign your agents in. Codex · connected");
-    expect(said("launch")).toBe("Step 4 of 4, next: Launch a workspace. Pick a size, see the price, start working.");
-    const launch = button("Launch a workspace")!;
+    expect(said("launch")).toBe("Step 4 of 4, next: Launch a VM. Pick a size, see the price, start working.");
+    const launch = button("Launch a VM")!;
     expect(launch.querySelector('[data-icon="Plus"]')).not.toBeNull();
     await page.press(launch);
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/new", params: { orgId: "org-p" } });
@@ -227,7 +227,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(said("compute")).toContain("done");
     expect(said("compute")).toContain("TerminalX compute · ready");
     expect(said("launch")).toContain("next");
-    expect(button("Launch a workspace")).not.toBeNull();
+    expect(button("Launch a VM")).not.toBeNull();
   });
 
   it("folds the organization being set up to one row once others have workspaces", async () => {
@@ -237,10 +237,10 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(page.container.querySelectorAll('[data-testid="cloud-section"]')).toHaveLength(1);
     expect(page.byId("setup-card")).toBeNull();
     const folded = page.byId("setup-folded")!;
-    expect(folded.getAttribute("aria-label")).toBe("Set up cloud workspaces, 2 of 4 steps done");
+    expect(folded.getAttribute("aria-label")).toBe("Set up cloud VMs, 2 of 4 steps done");
     // Under its own name, after the organizations that have workspaces, and not counted among the empty ones.
     expect(text().indexOf("Personal (alex@example.com)")).toBeGreaterThan(text().indexOf("checkout"));
-    expect(text()).toContain("1 organization with no workspaces");
+    expect(text()).toContain("1 organization with no VMs");
     await page.press(folded);
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/setup", params: { orgId: "org-p" } });
   });
@@ -256,7 +256,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(said("compute")).toBe("Step 2 of 4, done: Connect compute. Boat · connected");
     expect(button("Continue: sign your agents in")).not.toBeNull();
     // The personal one, with nothing begun, stays among the organizations with no workspaces.
-    expect(text()).toContain("1 organization with no workspaces");
+    expect(text()).toContain("1 organization with no VMs");
     // Nothing is kept on this phone for it: the server said so.
     expect(mocks.kept.size).toBe(0);
   });
@@ -268,7 +268,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     await show(<CloudScreen />);
     expect(page.byId("cloud-placeholders")).not.toBeNull();
     expect(page.byId("setup-card")).toBeNull();
-    expect(text()).not.toContain("with no workspaces");
+    expect(text()).not.toContain("with no VMs");
     await act(async () => { answer([]); });
     await settle();
     expect(page.byId("cloud-placeholders")).toBeNull();
@@ -282,12 +282,12 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     account([entry(northwind, [workspace("checkout", "org-n")]), entry(personal), entry(demo)], { providers: { "org-d": [provider("Boat")] }, logins: { "org-d": [login("codex")] } });
     await show(<CloudScreen />);
     const folded = page.byId("setup-folded")!;
-    expect(folded.getAttribute("aria-label")).toBe("Set up cloud workspaces, 3 of 4 steps done");
+    expect(folded.getAttribute("aria-label")).toBe("Set up cloud VMs, 3 of 4 steps done");
     expect(text().indexOf("Demo")).toBeGreaterThan(text().indexOf("checkout"));
     await page.press(folded);
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/setup", params: { orgId: "org-d" } });
-    await page.press(button("1 organization with no workspaces"));
-    await page.press(button("Personal (alex@example.com), set up cloud workspaces"));
+    await page.press(button("1 organization with no VMs"));
+    await page.press(button("Personal (alex@example.com), set up cloud VMs"));
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/setup", params: { orgId: "org-p" } });
   });
 
@@ -310,12 +310,12 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     const catalog = account([entry(acme), entry(personal)], { providers: { "org-a": [offered("Boat")], "org-p": [offered("Boat")] }, logins: { "org-a": new CloudApiError("organization_admin_required", 403) } });
     await show(<CloudScreen />);
     expect(text()).toContain("Acme has no compute yet");
-    expect(text()).toContain("An organization owner or admin must connect compute. You can launch a workspace once they have.");
+    expect(text()).toContain("An organization owner or admin must connect compute. You can launch a VM once they have.");
     expect(catalog.api.providers).toHaveBeenCalledWith("org-p");
     // Their own organization's steps, with no second button: the rows open the steps.
     const own = page.byId("setup-card-own")!;
     expect(own.textContent).toContain("Connect compute");
-    expect(said("compute")).toBe("Step 2 of 4, next: Connect compute. The provider account your workspaces run on.");
+    expect(said("compute")).toBe("Step 2 of 4, next: Connect compute. The provider account your VMs run on.");
     // Beside the title's + (PRO-530).
     expect(page.container.querySelectorAll('[role="button"]:not([data-testid="launch-workspace"]):not([aria-label="Manage organizations"])').length).toBe(2);
     expect(button("Continue: connect compute")).toBeNull();
@@ -331,7 +331,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(page.byId("setup-card-own")).toBeNull();
     expect(step("compute").getAttribute("role")).toBeNull();
     expect(step("agents").getAttribute("role")).toBeNull();
-    await page.press(button("Launch a workspace"));
+    await page.press(button("Launch a VM"));
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/new", params: { orgId: "org-a" } });
   });
 
@@ -342,7 +342,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     expect(said("compute")).toBe("Step 2 of 4, needs attention: Connect compute. Boat rejected the stored key on its last check.");
     expect(page.styleOf(page.byText("Boat rejected the stored key on its last check.")).color).toBe(themePalette("Ember", "dark").danger);
     expect(step("compute").querySelector('[data-icon="TriangleAlert"]')).not.toBeNull();
-    expect(said("launch")).toBe("Step 4 of 4, not started: Launch a workspace. Waits for compute.");
+    expect(said("launch")).toBe("Step 4 of 4, not started: Launch a VM. Waits for compute.");
     await page.press(button("Fix the provider key"));
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/compute", params: { orgId: "org-p" } });
   });
@@ -401,7 +401,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
     account([]);
     await show(<CloudScreen />);
     expect(text()).not.toContain("No organizations");
-    expect(said("organization")).toBe("Step 1 of 4, next: Organization. Workspaces belong to an organization.");
+    expect(said("organization")).toBe("Step 1 of 4, next: Organization. VMs belong to an organization.");
     await page.press(button("Start setup"));
     expect(mocks.push).toHaveBeenLastCalledWith("/cloud/setup/organization");
     // The list did not answer and none is kept: the warning, and no steps on a guess.
@@ -414,7 +414,7 @@ describe("the Cloud tab with nothing set up (25.01)", () => {
   it("asks a signed-out person to sign in, as before", async () => {
     mocks.app = { ready: true, session: null, signIn: vi.fn() };
     await show(<CloudScreen />);
-    expect(text()).toContain("Sign in for cloud workspaces");
+    expect(text()).toContain("Sign in for cloud VMs");
     expect(page.byId("setup-card")).toBeNull();
   });
 });
@@ -424,9 +424,9 @@ describe("the steps on their own page", () => {
     choose("org-p");
     const catalog = account([entry(northwind, [workspace("checkout", "org-n")]), entry(personal)], { providers: { "org-p": [provider("Boat")] } });
     await show(<SetupStepsScreen />);
-    expect(page.byId("screen-title")!.textContent).toBe("Set up cloud workspaces");
+    expect(page.byId("screen-title")!.textContent).toBe("Set up cloud VMs");
     expect(catalog.api.providers).toHaveBeenCalledWith("org-p");
-    expect(text()).toContain("PERSONAL (ALEX@EXAMPLE.COM)");
+    expect(text()).toContain("Personal (alex@example.com)");
     expect(said("compute")).toContain("Boat · connected");
     await page.press(button("Continue: sign your agents in"));
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/agent-logins", params: { orgId: "org-p" } });
@@ -438,7 +438,7 @@ describe("the steps on their own page", () => {
     const catalog = account([entry(northwind, [workspace("checkout", "org-n")]), entry(personal), entry({ orgId: "org-e", name: "Empty", role: "owner" })]);
     await show(<SetupStepsScreen />);
     expect(catalog.api.providers).toHaveBeenCalledWith("org-e");
-    expect(text()).toContain("EMPTY");
+    expect(text()).toContain("Empty");
     expect(said("organization")).toBe("Step 1 of 4, done: Organization. Empty");
     await page.press(button("Continue: connect compute"));
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/compute", params: { orgId: "org-e" } });
@@ -463,13 +463,13 @@ describe("choosing the organization (25.02)", () => {
     account([entry(personal)]);
     await show(<SetupOrganizationScreen />);
     expect(page.byId("screen-title")!.textContent).toBe("Organization");
-    expect(text()).toContain("Cloud workspaces, the compute they run on and the agent logins they use belong to an organization.");
+    expect(text()).toContain("Cloud VMs, the compute they run on and the agent logins they use belong to an organization.");
     const row = page.byId("organization-org-p")!;
     expect(row.getAttribute("aria-selected")).toBe("true");
     expect(row.getAttribute("data-hint")).toBe("Just you. A personal organization cannot have members.");
     expect(page.styleOf(row).backgroundColor).toBe(themePalette("Ember", "dark").selected);
     expect(row.querySelector('[data-icon="Check"]')).not.toBeNull();
-    expect(page.byId("create-organization")!.textContent).toBe("Create an organizationFor a team: invite people later and share workspaces with them.");
+    expect(page.byId("create-organization")!.textContent).toBe("Create an organizationFor a team: invite people later and share VMs with them.");
     await page.press(page.byId("create-organization"));
     expect(mocks.push).toHaveBeenLastCalledWith("/cloud/setup/new-organization");
     // One tap carries on: the phone keeps the choice, and nothing is sent.

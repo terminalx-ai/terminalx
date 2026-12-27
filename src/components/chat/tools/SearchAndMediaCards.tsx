@@ -1,13 +1,14 @@
-import { useMemo } from "react";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Sparkles } from "@/icons";
+import { useMemo, useState } from "react";
+import { FolderSearch, Image as ImageIcon, Sparkles } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { cn } from "@/lib/cn";
+import { openChatLink, parseChatLink, type ChatLinkContext } from "@/lib/chatLinks";
 import { fileName, shortPath } from "@/lib/paths";
 import { openImageViewer } from "@/lib/imageViewer";
+import { showError } from "@/lib/errorToasts";
 import { useDisclosure } from "../disclosures";
 import { LinkedText } from "../LinkedText";
+import { firstLine, ShowMore, ToolOutput, ToolStep, toolStepState } from "./ToolStep";
 import type { ToolCardProps } from "./types";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
@@ -70,14 +71,19 @@ export function parseGrepResult(text: string): { matchCount: number; fileCount: 
   };
 }
 
-/** Specialized card for `Grep` tool calls with match/file counts and grouped previews (03.11, PRO-227). */
+/** How many files, and matches in a file, are listed before "Show more". */
+const FILES_SHOWN = 20;
+const MATCHES_SHOWN = 5;
+
+/** A search of the code: what for, what it found, and each match, which opens its file at the line. */
 export function GrepCard({ call, cwd, defaultOpen, linkContext }: ToolCardProps) {
   const [open, setOpen] = useDisclosure(`grep:${call.callId}`, defaultOpen ?? false);
+  const [allFiles, setAllFiles] = useState(false);
   const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
   const pattern = typeof input.pattern === "string" ? input.pattern : "";
   const scope = typeof input.path === "string" && input.path ? shortPath(input.path, cwd) : typeof input.glob === "string" ? input.glob : null;
-  const done = !!call.result || !!call.abandoned;
-  const failed = !!call.result?.isError;
+  const state = toolStepState(call);
+  const failed = state === "failed";
   const parsed = useMemo(() => (call.result?.text && !failed ? parseGrepResult(call.result.text) : null), [call.result?.text, failed]);
   const summary = parsed
     ? parsed.matchCount > 0
@@ -86,179 +92,127 @@ export function GrepCard({ call, cwd, defaultOpen, linkContext }: ToolCardProps)
         ? `${parsed.fileCount} ${parsed.fileCount === 1 ? "file" : "files"}`
         : "no matches"
     : null;
-  const hasBody = !!call.result?.text?.trim();
-
-  const headerContent = (
-    <>
-      {!done ? (
-        <ProcessingMark state="processing" tone="info" decorative className="size-3.5 shrink-0" />
-      ) : failed ? (
-        <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-      ) : (
-        <FolderSearch className="size-3.5 shrink-0 text-merged" />
-      )}
-      <span className="shrink-0 font-medium text-foreground">{done ? "Searched" : "Searching"}</span>
-      {pattern && (
-        <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground/90" title={pattern}>
-          /{pattern}/
-        </span>
-      )}
-      {scope && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">in {scope}</span>}
-      {summary && (
-        <span className="ml-auto shrink-0 tabular-nums text-2xs text-faint" data-testid="grep-match-count">
-          {summary}
-        </span>
-      )}
-      {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", !summary && "ml-auto", open && "rotate-90")} />}
-    </>
-  );
+  // "No matches" has said it all: there is nothing to open.
+  const hasBody = failed ? (call.result?.text.trim().split("\n").length ?? 0) > 1 : !!parsed?.groups.length;
+  const files = allFiles ? parsed?.groups ?? [] : parsed?.groups.slice(0, FILES_SHOWN) ?? [];
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="grep-card">
-      {hasBody ? (
-        <button
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-          className="flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-        >
-          {headerContent}
-        </button>
+    <ToolStep
+      testId="grep-card"
+      state={state}
+      icon={FolderSearch}
+      tone="text-merged"
+      verb={state === "running" ? "Searching" : failed ? "Couldn't search" : "Searched"}
+      label={`search for ${pattern}`}
+      target={<><span className="font-mono">{pattern}</span>{scope && <> <span className="text-faint">in</span> <span className="font-mono">{scope}</span></>}</>}
+      targetTitle={scope ? `${pattern} in ${scope}` : pattern}
+      fact={failed ? firstLine(call.result?.text) : summary && <span data-testid="grep-match-count">{summary}</span>}
+      open={open}
+      onToggle={hasBody ? () => setOpen((o) => !o) : undefined}
+    >
+      {!hasBody ? null : failed ? (
+        <ToolOutput failed><LinkedText text={call.result!.text.slice(0, 8000)} context={linkContext} /></ToolOutput>
       ) : (
-        <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-xs">
-          {headerContent}
+        <div className="max-h-72 space-y-2 overflow-y-auto scrollbar-thin py-0.5">
+          {files.map((group) => <GrepFile key={group.file} group={group} cwd={cwd} linkContext={linkContext} />)}
+          {!!parsed && parsed.groups.length > files.length && (
+            <ShowMore onClick={() => setAllFiles(true)}>Show {parsed.groups.length - files.length} more files</ShowMore>
+          )}
         </div>
       )}
-      {open && hasBody && (
-        <div className="max-h-72 overflow-y-auto scrollbar-thin border-t border-hairline px-3 py-2 text-xs">
-          {failed || !parsed || parsed.groups.length === 0 ? (
-            <pre className={cn("font-mono text-2xs whitespace-pre-wrap select-text", failed ? "text-destructive" : "text-muted-foreground")}>
-              <LinkedText text={call.result!.text.slice(0, 8000)} context={linkContext} />
-            </pre>
-          ) : (
-            <div className="space-y-2">
-              {parsed.groups.slice(0, 20).map((group) => (
-                <div key={group.file}>
-                  <div className="flex items-center justify-between gap-2 font-mono text-2xs font-medium text-foreground">
-                    <span className="truncate">{shortPath(group.file, cwd)}</span>
-                    {group.matches.length > 0 && (
-                      <span className="shrink-0 text-faint">{group.matches.length}</span>
-                    )}
-                  </div>
-                  {group.matches.length > 0 && (
-                    <div className="mt-0.5 space-y-0.5 border-l border-hairline pl-2 font-mono text-2xs text-muted-foreground">
-                      {group.matches.slice(0, 5).map((m, i) => (
-                        <div key={i} className="truncate">
-                          {m.line && <span className="mr-1.5 text-faint">{m.line}:</span>}
-                          <span>{m.text.trim()}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+    </ToolStep>
+  );
+}
+
+function GrepFile({ group, cwd, linkContext }: { group: GrepFileGroup; cwd?: string; linkContext?: ChatLinkContext }) {
+  const [all, setAll] = useState(false);
+  const matches = all ? group.matches : group.matches.slice(0, MATCHES_SHOWN);
+  const openAt = (line?: string) => {
+    if (!linkContext) return;
+    void openChatLink(parseChatLink(line ? `${group.file}:${line}` : group.file), linkContext).catch((error) => showError(`Couldn't open ${fileName(group.file)}`, error));
+  };
+  const lineClass = "block w-full truncate rounded px-1 text-left font-mono outline-none enabled:hover:bg-surface-hover enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+  return (
+    <div className="text-muted-foreground">
+      <button type="button" disabled={!linkContext} title={group.file} onClick={() => openAt(group.matches[0]?.line)} className={`${lineClass} text-foreground`}>{shortPath(group.file, cwd)}</button>
+      {matches.map((match, index) => (
+        <button key={index} type="button" disabled={!linkContext} onClick={() => openAt(match.line)} className={lineClass}>
+          <span aria-hidden className="mr-2 inline-block min-w-8 text-right tabular-nums text-faint">{match.line}</span>{match.text.trim()}
+        </button>
+      ))}
+      {matches.length < group.matches.length && <div className="pl-10"><ShowMore onClick={() => setAll(true)}>Show {group.matches.length - matches.length} more in this file</ShowMore></div>}
+    </div>
+  );
+}
+
+const IMAGE_BUTTON = "tx-pressable block cursor-zoom-in overflow-hidden rounded-lg outline-none hairline focus-visible:ring-2 focus-visible:ring-ring/40";
+
+/** An image the agent looked at: the picture itself, under the step that read it. */
+export function ImageReadCard({ call, cwd }: ToolCardProps) {
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+  const path = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : "";
+  const imageUrl = call.result?.images?.[0]?.url || path;
+  const state = toolStepState(call);
+  const label = fileName(path) || "Image";
+  const displayPath = path ? shortPath(path, cwd) : "";
+
+  return (
+    <ToolStep
+      testId="image-read-card"
+      state={state}
+      icon={ImageIcon}
+      tone="text-info"
+      verb={state === "running" ? "Looking at image" : state === "failed" ? "Couldn't read image" : "Looked at image"}
+      target={displayPath && <span className="font-mono">{displayPath}</span>}
+      targetTitle={path}
+      fact={state === "failed" ? firstLine(call.result?.text) : null}
+    >
+      {state !== "failed" && imageUrl && (
+        <button type="button" onClick={() => openImageViewer([{ src: assetSrc(imageUrl), name: label, path: path || undefined }], 0)} className={IMAGE_BUTTON} aria-label={`Preview ${label}`}>
+          <PrivacyImage src={assetSrc(imageUrl)} alt={label} className="max-h-48 max-w-full object-contain" />
+        </button>
+      )}
+    </ToolStep>
+  );
+}
+
+/** Images the agent made: what it asked for, then the pictures. */
+export function ImageGenCard({ call }: ToolCardProps) {
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : typeof input.description === "string" ? input.description.trim() : "";
+  const size = typeof input.size === "string" ? input.size : typeof input.aspect_ratio === "string" ? input.aspect_ratio : null;
+  const state = toolStepState(call);
+  const images = call.result?.images ?? [];
+
+  return (
+    <ToolStep
+      testId="image-gen-card"
+      state={state}
+      icon={Sparkles}
+      tone="text-thinking"
+      verb={state === "running" ? "Making image" : state === "failed" ? "Couldn't make image" : images.length > 1 ? `Made ${images.length} images` : "Made image"}
+      fact={state === "failed" ? firstLine(call.result?.text) : size}
+    >
+      {(prompt || images.length > 0) && (
+        <div className="space-y-2">
+          {prompt && <p className="max-w-[70ch] text-muted-foreground select-text">{prompt}</p>}
+          {images.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {images.map((image, index) => (
+                <button
+                  key={index}
+                  type="button"
+                  onClick={() => openImageViewer(images.map((item) => ({ src: assetSrc(item.url), name: item.name || "Generated image" })), index)}
+                  className={IMAGE_BUTTON}
+                  aria-label={`View ${image.name || "generated image"}`}
+                >
+                  <PrivacyImage src={assetSrc(image.url)} alt={image.name || "Generated image"} className="max-h-56 max-w-full object-contain" />
+                </button>
               ))}
             </div>
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-/** Specialized card for `Read` tool calls targeting an image file (03.11, PRO-227). */
-export function ImageReadCard({ call, cwd }: ToolCardProps) {
-  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
-  const path = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : "";
-  const imageUrl = call.result?.images?.[0]?.url || path;
-  const done = !!call.result || !!call.abandoned;
-  const failed = !!call.result?.isError;
-  const label = fileName(path) || "Image";
-  const displayPath = path ? shortPath(path, cwd) : "";
-
-  return (
-    <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-read-card">
-      <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
-        {!done ? (
-          <ProcessingMark state="processing" tone="info" decorative className="size-3.5 shrink-0" />
-        ) : failed ? (
-          <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-        ) : (
-          <ImageIcon className="size-3.5 shrink-0 text-info" />
-        )}
-        <span className="shrink-0 font-medium text-foreground">{done ? "Read image" : "Reading image"}</span>
-        {displayPath && (
-          <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={displayPath}>
-            {displayPath}
-          </span>
-        )}
-      </div>
-      {!failed && imageUrl && (
-        <div className="border-t border-hairline bg-well/40 p-2.5">
-          <button
-            type="button"
-            onClick={() => openImageViewer([{ src: assetSrc(imageUrl), name: label, path: path || undefined }], 0)}
-            className="cursor-zoom-in overflow-hidden rounded-lg border border-hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            aria-label={`Preview ${label}`}
-          >
-            <PrivacyImage src={assetSrc(imageUrl)} alt={label} className="max-h-48 max-w-full rounded-md object-contain" />
-          </button>
-        </div>
-      )}
-      {failed && call.result?.text && (
-        <p className="border-t border-hairline px-3 py-2 font-mono text-2xs text-destructive">{call.result.text}</p>
-      )}
-    </div>
-  );
-}
-
-/** Specialized card for image generation tools (03.11, PRO-227). */
-export function ImageGenCard({ call }: ToolCardProps) {
-  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
-  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : typeof input.description === "string" ? input.description.trim() : "";
-  const size = typeof input.size === "string" ? input.size : typeof input.aspect_ratio === "string" ? input.aspect_ratio : null;
-  const done = !!call.result || !!call.abandoned;
-  const failed = !!call.result?.isError;
-  const images = call.result?.images ?? [];
-
-  return (
-    <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-gen-card">
-      <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
-        {!done ? (
-          <ProcessingMark state="processing" tone="info" decorative className="size-3.5 shrink-0" />
-        ) : failed ? (
-          <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-        ) : (
-          <Sparkles className="size-3.5 shrink-0 text-accent" />
-        )}
-        <span className="shrink-0 font-medium text-foreground">{done ? "Generated image" : "Generating image"}</span>
-        {size && <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">{size}</span>}
-      </div>
-      {prompt && (
-        <p className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground">{prompt}</p>
-      )}
-      {images.length > 0 && (
-        <div className="flex flex-wrap gap-2 border-t border-hairline bg-well/40 p-2.5">
-          {images.map((im, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() =>
-                openImageViewer(
-                  images.map((item) => ({ src: assetSrc(item.url), name: item.name || "Generated image" })),
-                  idx,
-                )
-              }
-              className="cursor-zoom-in overflow-hidden rounded-lg border border-hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              aria-label={`View ${im.name || "generated image"}`}
-            >
-              <PrivacyImage src={assetSrc(im.url)} alt={im.name || "Generated image"} className="max-h-56 max-w-full object-contain" />
-            </button>
-          ))}
-        </div>
-      )}
-      {failed && call.result?.text && (
-        <p className="border-t border-hairline px-3 py-2 font-mono text-2xs text-destructive">{call.result.text}</p>
-      )}
-    </div>
+    </ToolStep>
   );
 }

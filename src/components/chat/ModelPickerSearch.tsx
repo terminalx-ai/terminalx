@@ -47,7 +47,7 @@ export function ModelSearchInput({
 }) {
   return (
     <div className="sticky -top-1.5 z-10 bg-popover px-0.5 pb-1.5 pt-0.5" data-testid="model-picker-search-wrap">
-      <label className="flex h-8 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 text-xs focus-within:border-ring/50">
+      <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-xs">
         <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
         <input
           ref={inputRef}

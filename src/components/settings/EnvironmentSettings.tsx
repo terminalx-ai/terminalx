@@ -2,11 +2,11 @@ import { basename } from "@/lib/paths";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { isMac, thisComputer, secretStoreShort, secretStoreWord } from "@/lib/platform";
 import { open } from "@tauri-apps/plugin-dialog";
-import { RegisteredSetting, resolveSetting } from "./settingsRegistry";
-import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
+import { RegisteredSetting, } from "./settingsRegistry";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ChevronRight, ClipboardPaste, Copy, Eye, EyeOff, FileText, FolderOpen, Lock, Pencil, Plus, Trash2 } from "@/icons";
+import { SettingsCardRow, SettingsSelect } from "./SettingsCard";
 import { SettingsHeaderActions } from "./settingsHeaderActions";
 import { useSessionStore } from "@/lib/sessions";
 import { errorMessage } from "@/lib/api";
@@ -17,35 +17,28 @@ import { WithTooltip } from "@/components/ui/tooltip";
 
 const inputClass = "w-full rounded-md border border-hairline bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/40";
 /** Faint uppercase column and field labels (design 10.06). */
-const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
+const kicker = "text-xs font-medium text-faint";
 const checkboxClass = "size-3.5 shrink-0 accent-accent disabled:opacity-50";
 
 /** Local projects whose variables can be set: Git repositories on this Mac. */
 export const environmentProjects = <P extends { kind?: string; path: string }>(projects: P[]) => projects.filter((p) => p.kind !== "folder" && isLocalKey(p.path));
 
-/** Settings › Environment: Personal variables, applied to every project. */
-export function EnvironmentSettings() {
+/** Settings → Secrets and variables: Personal variables, applied to every project. */
+export function EnvironmentSettings({ onOpenProject }: { onOpenProject?: (path: string) => void } = {}) {
   const { projects } = useSessionStore();
-  const [project, setProject] = useState("");
-  const repositoryId = useId();
   const local = environmentProjects(projects);
   return <RegisteredSetting setting="environment.variables"><div className="flex flex-col gap-5">
-    <p className="text-sm text-muted-foreground">{resolveSetting("environment.variables").description} Secrets live in {secretStoreShort}; settings files keep only their names.</p>
     <section className="flex flex-col gap-2" aria-label="Personal variables">
-      <h3 className="text-sm font-medium">Personal</h3>
-      <p className="text-xs text-muted-foreground">Applied to every agent and terminal you start on {thisComputer}. Project variables override these.</p>
+      <h3 className="text-xs font-medium">For all projects</h3>
+      <p className="text-xs text-muted-foreground">Every agent and terminal you start on {thisComputer} gets these. A project’s own variables win over them. Secrets are kept in {secretStoreShort}, never in a file.</p>
       <EnvironmentTable project={null} projects={local} />
     </section>
     <TerminalXVariables />
-    {local.length > 0 && <section className="flex flex-col gap-2" aria-label="Repository variables">
-      <h3 className="text-sm font-medium">Repository variables</h3>
-      <label htmlFor={repositoryId} className="text-xs text-muted-foreground">Scope</label>
-      <select id={repositoryId} className={inputClass} value={project} onChange={(e) => setProject(e.target.value)}>
-        <option value="">Choose a repository…</option>
-        {local.map((p) => <option key={p.path} value={p.path}>{p.name} — {p.path}</option>)}
-      </select>
-      {project && <RepositoryEnvironmentSettings key={project} projectPath={project} />}
-    </section>}
+    {local.length > 0 && onOpenProject && <SettingsCardRow className="rounded-xl border border-hairline" wrap label="Variables of one project" description="On the project’s own page, under Environment."
+      control={<SettingsSelect aria-label="Open the variables of a project" value="" onChange={(e) => onOpenProject(e.target.value)}>
+        <option value="" disabled>Choose a project…</option>
+        {local.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
+      </SettingsSelect>} />}
   </div></RegisteredSetting>;
 }
 
@@ -141,10 +134,10 @@ export function EnvironmentTable({ project, projects = [], emptyText = "No varia
   </>;
   return <div className="flex flex-col gap-3">
     <SettingsHeaderActions>{buttons}</SettingsHeaderActions>
-    {error && !sheet && paste === null && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
+    {error && !sheet && paste === null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {/* Narrow columns (a 720 px window) show Applies to under the name instead of in its own column. */}
-    {shown === null || rows === null ? <p className="text-sm text-muted-foreground">Loading variables…</p> : <div className="@container overflow-x-auto rounded-lg border border-hairline">
+    {shown === null || rows === null ? <p className="text-xs text-muted-foreground">Loading variables…</p> : <div className="@container overflow-x-auto rounded-lg border border-hairline">
       <table className="w-full table-fixed text-left text-xs" aria-label="Environment variables">
         <colgroup><col className="w-[40%] @xl:w-[30%]" /><col /><col className="hidden w-[26%] @xl:table-column" /><col className="w-[7.25rem]" /></colgroup>
         <thead className="border-b border-hairline"><tr><th className={`h-8 px-3 ${kicker}`}>Name</th><th className={`h-8 px-3 ${kicker}`}>Value</th><th className={`hidden h-8 px-3 @xl:table-cell ${kicker}`}>Applies to</th><th className="h-8 px-3"><span className="sr-only">Actions</span></th></tr></thead>
@@ -152,7 +145,7 @@ export function EnvironmentTable({ project, projects = [], emptyText = "No varia
           edit={(value) => openSheet({ previous: row.name, name: row.name, value, stored: isSecretRow(row) })}
           remove={async () => { const ready = await environment.delete(project, row.name); await changed(ready); }} />)}</tbody>
       </table>
-      {!shown.length && <p className="p-4 text-sm text-muted-foreground">{emptyText}</p>}
+      {!shown.length && <p className="p-4 text-xs text-muted-foreground">{emptyText}</p>}
     </div>}
     {sheet && <Dialog open onOpenChange={(open) => { if (!open && !busy) setSheet(null); }}><DialogContent>
       <DialogHeader><DialogTitle>{sheet.previous ? "Edit variable" : "Add variable"}</DialogTitle><DialogDescription>Applies to {where.toLowerCase()} · {secretFor(sheet) ? `kept in ${secretStoreShort}` : "stored in TerminalX's settings"}</DialogDescription></DialogHeader>
@@ -161,8 +154,8 @@ export function EnvironmentTable({ project, projects = [], emptyText = "No varia
         <label className="flex flex-col gap-2 text-sm">Value<input autoFocus={!!sheet.name} type="password" autoComplete="new-password" spellCheck={false} className={inputClass} value={sheet.value} onChange={(e) => setSheet({ ...sheet, value: e.target.value })} /></label>
         <p className="mt-2 text-xs text-muted-foreground">An empty value sets the variable to an empty string.</p>
         <KeychainCheckbox checked={keepSecrets} disabled={busy} onChange={chooseKeepSecrets} />
-        {sheet.name && nameError && <p role="alert" className="mt-2 text-sm text-destructive">{nameError}</p>}
-        {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+        {sheet.name && nameError && <p role="alert" className="mt-2 text-xs text-destructive">{nameError}</p>}
+        {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
         <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setSheet(null)}>Cancel</Button><Button type="submit" disabled={busy || !!nameError}>Save variable</Button></DialogFooter>
       </form>
     </DialogContent></Dialog>}
@@ -204,12 +197,12 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
           ? <li key={`ok:${line.name}`}><label className="flex h-8 cursor-pointer items-center gap-2.5 px-3">
             <input type="checkbox" aria-label={line.name} className={checkboxClass} disabled={busy} checked={!paste.unticked.includes(line.name)} onChange={(e) => setPaste({ ...paste, unticked: e.target.checked ? paste.unticked.filter((n) => n !== line.name) : [...paste.unticked, line.name] })} />
             <span className="min-w-0 flex-1 truncate font-mono text-xs">{line.name}</span>
-            {secret.has(line.name) && <span className="shrink-0 text-2xs text-faint">secret</span>}
+            {secret.has(line.name) && <span className="shrink-0 text-xs text-faint">secret</span>}
           </label></li>
           : <li key={`skip:${line.line}`} className="flex h-8 items-center gap-2.5 px-3 text-destructive">
             <input type="checkbox" className={checkboxClass} disabled checked={false} aria-label={`Line ${line.line} skipped`} />
             <span className="min-w-0 flex-1 truncate font-mono text-xs">{line.name}</span>
-            <span className="shrink-0 text-2xs">line {line.line}: {line.reason}</span>
+            <span className="shrink-0 text-xs">line {line.line}: {line.reason}</span>
           </li>)}
       </ul>}
       <div className="flex flex-col gap-2">
@@ -221,7 +214,7 @@ function PasteSheet({ paste, setPaste, existing, project, projects, busy, error,
       </div>
       <KeychainCheckbox className="" checked={keepSecrets} disabled={busy} onChange={onKeepSecrets} />
       <p className="text-xs text-faint">An empty value sets the variable to an empty string.</p>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
     <DialogFooter className="mt-0 items-center border-t border-hairline px-5 py-3">
       {skipped > 0 && <p role="status" className="mr-auto text-xs text-destructive">{skipped} {skipped === 1 ? "line" : "lines"} skipped</p>}
@@ -250,13 +243,13 @@ function KeychainCheckbox({ checked, disabled, onChange, className = "mt-3" }: {
 function AppliesTo({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
   const source = <Source row={row} label={label} />;
   if (!row.overridden) return source;
-  return <span className="flex min-w-0 items-center gap-1.5">{source}<span title="Another source sets this name, so this value is not used." className="shrink-0 rounded-md bg-warning/12 px-1.5 py-0.5 text-2xs text-warning">Overridden</span></span>;
+  return <span className="flex min-w-0 items-center gap-1.5">{source}<span title="Another source sets this name, so this value is not used." className="shrink-0 rounded-md bg-warning/12 px-1.5 py-0.5 text-xs text-warning">Overridden</span></span>;
 }
 
 /** A chip for an override or a repository file, plain text otherwise. */
 function Source({ row, label }: { row: EnvironmentRow; label: string }): ReactNode {
-  if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-2xs text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
-  if (/overrid/.test(label)) return <span title={label} className="inline-flex max-w-full rounded-md border border-hairline-strong px-1.5 py-0.5 text-2xs text-muted-foreground"><span className="truncate">{label}</span></span>;
+  if (row.scope === "repositoryShared" || row.scope === "repositoryLocal") return <span title={label} className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/12 px-1.5 py-0.5 text-xs text-info"><FileText aria-hidden className="size-3 shrink-0" /><span className="truncate">{label}</span></span>;
+  if (/overrid/.test(label)) return <span title={label} className="inline-flex max-w-full rounded-md border border-hairline-strong px-1.5 py-0.5 text-xs text-muted-foreground"><span className="truncate">{label}</span></span>;
   return <span title={label} className="block truncate">{label}</span>;
 }
 
@@ -275,7 +268,7 @@ function VariableRow({ row, label, project, editable, disabled, reset, run, edit
   return <tr className="h-10 border-b border-hairline last:border-0">
     <td className="px-3 py-1.5 align-middle">
       <span className="flex min-w-0 items-center gap-1.5"><span className="truncate font-mono" title={row.name}>{row.name}</span>{own && secret && <Lock role="img" aria-label={`Kept in ${secretStoreShort}`} className="size-3 shrink-0 text-faint" />}</span>
-      <span aria-hidden className="block truncate text-2xs text-muted-foreground @xl:hidden">{label}{row.overridden && " · Overridden"}</span>
+      <span aria-hidden className="block truncate text-xs text-muted-foreground @xl:hidden">{label}{row.overridden && " · Overridden"}</span>
     </td>
     <td className={`truncate px-3 py-1.5 align-middle ${own ? "font-mono" : "text-muted-foreground"}`} title={own && !secret ? row.value : undefined}>{shown}</td>
     <td className="hidden px-3 py-1.5 align-middle text-muted-foreground @xl:table-cell"><AppliesTo row={row} label={label} /></td>

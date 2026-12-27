@@ -34,11 +34,13 @@ export function toneColors(palette: Palette, tone: SwarmTone): ToneStyle {
               ? palette.danger
               : palette.muted;
   const bg =
-    tone === "muted"
-      ? palette.raised
-      : paletteTint(fg, "24") ?? palette.raised;
+    tone === "danger"
+      ? paletteTint(fg, "24") ?? palette.raised
+      : tone === "muted" || tone === "accent"
+        ? palette.raised
+        : "transparent";
   const border =
-    tone === "muted"
+    tone === "muted" || tone === "accent"
       ? palette.border
       : paletteTint(fg, "55") ?? palette.border;
   return { fg, bg, border };
@@ -122,7 +124,7 @@ export function pieceDisplayMeta(
 export function runStateMeta(state: RunState): { label: string; shortLabel: string; tone: SwarmTone } {
   switch (state) {
     case "awaitingApproval":
-      return { label: "Awaiting Plan Approval", shortLabel: "Plan gate", tone: "warning" };
+      return { label: "Awaiting plan approval", shortLabel: "Plan gate", tone: "warning" };
     case "needsYou":
       return { label: "Needs your input", shortLabel: "Needs you", tone: "warning" };
     case "running":
@@ -353,7 +355,7 @@ export function deriveArtifactTimeline(
     const badge = msg.tags && msg.tags.length > 0
       ? msg.tags.slice(0, 2).join(" · ")
       : kind === "screenshot"
-        ? "Screenshot / Design"
+        ? "Screenshot / design"
         : msg.isDone
           ? "Completed"
           : "Artifact";

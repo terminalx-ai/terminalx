@@ -1,5 +1,6 @@
 import { ArrowLeft } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { SurfaceState } from "@/components/ui/SurfaceState";
 import { useBotStore } from "@/lib/bots";
 import { showBotsTeam } from "@/lib/botsPage";
 import { BotAvatar } from "./BotAvatar";
@@ -22,9 +23,10 @@ export function BotSettingsPage({ botId }: { botId: string }) {
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="bot-settings-page">
         <header className="flex min-h-12 shrink-0 items-center border-b border-hairline px-6 py-2">{back}</header>
-        <p className="px-6 py-8 text-sm text-muted-foreground" data-testid="bot-settings-missing">
-          {!store.loaded ? "Reading the bots…" : store.error ? `The bots cannot be read: ${store.error}` : store.unreadable > 0 ? "This bot cannot be read by this version of TerminalX." : "This bot is no longer here."}
-        </p>
+        <div className="grid flex-1 place-items-center" data-testid="bot-settings-missing">
+          {!store.loaded ? <SurfaceState status="loading" title="Reading the bots…" description="" />
+            : <SurfaceState status={store.error ? "error" : "empty"} title={store.error ? `The bots cannot be read: ${store.error}` : store.unreadable > 0 ? "This bot cannot be read by this version of TerminalX." : "This bot is no longer here."} description={store.error || store.unreadable > 0 ? "Nothing about it was changed." : "It may have been removed in another window."} action={{ label: "Show all bots", onAction: () => showBotsTeam(true) }} />}
+        </div>
       </div>
     );
   }

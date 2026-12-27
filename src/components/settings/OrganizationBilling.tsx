@@ -96,13 +96,13 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
     <div className="flex flex-col gap-5" data-testid="organization-billing">
       <p className="-mt-2 text-xs text-muted-foreground">
         {managed
-          ? "TerminalX compute usage is metered against your plan Hour Pool below. BYO cloud providers bill your own provider account separately."
+          ? "TerminalX compute usage is metered against your plan hour pool below. BYO cloud providers bill your own provider account separately."
           : "Cloud compute is billed by your provider, not here."}
       </p>
       <section aria-label="Plan" className={teams ? "rounded-xl border border-accent/50 p-4" : "rounded-xl border border-hairline p-4"}>
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">{PLAN_NAME[billing.plan]}</h3>
-          {paid && <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs text-add">Active</span>}
+          {paid && <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs text-add">Active</span>}
           {organization.plan && <Button className="ml-auto" size="sm" variant="outline" onClick={() => openPlans()}>Change plan</Button>}
         </div>
         <dl className="mt-4 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
@@ -128,8 +128,8 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
         <section aria-label="TerminalX compute usage" data-testid="organization-billing-managed-compute" className="rounded-xl border border-hairline p-4">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold">TerminalX compute</h3>
-            <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs text-add">Managed · No cloud account needed</span>
-            {managed.quotaExceeded && <span className="ml-auto rounded bg-warning/15 px-1.5 py-0.5 text-2xs text-warning">Quota reached</span>}
+            <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs text-add">Managed · No cloud account needed</span>
+            {managed.quotaExceeded && <span className="ml-auto rounded bg-warning/15 px-1.5 py-0.5 text-xs text-warning">Quota reached</span>}
           </div>
           {managed.computeSuspendedReason && (
             <p role="alert" className="mt-2 text-xs text-destructive">
@@ -140,18 +140,18 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
             <div>
               <dt className="text-xs text-muted-foreground">Running compute hours</dt>
               <dd className="mt-1 tabular-nums">{managed.runningHoursUsed} of {managed.runningHoursIncluded} h used</dd>
-              <dd className="mt-0.5 text-2xs text-muted-foreground tabular-nums">{managed.runningHoursRemaining} h remaining</dd>
-              <dd className="mt-2 h-1 overflow-hidden rounded-full bg-veil-strong" aria-hidden>
-                <div className={managed.quotaExceeded ? "h-full rounded-full bg-warning" : "h-full rounded-full bg-accent"} style={{ width: `${managedShare}%` }} />
+              <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums">{managed.runningHoursRemaining} h remaining</dd>
+              <dd className="mt-2 h-1 overflow-hidden rounded-[6px] bg-veil-strong" aria-hidden>
+                <div className={managed.quotaExceeded ? "h-full rounded-[6px] bg-warning" : "h-full rounded-[6px] bg-accent"} style={{ width: `${managedShare}%` }} />
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Stopped-disk storage</dt>
               <dd className="mt-1 tabular-nums">{managed.stoppedDiskGiBHoursUsed} of {managed.stoppedDiskGiBHoursIncluded} GB-h</dd>
-              <dd className="mt-0.5 text-2xs text-muted-foreground tabular-nums">{managed.stoppedDiskGiBHoursRemaining} GB-h remaining</dd>
+              <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums">{managed.stoppedDiskGiBHoursRemaining} GB-h remaining</dd>
             </div>
             <div>
-              <dt className="text-xs text-muted-foreground">Concurrent workspaces</dt>
+              <dt className="text-xs text-muted-foreground">Concurrent VMs</dt>
               <dd className="mt-1 tabular-nums">{managed.activeWorkspaces} of {managed.concurrentLimit} active</dd>
             </div>
           </dl>
@@ -167,7 +167,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
           <div className="text-xs font-medium">Seats follow members</div>
           <p className="mt-0.5 text-xs text-muted-foreground">Accepting an invite adds a seat; removing someone frees one, prorated.</p>
         </div>
-        <span className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-2xs text-muted-foreground">Automatic</span>
+        <span className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-xs text-muted-foreground">Automatic</span>
       </div>}
       {billing.canManageBilling && <div className="flex items-start justify-between gap-4">
         <div>

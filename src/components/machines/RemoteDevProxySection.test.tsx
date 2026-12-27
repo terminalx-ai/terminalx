@@ -1,5 +1,6 @@
 import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemotePortMapping } from "@/lib/remoteDevProxy";
 
@@ -163,7 +164,7 @@ describe("RemoteDevProxySection pure helpers", () => {
 
 describe("RemoteDevProxySection UI", () => {
   it("renders empty state when no proxies are running and refreshes on demand", async () => {
-    render(<RemoteDevProxySection />);
+    render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
 
     expect(await screen.findByTestId("remote-dev-proxy-empty")).toBeTruthy();
     expect(mocks.listRemoteDevProxies).toHaveBeenCalledTimes(1);
@@ -180,7 +181,7 @@ describe("RemoteDevProxySection UI", () => {
     mocks.listRemoteDevProxies.mockResolvedValueOnce([HTTP_MAPPING, SOCKS_MAPPING]);
     mocks.stopRemoteDevProxy.mockResolvedValueOnce(true);
 
-    render(<RemoteDevProxySection />);
+    render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
 
     const rows = await screen.findAllByTestId("remote-dev-proxy-row");
     expect(rows).toHaveLength(2);
@@ -188,7 +189,7 @@ describe("RemoteDevProxySection UI", () => {
     // HTTP row has Copy, Open (with allowHttp: true), tooltip on target line, and Stop
     const httpRow = rows[0];
     const detail = within(httpRow).getByText(/http:\/\/127\.0\.0\.1:54321/);
-    expect(detail.getAttribute("title")).toContain("dev-box:5173");
+    expect(detail.parentElement!.getAttribute("title")).toContain("dev-box:5173");
     fireEvent.click(within(httpRow).getByRole("button", { name: "Copy proxy URL for Vite" }));
     await waitFor(() => expect(mocks.copyText).toHaveBeenCalledWith("http://127.0.0.1:54321"));
 
@@ -233,7 +234,7 @@ describe("RemoteDevProxySection UI", () => {
       .mockReturnValueOnce(new Promise<boolean>((resolve) => { resolveFirst = resolve; }))
       .mockReturnValueOnce(new Promise<boolean>((resolve) => { resolveSecond = resolve; }));
 
-    render(<RemoteDevProxySection />);
+    render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
     const rows = await screen.findAllByTestId("remote-dev-proxy-row");
 
     // Non-loopback URL is blocked before openExternalWebUrl is invoked
@@ -260,7 +261,7 @@ describe("RemoteDevProxySection UI", () => {
   it("validates required upstream port for HTTP and starts new HTTP and SOCKS5 proxies", async () => {
     mocks.startRemoteDevProxy.mockResolvedValueOnce(HTTP_MAPPING);
 
-    render(<RemoteDevProxySection />);
+    render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
     await screen.findByTestId("remote-dev-proxy-empty");
 
     fireEvent.click(screen.getByRole("button", { name: /New proxy/i }));
@@ -328,7 +329,7 @@ describe("RemoteDevProxySection UI", () => {
 
   it("picks the proxy's session from the real sessions instead of a typed id", async () => {
     mocks.startRemoteDevProxy.mockResolvedValueOnce({ ...HTTP_MAPPING, sessionId: "sess-live" });
-    render(<RemoteDevProxySection />);
+    render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
     await screen.findByTestId("remote-dev-proxy-empty");
     fireEvent.click(screen.getByRole("button", { name: /New proxy/i }));
     const form = screen.getByTestId("remote-dev-proxy-form");
@@ -352,7 +353,7 @@ describe("RemoteDevProxySection UI", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       mocks.listRemoteDevProxies.mockResolvedValueOnce([HTTP_MAPPING]);
-      render(<RemoteDevProxySection />);
+      render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
       expect(within(await screen.findByTestId("remote-dev-proxy-row")).getByText("Active")).toBeTruthy();
       mocks.listRemoteDevProxies.mockResolvedValue([{ ...HTTP_MAPPING, state: { kind: "unhealthy", reason: "tunnel reset" } }]);
       await vi.advanceTimersByTimeAsync(PROXY_POLL_MS);
@@ -365,7 +366,7 @@ describe("RemoteDevProxySection UI", () => {
 
   it("shows an honest error message when listing proxies fails", async () => {
     mocks.listRemoteDevProxies.mockRejectedValueOnce(new Error("runtime offline"));
-    render(<RemoteDevProxySection />);
+    render(<TooltipProvider><RemoteDevProxySection /></TooltipProvider>);
     const alert = await screen.findByTestId("remote-dev-proxy-error");
     expect(alert.textContent).toContain("runtime offline");
   });

@@ -77,7 +77,7 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-medium">{spec.title}</span>
                     {edited && (
-                      <span className="inline-flex h-[18px] items-center rounded bg-accent/15 px-1.5 text-2xs font-medium text-accent">
+                      <span className="inline-flex h-[18px] items-center rounded bg-accent/15 px-1.5 text-xs font-medium text-accent">
                         Edited
                       </span>
                     )}
@@ -116,7 +116,7 @@ export function RepositoryPromptsSection({ project }: { project: Project }) {
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">What the agent receives</span>
                     {composed.layers.length > 0 && (
-                      <span className="text-2xs text-faint">
+                      <span className="text-xs text-faint">
                         {composed.layers.map((layer) => layer.label).join(" → ")}
                       </span>
                     )}

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Bot, Check, CreditCard, Github, Server, Sparkles } from "@/icons";
-import { LoadingIcon, ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { Bot, CreditCard, Github, Server, Sparkles } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { suspendHotkeys } from "@/lib/hotkeys";
-import { isMac, thisComputer } from "@/lib/platform";
+import { thisComputer } from "@/lib/platform";
+import { StateWord, type Tone } from "@/components/ui/page";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { acceptInvite, agentName, decideLater, declineInvite, fetchWelcome, inviteErrorMessage, type InviteWelcome as Welcome, type MyInvite } from "@/lib/myInvites";
 
@@ -19,11 +20,11 @@ interface Line {
   state: LineState;
 }
 
-const PILL: Record<LineState, { label: string; className: string }> = {
-  ready: { label: "Ready", className: "border-add/25 bg-add/10 text-add" },
-  needs_login: { label: "Needs a login", className: "border-warning/30 bg-warning/10 text-warning" },
-  building: { label: "Building", className: "border-info/30 bg-info/10 text-info" },
-  missing: { label: "Not set up", className: "border-hairline bg-well text-muted-foreground" },
+const STATE: Record<LineState, { label: string; tone: Tone }> = {
+  ready: { label: "Ready", tone: "done" },
+  needs_login: { label: "Needs a login", tone: "attention" },
+  building: { label: "Building", tone: "working" },
+  missing: { label: "Not set up", tone: "neutral" },
 };
 
 function listNames(names: string[]): string {
@@ -69,17 +70,6 @@ export function welcomeLines(welcome: Welcome): Line[] {
     state: computer.state,
   });
   return lines;
-}
-
-function Pill({ state }: { state: LineState }) {
-  const pill = PILL[state];
-  const Icon = state === "ready" ? Check : state === "building" ? LoadingIcon : AlertCircle;
-  return (
-    <span className={cn("inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium", pill.className)}>
-      <Icon aria-hidden className="size-3" />
-      {pill.label}
-    </span>
-  );
 }
 
 function checkedAgo(checkedAt: number, now = Date.now()): string {
@@ -189,9 +179,6 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
       <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 flex h-(--titlebar-h)">
         <WindowControls />
       </div>
-      <Button variant="ghost" size="sm" className={cn("absolute top-1.5 z-10 text-xs", isMac ? "right-3" : "right-[144px]")} onClick={later}>
-        Decide later
-      </Button>
       <div className="min-h-0 flex-1 overflow-auto px-10 pt-[92px] pb-16">
         <div className="mx-auto w-full max-w-[680px]">
           <div className="flex items-center gap-2.5">
@@ -234,19 +221,17 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
                 </span>
                 <span className="text-muted-foreground">{checkedAgo(welcome.checkedAt)}</span>
               </div>
-              <ul aria-label="Ready for you" className="overflow-hidden rounded-lg border border-hairline bg-card">
+              <ul aria-label="Ready for you" className="border-y border-hairline">
                 {lines.map((line) => (
-                  <li key={line.key} className="flex items-center gap-3.5 border-t border-hairline px-4 py-2.5 first:border-t-0">
-                    <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-md border border-hairline bg-well text-muted-foreground">
-                      <line.icon className="size-4" />
-                    </span>
+                  <li key={line.key} className="flex items-center gap-3.5 border-t border-hairline py-3 first:border-t-0">
+                    <line.icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-medium">{line.title}</div>
                       <div className="truncate text-xs text-muted-foreground" title={line.detail}>
                         {line.detail}
                       </div>
                     </div>
-                    <Pill state={line.state} />
+                    <StateWord tone={STATE[line.state].tone} live={line.state === "building"}>{STATE[line.state].label}</StateWord>
                   </li>
                 ))}
               </ul>
@@ -272,23 +257,9 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
           )}
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
-            <Button ref={primary} className="h-9 px-3 text-xs" disabled={busy !== null} onClick={() => void accept()}>
-              {busy === "accept" && <ProcessingMark size="icon" tone="current" decorative />}
-              Accept and join
-              <kbd aria-hidden className="ml-1 rounded border border-current/25 px-1 text-xs leading-4 opacity-70">
-                ↵
-              </kbd>
-            </Button>
-            <Button variant="outline" className="h-9 px-3 text-xs" disabled={busy !== null} onClick={() => void decline()}>
-              {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
-              Decline
-            </Button>
-            <span className="ml-2 text-xs text-muted-foreground">
-              Optional:{" "}
-              <button type="button" className="text-foreground underline underline-offset-2 outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setRouteNote(true)}>
-                use my own model route
-              </button>
-            </span>
+            <Button ref={primary} busy={busy === "accept"} disabled={busy === "decline"} onClick={() => void accept()}>Accept and join</Button>
+            <Button variant="secondary" disabled={busy !== null} onClick={later}>Decide later</Button>
+            <Button variant="ghost" busy={busy === "decline"} disabled={busy === "accept"} onClick={() => void decline()}>Decline</Button>
           </div>
           {error && (
             <p role="alert" className="mt-3 text-xs text-destructive">
@@ -296,9 +267,11 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
             </p>
           )}
           <Note>
-            {routeNote && <>After you join, choose it in Settings → {organization} → Model access. </>}
             {building && "You can join now; cloud sessions can start once the computer finishes building. "}
-            Joining doesn’t touch your local projects. Switch between Local and {organization} from the top of the sidebar.
+            Joining doesn’t touch your local projects. Switch between Local and {organization} from the top of the sidebar.{" "}
+            {routeNote
+              ? <>After you join, choose your own model route in Settings → {organization} → Model access.</>
+              : <button type="button" className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setRouteNote(true)}>Use my own model route</button>}
           </Note>
         </div>
       </div>

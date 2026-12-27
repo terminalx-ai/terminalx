@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, CornerDownRight, RotateCw, Square } from "@/icons";
-import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { ArrowLeftRight, ArrowRight, ChevronLeft, CornerDownRight, RotateCw, Square } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
+import { Blank, Notice, StateWord, type Tone } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { chainLine, chainOf, handoffChains, stepTime, type ChainStep, type HandoffChain } from "@/lib/botHandoffChains";
 import { botHandoffsApi, handoffOpen, handoffStateLabel, useAllBotHandoffs } from "@/lib/botHandoffs";
 import { useBotStore } from "@/lib/bots";
-import { showBotsTeam, useBotsPage } from "@/lib/botsPage";
+import { useBotsPage } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
 import { restartRequired } from "@/lib/machines";
 import type { Bot } from "@/types/bots";
@@ -91,19 +91,19 @@ export function unreadableNotes(list: Pick<HandoffList, "unreadable" | "unreadab
   return notes;
 }
 
-/** Canonical 5-state hand-off tone: working is info blue, waiting is warning amber (muted if paused), answered is add, failed is destructive, stopped is muted. */
-function stateTone(handoff: Pick<Handoff, "state">, paused = false): string {
+/** Working is blue, waiting is amber (quiet when it only waits for a paused bot), failed is red; the rest is quiet. */
+function stateTone(handoff: Pick<Handoff, "state">, paused = false): Tone {
   switch (handoff.state) {
     case "working":
-      return "text-info";
+      return "working";
     case "waiting":
-      return paused ? "text-muted-foreground" : "text-warning";
+      return paused ? "neutral" : "attention";
     case "answered":
-      return "text-add";
+      return "done";
     case "failed":
-      return "text-destructive";
+      return "failed";
     default:
-      return "text-muted-foreground";
+      return "neutral";
   }
 }
 
@@ -145,7 +145,6 @@ export function BotsHandoffs() {
   const chain = found ?? chains[0] ?? null;
   // Asked for a hand-off that is not among those read: said, never shown as some other one.
   const missing = !!list && step !== null && !chainOf(chains, step) ? step : null;
-  const open = chains.filter((value) => value.open).length;
   const waitsPaused = (list?.handoffs ?? []).filter((handoff) => handoff.state === "waiting" && !!bots.find((bot) => bot.id === handoff.to)?.paused).length;
   const notes = list ? unreadableNotes(list) : [];
   // "No hand-offs yet" is true only of a read that worked, found none, and left none unread.
@@ -181,25 +180,15 @@ export function BotsHandoffs() {
     setView("list");
     focusNext.current = "list";
   };
-  const gutter = folded ? "px-4" : "px-6";
+  const gutter = folded ? "px-4" : "px-8";
 
   return (
     <div ref={root} className="flex min-h-0 flex-1 flex-col" data-testid="bots-handoffs" data-folded={folded ? "true" : "false"}>
-      <header className={cn("flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 border-b border-hairline py-2", folded ? "gap-y-1 px-4" : "gap-y-2 px-6")} data-testid="bots-handoffs-header">
-        <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bots-handoffs-back">
-          <ArrowLeft /> Bots
-        </Button>
-        <h1 className="shrink-0 text-sm font-semibold text-foreground">Hand-offs</h1>
-        {/* Folded, the sentence takes its own line under the title, whole, so the counts keep their place. */}
-        <p className={cn("min-w-0 text-xs text-faint", folded ? "order-last basis-full leading-[18px] break-words" : "flex-1 basis-[12rem] truncate")} data-testid="bots-handoffs-about">Work your bots passed to each other, one thread for each chain.</p>
-        {/* No counts until the read ends, and none over a read that failed. */}
-        {list && !error && (open > 0 || waitsPaused > 0) && (
-          <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2" data-testid="bots-handoffs-counts">
-            {open > 0 && <Chip className="whitespace-nowrap text-info">{open} open</Chip>}
-            {waitsPaused > 0 && <Chip className="whitespace-nowrap text-muted-foreground">{waitsPaused === 1 ? "1 waits" : `${waitsPaused} wait`} for a paused bot</Chip>}
-          </div>
-        )}
-      </header>
+      <h2 className="sr-only">Hand-offs</h2>
+      {/* No counts until the read ends, and none over a read that failed. What is open is on the page's own switch. */}
+      {list && !error && waitsPaused > 0 && (
+        <p className={cn("shrink-0 pb-3 text-xs text-muted-foreground", gutter)} data-testid="bots-handoffs-counts">{waitsPaused === 1 ? "1 hand-off waits" : `${waitsPaused} hand-offs wait`} for a paused bot.</p>
+      )}
 
       {error ? (
         // The read failed: said in the Bots page's own row, and nothing of an earlier read stays under it.
@@ -215,29 +204,23 @@ export function BotsHandoffs() {
       ) : (
         <>
           {(notes.length > 0 || missing !== null) && (
-            <div className={cn("flex shrink-0 flex-col gap-2 border-b border-hairline py-3", gutter)}>
+            <div className={cn("flex shrink-0 flex-col gap-1 pb-3", gutter)}>
               {notes.map((note) => (
-                <p key={note.of} className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bots-handoffs-unreadable" data-of={note.of}>{note.text}</p>
+                <p key={note.of} className="text-xs text-warning" data-testid="bots-handoffs-unreadable" data-of={note.of}>{note.text}</p>
               ))}
               {missing !== null && (
-                <p role="status" className="rounded-md bg-veil px-3 py-2 text-xs text-muted-foreground" data-testid="bots-handoffs-missing">
+                <p role="status" className="text-xs text-muted-foreground" data-testid="bots-handoffs-missing">
                   Hand-off {missing} is not among the hand-offs kept here. It may be older than what is kept, or saved by a newer TerminalX.
                 </p>
               )}
             </div>
           )}
           {none ? (
-            <div className={cn("flex min-h-0 flex-1 items-center justify-center pb-16", gutter)} data-testid="bots-handoffs-empty">
-              <div className="w-full max-w-[440px] text-center">
-                <span className="inline-flex size-11 items-center justify-center rounded-xl border border-hairline bg-card text-muted-foreground"><ArrowLeftRight className="size-5" /></span>
-                <h2 className="mt-3 text-sm font-semibold text-foreground">No hand-offs yet</h2>
-                <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
-                  When one bot hands work to another, the chain shows here as one thread. To hand a bot's item on yourself, open the item and choose Hand to another bot.
-                </p>
-              </div>
-            </div>
+            <Blank icon={ArrowLeftRight} title="No hand-offs yet" className="pt-20" data-testid="bots-handoffs-empty">
+              When one bot passes work to another, you can follow it here as one thread. To pass a bot's work on yourself, open the item and choose Hand to another bot.
+            </Blank>
           ) : chain ? (
-            <div className="flex min-h-0 flex-1">
+            <div className="flex min-h-0 flex-1 border-t border-hairline">
               {(!folded || view === "list") && <ChainList chains={chains} bots={bots} selected={chain.root} folded={folded} onPick={pick} />}
               {(!folded || view === "thread") && (
                 <Thread
@@ -264,11 +247,10 @@ export function BotsHandoffs() {
 function ReadError({ error, onRetry }: { error: string; onRetry: () => void }) {
   if (restartRequired(error)) return <MachineHostError error={error} onRestarted={onRetry} className="rounded-md bg-destructive/10 px-3 py-2" />;
   return (
-    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive" data-testid="bots-handoffs-error">
-      <span className="min-w-0 flex-1 basis-[12rem] break-words">Couldn't read the hand-offs: {error}</span>
-      <Button variant="outline" size="sm" className="shrink-0" onClick={onRetry} data-testid="bots-handoffs-retry">
-        <RotateCw /> Retry
-      </Button>
+    <div data-testid="bots-handoffs-error">
+      <Notice tone="failed" action={<Button variant="outline" size="sm" className="shrink-0" onClick={onRetry} data-testid="bots-handoffs-retry"><RotateCw /> Try again</Button>}>
+        <span className="break-words">Couldn't read the hand-offs: {error}</span>
+      </Notice>
     </div>
   );
 }
@@ -301,7 +283,7 @@ function ChainList({ chains, bots, selected, folded, onPick }: { chains: readonl
     <nav aria-label="Chains of hand-offs" className={cn("overflow-y-auto p-2 scrollbar-thin", folded ? "min-w-0 flex-1" : "w-[clamp(11rem,34%,20.75rem)] shrink-0 border-r border-hairline")} data-testid="bots-handoffs-list">
       {groups.map((group) => (
         <section key={group.label} aria-label={group.label} className="mb-2 last:mb-0">
-          <h2 className="flex h-8 items-center px-3 text-2xs font-medium uppercase tracking-[.08em] text-faint">{group.label}</h2>
+          <h2 className="flex h-8 items-center px-3 text-xs font-medium text-faint">{group.label}</h2>
           <ul className="flex flex-col">
             {group.chains.map((chain) => {
               const state = chainState(chain, bots);
@@ -311,17 +293,16 @@ function ChainList({ chains, bots, selected, folded, onPick }: { chains: readonl
                     type="button"
                     aria-current={chain.root === selected ? "true" : undefined}
                     onClick={() => onPick(chain.root)}
-                    className={cn("flex w-full min-w-0 flex-col rounded-lg px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40", chain.root === selected ? "bg-veil-strong" : "hover:bg-veil")}
+                    className={cn("flex w-full min-w-0 flex-col rounded-lg px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40", chain.root === selected ? "bg-(--control-hover)" : "hover:bg-(--control)")}
                     data-testid="bots-handoffs-chain"
                     data-chain={chain.root}
                     data-open={chain.open ? "true" : "false"}
                   >
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <BotPath ids={chain.bots} bots={bots} />
-                      <Chip className={cn("ml-auto min-w-0 whitespace-nowrap", stateTone(chain.lead, !!bots.find((bot) => bot.id === chain.lead.to)?.paused))} title={state} data-testid="bots-handoffs-chain-state">
-                        {chain.lead.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
-                        <span className="truncate">{state}</span>
-                      </Chip>
+                      <span className="ml-auto flex min-w-0" title={state} data-testid="bots-handoffs-chain-state">
+                        <StateWord tone={stateTone(chain.lead, !!bots.find((bot) => bot.id === chain.lead.to)?.paused)} live={chain.lead.state === "working"}>{state}</StateWord>
+                      </span>
                     </span>
                     <span className="mt-1.5 line-clamp-2 text-xs font-medium leading-[18px] break-words text-foreground" title={chain.title}>{chain.title}</span>
                     <span className="mt-0.5 truncate text-xs text-faint" data-testid="bots-handoffs-chain-line">{chainLine(chain)}</span>
@@ -342,7 +323,7 @@ function DepthMeter({ depth, max }: { depth: number; max: number | undefined }) 
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap" data-testid="bots-handoffs-depth">
       <span className="flex gap-0.5" aria-hidden>
-        {Array.from({ length: max }, (_, index) => <span key={index} className={cn("h-1.5 w-3.5 rounded-sm", index < depth ? "bg-warning" : "bg-veil-strong")} />)}
+        {Array.from({ length: max }, (_, index) => <span key={index} className={cn("h-1.5 w-3.5 rounded-sm", index < depth ? "bg-foreground" : "bg-(--control-hover)")} />)}
       </span>
       {depth} of {max} deep · a chain stops at {max}
     </span>
@@ -391,13 +372,13 @@ function Thread({ chain, bots, list, step, folded, position, heading, onBack }: 
       {folded && (
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-2" data-testid="bots-handoffs-thread-bar">
           <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={onBack} data-testid="bots-handoffs-all">
-            <ArrowLeft /> All hand-offs
+            <ChevronLeft /> All hand-offs
           </Button>
           <span className="ml-auto pr-2 text-xs whitespace-nowrap text-faint" data-testid="bots-handoffs-position">{position}</span>
         </div>
       )}
       <div className={cn("shrink-0 border-b border-hairline pb-3", folded ? "px-4 pt-3" : "px-6 pt-4")}>
-        <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold leading-5 break-words text-foreground outline-none" data-testid="bots-handoffs-title">{chain.title}</h2>
+        <h3 ref={heading} tabIndex={-1} className="text-base font-semibold leading-6 break-words text-foreground outline-none" data-testid="bots-handoffs-title">{chain.title}</h3>
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
           <BotPath ids={chain.bots} bots={bots} names />
           {/* Folded, the bots wrap and the depth takes the next line. */}
@@ -487,10 +468,9 @@ function Step({ step, bots, list, now, last, current, folded, busy, stopError, o
           </span>
           {/* Folded, the state, Stop and the time take their own line under the names. */}
           <span className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1", folded ? "basis-full" : "ml-auto justify-end")} data-testid="bots-handoffs-step-status">
-            <Chip className={cn("min-w-0 whitespace-nowrap", stateTone(handoff, !!to?.paused))} title={state} data-testid="bots-handoffs-step-state">
-              {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
-              <span className="truncate">{state}</span>
-            </Chip>
+            <span className="flex min-w-0" title={state} data-testid="bots-handoffs-step-state">
+              <StateWord tone={stateTone(handoff, !!to?.paused)} live={handoff.state === "working"}>{state}</StateWord>
+            </span>
             {handoffOpen(handoff) && (
               <Button size="xs" variant="outline" className="min-w-0 max-w-full shrink-0" disabled={busy} onClick={onStop} data-testid="bots-handoffs-stop" aria-label={`Stop ${toName}'s work on hand-off ${handoff.number}`} title={`Stop ${toName}'s work on this hand-off`}>
                 {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} <span className="truncate">Stop {toName}</span>
@@ -500,7 +480,7 @@ function Step({ step, bots, list, now, last, current, folded, busy, stopError, o
           </span>
         </div>
         {stopError && <MachineHostError error={stopError} onRestarted={onStop} onFailed={onStopFailed} className="mt-1.5" />}
-        <div className={cn("mt-1.5 min-w-0 rounded-xl border bg-card py-2.5", folded ? "px-3" : "px-4", current ? "border-accent/60" : "border-hairline")}>
+        <div className={cn("mt-1 min-w-0", current && "-mx-3 rounded-lg bg-(--control) px-3 py-2")}>
           <p className="text-sm font-medium leading-5 break-words text-foreground">{handoff.title}</p>
           {handoff.by === "owner" && (
             <p className="mt-1 text-xs leading-[17px] text-muted-foreground" data-testid="bots-handoffs-step-owner">

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { primeSharedPrompts, withActionPrompt } from "@/lib/sharedSetups";
 import { Check, ChevronDown, ChevronUp, Sparkles, TriangleAlert } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { Notice } from "@/components/ui/page";
+import { SurfaceState } from "@/components/ui/SurfaceState";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { closeEditor, setConflictCount, type ConflictEditorEntry } from "@/lib/editors";
@@ -69,15 +71,16 @@ function CodeLine({ line, text, className }: { line: number; text: string; class
 
 function SideBlock({ label, meta, text, at, tone, action }: { label: string; meta: string; text: string; at: number; tone: "ours" | "theirs"; action?: ReactNode }) {
   const body = lines(text);
-  return <section aria-label={label} className={cn("overflow-hidden rounded-md border", tone === "ours" ? "border-info/40" : "border-merged/40")}>
-    <div className={cn("flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-0.5 text-xs", tone === "ours" ? "bg-info/15 text-info" : "bg-merged/15 text-merged")}>
-      <span className="font-medium">{label}</span>
-      <span className="min-w-0 flex-1 truncate text-faint" title={meta}>{meta}</span>
+  return <section aria-label={label}>
+    <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 text-xs">
+      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tone === "ours" ? "bg-info" : "bg-merged")} />
+      <span className="font-medium text-foreground">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground" title={meta}>{meta}</span>
       {action}
     </div>
-    <div className={tone === "ours" ? "bg-info/5" : "bg-merged/5"}>
+    <div className={cn("border-l-2 pb-1", tone === "ours" ? "border-info/50 bg-info/6" : "border-merged/50 bg-merged/6")}>
       {body.length ? body.map((text, i) => <CodeLine key={i} line={at + i} text={text} />)
-        : <p className="py-0.5 pl-12 text-xs italic text-faint">Nothing on this side</p>}
+        : <p className="py-0.5 pl-12 text-xs text-muted-foreground">Nothing here: this side deletes these lines</p>}
     </div>
   </section>;
 }
@@ -245,54 +248,50 @@ export function ConflictView({ entry, visible, source: given, files: givenFiles 
 
   return <div className="flex h-full min-h-0 flex-col bg-background" data-testid="conflict-view">
     <header className="flex min-h-11 min-w-0 shrink-0 items-center gap-x-2 border-b border-hairline px-3 py-1.5">
-      <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+      {state.kind === "resolved" || canMark ? <Check className="size-3.5 shrink-0 text-success" aria-hidden /> : state.kind !== "gone" && <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />}
       <span className="min-w-0 shrink truncate font-mono text-xs" title={entry.rel}>{entry.rel}</span>
       {ready && <span className="min-w-0 flex-1 truncate text-xs text-faint" title={`${ready.file.theirs.branch} into ${ready.file.ours.branch}`}>{ready.file.theirs.branch} into {ready.file.ours.branch}</span>}
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {ready && total > 0 && <>
           <span className="whitespace-nowrap text-xs text-muted-foreground" aria-live="polite">Conflict {Math.min(current, total - 1) + 1} of {total}</span>
-          <Button variant="ghost" size="icon-xs" aria-label="Previous conflict" disabled={current <= 0} onClick={() => setCurrent((at) => Math.max(0, at - 1))}><ChevronUp /></Button>
-          <Button variant="ghost" size="icon-xs" aria-label="Next conflict" disabled={current >= total - 1} onClick={() => setCurrent((at) => Math.min(total - 1, at + 1))}><ChevronDown /></Button>
+          <WithTooltip label="Previous conflict"><Button variant="ghost" size="icon-xs" aria-label="Previous conflict" disabled={current <= 0} onClick={() => setCurrent((at) => Math.max(0, at - 1))}><ChevronUp /></Button></WithTooltip>
+          <WithTooltip label="Next conflict"><Button variant="ghost" size="icon-xs" aria-label="Next conflict" disabled={current >= total - 1} onClick={() => setCurrent((at) => Math.min(total - 1, at + 1))}><ChevronDown /></Button></WithTooltip>
         </>}
-        {ready && total === 0 && <span className="whitespace-nowrap text-xs text-muted-foreground">No conflicts left</span>}
-        <Button variant={canMark ? "default" : "outline"} size="sm" className="border" disabled={!canMark || writing}
-          title={!ready ? undefined : ready.file.unsupported ? "This file is resolved as a whole, not here." : !canMark ? "Resolve every conflict first." : undefined}
+        {canMark && <span className="whitespace-nowrap text-xs text-muted-foreground">No conflicts left</span>}
+        {ready && <Button variant={canMark ? "default" : "secondary"} size="sm" disabled={!canMark || (writing && busy !== "mark")} busy={busy === "mark"}
+          title={ready.file.unsupported ? "This file is resolved as a whole, not here." : !canMark ? "Resolve every conflict first." : undefined}
           onClick={() => void markResolved()}>
-          {busy === "mark" ? <ProcessingMark size="icon" tone="current" decorative /> : <Check />} Mark resolved
-        </Button>
+          <Check /> Mark resolved
+        </Button>}
       </div>
     </header>
-    {error && <div role="alert" className="mx-3 mt-2 shrink-0 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
-    {sent && <div role="status" className="mx-3 mt-2 shrink-0 rounded-md bg-well px-2 py-1 text-xs text-muted-foreground">{sent}</div>}
+    {error && <Notice tone="failed" className="mx-3 mt-2 shrink-0" onDismiss={() => setError(null)}>{error}</Notice>}
+    {sent && <Notice className="mx-3 mt-2 shrink-0" onDismiss={() => setSent(null)}>{sent}</Notice>}
     <div ref={body} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 scrollbar-thin">
-      {state.kind === "loading" && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Reading the conflicts…</p>}
-      {state.kind === "failed" && <div role="alert" className="mx-3 space-y-2 text-xs">
-        <p className="text-destructive">The conflicts could not be read: {state.error}</p>
-        <Button size="sm" variant="outline" className="border" onClick={() => void read()}>Read again</Button>
-      </div>}
-      {state.kind === "unsupported-source" && <p className="px-3 py-2 text-xs text-muted-foreground">This workspace cannot resolve conflicts in the app. Resolve them in its terminal.</p>}
-      {state.kind === "gone" && <Ended entryId={entry.id} text="The merge this file was conflicted in is no longer in progress: it was committed or aborted." />}
-      {state.kind === "resolved" && <Ended entryId={entry.id} text={`${entry.rel} is resolved and staged. Commit the merge from Changes once every conflict is resolved.`} />}
-      {ready && ready.file.unsupported && <div role="note" className="mx-3 mb-2 flex items-start gap-1.5 rounded-md bg-warning/10 px-2 py-1.5 text-xs">
-        <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-        <span>This file cannot be resolved conflict by conflict: {ready.file.unsupported}. Resolve it in the terminal, or ask the agent from Changes.</span>
-      </div>}
+      {state.kind === "loading" && <SurfaceState status="loading" title="" description="Reading the conflicts…" />}
+      {state.kind === "failed" && <SurfaceState status="error" title="The conflicts could not be read" description={`${state.error}. The file is as it was.`} action={{ label: "Read again", onAction: () => void read() }} />}
+      {state.kind === "unsupported-source" && <SurfaceState status="empty" title="Resolve this one in the terminal" description="This workspace cannot resolve conflicts in the app." />}
+      {state.kind === "gone" && <Ended entryId={entry.id} title="This merge is over" text="It was committed or stopped, so there is nothing left to resolve here." />}
+      {state.kind === "resolved" && <Ended entryId={entry.id} title="Resolved" text={`${entry.rel} is staged. Commit the merge from Changes once every file is resolved.`} />}
+      {ready && ready.file.unsupported && <Notice tone="attention" className="mx-3 mb-2" title="This file is resolved as a whole">
+        It cannot be resolved conflict by conflict: {ready.file.unsupported}. Resolve it in the terminal, or ask the agent from Changes.
+      </Notice>}
       {ready && rows.map((row) => row.kind === "line" ? <CodeLine key={`l${row.line}`} line={row.line} text={row.text} /> : (() => {
         const { hunk, position } = row;
         const on = position === Math.min(current, total - 1);
         const file = ready.file;
         return <div key={`c${hunk.index}:${hunk.line}`} data-conflict={position} aria-label={`Conflict ${position + 1} of ${total}, line ${row.at}`} role="group"
-          className={cn("mx-3 my-1 grid gap-2", !on && "cursor-pointer opacity-70")} onClick={on ? undefined : () => setCurrent(position)}>
+          className={cn("mx-3 my-2 divide-y divide-hairline overflow-hidden rounded-xl", on ? "ring-1 ring-inset ring-hairline-strong" : "cursor-pointer opacity-70 ring-1 ring-inset ring-hairline hover:opacity-100")} onClick={on ? undefined : () => setCurrent(position)}>
           <SideBlock label="Yours" tone="ours" at={row.at} text={hunk.ours} meta={on ? yoursMeta(file.ours) : file.ours.branch}
-            action={on && <Button variant="outline" size="sm" className="ml-auto border" disabled={writing} onClick={() => void keep(hunk, "ours")}>Keep yours</Button>} />
+            action={on && <Button variant="secondary" size="sm" className="ml-auto" disabled={writing} onClick={() => void keep(hunk, "ours")}>Keep yours</Button>} />
           <SideBlock label="Theirs" tone="theirs" at={row.at} text={hunk.theirs} meta={on ? theirsMeta(file.theirs) : file.theirs.branch}
-            action={on && <Button variant="outline" size="sm" className="ml-auto border" disabled={writing} onClick={() => void keep(hunk, "theirs")}>Keep theirs</Button>} />
-          {on && <div className="flex flex-wrap items-center gap-2 py-0.5">
-            <Button variant="outline" size="sm" className="border" disabled={writing} onClick={() => void keep(hunk, "both")}>Keep both</Button>
-            <Button size="sm" disabled={writing || !!noAgent} title={noAgent ?? undefined} onClick={() => void combine(hunk)}>
-              {busy === "agent" ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />} Ask the agent to combine them
+            action={on && <Button variant="secondary" size="sm" className="ml-auto" disabled={writing} onClick={() => void keep(hunk, "theirs")}>Keep theirs</Button>} />
+          {on && <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+            <Button variant="secondary" size="sm" disabled={writing} onClick={() => void keep(hunk, "both")}>Keep both</Button>
+            <Button variant={noAgent ? "secondary" : "default"} size="sm" busy={busy === "agent"} disabled={(writing && busy !== "agent") || !!noAgent} title={noAgent ?? undefined} onClick={() => void combine(hunk)}>
+              <Sparkles /> Ask the agent to combine them
             </Button>
-            <span className="min-w-0 basis-60 flex-1 text-xs text-faint">{noAgent ?? COMBINE_SENDS}</span>
+            <span className="min-w-0 basis-60 flex-1 text-xs text-muted-foreground">{noAgent ?? COMBINE_SENDS}</span>
           </div>}
         </div>;
       })())}
@@ -300,9 +299,6 @@ export function ConflictView({ entry, visible, source: given, files: givenFiles 
   </div>;
 }
 
-function Ended({ entryId, text }: { entryId: string; text: string }) {
-  return <div role="status" className="mx-3 space-y-2 py-2 text-xs text-muted-foreground">
-    <p>{text}</p>
-    <Button size="sm" variant="outline" className="border" onClick={() => void closeEditor(entryId)}>Close tab</Button>
-  </div>;
+function Ended({ entryId, title, text }: { entryId: string; title: string; text: string }) {
+  return <SurfaceState status="empty" icon={Check} title={title} description={text} action={{ label: "Close tab", onAction: () => void closeEditor(entryId) }} />;
 }

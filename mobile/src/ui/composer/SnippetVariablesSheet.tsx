@@ -41,9 +41,9 @@ export function SnippetVariablesSheet({ snippet, onClose, onInsert }: SnippetVar
           <View style={styles.headerRow}>
             <View style={styles.titleGroup}>
               <Sparkles size={16} color={palette.accent} />
-              <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>Fill Template Variables</Text>
+              <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>Fill template variables</Text>
             </View>
-            <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+            <View style={[styles.countPill]}>
               <Text style={[styles.countText, { color: filledCount === variables.length ? palette.success : palette.muted }]}>
                 {filledCount} / {variables.length} filled
               </Text>
@@ -91,12 +91,12 @@ export function SnippetVariablesSheet({ snippet, onClose, onInsert }: SnippetVar
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "84%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "84%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   titleGroup: { flexDirection: "row", alignItems: "center", gap: 7, flex: 1 },
   title: { fontSize: 17, fontWeight: "600" },
-  countPill: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
+  countPill: {  },
   countText: { fontSize: 12, fontWeight: "600" },
   snippetTitle: { fontSize: 13, fontWeight: "500" },
   previewBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, maxHeight: 110 },
@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
   fields: { maxHeight: 230 },
   field: { gap: 5, marginBottom: 10 },
   fieldLabel: { fontSize: 12, fontWeight: "600" },
-  input: { minHeight: 42, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, fontSize: 15 },
+  input: { minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, fontSize: 15 },
   actions: { flexDirection: "row", gap: 10 },
   flex: { flex: 1 },
 });

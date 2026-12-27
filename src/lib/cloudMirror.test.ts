@@ -659,7 +659,7 @@ describe("the local mirror's sync loop", () => {
     expect(resolved.remaining).toEqual([]);
   });
 
-  it("auto-enables sync for new cloud workspaces when Settings › Advanced › Sync files in new cloud workspaces is on", async () => {
+  it("auto-enables sync for new cloud workspaces when Settings → Advanced → Sync files in new cloud workspaces is on", async () => {
     mocks.prefs.syncFilesInNewCloudWorkspaces = true;
     const writableClient = {
       hasCapability: (capability: string) => ["fs/1", "mirror/1"].includes(capability),

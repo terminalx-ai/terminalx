@@ -57,7 +57,7 @@ vi.mock("@/lib/account", async (importOriginal) => {
 });
 vi.mock("@/lib/prefs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/prefs")>();
-  const prefs = { ...actual.getPrefs(), projectsDir: null, lastMode: "manual", lastAgent: "claude", bypassConfirmed: false, useWorktree: true };
+  const prefs = { ...actual.getPrefs(), projectsDir: null, lastMode: "manual", lastAgent: "claude", bypassConfirmed: false, useWorktree: true, onboardingStatus: "dismissed" as const };
   return { ...actual, setPrefs: vi.fn(), getPrefs: () => prefs, usePrefs: () => prefs };
 });
 vi.mock("@/lib/sessions", async (importOriginal) => {

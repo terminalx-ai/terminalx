@@ -790,11 +790,11 @@ function SessionChangesSurface({
       <View style={[styles.header, { borderBottomColor: palette.border }]}>
         <View style={styles.headerTitles}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.ink }]}>
-            {title ? `Changes · ${title}` : "Changes / Files"}
+            {title ? `Changes · ${title}` : "Changes / files"}
           </Text>
         </View>
         <View style={styles.headerActions}>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Refresh changes"
             onPress={handleRefresh}
@@ -802,7 +802,7 @@ function SessionChangesSurface({
           >
             <RefreshCw size={16} color={palette.ink} />
           </Pressable>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close changes"
             onPress={onClose}
@@ -866,11 +866,7 @@ function SessionChangesSurface({
             </Pressable>
           ) : null}
         </View>
-        {shortHead ? (
-          <View style={[styles.headPill, { backgroundColor: palette.raised }]}>
-            <Text style={[styles.headPillText, { color: palette.muted }]}>HEAD {shortHead}</Text>
-          </View>
-        ) : null}
+        {shortHead ? <Text style={[styles.headPillText, { color: palette.faint }]}>{shortHead}</Text> : null}
       </View>
 
       {prSync.supported && prSync.hasConflicts && prSync.conflicts ? (
@@ -924,7 +920,7 @@ function SessionChangesSurface({
                       <Text numberOfLines={1} style={[styles.repoName, { color: palette.ink }]}>
                         {formatRepoLabel(repo)}
                       </Text>
-                      <View style={[styles.repoCountBadge, { backgroundColor: palette.raised }]}>
+                      <View style={[styles.repoCountBadge]}>
                         <Text style={[styles.repoCountText, { color: palette.muted }]}>
                           {repositories.length} repos
                         </Text>
@@ -983,9 +979,9 @@ function SessionChangesSurface({
             >
               {(
                 [
-                  { id: "working", label: "Working changes" },
-                  { id: "branch", label: "Branch vs base" },
-                  { id: "commits", label: "Commits" },
+                  { id: "working", label: "Working changes", shown: "Not committed" },
+                  { id: "branch", label: "Branch vs base", shown: effectiveBaseBranch ? `Since ${effectiveBaseBranch}` : "Whole branch" },
+                  { id: "commits", label: "Commits", shown: "Commits" },
                 ] as const
               ).map((option) => {
                 const selected = segment === option.id;
@@ -999,7 +995,7 @@ function SessionChangesSurface({
                     style={[
                       styles.scopeSegment,
                       selected
-                        ? { backgroundColor: palette.selected, borderColor: palette.border }
+                        ? { backgroundColor: palette.thumb, borderColor: "transparent" }
                         : undefined,
                     ]}
                   >
@@ -1007,7 +1003,7 @@ function SessionChangesSurface({
                       numberOfLines={1}
                       style={[styles.scopeText, { color: selected ? palette.ink : palette.muted }]}
                     >
-                      {option.label}
+                      {option.shown}
                     </Text>
                   </Pressable>
                 );
@@ -1260,7 +1256,7 @@ function SessionChangesSurface({
                         ]}
                       >
                         {diffReview.supported ? (
-                          <Pressable
+                          <Pressable hitSlop={12}
                             accessibilityRole="checkbox"
                             accessibilityLabel={`Toggle reviewed for ${file.path}`}
                             accessibilityState={{ checked: isReviewed, disabled: !diffReview.canMutate }}
@@ -1274,7 +1270,7 @@ function SessionChangesSurface({
                               },
                             ]}
                           >
-                            {isReviewed ? <Check size={11} color="#ffffff" /> : null}
+                            {isReviewed ? <Check size={11} color={palette.page} /> : null}
                           </Pressable>
                         ) : null}
                         <Pressable
@@ -1283,7 +1279,7 @@ function SessionChangesSurface({
                           onPress={() => setInspectedPath(file.path)}
                           style={styles.fileRowMain}
                         >
-                          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                          <View style={[styles.statusBadge]}>
                             <Text style={[styles.statusBadgeText, { color: badge.color }]}>
                               {badge.letter}
                             </Text>
@@ -1310,7 +1306,7 @@ function SessionChangesSurface({
                           </View>
                           <View style={styles.fileRowStats}>
                             {isImg ? (
-                              <View style={[styles.imgChip, { backgroundColor: tint(palette.warning, "26") }]}>
+                              <View style={[styles.imgChip]}>
                                 <Text style={[styles.imgChipText, { color: palette.warning }]}>IMG</Text>
                               </View>
                             ) : (
@@ -1577,7 +1573,7 @@ function SessionChangesSurface({
                   }}
                   style={[styles.inlineActionBtn, { backgroundColor: palette.danger, borderColor: palette.danger }]}
                 >
-                  <Text style={[styles.inlineActionText, { color: "#ffffff" }]}>Discard</Text>
+                  <Text style={[styles.inlineActionText, { color: palette.page }]}>Discard</Text>
                 </Pressable>
               </View>
             </View>
@@ -1705,7 +1701,7 @@ function SessionChangesSurface({
                     </Text>
                   </Pressable>
                   {fileMutations.supported ? (
-                    <Pressable
+                    <Pressable hitSlop={7}
                       accessibilityRole="button"
                       accessibilityLabel={`Actions for ${entry.name}`}
                       onPress={() => setFileSheet({ mode: "actions", entry })}
@@ -1776,8 +1772,8 @@ function StatusFileSection({
     <View style={styles.sectionBlock}>
       <View style={styles.sectionHeader}>
         <View style={styles.sectionTitleGroup}>
-          <Text style={[styles.sectionEyebrow, { color: palette.muted }]}>{title.toUpperCase()}</Text>
-          <View style={[styles.countPill, { backgroundColor: countTone.bg }]}>
+          <Text style={[styles.sectionEyebrow, { color: palette.ink }]}>{title}</Text>
+          <View style={[styles.countPill]}>
             <Text style={[styles.countPillText, { color: countTone.fg }]}>{count}</Text>
           </View>
         </View>
@@ -1823,7 +1819,7 @@ function StatusFileSection({
               ]}
             >
               {reviewedPaths !== undefined ? (
-                <Pressable
+                <Pressable hitSlop={12}
                   accessibilityRole="checkbox"
                   accessibilityLabel={`Toggle reviewed for ${item.path}`}
                   accessibilityState={{ checked: isReviewed, disabled: !canToggleReviewed }}
@@ -1837,7 +1833,7 @@ function StatusFileSection({
                     },
                   ]}
                 >
-                  {isReviewed ? <Check size={11} color="#ffffff" /> : null}
+                  {isReviewed ? <Check size={11} color={palette.page} /> : null}
                 </Pressable>
               ) : null}
               <Pressable
@@ -1846,7 +1842,7 @@ function StatusFileSection({
                 onPress={() => onOpenFile(item.path)}
                 style={styles.fileRowMain}
               >
-                <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                <View style={[styles.statusBadge]}>
                   <Text style={[styles.statusBadgeText, { color: badge.color }]}>{badge.letter}</Text>
                 </View>
                 <View style={styles.fileRowMeta}>
@@ -1871,24 +1867,20 @@ function StatusFileSection({
                 </View>
                 <View style={styles.fileRowStats}>
                   {isImg ? (
-                    <View style={[styles.imgChip, { backgroundColor: tint(palette.warning, "26") }]}>
+                    <View style={[styles.imgChip]}>
                       <Text style={[styles.imgChipText, { color: palette.warning }]}>IMG</Text>
                     </View>
                   ) : stats ? (
                     <>
-                      <Text style={[styles.statPill, { backgroundColor: tones.add.row, color: tones.add.fg }]}>
-                        +{stats.additions}
-                      </Text>
-                      <Text style={[styles.statPill, { backgroundColor: tones.del.row, color: tones.del.fg }]}>
-                        -{stats.deletions}
-                      </Text>
+                      {stats.additions ? <Text style={[styles.statPill, { color: tones.add.fg }]}>+{stats.additions}</Text> : null}
+                      {stats.deletions ? <Text style={[styles.statPill, { color: tones.del.fg }]}>-{stats.deletions}</Text> : null}
                     </>
                   ) : null}
                 </View>
               </Pressable>
 
               {canMutate && onToggleFile ? (
-                <Pressable
+                <Pressable hitSlop={7}
                   accessibilityRole="button"
                   accessibilityLabel={`${toggleVerb} ${name}`}
                   disabled={mutating}
@@ -1952,13 +1944,12 @@ const styles = StyleSheet.create({
   tabPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
   },
   tabText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  headPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  headPillText: { fontSize: 11, fontFamily: MONO_FONT, fontWeight: "500" },
+  headPillText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "500" },
   body: { flex: 1 },
   scopeHeader: {
     paddingHorizontal: 16,
@@ -1979,9 +1970,9 @@ const styles = StyleSheet.create({
   repoPillText: { flex: 1, minWidth: 0 },
   repoPillTop: { flexDirection: "row", alignItems: "center", gap: 6 },
   repoName: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
-  repoCountBadge: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
-  repoCountText: { fontSize: 11, fontWeight: "500", fontVariant: ["tabular-nums"] },
-  repoBranchSub: { fontSize: 11, marginTop: 1 },
+  repoCountBadge: {  },
+  repoCountText: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  repoBranchSub: { fontSize: 12, marginTop: 1 },
   dropdownCard: {
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1997,13 +1988,13 @@ const styles = StyleSheet.create({
   },
   dropdownMeta: { flex: 1, minWidth: 0 },
   dropdownTitle: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
-  dropdownSub: { fontSize: 11.5, marginTop: 1 },
+  dropdownSub: { fontSize: 12, marginTop: 1 },
   scopeBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     padding: 4,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
   scopeSegment: {
@@ -2037,12 +2028,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionTitleGroup: { flexDirection: "row", alignItems: "center", gap: 7 },
-  sectionEyebrow: { fontSize: 11.5, fontWeight: "600", letterSpacing: 0.7 },
-  countPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  countPillText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
+  countPill: {  },
+  countPillText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   sectionAction: { fontSize: 12, fontWeight: "600" },
   sectionCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -2054,35 +2045,22 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   fileRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
-  statusBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
+  statusBadge: { width: 22,
     alignItems: "center",
-    justifyContent: "center",
-  },
-  statusBadgeText: { fontSize: 11, fontWeight: "700", fontFamily: MONO_FONT },
+    justifyContent: "center" },
+  statusBadgeText: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
   fileRowMeta: { flex: 1, minWidth: 0 },
   fileNameLine: { flexDirection: "row", alignItems: "center", gap: 5 },
-  fileRowName: { fontSize: 13.5, fontWeight: "500", fontFamily: MONO_FONT, flexShrink: 1 },
-  fileRowDir: { fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 1 },
+  fileRowName: { fontSize: 15, fontWeight: "500", fontFamily: MONO_FONT, flexShrink: 1 },
+  fileRowDir: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
   fileRowStats: { flexDirection: "row", alignItems: "center", gap: 4 },
-  statPill: {
-    fontSize: 11,
-    fontFamily: MONO_FONT,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 5,
-    overflow: "hidden",
-  },
-  imgChip: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  imgChipText: { fontSize: 10.5, fontFamily: MONO_FONT, fontWeight: "600" },
+  statPill: { fontSize: 13, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  imgChip: {  },
+  imgChipText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
   stageButton: {
     width: 30,
     height: 30,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
@@ -2098,7 +2076,7 @@ const styles = StyleSheet.create({
   },
   commitBarMeta: { flex: 1, minWidth: 0 },
   commitBarCount: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  commitBarSub: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
+  commitBarSub: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
   commitBarButton: {
     minHeight: 44,
     paddingHorizontal: 18,
@@ -2143,7 +2121,7 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  entryName: { flex: 1, fontSize: 14, fontFamily: MONO_FONT },
+  entryName: { flex: 1, fontSize: 15, fontFamily: MONO_FONT },
   entryMainPressable: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
   rowActionBtn: {
     width: 30,
@@ -2171,8 +2149,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
-  unsavedGuardText: { fontSize: 12.5, fontWeight: "500" },
+  unsavedGuardText: { fontSize: 13, fontWeight: "500" },
   unsavedGuardActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 14, textAlign: "center" },
+  stateText: { fontSize: 15, textAlign: "center" },
 });

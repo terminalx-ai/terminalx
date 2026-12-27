@@ -11,7 +11,7 @@ import { disposeInstance, peekInstance } from "@/lib/terminal";
  * "Install and sign in" runs the agent's official installer in an embedded
  * terminal, then its own sign-in in the same one, and checks readiness after
  * each: nothing is claimed from an exit code alone. The flow is this
- * window's, one per agent, so the welcome screen, Settings › Agents and the
+ * window's, one per agent, so the welcome screen, Settings → Agents and the
  * new-session view all show the same run wherever it was started.
  *
  * The backend makes each step's command (`src-tauri/src/harness/setup.rs`);

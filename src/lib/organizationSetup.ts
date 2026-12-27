@@ -46,7 +46,7 @@ export interface OrganizationSetupRecord {
    * Where the person is in the full-window setup (PRO-370), when it was
    * started from there. Read through `flowOf` (cloudSetupFlow.ts).
    */
-  flow?: { step: string; passed: string[]; finishedAt: number | null };
+  flow?: { step: string; passed: string[]; later?: string[]; finishedAt: number | null };
   /**
    * The machine the setup check starts on, as chosen in the flow: the
    * provider, region and size from the Compute step, the base image from the
@@ -336,7 +336,7 @@ export const STEP_LABELS: Record<Exclude<SetupStep, "create" | "select" | "done"
   compute: "Connect a compute provider",
   logins: "Connect agent logins",
   repository: "Choose a repository",
-  workspace: "Create the setup workspace",
-  runtime: "Workspace running with the repository cloned",
+  workspace: "Create the setup VM",
+  runtime: "VM running with the repository cloned",
   agent: "Agent signed in and working",
 };

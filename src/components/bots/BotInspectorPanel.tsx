@@ -1,33 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import {
-  ArrowLeftRight,
-  ArrowUp,
-  BookOpen,
-  Calendar,
-  CalendarClock,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  ExternalLink,
-  Eye,
-  FileText,
-  History,
-  Home,
-  ListTodo,
-  MessageSquare,
-  MessageSquarePlus,
-  Moon,
-  Play,
-  Plug,
-  Plus,
-  Settings,
-  Settings2,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldOff,
-  Users,
-} from "@/icons";
-import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, Calendar, ChevronRight, MessageSquarePlus, Moon, Play, Plus } from "@/icons";
+import { FoldBody } from "@/components/ui/Fold";
+import { StateWord } from "@/components/ui/page";
 import {
   AddBotAppsModal,
   AppGlyphTile,
@@ -36,6 +10,7 @@ import {
   writeBotConnectedApps,
   type BotConnectedAppsState,
 } from "@/components/settings/AddBotAppsModal";
+import type { BotSettingsPart } from "@/components/settings/BotDetailSettings";
 import { BotAppLogo } from "@/components/settings/BotAppLogo";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
@@ -45,12 +20,11 @@ import { useAccount } from "@/lib/account";
 import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
 import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
-import { useBotChannels } from "@/lib/botChannels";
 import { useChatApps } from "@/lib/botChatApps";
 import { allBotSessions, botPlaces, chatPlace, type BotPlace } from "@/lib/botChats";
 import { clockOf, dutiesApi, dutiesOf, lastRun, reportsToLabel, runAt, runOutcome, wakesOn } from "@/lib/botDuties";
 import { useTeamBrief } from "@/lib/botHandoffs";
-import { answerBotItem, giveBotWork, needsYouCount, needsYouOf, questionKey, sameDay, snoozed, useBotItems, useNeedsYou } from "@/lib/botItems";
+import { giveBotWork, sameDay, snoozed, useBotItems } from "@/lib/botItems";
 import { hasRoleDraft, useBotRoleMemory } from "@/lib/botMemory";
 import { runStateLine, startedStateLine, workerSessions } from "@/lib/botRuns";
 import { showBotsDuties, type BotInspectorTab } from "@/lib/botsPage";
@@ -62,18 +36,16 @@ import { relativeTime } from "@/lib/time";
 import type { Automation, AutomationRun } from "@/types/automations";
 import type { ChatAppService } from "@/types/botChatApps";
 import type { DutyState, QuietHours } from "@/types/botDuties";
-import type { BotItem, NeedsYouEntry } from "@/types/botItems";
+import type { BotItem } from "@/types/botItems";
 import { effectiveAccess, type Bot } from "@/types/bots";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
-import { BotAvatar, RunsOnIcon } from "./BotAvatar";
 import { ChatAppDialog } from "./BotChatApps";
 import { ChatRow } from "./BotChatRow";
 import { StateIcon } from "./BotHome";
-import { BotMenu } from "./BotMenu";
 import { StartedRunRow } from "./BotRuns";
 import { Suggestions } from "./BotSuggestions";
-import { UndeliveredNotes, waited } from "./NeedsYou";
+import { UndeliveredNotes } from "./NeedsYou";
 import { usePlaceName } from "./useBotPlace";
 
 export type InspectorDrawer = "duties" | "role" | "brief" | "settings";
@@ -122,39 +94,36 @@ function isDutyQuarantined(duty: Automation): boolean {
 }
 
 function quietSummary(quiet: QuietHours | null): string {
-  return quiet ? `${quiet.from}–${quiet.to} · urgent reports only` : "None · every report notifies";
-}
-
-function dutyRowIcon(name: string) {
-  const lower = name.toLowerCase();
-  if (lower.includes("look around") || lower.includes("watch")) return Eye;
-  if (lower.includes("tidy") || lower.includes("memory") || lower.includes("quiet")) return Moon;
-  return CalendarClock;
+  return quiet ? `${quiet.from}–${quiet.to}, urgent reports only` : "";
 }
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const KNOWN_ITEM_STATES = ["planned", "inProgress", "needsYou", "waiting", "done", "dropped"];
 
+const TABS: { id: CanonicalTab; label: string }[] = [
+  { id: "home", label: "Work" },
+  { id: "chats", label: "Chats" },
+  { id: "connectors", label: "Apps" },
+  { id: "files", label: "Setup" },
+];
+
 /**
- * Right Sidebar (`320px` wide) for Bot Home Chat:
- * Top 4 tabs (`Home`, `Connectors`, `Chats`, `Files`), bot identity row with live status + gear/menu,
- * and tab content covering Items, Automations, Connectors, Chats, and Files/Setup.
+ * Beside a bot's chat: what it works on and does by itself, its chats, the apps that reach it, and how it is set up.
+ * The bot's name, state and menu are in the header above, and its questions in the band over the chat, so neither is
+ * said again here. In a narrow window the panel takes the chat's place instead of covering half of it.
  */
 export function BotInspectorPanel({
   bot,
   bots,
-  working = false,
   tab,
   onTabChange,
-  onClose: _onClose,
-  onDeleted,
+  onClose,
   sessions,
   chats,
   startedBy,
   dutyRuns,
   openSessionId,
   onOpenSession,
-  onSelectSessionId,
   onNewChat,
   busy,
   onOpenItem,
@@ -162,69 +131,34 @@ export function BotInspectorPanel({
 }: {
   bot: Bot;
   bots: Bot[];
-  working?: boolean;
   tab: BotInspectorTab;
   onTabChange: (tab: BotInspectorTab) => void;
   onClose: () => void;
-  onDeleted?: () => void;
   sessions: readonly SessionEntry[];
   chats: SessionEntry[];
   startedBy: SessionEntry[];
   dutyRuns: SessionEntry[];
   openSessionId: string | null;
   onOpenSession: (chat: SessionEntry) => void;
-  onSelectSessionId: (sessionId: string) => void;
   onNewChat: (org?: string) => void;
   busy: boolean;
   onOpenItem: (number: number) => void;
-  onOpenDrawer: (drawer: InspectorDrawer) => void;
+  onOpenDrawer: (drawer: InspectorDrawer, part?: BotSettingsPart) => void;
 }) {
   const activeTab = normalizeTab(tab);
-  const needs = useNeedsYou();
-  const asking = needsYouCount(needs, bot.id);
   const automations = useAutomationStore();
   const botDuties = useMemo(() => dutiesOf(automations.automations ?? [], bot.id), [automations.automations, bot.id]);
   const runsMap = automations.runs ?? {};
-  const anyDutyRunning = useMemo(
-    () =>
-      botDuties.some((duty) => {
-        const last = lastRun(runsMap[duty.id] ?? []);
-        return last?.status === "running" || last?.status === "pending";
-      }),
-    [botDuties, runsMap],
-  );
-
-  const tabs: { id: CanonicalTab; label: string; icon: typeof Home; badge?: ReactNode }[] = [
-    {
-      id: "home",
-      label: "Home",
-      icon: Home,
-      badge: asking > 0 ? (
-        <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" data-testid="inspector-work-badge">
-          {asking}
-        </span>
-      ) : anyDutyRunning ? (
-        <WorkingIndicator label="Duty running" className="size-3 text-info" />
-      ) : undefined,
-    },
-    { id: "connectors", label: "Connectors", icon: Plug },
-    { id: "chats", label: "Chats", icon: MessageSquare },
-    { id: "files", label: "Files", icon: FileText },
-  ];
-
-  const statusLine = bot.paused ? "Paused" : working ? "Replying" : "Quiet";
 
   return (
     <aside
-      aria-label={`${bot.name} inspector`}
+      aria-label={`${bot.name} at work`}
       data-testid="bot-inspector-panel"
-      className="absolute inset-y-0 right-0 z-30 flex h-full min-h-0 w-[min(320px,100%)] shrink-0 flex-col overflow-hidden border-l border-hairline bg-background shadow-xl @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-[320px] @[720px]/bot-chat:bg-card/30 @[720px]/bot-chat:shadow-none"
+      className="absolute inset-0 z-30 flex h-full min-h-0 shrink-0 flex-col overflow-hidden bg-background @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-80 @[720px]/bot-chat:border-l @[720px]/bot-chat:border-hairline"
     >
-      {/* 4-tab top strip */}
-      <div className="flex h-10 shrink-0 items-center border-b border-hairline px-1">
-        <div role="tablist" aria-label={`${bot.name} inspector sections`} className="flex min-w-0 flex-1 items-center">
-          {tabs.map((entry) => {
-            const Icon = entry.icon;
+      <div className="flex shrink-0 items-center gap-1 px-3 pt-2.5 pb-1.5">
+        <div role="tablist" aria-label={`${bot.name}, more`} className="flex min-w-0 flex-1 items-center gap-0.5" onKeyDown={moveBetweenTabs}>
+          {TABS.map((entry) => {
             const selected = activeTab === entry.id;
             return (
               <button
@@ -232,64 +166,30 @@ export function BotInspectorPanel({
                 type="button"
                 role="tab"
                 aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
                 onClick={() => onTabChange(entry.id)}
                 data-testid={`inspector-tab-${entry.id}`}
                 className={cn(
-                  "flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                  selected ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil hover:text-foreground",
+                  "h-7 shrink-0 rounded-[9px] px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                  selected ? "bg-(--control) text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <Icon className="size-3.5 shrink-0" />
-                <span className="truncate">{entry.label}</span>
-                {entry.badge}
+                {entry.label}
               </button>
             );
           })}
         </div>
-      </div>
-
-      {/* Bot identity header row */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 pb-3" data-testid="inspector-bot-identity">
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={() => onOpenDrawer("settings")}
-            title={`Open ${bot.name} settings`}
-            className="shrink-0 rounded-xl outline-none transition-transform hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="md" paused={!!bot.paused} />
-          </button>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-foreground">{bot.name}</p>
-            <p className="truncate text-xs text-muted-foreground" data-testid="inspector-bot-status">{statusLine}</p>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <WithTooltip label="Bot settings">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Settings for ${bot.name}`}
-              onClick={() => onOpenDrawer("settings")}
-              className="text-muted-foreground hover:text-foreground"
-              data-testid="inspector-header-settings"
-            >
-              <Settings className="size-3.5" />
-            </Button>
-          </WithTooltip>
-          <BotMenu bot={bot} onDeleted={onDeleted ?? (() => {})} />
-        </div>
+        <Button variant="ghost" size="sm" className="@[720px]/bot-chat:hidden" onClick={onClose} data-testid="inspector-back">Back to chat</Button>
       </div>
 
       {/* Tab content */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 scrollbar-thin">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-6 scrollbar-thin">
         {activeTab === "home" ? (
           <HomeTab
             bot={bot}
             bots={bots}
             duties={botDuties}
             runsMap={runsMap}
-            onSelectSessionId={onSelectSessionId}
             onOpenItem={onOpenItem}
             onOpenDrawer={onOpenDrawer}
           />
@@ -315,14 +215,13 @@ export function BotInspectorPanel({
   );
 }
 
-// ---------------------------------------------------------------- Home Tab (Items + Automations)
+// ---------------------------------------------------------------- Work: its items, its duties, its suggestions
 
 function HomeTab({
   bot,
   bots,
   duties,
   runsMap,
-  onSelectSessionId,
   onOpenItem,
   onOpenDrawer,
 }: {
@@ -330,13 +229,10 @@ function HomeTab({
   bots: Bot[];
   duties: Automation[];
   runsMap: Record<string, AutomationRun[]>;
-  onSelectSessionId: (sessionId: string) => void;
   onOpenItem: (number: number) => void;
-  onOpenDrawer: (drawer: InspectorDrawer) => void;
+  onOpenDrawer: (drawer: InspectorDrawer, part?: BotSettingsPart) => void;
 }) {
-  const needs = useNeedsYou();
   const { list, error: itemsError } = useBotItems(bot.id);
-  const askingEntries = needsYouOf(needs, bot.id);
   const items = list?.items ?? [];
   const activeItems = items.filter((item) => !snoozed(item) && item.state !== "done" && item.state !== "dropped");
   const doneToday = items.filter((item) => item.state === "done" && sameDay(item.closed));
@@ -369,195 +265,105 @@ function HomeTab({
   };
 
   return (
-    <div role="tabpanel" aria-label="Home" className="flex min-w-0 flex-col gap-6 pt-2" data-testid="inspector-home">
+    <div role="tabpanel" aria-label="Work" className="flex min-w-0 flex-col gap-6" data-testid="inspector-home">
       <UndeliveredNotes bots={[bot]} botId={bot.id} />
 
-      {/* Needs you */}
-      {askingEntries.length > 0 && (
-        <section aria-label="Needs you" className="flex min-w-0 flex-col gap-1.5" data-testid="inspector-needs-you">
-          <h2 className="text-2xs font-medium tracking-[.08em] text-warning uppercase">
-            Needs you <span className="ml-1 tabular-nums">{askingEntries.length}</span>
-          </h2>
-          <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-warning/35 bg-card">
-            {askingEntries.map((entry) => (
-              <InspectorNeedsRow
-                key={entry.kind === "item" ? `item-${entry.item.number}` : entry.requestId}
-                bot={bot}
-                entry={entry}
-                onOpenItem={onOpenItem}
-                onOpenSessionId={onSelectSessionId}
-              />
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {/* Items section — "No items yet" empty state when empty */}
-      <section aria-label="Active work" className="flex min-w-0 flex-col gap-2.5" data-testid="inspector-backlog">
-        {itemsError && !list && <p role="alert" className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">{itemsError}</p>}
-
-        {activeItems.length > 0 ? (
-          <>
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-medium text-muted-foreground">
-                Items <span className="ml-1 tabular-nums text-faint">{activeItems.length}</span>
-              </h2>
-              {doneToday.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowDone((v) => !v)}
-                  aria-expanded={showDone}
-                  className="inline-flex items-center gap-0.5 text-2xs text-faint hover:text-foreground"
-                >
-                  {showDone ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />} Done today · {doneToday.length}
-                </button>
-              )}
-            </div>
-            <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
-              {activeItems.map((item) => (
-                <InspectorItemRow key={item.number} item={item} onOpen={onOpenItem} />
-              ))}
-            </ul>
-          </>
-        ) : (
-          <div className="py-2" data-testid="inspector-no-items">
-            <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-              <ListTodo className="size-3.5 shrink-0 text-muted-foreground" />
-              <span>No items yet</span>
-            </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-              When {bot.name} takes on something for you, it shows up here with what it is doing and what it needs from you.
-            </p>
-          </div>
-        )}
-
-        {showDone && doneToday.length > 0 && (
-          <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card/60">
-            {doneToday.map((item) => (
-              <InspectorItemRow key={item.number} item={item} onOpen={onOpenItem} />
-            ))}
-          </ul>
-        )}
-
+      <section aria-label="Work" className="flex min-w-0 flex-col gap-1" data-testid="inspector-backlog">
+        {itemsError && !list && <p role="alert" className="px-2 text-xs text-destructive">Couldn't read its work: {itemsError}</p>}
         <QuickGiveTask bot={bot} />
+        {activeItems.length > 0 ? (
+          <ul className="flex flex-col" aria-label="In hand">
+            {activeItems.map((item) => <InspectorItemRow key={item.number} item={item} onOpen={onOpenItem} />)}
+          </ul>
+        ) : (
+          <p className="px-2 py-1 text-xs text-muted-foreground" data-testid="inspector-no-items">Nothing in hand. What {bot.name} takes on shows here, with what it needs from you.</p>
+        )}
+        {doneToday.length > 0 && (
+          <>
+            <button type="button" onClick={() => setShowDone((v) => !v)} aria-expanded={showDone} className="flex w-fit items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+              <ChevronRight aria-hidden className={cn("size-3.5 text-faint transition-transform duration-150", showDone && "rotate-90")} /> Done today <span className="text-faint tabular-nums">{doneToday.length}</span>
+            </button>
+            <FoldBody open={showDone}>
+              <ul className="flex flex-col">{doneToday.map((item) => <InspectorItemRow key={item.number} item={item} onOpen={onOpenItem} />)}</ul>
+            </FoldBody>
+          </>
+        )}
       </section>
 
-      {/* Automations section — Look around / Tidy memory layout */}
-      <section aria-label="Automations" className="flex min-w-0 flex-col gap-2.5 border-t border-hairline pt-4" data-testid="inspector-duties">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Automations</h2>
-          <div className="flex items-center gap-1">
-            <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("duties")} className="h-6 px-1.5 text-2xs text-muted-foreground hover:text-foreground" data-testid="inspector-manage-duties">
-              Manage
-            </Button>
-            <WithTooltip label="Open automations calendar">
-              <Button size="icon-xs" variant="ghost" aria-label="Calendar" onClick={() => showBotsDuties()} className="text-muted-foreground hover:text-foreground" data-testid="inspector-open-calendar">
-                <Calendar className="size-3" />
-              </Button>
-            </WithTooltip>
-          </div>
-        </div>
-
-        {dutyError && <p role="alert" className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">{dutyError}</p>}
+      <section aria-label="Duties" className="flex min-w-0 flex-col gap-1" data-testid="inspector-duties">
+        <PanelHeading
+          title="Duties"
+          actions={
+            <>
+              <WithTooltip label="Every bot's week">
+                <Button size="icon-xs" variant="ghost" aria-label="Calendar" onClick={() => showBotsDuties()} data-testid="inspector-open-calendar"><Calendar /></Button>
+              </WithTooltip>
+              <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("duties")} data-testid="inspector-manage-duties">Manage</Button>
+            </>
+          }
+        />
+        {dutyError && <p role="alert" className="px-2 text-xs text-destructive">{dutyError}</p>}
 
         {duties.length > 0 && (
-          <ul className="flex flex-col gap-1.5">
+          <ul className="flex flex-col">
             {duties.map((duty) => {
-              const Icon = dutyRowIcon(duty.name);
               const last = lastRun(runsMap[duty.id] ?? []);
               const running = last?.status === "running" || last?.status === "pending";
               const failed = last?.status === "failed" || last?.status === "timedOut";
               const quarantined = isDutyQuarantined(duty);
-              const switching = busyId === `switch:${duty.id}`;
               const runningNow = busyId === `run:${duty.id}`;
-              const scheduleSummary = wakesOn(duty, leadName);
+              const when = wakesOn(duty, leadName);
               return (
                 <li
                   key={duty.id}
-                  className="group flex min-w-0 flex-col gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-veil"
+                  className="tx-row tx-row-opens group/row relative flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5"
                   data-testid="inspector-duty-row"
                   data-duty={duty.id}
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <button
-                      type="button"
-                      onClick={() => onOpenDrawer("duties")}
-                      className="min-w-0 flex-1 truncate text-left text-xs font-medium text-foreground hover:underline"
-                      title={duty.name}
-                    >
-                      {duty.name}
-                    </button>
-                    <span className="shrink-0 truncate text-2xs text-muted-foreground" title={`${scheduleSummary} · ${reportsToLabel(duty.bot?.reportsTo, bot, bots)}`}>
-                      {scheduleSummary}
-                    </span>
+                  <div className="min-w-0 flex-1">
+                    <button type="button" onClick={() => onOpenDrawer("duties")} className="tx-row-target block max-w-full truncate text-start text-sm text-foreground outline-none" title={`${duty.name}. ${when}. Reports to ${reportsToLabel(duty.bot?.reportsTo, bot, bots)}.`}>{duty.name}</button>
+                    {running ? <span className="flex" data-testid="inspector-duty-running"><StateWord tone="working" live>Running</StateWord></span>
+                      : quarantined ? <span className="flex" title="It came with a shell command from elsewhere, and does not run until you have read and saved it" data-testid="inspector-duty-quarantined"><StateWord tone="attention">Check its command first</StateWord></span>
+                      : <p className={cn("truncate text-xs", failed ? "text-destructive" : "text-muted-foreground")}>{when}{last ? ` · ${runOutcome(last, leadName)} ${clockOf(runAt(last))}` : ""}</p>}
                   </div>
-
-                  {(running || quarantined) && (
-                    <div className="flex flex-wrap items-center gap-1 pl-5">
-                      {running && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-info/15 px-1.5 py-0.5 text-2xs font-medium text-info" data-testid="inspector-duty-running">
-                          <WorkingIndicator decorative className="size-2.5 text-current" /> Running
-                        </span>
-                      )}
-                      {quarantined && (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
-                          title="Imported shell command is quarantined pending local owner review and save (S-17)"
-                          data-testid="inspector-duty-quarantined"
-                        >
-                          <ShieldAlert className="size-2.5" /> Quarantined
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2 pl-5">
-                    <span className={cn("min-w-0 truncate text-2xs", running ? "text-info" : failed ? "text-destructive" : "text-faint")}>
-                      {last ? `${runOutcome(last, leadName)} · ${clockOf(runAt(last))}` : duty.enabled ? "Scheduled" : "Off"}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                  {/* Clear of the switch, which stays at the row's end. */}
+                  <span className="tx-row-actions relative z-10 flex shrink-0 items-center [--row-actions-end:2.25rem]">
+                    <WithTooltip label={bot.paused ? `${bot.name} is paused` : quarantined ? "Read and save it before it runs" : "Run now"}>
                       <Button
-                        size="xs"
+                        size="icon-xs"
                         variant="ghost"
-                        disabled={runningNow || !!bot.paused || quarantined}
-                        title={bot.paused ? `${bot.name} is paused` : quarantined ? "Review and save this duty before running quarantined shell commands" : `Run ${duty.name} now`}
+                        busy={runningNow}
+                        disabled={!!bot.paused || quarantined || running}
+                        aria-label={`Run ${duty.name} now`}
                         onClick={() => actDuty(`run:${duty.id}`, () => dutiesApi.run(bot.id, duty.id))}
-                        className="h-5 px-1.5 text-2xs text-muted-foreground hover:text-foreground"
                         data-testid="inspector-duty-run"
                       >
-                        {runningNow ? <ProcessingMark size="icon" tone="current" decorative className="size-2.5" /> : <Play className="size-2.5" />} Run
+                        <Play />
                       </Button>
-                      <Switch
-                        size="sm"
-                        checked={duty.enabled}
-                        disabled={switching}
-                        aria-label={`Toggle ${duty.name}`}
-                        onCheckedChange={(on) => actDuty(`switch:${duty.id}`, () => dutiesApi.switch(bot.id, duty.id, on))}
-                        data-testid="inspector-duty-switch"
-                      />
-                    </div>
-                  </div>
+                    </WithTooltip>
+                  </span>
+                  <Switch
+                    size="sm"
+                    className="relative z-10"
+                    checked={duty.enabled}
+                    disabled={busyId === `switch:${duty.id}`}
+                    aria-label={duty.name}
+                    onCheckedChange={(on) => actDuty(`switch:${duty.id}`, () => dutiesApi.switch(bot.id, duty.id, on))}
+                    data-testid="inspector-duty-switch"
+                  />
                 </li>
               );
             })}
           </ul>
         )}
 
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Ask {bot.name} in chat to run something on a schedule or when something happens.
-        </p>
+        {duties.length === 0 && <p className="px-2 text-xs text-muted-foreground">None yet. Ask {bot.name} in chat to do something on a schedule, or when something happens.</p>}
 
         {dutyState?.quietHours && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-card/50 px-2.5 py-1.5 text-2xs text-muted-foreground" data-testid="inspector-quiet-hours">
-            <span className="flex items-center gap-1.5 truncate">
-              <Moon className="size-3 shrink-0 text-faint" />
-              <span className="truncate">{quietSummary(dutyState.quietHours)}</span>
-            </span>
-            <button type="button" onClick={() => onOpenDrawer("duties")} className="shrink-0 text-2xs text-foreground hover:underline">
-              Edit
-            </button>
-          </div>
+          <p className="flex items-center gap-1.5 px-2 pt-1 text-xs text-muted-foreground" data-testid="inspector-quiet-hours">
+            <Moon className="size-3.5 shrink-0 text-faint" />
+            <span className="min-w-0 truncate" title={quietSummary(dutyState.quietHours)}>Quiet {quietSummary(dutyState.quietHours)}</span>
+          </p>
         )}
       </section>
 
@@ -571,7 +377,6 @@ function HomeTab({
 // ---------------------------------------------------------------- Connectors Tab
 
 function ConnectorsTab({ bot }: { bot: Bot }) {
-  const channels = useBotChannels(bot.id);
   const chatApps = useChatApps(bot.id);
   const [githubConnected, setGithubConnected] = useState<boolean | null>(null);
   const [linearConnected, setLinearConnected] = useState<boolean | null>(null);
@@ -621,7 +426,6 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
 
   const slack = chatApps?.services.find((s) => s.service === "slack");
   const telegram = chatApps?.services.find((s) => s.service === "telegram");
-  const recentChannelCount = (channels?.mentions.length ?? 0) + (channels?.posts.length ?? 0);
 
   const selectedCatalogApps = useMemo(() => {
     const liveIds = new Set(liveMcpServers.map((s) => s.name.toLowerCase()));
@@ -638,54 +442,11 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
     writeBotConnectedApps(bot.id, next);
   };
 
-  const hasAnyConnected =
-    !!slack?.connected ||
-    githubConnected === true ||
-    linearConnected === true ||
-    !!telegram?.connected ||
-    selectedCatalogApps.length > 0 ||
-    connectedApps.custom.length > 0;
-
   return (
-    <div role="tabpanel" aria-label="Connectors" className="flex min-w-0 flex-col gap-3 pt-1" data-testid="inspector-connectors">
-      {!hasAnyConnected && (
-        <div className="flex flex-col items-center gap-3 rounded-xl border border-hairline bg-card/55 px-4 py-6 text-center" data-testid="inspector-no-connectors">
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {(["slack", "github", "linear", "google", "telegram", "neon"] as const).map((id) => (
-              <button
-                key={id}
-                type="button"
-                title={`Add ${id}`}
-                onClick={() => openAppsModal()}
-                className="rounded-lg transition-transform hover:scale-105"
-              >
-                <BotAppLogo id={id} size="sm" />
-              </button>
-            ))}
-          </div>
-          <p className="max-w-[230px] text-xs leading-relaxed text-muted-foreground">
-            Reach {bot.name} in Slack, GitHub and Linear. Connect Google and other apps it can use.
-          </p>
-          <Button
-            size="sm"
-            className="bg-foreground text-background hover:bg-foreground/90"
-            onClick={() => openAppsModal()}
-            data-testid="inspector-add-connector-hero"
-          >
-            <Plus className="size-3.5" /> Add a connector
-          </Button>
-        </div>
-      )}
-
-      <SetupCard
-        testId="inspector-setup-channels"
-        icon={<ArrowLeftRight className="size-3.5 text-muted-foreground" />}
-        title="Channels"
-        actions={
-          recentChannelCount > 0 ? <span className="text-2xs text-faint tabular-nums">{recentChannelCount} recent</span> : undefined
-        }
-      >
-        <ul className="flex flex-col divide-y divide-hairline text-xs">
+    <div role="tabpanel" aria-label="Apps" className="flex min-w-0 flex-col gap-6" data-testid="inspector-connectors">
+      <section aria-label="Channels" className="min-w-0" data-testid="inspector-setup-channels">
+        <PanelHeading title={`Reach ${bot.name} from`} />
+        <ul className="flex flex-col">
           <ChannelRow
             icon={<BotAppLogo id="slack" size="xs" added={!!slack?.connected} />}
             name="Slack"
@@ -718,60 +479,23 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
           />
         </ul>
         {chatAppModal && <ChatAppDialog bot={bot} service={chatAppModal} onClose={() => setChatAppModal(null)} />}
-      </SetupCard>
+      </section>
 
-      {(selectedCatalogApps.length > 0 || connectedApps.custom.length > 0) && (
-        <SetupCard
-          testId="inspector-connected-apps"
-          icon={<Plug className="size-3.5 text-muted-foreground" />}
-          title="Connected apps"
-        >
-          <ul className="flex flex-col gap-1.5">
+      <section aria-label="Apps it can use" className="min-w-0" data-testid="inspector-connected-apps">
+        <PanelHeading title="Apps it can use" actions={<Button variant="ghost" size="xs" onClick={() => openAppsModal()} data-testid="inspector-add-connector"><Plus /> Add</Button>} />
+        {selectedCatalogApps.length + connectedApps.custom.length === 0 ? (
+          <p className="px-2 text-xs text-muted-foreground">None yet. Add Google, Notion or another app for {bot.name} to work with.</p>
+        ) : (
+          <ul className="flex flex-col">
             {selectedCatalogApps.map((item) => (
-              <li key={item.id} className="flex items-center justify-between gap-2 text-xs text-foreground">
-                <span className="flex min-w-0 items-center gap-2">
-                  <AppGlyphTile item={item} size="sm" added />
-                  <span className="min-w-0 truncate">{item.name}</span>
-                </span>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => openAppsModal({ appId: item.id })}
-                  className="h-6 shrink-0 px-2 text-2xs text-muted-foreground hover:text-foreground"
-                >
-                  Manage
-                </Button>
-              </li>
+              <PanelRow key={item.id} lead={<AppGlyphTile item={item} size="sm" added />} title={item.name} onOpen={() => openAppsModal({ appId: item.id })} openLabel={`Manage ${item.name}`} />
             ))}
             {connectedApps.custom.map((item) => (
-              <li key={item.id} className="flex items-center justify-between gap-2 text-xs text-foreground">
-                <span className="flex min-w-0 items-center gap-2">
-                  <BotAppLogo id="custom" name={item.name} size="sm" added />
-                  <span className="min-w-0 truncate" title={item.url}>{item.name}</span>
-                </span>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => openAppsModal({ customId: item.id })}
-                  className="h-6 shrink-0 px-2 text-2xs text-muted-foreground hover:text-foreground"
-                >
-                  Manage
-                </Button>
-              </li>
+              <PanelRow key={item.id} lead={<BotAppLogo id="custom" name={item.name} size="sm" added />} title={item.name} onOpen={() => openAppsModal({ customId: item.id })} openLabel={`Manage ${item.name}`} />
             ))}
           </ul>
-        </SetupCard>
-      )}
-
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-full justify-center"
-        onClick={() => openAppsModal()}
-        data-testid="inspector-add-connector"
-      >
-        <Plus className="size-3.5" /> Add apps & connectors
-      </Button>
+        )}
+      </section>
 
       <AddBotAppsModal
         open={appsModalOpen}
@@ -832,7 +556,7 @@ function ChatsTab({
   };
 
   return (
-    <div role="tabpanel" aria-label="Chats" className="flex min-w-0 flex-col gap-3 pt-1" data-testid="inspector-sessions">
+    <div role="tabpanel" aria-label="Chats" className="flex min-w-0 flex-col gap-5" data-testid="inspector-sessions">
       <SessionGroup
         label={`Chats with ${bot.name}`}
         action={
@@ -890,7 +614,7 @@ function ChatsTab({
 
 // ---------------------------------------------------------------- Files Tab (Soul, Memory, Setup)
 
-function FilesTab({ bot, onOpenDrawer }: { bot: Bot; onOpenDrawer: (drawer: InspectorDrawer) => void }) {
+function FilesTab({ bot, onOpenDrawer }: { bot: Bot; onOpenDrawer: (drawer: InspectorDrawer, part?: BotSettingsPart) => void }) {
   const { view: memoryView } = useBotRoleMemory(bot);
   const { brief } = useTeamBrief();
   const placeName = usePlaceName(bot.runsOn);
@@ -901,129 +625,51 @@ function FilesTab({ bot, onOpenDrawer }: { bot: Bot; onOpenDrawer: (drawer: Insp
   const askers = bot.whoCanAsk ?? [];
   const fullAccess = effectiveAccess(bot.access) === "full";
   const unknownAccess = effectiveAccess(bot.access) !== bot.access;
-  const dirtyRole = hasRoleDraft(bot.id);
+  const briefLine = !brief ? "House rules for every bot" : brief.text.trim() === "" ? "Nothing written yet" : `${brief.lines} ${brief.lines === 1 ? "line" : "lines"}`;
 
   return (
-    <div role="tabpanel" aria-label="Files" className="flex min-w-0 flex-col gap-2.5 pt-1" data-testid="inspector-setup">
-      {/* ROLE.md */}
-      <SetupCard
-        testId="inspector-setup-role"
-        icon={<FileText className="size-3.5 text-muted-foreground" />}
-        title="ROLE.md"
-        actions={
-          <>
-            <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("role")} data-testid="inspector-role-edit">Edit</Button>
-            <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("role")} data-testid="inspector-role-history">
-              <History className="size-3" /> History
-            </Button>
-          </>
-        }
-      >
-        <p className="truncate text-xs text-foreground">{bot.roleTitle}</p>
-        <p className="text-2xs text-faint">
-          {dirtyRole ? <span className="text-warning">Unsaved draft</span> : memoryView ? `${Math.ceil(memoryView.role.bytes / 1024)} KB · Saved` : "Standing instructions"}
-        </p>
-      </SetupCard>
+    <div role="tabpanel" aria-label="Setup" className="flex min-w-0 flex-col gap-5" data-testid="inspector-setup">
+      <section aria-label="What it knows">
+        <PanelHeading title="What it knows" />
+        <ul className="flex flex-col">
+          <PanelRow
+            testId="inspector-setup-role"
+            title="Role"
+            note={hasRoleDraft(bot.id) ? <span className="text-warning">Changes not saved</span> : bot.roleTitle}
+            onOpen={() => onOpenDrawer("role")}
+            openLabel="Open its role"
+          />
+          <PanelRow
+            testId="inspector-setup-memory"
+            title="Memory"
+            note={
+              secrets.length > 0 ? <span className="text-destructive" data-testid="inspector-secret-hygiene">{secrets.length} possible {secrets.length === 1 ? "secret" : "secrets"} in it</span>
+                : memory?.off ? "Turned off"
+                : memory ? <span className={pct >= 85 ? "text-warning" : undefined}>{memory.read} / {memory.budget} lines{pct >= 85 ? ", nearly full" : ""}</span>
+                : "What it has learned"
+            }
+            onOpen={() => onOpenDrawer("role")}
+            openLabel="Open its memory"
+          />
+          <PanelRow
+            testId="inspector-setup-brief"
+            title="Team brief"
+            note={brief?.outside ? <span className="text-warning">{briefLine}, changed outside TerminalX</span> : briefLine}
+            onOpen={() => onOpenDrawer("brief")}
+            openLabel="Open the team brief"
+          />
+        </ul>
+      </section>
 
-      {/* MEMORY.md */}
-      <SetupCard
-        testId="inspector-setup-memory"
-        icon={<ShieldCheck className={cn("size-3.5", secrets.length > 0 ? "text-destructive" : "text-add")} />}
-        title="MEMORY.md"
-        actions={
-          <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("role")} data-testid="inspector-memory-open">
-            Inspect
-          </Button>
-        }
-      >
-        {memory?.off ? (
-          <p className="text-xs text-muted-foreground">Memory is turned off.</p>
-        ) : memory ? (
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-baseline justify-between text-2xs">
-              <span className="font-mono tabular-nums text-foreground">{memory.read} / {memory.budget} lines</span>
-              <span className="font-mono tabular-nums text-faint">{pct}%</span>
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-well">
-              <div
-                className={cn("h-full rounded-full transition-all", pct >= 100 ? "bg-destructive" : pct >= 85 ? "bg-warning" : "bg-accent")}
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-          </div>
-        ) : (
-          <p className="text-2xs text-faint">Line budget and learned notes</p>
-        )}
-        <div className="mt-1.5 flex items-center gap-1.5 text-2xs" data-testid="inspector-secret-hygiene">
-          {secrets.length > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-1.5 py-0.5 font-medium text-destructive">
-              <ShieldAlert className="size-2.5" /> {secrets.length} possible {secrets.length === 1 ? "secret" : "secrets"} detected
-            </span>
-          ) : (
-            <span className="text-add">Secret hygiene: clean</span>
-          )}
-        </div>
-      </SetupCard>
-
-      {/* Team Brief */}
-      <SetupCard
-        testId="inspector-setup-brief"
-        icon={<BookOpen className="size-3.5 text-muted-foreground" />}
-        title="Team Brief"
-        actions={
-          <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("brief")} data-testid="inspector-brief-open">
-            Open
-          </Button>
-        }
-      >
-        <p className={cn("text-xs", brief?.outside ? "text-warning" : "text-muted-foreground")}>
-          {!brief ? "Shared house rules for every bot" : brief.text.trim() === "" ? "Empty · write house rules" : `${brief.lines} ${brief.lines === 1 ? "line" : "lines"}${brief.outside ? " · changed outside" : ""}`}
-        </p>
-      </SetupCard>
-
-      {/* Runs on */}
-      <SetupCard
-        testId="inspector-setup-runs-on"
-        icon={<RunsOnIcon runsOn={bot.runsOn} className="size-3.5 text-muted-foreground" />}
-        title="Runs on"
-        actions={
-          <Button size="xs" variant="outline" onClick={() => onOpenDrawer("settings")} data-testid="inspector-move-bot">
-            Move
-          </Button>
-        }
-      >
-        <p className="truncate text-xs text-foreground">{placeName}</p>
-      </SetupCard>
-
-      {/* Access tier */}
-      <SetupCard
-        testId="inspector-setup-access"
-        icon={<ShieldOff className={cn("size-3.5", fullAccess || unknownAccess ? "text-warning" : "text-muted-foreground")} />}
-        title="Access"
-        actions={
-          <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("settings")}>Change</Button>
-        }
-      >
-        <p className={cn("text-xs", fullAccess || unknownAccess ? "text-warning" : "text-foreground")}>{botAccessLabel(bot)}</p>
-      </SetupCard>
-
-      {/* Who can ask */}
-      <SetupCard
-        testId="inspector-setup-who-can-ask"
-        icon={<Users className="size-3.5 text-muted-foreground" />}
-        title="Who can ask"
-        actions={
-          <Button size="xs" variant="ghost" onClick={() => onOpenDrawer("settings")}>Edit</Button>
-        }
-      >
-        <p className="text-xs text-muted-foreground">
-          {askers.length === 0 ? "You only" : `You + ${askers.length} ${askers.length === 1 ? "other" : "others"}`}
-        </p>
-      </SetupCard>
-
-      <Button variant="outline" size="sm" className="mt-1 w-full justify-center" onClick={() => onOpenDrawer("settings")} data-testid="inspector-open-settings">
-        <Settings2 className="size-3.5" /> Open full Settings <ExternalLink className="size-3 text-faint" />
-      </Button>
+      <section aria-label="How it works">
+        <PanelHeading title="How it works" />
+        <ul className="flex flex-col">
+          <PanelRow testId="inspector-setup-runs-on" title="Runs on" note={placeName} onOpen={() => onOpenDrawer("settings", "computer")} openLabel="Change where it runs" />
+          <PanelRow testId="inspector-setup-access" title="Permissions" note={<span className={fullAccess || unknownAccess ? "text-warning" : undefined}>{botAccessLabel(bot)}</span>} onOpen={() => onOpenDrawer("settings", "permissions")} openLabel="Change what it may do" />
+          <PanelRow testId="inspector-setup-who-can-ask" title="Who can ask" note={askers.length === 0 ? "Only you" : `You and ${askers.length} ${askers.length === 1 ? "other" : "others"}`} onOpen={() => onOpenDrawer("settings", "whoCanAsk")} openLabel="Change who can ask" />
+          <PanelRow testId="inspector-open-settings" title="All settings" note="Agent, project, tools, skills and the rest" onOpen={() => onOpenDrawer("settings")} />
+        </ul>
+      </section>
     </div>
   );
 }
@@ -1046,7 +692,7 @@ function QuickGiveTask({ bot }: { bot: Bot }) {
   };
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-1" data-testid="inspector-give-task">
-      <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-hairline bg-background px-2 py-1 focus-within:border-ring">
+      <div className="tx-field mb-1 flex h-8 min-w-0 items-center gap-1.5 rounded-[10px] ps-3 pe-1">
         <input
           spellCheck={false}
           maxLength={200}
@@ -1054,83 +700,12 @@ function QuickGiveTask({ bot }: { bot: Bot }) {
           onChange={(event) => setTitle(event.target.value)}
           placeholder={`Give ${bot.name} a task…`}
           aria-label={`Give ${bot.name} a task`}
-          className="h-6 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
         />
-        <Button type="submit" size="icon-xs" variant="secondary" disabled={busy || !title.trim()} aria-label="Give task">
-          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUp />}
-        </Button>
+        {title.trim() !== "" && <Button type="submit" size="icon-xs" busy={busy} aria-label="Give task"><ArrowUp /></Button>}
       </div>
-      {error && <p role="alert" className="text-2xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </form>
-  );
-}
-
-function InspectorNeedsRow({
-  bot,
-  entry,
-  onOpenItem,
-  onOpenSessionId,
-}: {
-  bot: Bot;
-  entry: NeedsYouEntry;
-  onOpenItem: (number: number) => void;
-  onOpenSessionId: (sessionId: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  if (entry.kind === "agentQuestion") {
-    const first = entry.questions[0];
-    return (
-      <li className="flex min-w-0 flex-col gap-1.5 px-2.5 py-2" data-testid="inspector-needs-item">
-        <div className="flex min-w-0 items-start gap-1.5">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
-          <p className="min-w-0 flex-1 line-clamp-2 text-xs text-foreground">{first?.question ?? `${bot.name} asks a question`}</p>
-          <span className="shrink-0 text-2xs text-faint">{waited(entry.at)}</span>
-        </div>
-        <div className="flex items-center justify-between gap-2 pl-5">
-          <span className="min-w-0 truncate text-2xs text-faint">{entry.sessionTitle || "Session"}</span>
-          <Button size="xs" variant="outline" onClick={() => onOpenSessionId(entry.sessionId)}>Open</Button>
-        </div>
-      </li>
-    );
-  }
-
-  const { item } = entry;
-  const question = item.question;
-  const recIndex = question?.recommended;
-  const recLabel = recIndex != null ? question?.answers[recIndex] : undefined;
-
-  const answerRecommended = () => {
-    if (!question || recIndex == null || busy) return;
-    setBusy(true);
-    setError(null);
-    answerBotItem(bot.id, item.number, { answer: recIndex }, questionKey(question))
-      .catch((cause) => setError(errorMessage(cause)))
-      .finally(() => setBusy(false));
-  };
-
-  return (
-    <li className="flex min-w-0 flex-col gap-1.5 px-2.5 py-2" data-testid="inspector-needs-item">
-      <div className="flex min-w-0 items-start gap-1.5">
-        <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
-        <p className="min-w-0 flex-1 line-clamp-2 text-xs font-medium text-foreground">{question?.text ?? item.title}</p>
-        {question && <span className="shrink-0 text-2xs text-faint">{waited(question.asked)}</span>}
-      </div>
-      <p className="truncate pl-5 text-2xs text-faint">#{item.number} {item.title}</p>
-      <div className="flex flex-wrap items-center gap-1.5 pl-5">
-        {recLabel && (
-          <Button size="xs" variant="accent" disabled={busy} onClick={answerRecommended} className="max-w-full" data-testid="inspector-needs-recommended">
-            {busy && <ProcessingMark size="icon" tone="current" decorative />}
-            <span className="truncate">{recLabel}</span>
-          </Button>
-        )}
-        <Button size="xs" variant="outline" onClick={() => onOpenItem(item.number)} data-testid="inspector-needs-open">
-          Inspect
-        </Button>
-      </div>
-      {error && <p role="alert" className="pl-5 text-2xs text-destructive">{error}</p>}
-    </li>
   );
 }
 
@@ -1144,21 +719,20 @@ function InspectorItemRow({ item, onOpen }: { item: BotItem; onOpen: (number: nu
         onClick={() => onOpen(item.number)}
         data-testid="inspector-item-row"
         data-state={item.state}
-        className="flex w-full min-w-0 items-center gap-2 px-2.5 py-2 text-left hover:bg-veil"
+        className="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45"
       >
-        <StateIcon item={item} className="size-3.5 shrink-0" />
+        <StateIcon item={item} className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs text-foreground" title={item.title}>{item.title}</span>
-          <span className="flex items-center gap-1.5 text-2xs text-faint">
+          <span className="block truncate text-sm text-foreground" title={item.title}>{item.title}</span>
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>#{item.number}</span>
-            {lines.length > 0 && <span>· {met}/{lines.length}</span>}
+            {item.state === "needsYou" && <span className="text-warning">· needs you</span>}
+            {lines.length > 0 && <span>· {met} of {lines.length} done</span>}
             {!KNOWN_ITEM_STATES.includes(item.state) && <span>· {item.state}</span>}
             <span>· {relativeTime(item.modified)}</span>
           </span>
         </span>
-        <span className="shrink-0 font-mono text-2xs tabular-nums text-faint" data-testid="inspector-item-spend">
-          {usd.format(item.spentUsd || 0)}
-        </span>
+        {item.spentUsd > 0 && <span className="shrink-0 pt-0.5 text-xs tabular-nums text-faint" data-testid="inspector-item-spend">{usd.format(item.spentUsd)}</span>}
       </button>
     </li>
   );
@@ -1167,11 +741,8 @@ function InspectorItemRow({ item, onOpen }: { item: BotItem; onOpen: (number: nu
 function SessionGroup({ label, action, children }: { label: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section aria-label={label} className="min-w-0">
-      <div className="flex h-6 items-center justify-between px-1">
-        <h2 className="truncate text-2xs font-medium tracking-[.08em] text-faint uppercase">{label}</h2>
-        {action}
-      </div>
-      <ul className="mt-0.5 flex flex-col gap-0.5">{children}</ul>
+      <PanelHeading title={label} actions={action} />
+      <ul className="flex flex-col gap-0.5">{children}</ul>
     </section>
   );
 }
@@ -1198,29 +769,42 @@ function NewChatMenu({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPl
   );
 }
 
-function SetupCard({
-  testId,
-  icon,
-  title,
-  actions,
-  children,
-}: {
-  testId: string;
-  icon: ReactNode;
-  title: string;
-  actions?: ReactNode;
-  children: ReactNode;
-}) {
+function PanelHeading({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
-    <section aria-label={title} data-testid={testId} className="rounded-lg border border-hairline bg-card px-2.5 py-2">
-      <div className="mb-1 flex items-center gap-1.5">
-        {icon}
-        <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{title}</h3>
-        {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
-      </div>
-      {children}
-    </section>
+    <div className="flex h-7 min-w-0 items-center justify-between gap-2 ps-2">
+      <h2 className="truncate text-xs font-medium text-muted-foreground">{title}</h2>
+      {actions && <div className="flex shrink-0 items-center gap-0.5">{actions}</div>}
+    </div>
   );
+}
+
+/** One thing about the bot: pressed anywhere it opens where that thing is read and changed. */
+function PanelRow({ title, note, lead, onOpen, openLabel, testId }: { title: string; note?: ReactNode; lead?: ReactNode; onOpen: () => void; openLabel?: string; testId?: string }) {
+  return (
+    <li>
+      <button type="button" onClick={onOpen} title={openLabel} className="flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45" data-testid={testId}>
+        {lead}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm text-foreground">{title}</span>
+          {note && <span className="block truncate text-xs text-muted-foreground">{note}</span>}
+        </span>
+        <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+      </button>
+    </li>
+  );
+}
+
+/** The arrow keys move between the tabs, and the one reached shows. */
+function moveBetweenTabs(event: KeyboardEvent<HTMLElement>) {
+  const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+  if (!step) return;
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+  const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+  if (at < 0) return;
+  event.preventDefault();
+  const next = tabs[(at + step + tabs.length) % tabs.length];
+  next.focus();
+  next.click();
 }
 
 function ChannelRow({
@@ -1239,16 +823,11 @@ function ChannelRow({
   onAction: () => void;
 }) {
   return (
-    <li className="flex min-h-7 items-center gap-2 py-1 first:pt-0 last:pb-0">
+    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2">
       {icon}
-      <span className="min-w-0 flex-1 truncate text-foreground">{name}</span>
-      <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-faint">
-        <span aria-hidden className={cn("size-1.5 rounded-full", connected ? "bg-add" : "bg-muted-foreground/40")} />
-        {connected ? "On" : "Off"}
-      </span>
-      <Button size="xs" variant="ghost" disabled={disabled} onClick={onAction} aria-label={`${actionLabel} ${name}`}>
-        {actionLabel}
-      </Button>
+      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{name}</span>
+      {connected && <StateWord tone="done">On</StateWord>}
+      <Button size="xs" variant={connected ? "ghost" : "secondary"} disabled={disabled} onClick={onAction} aria-label={`${actionLabel} ${name}`}>{actionLabel}</Button>
     </li>
   );
 }

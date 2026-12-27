@@ -3,7 +3,7 @@ import type { AccountStatus } from "@/lib/api";
 import { phase2Features } from "@/lib/phase2Readiness";
 import { invalidateMcpStatus } from "@/lib/startupCache";
 
-/** Settings › MCP (PRO-239). Secrets go from the form to the Keychain and are never read back here. */
+/** Settings → MCP servers (PRO-239). Secrets go from the form to the Keychain and are never read back here. */
 export type McpAuth = "oauth" | "bearer" | "headers" | "none";
 export interface McpAgents { claudeCode: boolean; codex: boolean }
 

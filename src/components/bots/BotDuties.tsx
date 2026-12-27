@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Moon, Plus, Send, ShieldAlert, Users, Zap } from "@/icons";
+import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Moon, Plus, Send, Users, Zap } from "@/icons";
 import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
 import { OnyxTimePicker } from "@/components/ui/select";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
@@ -154,7 +155,7 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
       <DutiesCalendar
         bots={bots.bots.some((other) => other.id === bot.id) ? bots.bots : [bot, ...bots.bots]}
         single={bot}
-        lead={<><h2 className="text-sm font-semibold text-foreground">Duties</h2><DutiesViewSwitch value={view} onChange={choose} /></>}
+        lead={<><DutiesViewSwitch value={view} onChange={choose} /></>}
         onAdd={(_, slot) => setScreen({ kind: "edit", id: null, initial: slot ? dutyAt(slot.day, slot.minute, slot.timezone) : undefined })}
         onOpenDuty={(_, id) => setScreen({ kind: "duty", id })}
         onOpenSession={onOpenSession}
@@ -168,16 +169,11 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
   return (
     <div className="flex min-h-0 flex-1 flex-wrap content-start gap-x-8 gap-y-6 overflow-y-auto px-6 py-5 scrollbar-thin" data-testid="bot-duties">
       <section className="min-w-0 flex-[1_1_520px]" aria-label="Duties">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-3">
-              <h2 className="text-sm font-semibold text-foreground">Duties</h2>
-              <DutiesViewSwitch value={view} onChange={choose} />
-            </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">What wakes {bot.name}. A quick check runs first; the model runs only when there is something to say.</p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <DutiesViewSwitch value={view} onChange={choose} />
           <Button size="sm" variant="secondary" onClick={() => setScreen({ kind: "edit", id: null })} data-testid="duty-add"><Plus /> Add a duty</Button>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">What wakes {bot.name}. A quick check runs first; the model runs only when there is something to say.</p>
         {stateError && shownStateError && (
           <MachineHostError
             error={shownStateError}
@@ -189,12 +185,12 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
         {!automations.loaded ? (
           <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>
         ) : duties.length === 0 ? (
-          <p className="mt-6 rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-xs text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
+          <p className="mt-6 text-sm text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
         ) : (
           <div className="mt-4 min-w-0 overflow-x-auto scrollbar-thin" data-testid="duties-table-scroll">
             <table className="w-full min-w-[520px] table-fixed border-collapse text-xs" aria-label={`${bot.name}'s duties`} data-testid="duties-table">
               <thead>
-                <tr className="border-b border-hairline text-left text-2xs uppercase tracking-[.06em] text-faint">
+                <tr className="border-b border-hairline text-left text-xs text-faint">
                   <th scope="col" className="w-[40%] px-2 py-2 font-medium">Duty</th>
                   <th scope="col" className="w-[19%] px-2 py-2 font-medium">Wakes on</th>
                   <th scope="col" className="w-[17%] px-2 py-2 font-medium">Reports to</th>
@@ -210,13 +206,13 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
                   const WakeIcon = wakeIcon(duty);
                   const wakes = wakesOn(duty, leadName);
                   return (
-                    <tr key={duty.id} className="group cursor-pointer border-b border-hairline hover:bg-veil" onClick={() => setScreen({ kind: "duty", id: duty.id })} data-testid="duty-row" data-duty={duty.id}>
+                    <tr key={duty.id} className="group cursor-pointer border-b border-hairline hover:bg-(--control)" onClick={() => setScreen({ kind: "duty", id: duty.id })} data-testid="duty-row" data-duty={duty.id}>
                       <td className="px-2 py-2.5 align-top">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <button type="button" className="block max-w-full truncate text-left text-xs text-foreground outline-none group-hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={(event) => { event.stopPropagation(); setScreen({ kind: "duty", id: duty.id }); }}>
+                          <button type="button" className="block max-w-full truncate text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={(event) => { event.stopPropagation(); setScreen({ kind: "duty", id: duty.id }); }}>
                             {duty.name}
                           </button>
-                          {quarantined && <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-px text-2xs font-medium text-warning" title="Imported shell command quarantined pending approval" data-testid="duty-row-quarantined"><ShieldAlert className="size-2.5" /> Quarantined</span>}
+                          {quarantined && <span className="flex shrink-0" title="It came with a shell command from elsewhere, and does not run until you have read and saved it" data-testid="duty-row-quarantined"><StateWord tone="attention">Check its command first</StateWord></span>}
                         </div>
                         <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-faint">
                           <Zap className="size-3 shrink-0" />
@@ -239,25 +235,22 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
             </table>
           </div>
         )}
-        <h3 className="mt-7 text-2xs font-medium tracking-[.06em] text-faint uppercase">Add a duty that wakes on</h3>
-        <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-2" data-testid="duty-wakes">
+        <h3 className="mt-7 text-xs font-medium text-muted-foreground">Add one that wakes on</h3>
+        <div className="mt-2 flex flex-wrap gap-1.5" data-testid="duty-wakes">
           {WAKES.map(({ label, note, icon: Icon, group, channel }) => (
-            <button
+            <Button
               key={label}
-              type="button"
+              variant="secondary"
+              size="sm"
+              title={note}
               onClick={() => {
                 if (group) setScreen({ kind: "edit", id: null, start: group });
                 else if (channel === "telegram") setTelegramOpen(true);
               }}
-              className="flex w-full min-w-0 items-start gap-2.5 rounded-lg border border-hairline bg-card px-3 py-2.5 text-left hover:bg-veil"
               data-testid="duty-wake"
             >
-              <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0">
-                <span className="block truncate text-xs text-foreground">{label}</span>
-                <span className="block truncate text-xs text-faint">{note}</span>
-              </span>
-            </button>
+              <Icon /> {label}
+            </Button>
           ))}
         </div>
         {telegramOpen && <ChatAppDialog bot={bot} service="telegram" onClose={() => setTelegramOpen(false)} />}
@@ -265,16 +258,11 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
 
       <aside className="flex w-[280px] min-w-0 shrink-0 flex-col gap-5" aria-label="Today" data-testid="duties-aside">
         <section>
-          <h3 className="text-2xs font-medium tracking-[.06em] text-faint uppercase">Today</h3>
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            <Stat value={today.checks} label="checks" />
-            <Stat value={today.nothingNew} label="nothing new" />
-            <Stat value={today.reports} label="reports" accent />
-          </div>
-          <p className="mt-2 text-xs text-faint">A check that finds nothing new costs nothing and tells nobody.</p>
+          <h3 className="text-xs font-medium text-foreground">Today</h3>
+          <p className="mt-1 text-xs text-muted-foreground tabular-nums" data-testid="duties-today">{todayWords(today)}</p>
         </section>
         <section aria-label="Log">
-          <h3 className="text-2xs font-medium tracking-[.06em] text-faint uppercase">Log</h3>
+          <h3 className="text-xs font-medium text-foreground">Log</h3>
           {log.length === 0 ? (
             <p className="mt-2 text-xs text-faint">Nothing has run yet.</p>
           ) : (
@@ -283,11 +271,11 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
                 const cost = run.sessionId ? spent(run.sessionId) : null;
                 return (
                   <li key={run.runId} className="flex min-w-0 items-baseline gap-2 text-xs">
-                    <span className="shrink-0 font-mono text-faint tabular-nums">{clockOf(runAt(run))}</span>
+                    <span className="shrink-0 text-faint tabular-nums">{clockOf(runAt(run))}</span>
                     <span className="min-w-0 flex-1 truncate text-muted-foreground" title={checkFound(run) ?? undefined}>
                       {duty.name} · {runOutcome(run, leadName).toLowerCase()}{run.repeatCount > 1 ? ` ×${run.repeatCount}` : ""}
                     </span>
-                    {cost != null && <span className="shrink-0 font-mono text-faint tabular-nums">{formatCost(cost)}</span>}
+                    {cost != null && <span className="shrink-0 text-faint tabular-nums">{formatCost(cost)}</span>}
                   </li>
                 );
               })}
@@ -300,13 +288,14 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
   );
 }
 
-function Stat({ value, label, accent = false }: { value: number; label: string; accent?: boolean }) {
-  return (
-    <div className="min-w-0 rounded-lg border border-hairline bg-card px-2.5 py-2" data-testid="duties-stat">
-      <p className={cn("text-lg font-semibold tabular-nums", accent ? "text-primary" : "text-foreground")}>{value}</p>
-      <p className="truncate text-2xs text-faint">{label}</p>
-    </div>
-  );
+/** "12 checks, 11 with nothing new (free), 1 report." A check that finds nothing new costs nothing and tells nobody. */
+function todayWords(today: { checks: number; nothingNew: number; reports: number }): string {
+  if (today.checks === 0) return "Nothing has run today.";
+  return [
+    today.checks === 1 ? "1 check" : `${today.checks} checks`,
+    today.nothingNew > 0 ? `${today.nothingNew} with nothing new (free)` : "",
+    today.reports > 0 ? (today.reports === 1 ? "1 report" : `${today.reports} reports`) : "",
+  ].filter(Boolean).join(", ") + ".";
 }
 
 /** The words for a bot's quiet hours. */
@@ -337,7 +326,7 @@ export function QuietHoursCard({ bot, quiet, loaded, onSaved }: { bot: Bot; quie
   return (
     <section aria-label="Quiet hours" data-testid="quiet-hours">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-2xs font-medium tracking-[.06em] text-faint uppercase">Quiet hours</h3>
+        <h3 className="text-xs font-medium text-foreground">Quiet hours</h3>
         {!editing && <Button size="xs" variant="ghost" disabled={!loaded} onClick={() => setEditing(true)} data-testid="quiet-hours-edit">Edit</Button>}
       </div>
       {editing ? (

@@ -337,18 +337,18 @@ describe("a cloud workspace", () => {
     await flush();
     const targets = () => lib.cloudMergedTargets(mocks.catalog as never);
     // An archived workspace is not offered at all; a stopped one is never woken.
-    expect(targets()).toEqual([{ key, orgId: "org-1", workspaceId: "ws-1", name: "api", unavailable: "Runs while the workspace is connected." }]);
+    expect(targets()).toEqual([{ key, orgId: "org-1", workspaceId: "ws-1", name: "api", unavailable: "Runs while the VM is connected." }]);
 
     const older = client(["workspace/1"]);
     mocks.clients.set(key, older);
-    expect(targets()[0].unavailable).toBe("Its runtime is older than this setting. Restart the workspace to update it.");
+    expect(targets()[0].unavailable).toBe("Its runtime is older than this setting. Restart the VM to update it.");
     await vi.advanceTimersByTimeAsync(lib.SWEEP_MS);
     expect(older.sweepMergedWorkspaces).not.toHaveBeenCalled();
 
     const viewed = client();
     mocks.clients.set(key, viewed);
     mocks.manages = false;
-    expect(targets()[0].unavailable).toBe("Needs manager access to the workspace.");
+    expect(targets()[0].unavailable).toBe("Needs manager access to the VM.");
     await vi.advanceTimersByTimeAsync(lib.SWEEP_MS);
     expect(viewed.sweepMergedWorkspaces).not.toHaveBeenCalled();
     await expect(lib.holdMergedWorkspace(key, remote, true)).rejects.toThrow("Needs manager access");

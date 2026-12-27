@@ -65,18 +65,16 @@ export function MachinePhoneList({ name, connection, readAgain }: { name: string
   return (
     <div data-testid="machine-phones">
       {phones.length > 0 && (
-        <ul className="divide-y divide-hairline" aria-label={`Phones that can reach ${name}`}>
+        <ul aria-label={`Phones that can reach ${name}`}>
           {phones.map((phone) => (
             <li key={phone.id} className="flex items-center gap-3 px-3.5 py-2.5" data-testid="machine-phone" data-from={phone.from}>
-              <span className="grid size-8 shrink-0 place-items-center">
-                <Smartphone className="size-4 text-muted-foreground" aria-hidden />
-              </span>
+              <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               <div className="min-w-0 flex-1 text-xs">
-                <div className="truncate font-medium text-foreground">{phone.label}</div>
+                <div className="truncate text-sm font-medium text-foreground">{phone.label}</div>
                 <div className="text-muted-foreground">{origin(phone, name)}</div>
               </div>
               {mayRemovePhone(phone) && (
-                <Button size="sm" variant="ghost" className="shrink-0 text-destructive hover:text-destructive" disabled={busy !== null} aria-label={`Remove ${phone.label} from ${name}`} onClick={() => void remove(phone)}>
+                <Button size="sm" variant="ghost" className="shrink-0" disabled={busy !== null} aria-label={`Remove ${phone.label} from ${name}`} onClick={() => void remove(phone)}>
                   Remove
                 </Button>
               )}

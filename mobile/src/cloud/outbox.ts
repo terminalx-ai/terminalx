@@ -100,7 +100,7 @@ export function estimateOutboxPayloadSize(payload: OutboxPayload): OutboxSizeGui
     estimatedBytes,
     maxBytes: MAX_OUTBOX_COMMAND_BYTES,
     fits: false,
-    guidance: `This message is ~${kb} KB, which exceeds the ${maxKb} KB offline mailbox limit. Shorten the message or start the workspace first.`,
+    guidance: `This message is ~${kb} KB, which exceeds the ${maxKb} KB offline mailbox limit. Shorten the message or wake the VM first.`,
   };
 }
 
@@ -125,8 +125,8 @@ export function offlineAttachmentSizeGuidance(
       fits: false,
       guidance:
         estimatedBytes > MAX_OUTBOX_COMMAND_BYTES
-          ? `Attachments (~${kb} KB) exceed the ${maxKb} KB offline mailbox limit and require a running workspace. Start the workspace to attach images up to 5 MB.`
-          : `Attachments can't be queued while the workspace is stopped (the offline mailbox limit is ${maxKb} KB). Start the workspace to upload and send images.`,
+          ? `Attachments (~${kb} KB) exceed the ${maxKb} KB offline mailbox limit and require a running VM. Wake the VM to attach images up to 5 MB.`
+          : `Attachments can't be queued while the VM is stopped (the offline mailbox limit is ${maxKb} KB). Wake the VM to upload and send images.`,
     };
   }
   return estimateOutboxPayloadSize({ text });

@@ -51,19 +51,17 @@ try {
   await chats.getByRole("button", { name: /^Plan the login page/ }).click({ button: "right" });
   await page.getByRole("menu").waitFor();
   assert.deepEqual(await menuActions(), actions, "right-click shares the chat's ⋯ actions, including project linking");
-  await page.getByRole("menuitem", { name: "More", exact: true }).hover();
-  const linkItem = page.getByRole("menuitem", { name: "Link to a project" });
+  const linkItem = page.getByRole("menuitem", { name: "Link to a new branch of" });
   await linkItem.waitFor();
   await linkItem.hover();
   const localItem = page.getByRole("menuitem", { name: "local-0" });
   await localItem.waitFor();
-  await localItem.hover();
-  await page.getByRole("menuitem", { name: "On a new branch (worktree)" }).click();
+  await localItem.click();
 
-  const dialog = page.getByRole("dialog", { name: "Link to a Project" });
-  const start = dialog.getByRole("button", { name: "Link and Start" });
+  const dialog = page.getByRole("dialog", { name: "Link to local-0" });
+  const start = dialog.getByRole("button", { name: "Link and start" });
   await dialog.waitFor();
-  await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent === "Link and Start" && !b.disabled));
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent === "Link and start" && !b.disabled));
   assert.deepEqual(await page.evaluate(() => window.__PW_CALLS__), [], "picking a place moves nothing");
   // One button holds the agent, model and effort (866b66997), each part named by its title; permissions keep their own.
   const agentPill = dialog.getByTestId("session-agent-pill");
@@ -90,15 +88,15 @@ try {
   await page.getByRole("menu").waitFor({ state: "detached" });
   assert.deepEqual(await pills(), ["Codex", "GPT-6", "Medium", "Plan"]);
   await dialog.getByRole("button", { name: /^Permissions: / }).click();
-  await page.getByRole("menuitemradio", { name: /^Bypass permissions/ }).click();
+  await page.getByRole("menuitemradio", { name: /^Full access/ }).click();
   const bypass = page.getByRole("dialog", { name: "Let Codex run without asking?" });
   await bypass.waitFor();
   // Under the confirmation the link dialog is still there, hidden from assistive technology by the modal on top.
-  assert.equal(await page.getByRole("dialog", { name: "Link to a Project", includeHidden: true }).count(), 1, "the link dialog stays open under the confirmation");
-  await bypass.getByRole("button", { name: "Bypass permissions" }).click();
+  assert.equal(await page.getByRole("dialog", { name: "Link to local-0", includeHidden: true }).count(), 1, "the link dialog stays open under the confirmation");
+  await bypass.getByRole("button", { name: "Full access" }).click();
   await bypass.waitFor({ state: "hidden" });
   assert.ok(await dialog.isVisible(), "agreeing to Bypass returns to the link dialog");
-  assert.deepEqual(await pills(), ["Codex", "GPT-6", "Medium", "Bypass permissions"]);
+  assert.deepEqual(await pills(), ["Codex", "GPT-6", "Medium", "Full access"]);
   console.log("ok  another provider falls back to its own model and effort; Bypass asks first, over the dialog, and keeps it open");
 
   await start.click();

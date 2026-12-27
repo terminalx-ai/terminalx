@@ -1,29 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Beaker,
-  CornerDownRight,
-  Diff,
-  FileText,
-  Laptop,
-  Lock,
-  Search,
-  Sliders,
-  Sparkles,
-  Unlock,
-  X,
-  Zap,
-} from "@/icons";
+import { Beaker, Check, Diff, FileText, Search, X } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
 import { prettyModelId } from "@/lib/models";
 import {
   BUILTIN_DUAL_MODEL_PRESETS,
-  calculateByteReductionPercent,
   DEFAULT_DUAL_MODEL_LOADOUT_SETTINGS,
   DEFAULT_SIDEKICK_ROUTING_RULES,
-  formatSidekickSavingsSummary,
   getSidekickSettings,
   getSidekickStats,
-  providerDisplayName,
   resolveEffectiveSidekickRules,
   setSidekickSettings,
   updateEffectiveSidekickRules,
@@ -134,18 +120,6 @@ export function formatCompactTokenCount(tokens: number): string {
   return String(safe);
 }
 
-/** Heuristic lead-token savings percentage from active delegation rules before live stats arrive. */
-export function estimateRuleSavingsPercent(rules: SidekickRoutingRules): number {
-  const activeCount = [
-    rules.delegateRepoSearch,
-    rules.delegateLogParsing,
-    rules.delegateTestLoops,
-    rules.delegateDiffSummaries,
-  ].filter(Boolean).length;
-  if (activeCount === 0) return 0;
-  return Math.min(76, 18 + activeCount * 15);
-}
-
 interface RuleChipDef {
   key: keyof Pick<
     SidekickRoutingRules,
@@ -157,17 +131,15 @@ interface RuleChipDef {
 }
 
 const DELEGATION_RULE_CHIPS: readonly RuleChipDef[] = [
-  { key: "delegateRepoSearch", testId: "sidekick-rule-repo-search", label: "Repo Search", icon: Search },
-  { key: "delegateLogParsing", testId: "sidekick-rule-log-parsing", label: "Log Parsing", icon: FileText },
-  { key: "delegateTestLoops", testId: "sidekick-rule-test-loops", label: "Test Loops", icon: Beaker },
-  { key: "delegateDiffSummaries", testId: "sidekick-rule-diff-summaries", label: "Diff Summaries", icon: Diff },
+  { key: "delegateRepoSearch", testId: "sidekick-rule-repo-search", label: "Search the code", icon: Search },
+  { key: "delegateLogParsing", testId: "sidekick-rule-log-parsing", label: "Read logs", icon: FileText },
+  { key: "delegateTestLoops", testId: "sidekick-rule-test-loops", label: "Run tests", icon: Beaker },
+  { key: "delegateDiffSummaries", testId: "sidekick-rule-diff-summaries", label: "Sum up changes", icon: Diff },
 ];
 
 export interface LeadSidekickLoadoutCardProps {
   /** Current session Lead model display label (defaults to active profile's Lead model). */
   leadModelLabel?: string | null;
-  /** Current session Lead provider id (defaults to active profile's Lead harness). */
-  leadProvider?: string | null;
   /** Optional pre-hydrated settings to avoid an initial state jump. */
   initialSettings?: DualModelLoadoutSettings;
   /** Optional pre-hydrated savings telemetry snapshot. */
@@ -181,7 +153,6 @@ export interface LeadSidekickLoadoutCardProps {
 
 export function LeadSidekickLoadoutCard({
   leadModelLabel,
-  leadProvider,
   initialSettings,
   initialStats,
   onSettingsChange,
@@ -245,7 +216,7 @@ export function LeadSidekickLoadoutCard({
       } catch (err) {
         if (!mountedRef.current) return;
         setSettings(previous);
-        setError(err instanceof Error ? err.message : "Could not save model loadout settings.");
+        setError(err instanceof Error ? err.message : "That could not be saved. Try again.");
       } finally {
         if (mountedRef.current) setSaving(false);
       }
@@ -311,320 +282,67 @@ export function LeadSidekickLoadoutCard({
   }, [persist, settings]);
 
   const resolvedLeadLabel = leadModelLabel?.trim() || prettyModelId(activeProfile.lead.model);
-  const resolvedLeadProvider = providerDisplayName(leadProvider?.trim() || activeProfile.lead.harness);
   const resolvedSidekickModel = prettyModelId(activeProfile.sidekick.model);
-  const resolvedSidekickDisplay = isLocalOllama
-    ? `Local Ollama (${resolvedSidekickModel})`
-    : resolvedSidekickModel;
 
-  const totalTrackedTurns = stats.delegatedTurns + stats.leadTurns;
-  const hasLiveSavings = stats.estimatedLeadTokensSaved > 0;
-  const estimatedPct = estimateRuleSavingsPercent(effectiveRules);
-  const byteReductionPct = calculateByteReductionPercent(stats);
-
-  const savingsPillLabel = isSingle
-    ? "Single context"
-    : hasLiveSavings
-      ? `~${formatCompactTokenCount(stats.estimatedLeadTokensSaved)} lead tokens saved`
-      : `~${estimatedPct}% lead tokens saved`;
-
+  const choices: { key: SidekickPresetKey; testId: string; label: string; note: string }[] = [
+    { key: "single", testId: "loadout-preset-single", label: "Off", note: `${resolvedLeadLabel} does everything` },
+    { key: "fast-cloud", testId: "loadout-preset-fast-cloud", label: presetKey === "fast-cloud" ? resolvedSidekickModel : "A fast model", note: isOpenRouter && presetKey === "fast-cloud" ? "Runs through OpenRouter" : "Runs with the login you already have" },
+    { key: "local-ollama", testId: "loadout-preset-local-ollama", label: isLocalOllama ? `${resolvedSidekickModel} on this computer` : "A model on this computer", note: "Runs in Ollama, costs nothing" },
+  ];
   return (
     <section
-      aria-label="Lead and Sidekick model loadout"
+      aria-label="Cheaper model for the legwork"
       data-testid="lead-sidekick-loadout-card"
       data-preset={presetKey}
-      className={cn(
-        "w-full max-w-[34rem] space-y-3.5 rounded-xl border border-card-edge bg-popover p-4 text-popover-foreground shadow-elevated",
-        className,
-      )}
+      className={cn("flex w-full max-w-[24rem] flex-col gap-4 rounded-[14px] bg-popover p-4 text-xs text-popover-foreground shadow-elevated hairline", className)}
     >
-      {/* Header + Live Savings Badge */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-            <Sliders aria-hidden className="size-3.5 shrink-0 text-primary" />
-            <span>Model Loadout</span>
-          </h2>
-          <p className="mt-0.5 text-2xs text-muted-foreground">
-            Keep frontier tokens focused on reasoning while a fast Sidekick distills context.
-          </p>
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-medium text-foreground">Cheaper model for the legwork</h2>
+          <p className="mt-0.5 text-muted-foreground"><span data-testid="loadout-lead-model-name">{resolvedLeadLabel}</span> plans and edits. The other one reads, and hands back a short answer.</p>
         </div>
+        {onClose && <Button size="icon-xs" variant="ghost" aria-label="Close" data-testid="loadout-card-close" onClick={onClose}><X /></Button>}
+      </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span
-            data-testid="sidekick-savings-pill"
-            className={cn(
-              "inline-flex items-center rounded-pill border px-2.5 py-0.5 text-3xs font-medium tabular-nums",
-              isSingle
-                ? "border-pill-neutral-border bg-pill-neutral-bg text-pill-neutral-fg"
-                : "border-pill-success-border bg-pill-success-bg text-pill-success-fg",
-            )}
-          >
-            {savingsPillLabel}
-          </span>
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Model Loadout"
-              data-testid="loadout-card-close"
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              <X aria-hidden className="size-3.5" />
+      <div role="radiogroup" aria-label="Cheaper model for the legwork" className="-mx-2 flex flex-col">
+        {choices.map((choice) => {
+          const on = choice.key === presetKey;
+          return (
+            <button key={choice.key} type="button" role="radio" aria-checked={on} disabled={saving} data-testid={choice.testId} onClick={() => selectPreset(choice.key)}
+              className="flex items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-60">
+              <span aria-hidden className={cn("mt-px flex size-4 shrink-0 items-center justify-center rounded-full border", on ? "border-foreground" : "border-muted-foreground/60")}>{on && <span className="size-2 rounded-full bg-foreground" />}</span>
+              <span className="min-w-0"><span className="block text-foreground">{choice.label}</span><span className="block text-muted-foreground">{choice.note}</span></span>
             </button>
-          )}
-        </div>
+          );
+        })}
       </div>
 
-      {/* Preset Selector Pills */}
-      <div
-        role="radiogroup"
-        aria-label="Loadout presets"
-        className="flex items-center gap-1 rounded-control border border-hairline bg-well p-1"
-      >
-        <button
-          type="button"
-          role="radio"
-          aria-checked={presetKey === "single"}
-          disabled={saving}
-          data-testid="loadout-preset-single"
-          onClick={() => selectPreset("single")}
-          className={cn(
-            "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-            presetKey === "single"
-              ? "border-card-edge bg-card text-foreground shadow-card"
-              : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-          )}
-        >
-          <span>Single Model</span>
-        </button>
-
-        <button
-          type="button"
-          role="radio"
-          aria-checked={presetKey === "fast-cloud"}
-          disabled={saving}
-          data-testid="loadout-preset-fast-cloud"
-          onClick={() => selectPreset("fast-cloud")}
-          className={cn(
-            "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-            presetKey === "fast-cloud"
-              ? "border-card-edge bg-card text-foreground shadow-card"
-              : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-          )}
-        >
-          <Zap aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">Frontier + Fast Cloud</span>
-        </button>
-
-        <button
-          type="button"
-          role="radio"
-          aria-checked={presetKey === "local-ollama"}
-          disabled={saving}
-          data-testid="loadout-preset-local-ollama"
-          onClick={() => selectPreset("local-ollama")}
-          className={cn(
-            "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-            presetKey === "local-ollama"
-              ? "border-card-edge bg-card text-foreground shadow-card"
-              : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-          )}
-        >
-          <Laptop aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">Frontier + Local Ollama</span>
-        </button>
-      </div>
-
-      {/* Lead + Sidekick Pairing Summary */}
-      <div className="overflow-hidden rounded-card border border-card-edge bg-shell">
-        {/* Lead Model Row */}
-        <div
-          data-testid="loadout-lead-summary"
-          className="flex flex-wrap items-center justify-between gap-2 p-3"
-        >
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Lead Model
-              </span>
-              <span className="rounded border border-hairline bg-muted px-1.5 py-0.5 text-3xs text-faint">
-                {resolvedLeadProvider} · BYO
-              </span>
-            </div>
-            <div className="mt-0.5 text-2xs text-faint">
-              Architecture, planning &amp; final edits
-            </div>
-          </div>
-
-          <div className="inline-flex items-center gap-1.5 rounded-control border border-card-edge bg-card px-2.5 py-1 text-xs font-medium text-foreground">
-            <Sparkles aria-hidden className="size-3.5 shrink-0 text-primary" />
-            <span data-testid="loadout-lead-model-name" className="truncate">
-              {resolvedLeadLabel}
-            </span>
-          </div>
-        </div>
-
-        {!isSingle ? (
-          <>
-            {/* Connector Divider */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-y border-hairline bg-frame px-3 py-1.5 text-3xs text-faint">
-              <span className="inline-flex items-center gap-1.5">
-                <CornerDownRight aria-hidden className="size-3 shrink-0" />
-                <span>Auto-delegates read-heavy sub-tasks &amp; returns compact summaries</span>
-              </span>
-              <span className="font-medium text-success" data-testid="loadout-sidekick-cost-hint">
-                {isLocalOllama ? "Local GPU · $0 inference" : "Fast Cloud · Low latency"}
-              </span>
-            </div>
-
-            {/* Sidekick Model Row */}
-            <div
-              data-testid="loadout-sidekick-summary"
-              className="flex flex-wrap items-center justify-between gap-2 p-3"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-3xs font-semibold uppercase tracking-wider text-thinking">
-                    Sidekick Model
-                  </span>
-                  <span
-                    data-testid="loadout-sidekick-tier-badge"
-                    className="rounded border border-hairline bg-muted px-1.5 py-0.5 text-3xs text-faint"
-                  >
-                    {isLocalOllama
-                      ? "Local · Offline"
-                      : isOpenRouter
-                        ? "OpenRouter · Fast"
-                        : "Fast Cloud · BYO"}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-2xs text-faint">
-                  Repo search, log parsing &amp; test loops
-                </div>
-              </div>
-
-              <div className="inline-flex items-center gap-1.5 rounded-control border border-card-edge bg-card px-2.5 py-1 text-xs font-medium text-foreground">
-                {isLocalOllama ? (
-                  <Laptop aria-hidden className="size-3.5 shrink-0 text-thinking" />
-                ) : (
-                  <Zap aria-hidden className="size-3.5 shrink-0 text-thinking" />
-                )}
-                <span data-testid="loadout-sidekick-model-name" className="truncate">
-                  {resolvedSidekickDisplay}
-                </span>
-              </div>
-            </div>
-          </>
-        ) : (
-          <div
-            data-testid="loadout-sidekick-disabled"
-            className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline bg-frame px-3 py-2.5 text-xs text-muted-foreground"
-          >
-            <span>Sidekick off — all searches and tool loops run on Lead.</span>
-            <button
-              type="button"
-              disabled={saving}
-              data-testid="loadout-enable-sidekick"
-              onClick={() => selectPreset("fast-cloud")}
-              className="text-2xs font-medium text-info transition-colors hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded"
-            >
-              Enable Sidekick
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Delegation Rule Chips + Read-Only Safety Lock */}
       {!isSingle && (
-        <div data-testid="sidekick-delegation-controls" className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-3xs font-medium text-muted-foreground">
-              Auto-delegate to Sidekick
-            </span>
-            <button
-              type="button"
-              disabled={saving}
-              aria-pressed={effectiveRules.readOnlySidekick}
-              data-testid="sidekick-readonly-lock"
-              onClick={toggleReadOnly}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-pill border px-2.5 py-0.5 text-3xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-                effectiveRules.readOnlySidekick
-                  ? "border-pill-success-border bg-pill-success-bg text-pill-success-fg"
-                  : "border-pill-waiting-border bg-pill-waiting-bg text-pill-waiting-fg",
-              )}
-            >
-              {effectiveRules.readOnlySidekick ? (
-                <Lock aria-hidden className="size-3 shrink-0" />
-              ) : (
-                <Unlock aria-hidden className="size-3 shrink-0" />
-              )}
-              <span>
-                {effectiveRules.readOnlySidekick ? "Read-Only Sidekick" : "Sidekick Can Run Tests"}
-              </span>
-            </button>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Auto-delegation rules"
-            className="flex flex-wrap items-center gap-1.5"
-          >
+        <div data-testid="sidekick-delegation-controls" className="flex flex-col gap-3 border-t border-hairline pt-3">
+          <div role="group" aria-label="What it does" className="flex flex-wrap gap-1.5">
             {DELEGATION_RULE_CHIPS.map(({ key, testId, label, icon: Icon }) => {
               const active = effectiveRules[key];
               return (
-                <button
-                  key={key}
-                  type="button"
-                  disabled={saving}
-                  aria-pressed={active}
-                  data-testid={testId}
-                  onClick={() => toggleRule(key)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
-                    active
-                      ? "border-pill-working-border bg-pill-working-bg text-pill-working-fg"
-                      : "border-hairline bg-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                  )}
-                >
-                  <Icon aria-hidden className="size-3 shrink-0" />
-                  <span>{label}</span>
+                <button key={key} type="button" disabled={saving} aria-pressed={active} data-testid={testId} onClick={() => toggleRule(key)}
+                  className={cn("tx-pressable inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60", active ? "tx-control text-foreground" : "text-faint hover:text-foreground")}>
+                  {active ? <Check aria-hidden className="size-3.5 shrink-0" /> : <Icon aria-hidden className="size-3.5 shrink-0" />}{key === "delegateTestLoops" && effectiveRules.readOnlySidekick ? "Read test results" : label}
                 </button>
               );
             })}
           </div>
-
-          <p data-testid="sidekick-readonly-note" className="text-3xs text-faint">
-            {effectiveRules.readOnlySidekick
-              ? "Safety lock on: Sidekick can inspect files, logs, and test output, but only Lead can write edits or run mutating commands."
-              : "Sandboxed execution enabled: Sidekick may execute read-only test loops; file writes still require Lead."}
-          </p>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0">
+              <span className="block text-foreground">Only let it read</span>
+              <span className="block text-muted-foreground" data-testid="sidekick-readonly-note">{effectiveRules.readOnlySidekick ? "It opens files and logs, and runs nothing." : "It may also run tests, in a sandbox. It never edits files."}</span>
+            </span>
+            <Switch aria-label="Only let it read" data-testid="sidekick-readonly-lock" checked={effectiveRules.readOnlySidekick} disabled={saving} onCheckedChange={toggleReadOnly} />
+          </label>
         </div>
       )}
 
-      {/* Live Telemetry Footer (shown when delegation stats exist) */}
-      {totalTrackedTurns > 0 && (
-        <div
-          data-testid="sidekick-stats-summary"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-hairline bg-frame px-3 py-1.5 text-3xs text-muted-foreground tabular-nums"
-        >
-          <span>{formatSidekickSavingsSummary(stats)}</span>
-          {byteReductionPct > 0 && (
-            <span className="font-mono text-success">{byteReductionPct.toFixed(1)}% reduced</span>
-          )}
-        </div>
-      )}
-
-      {error && (
-        <div
-          role="alert"
-          data-testid="sidekick-settings-error"
-          className="rounded-control border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-2xs text-destructive"
-        >
-          {error}
-        </div>
-      )}
+      {/* Only what was really saved. Before there is any, there is nothing to say. */}
+      {stats.estimatedLeadTokensSaved > 0 && <p data-testid="sidekick-stats-summary" className="text-muted-foreground tabular-nums">About {formatCompactTokenCount(stats.estimatedLeadTokensSaved)} tokens saved so far.</p>}
+      {error && <p role="alert" data-testid="sidekick-settings-error" className="text-destructive">{error}</p>}
     </section>
   );
 }

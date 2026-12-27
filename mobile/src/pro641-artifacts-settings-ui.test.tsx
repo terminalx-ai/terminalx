@@ -1093,8 +1093,8 @@ describe("PRO-641 formatting, sanitization & Dark/Light theme helpers", () => {
 
     const darkTone = hostAdminTone(themePalette("Den", "dark"), "accent");
     const lightTone = hostAdminTone(themePalette("Den", "light"), "accent");
-    expect(darkTone.fg).toBe("#e3b45e");
-    expect(lightTone.fg).toBe("#a96f27");
+    expect(darkTone.fg).toBe("#ffffff");
+    expect(lightTone.fg).toBe("#0a0a0a");
   });
 });
 
@@ -1154,7 +1154,7 @@ describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
     await waitFor(() => {
       expect(container.querySelector("[data-testid='artifact-html-sandbox']")).not.toBeNull();
     });
-    expect(container.textContent).toContain("CSP locked · No host privileges");
+    expect(container.textContent).toContain("Shown closed: it cannot reach your computer");
     expect(container.textContent).toContain("default-src 'none'");
     expect(container.querySelector("iframe")).toBeNull();
 
@@ -1411,7 +1411,7 @@ describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
   });
 });
 
-describe("PRO-641 Customizations — Skills, Plugins & MCP Servers (41.02)", () => {
+describe("PRO-641 Customizations — Skills, Plugins & MCP servers (41.02)", () => {
   it("renders token budget, health badges, strips secrets/paths, and supports Driver Re-probe & toggles", async () => {
     await render(<CustomizationsScreen />);
 
@@ -1477,7 +1477,7 @@ describe("PRO-641 Customizations — Skills, Plugins & MCP Servers (41.02)", () 
   });
 });
 
-describe("PRO-641 Connected Machine Settings (41.03a)", () => {
+describe("PRO-641 Connected machine Settings (41.03a)", () => {
   it("edits defaults, privacy, accounts, revokes other paired device (never self), confirms host update, and links to Customizations", async () => {
     mocks.theme.palette = themePalette("Den", "light");
     await render(<ConnectedMachineSettingsScreen />);
@@ -1492,7 +1492,7 @@ describe("PRO-641 Connected Machine Settings (41.03a)", () => {
     });
     expect(mocks.app.api.setMacSettings).toHaveBeenCalledWith({ defaultEffort: "low" });
 
-    // Local Agent Accounts: Set Default + Auto-Switch toggle
+    // Local Agent Accounts: Make default + Auto-Switch toggle
     await act(async () => {
       (container.querySelector("[data-testid='account-row-acct-personal']") as HTMLButtonElement).click();
     });
@@ -1509,7 +1509,7 @@ describe("PRO-641 Connected Machine Settings (41.03a)", () => {
       enabled: false,
     });
 
-    // Data Privacy Mode toggle (unmanaged -> editable)
+    // Data privacy mode toggle (unmanaged -> editable)
     await act(async () => {
       (container.querySelector("[data-testid='machine-data-privacy-switch']") as HTMLInputElement).click();
     });
@@ -1557,7 +1557,7 @@ describe("PRO-641 Connected Machine Settings (41.03a)", () => {
     });
   });
 
-  it("respects dataPrivacyManaged read-only state on Data Privacy Mode toggle", async () => {
+  it("respects dataPrivacyManaged read-only state on Data privacy mode toggle", async () => {
     mocks.app.api = makeHostApi({
       macSettings: macSettingsFixture({ dataPrivacyMode: true, dataPrivacyManaged: true }),
     });
@@ -1650,7 +1650,7 @@ describe("PRO-641 RunActionsSetupSheet (41.03b)", () => {
 });
 
 describe("PRO-641 Settings tab drill-down rows", () => {
-  it("routes to Connected Machine, Customizations, and Stats & Usage while preserving Native Codex", async () => {
+  it("routes to Connected machine, Customizations, and Stats & Usage while preserving Native Codex", async () => {
     await render(<SettingsScreen />);
 
     await waitFor(() => {

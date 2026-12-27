@@ -2,7 +2,6 @@ import { memo, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, 
 import type { PrActivity, PrConversation as Conversation, PrConversationAccess, PrConversationAction, PrReviewer } from "@terminalx/portable/workspaceGit";
 import { ArrowDownUp, ArrowUp, Check, CircleCheck, CircleX, Clock, GitMerge, MessageSquare, RefreshCw, UserPlus } from "@/icons";
 import { cn } from "@/lib/cn";
-import { checkCounts, checkSummary } from "@/lib/checks";
 import { authorInitials, authorTint } from "@/lib/prLinks";
 import { relativeTime } from "@/lib/time";
 import { mergeMethodLabel, rememberedMergeMethod } from "@/lib/mergeMethods";
@@ -204,7 +203,6 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
     {alerts}
     {whatNext && <section aria-label="What next" className="flex flex-col gap-2"><SectionHead title="What next" />{whatNext}</section>}
     <div className="flex flex-col gap-2.5">
-      {pr.checks.length > 0 && <SectionHead title="Checks" summary={<span className={cn(checkCounts(pr.checks).failed ? "text-destructive" : "text-add")}>{checkSummary(pr.checks)}</span>} />}
       {data && <SectionHead title="Review" summary={reviewOutcome(data.reviewers)} />}
     </div>
   </div>;
@@ -217,7 +215,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
     {!data && !error && !access.error && <p className="text-faint">Loading conversation…</p>}
     {data && <section aria-label="Review">
       <SectionHead title="Review"
-        summary={[`${approved} approved`, changes ? `${changes} changes requested` : null, `${waiting} waiting`, `${data.unresolvedThreads} unresolved`].filter(Boolean).join(" · ")}
+        summary={[approved && `${approved} approved`, changes && `${changes} changes requested`, waiting && `${waiting} waiting`, data.unresolvedThreads && `${data.unresolvedThreads} unresolved`].filter(Boolean).join(" · ")}
         action={<>
           {canApprove && <SectionAction onClick={() => setApproval(data.viewer)} disabled={working}><Check className="size-3" />Approve</SectionAction>}
           {canRequest && <SectionAction aria-expanded={requesting} onClick={() => { setRequesting((value) => !value); setQuery(""); }} disabled={working}><UserPlus className="size-3" />Request</SectionAction>}
@@ -269,11 +267,10 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
         </form> : data.body ? <div className="prose-pr" data-testid="pr-description"><Markdown text={data.body} remoteImages={false} webLinksOnly /></div> : <p className="text-xs text-faint">No description.</p>}
       </div>
     </section>}
-    {data && <section aria-label="Activity">
+    {data && items.length > 0 && <section aria-label="Activity">
       <SectionHead title="Activity" summary={`${items.length}`} action={<SectionAction aria-label="Activity order" title={order === "oldest" ? "Showing oldest first" : "Showing newest first"} onClick={() => setOrder(order === "oldest" ? "newest" : "oldest")}>{order === "oldest" ? "Oldest first" : "Newest first"}<ArrowDownUp className="size-3" /></SectionAction>} />
       <div className="mt-1.5 max-h-[32rem] overflow-y-auto overscroll-contain scrollbar-thin" aria-label="Pull request activity" tabIndex={0}>
         {items.map((item) => <ActivityItem key={item.id} item={item} />)}
-        {!items.length && <p className="text-xs text-faint">No activity yet.</p>}
       </div>
     </section>}
   </div>;
@@ -282,7 +279,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
 /** A section's small uppercase heading, a summary after it and its action at the right (design 05.08). */
 export function SectionHead({ title, summary, action }: { title: string; summary?: ReactNode; action?: ReactNode }) {
   return <div className="flex min-h-5 min-w-0 items-center gap-2">
-    <h3 className="shrink-0 text-xs font-normal uppercase tracking-[.08em] text-faint">{title}</h3>
+    <h3 className="shrink-0 text-xs font-medium text-foreground">{title}</h3>
     {summary != null && summary !== "" && <span className="min-w-0 truncate text-xs text-muted-foreground">{summary}</span>}
     {action && <span className="ml-auto flex shrink-0 items-center gap-2.5">{action}</span>}
   </div>;
@@ -299,7 +296,7 @@ function TextAction({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElem
 const TINT = { info: "bg-info/15 text-info", accent: "bg-accent/15 text-accent", merged: "bg-merged/15 text-merged", add: "bg-add/15 text-add" } as const;
 
 function Avatar({ login }: { login: string }) {
-  return <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-full text-3xs font-semibold", TINT[authorTint(login)])}>{authorInitials(login.split("/").pop() ?? login)}</span>;
+  return <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-[6px] text-3xs font-semibold", TINT[authorTint(login)])}>{authorInitials(login.split("/").pop() ?? login)}</span>;
 }
 
 /** "2h", "18h", "Nov 3": an age at the end of a row. */
@@ -348,7 +345,7 @@ function MergedCard({ number, base, url, conversation }: { number: number; base:
     merged?.commit ? merged.commit.slice(0, 7) : null,
     merged?.at ? ago(merged.at) : null,
   ].filter(Boolean).join(" · ");
-  return <section aria-label="Merged pull request" data-testid="pr-merged-card" className="grid gap-1 rounded-lg border border-merged/30 bg-merged/5 px-3 py-3">
+  return <section aria-label="Merged pull request" data-testid="pr-merged-card" className="grid gap-1">
     <div className="flex min-w-0 items-center gap-2">
       <GitMerge aria-hidden className="size-4 shrink-0 text-merged" />
       <span className="min-w-0 truncate text-xs font-medium text-foreground">Merged into <span className="font-mono text-xs">{base || "its base"}</span></span>

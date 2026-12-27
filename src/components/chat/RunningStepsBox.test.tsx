@@ -476,13 +476,13 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(screen.queryByTestId("running-steps-box")).toBeNull();
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Worked for 1m 7s 4/4 steps");
+    expect(fold.textContent).toBe("Worked for 1m 7s1 command 4/4 steps");
     expect(within(fold).getByTestId("turn-fold-steps-summary").textContent).toContain("4/4 steps");
 
     // Expanding the completed fold reveals RunningStepsBox inside turn-fold-body alongside the timeline steps.
     fireEvent.click(fold);
     const body = screen.getByTestId("turn-fold-body");
-    fireEvent.click(within(body).getByRole("button", { name: "Run tests finished" }));
+    fireEvent.click(within(body).getByRole("button", { name: "All 4 planned steps are done" }));
     const insideBox = within(body).getByTestId("running-steps-box");
     expect(within(insideBox).getByText("Inspect transcript")).toBeTruthy();
     expect(within(insideBox).getByText("Run tests")).toBeTruthy();

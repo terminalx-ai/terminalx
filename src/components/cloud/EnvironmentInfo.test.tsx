@@ -26,7 +26,7 @@ describe("Environment info", () => {
   it("does not probe until runtime membership is known", () => {
     const runtime = client();
     render(view(runtime, { ...connected, you: { userId: "user", role: "viewer", canApprove: false, listed: false } })); open();
-    expect(screen.getByText("Workspace access is unavailable.")).toBeTruthy();
+    expect(screen.getByText("VM access is unavailable.")).toBeTruthy();
     expect(runtime.call).not.toHaveBeenCalled();
   });
   it("shows loading and error without leaking raw RPC errors", async () => {
@@ -114,7 +114,7 @@ describe("Environment info", () => {
     const runtime = client(); const rendered = render(view(runtime)); open(); await screen.findByText("Not found");
     rendered.rerender(view(runtime, { ...connected, you: { userId: "user", role: "none", canApprove: false } }));
     expect(screen.queryByText("Not found")).toBeNull();
-    expect(screen.getByText("Workspace access is unavailable.")).toBeTruthy();
+    expect(screen.getByText("VM access is unavailable.")).toBeTruthy();
     expect(runtime.call).toHaveBeenCalledWith("environment.cancel", expect.anything());
   });
   it("does not let listed viewers or drivers start manager probes", () => {
@@ -122,7 +122,7 @@ describe("Environment info", () => {
       const runtime = client();
       const rendered = render(view(runtime, { ...connected, authority: "participate", you: { userId: "peer", role, canApprove: false } }));
       open();
-      expect(screen.getByText("Only workspace managers can read installed tools.")).toBeTruthy();
+      expect(screen.getByText("Only VM managers can read installed tools.")).toBeTruthy();
       expect(runtime.call).not.toHaveBeenCalled();
       rendered.unmount();
     }

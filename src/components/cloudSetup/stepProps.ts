@@ -11,6 +11,6 @@ export interface StepProps {
   accountEmail: string;
   /** The account's context revision: every write is fenced by it. */
   contextRevision: string;
-  /** Go on to the next step. */
-  onContinue: () => void;
+  /** Go on to the next step. `later` when this one was left undone, so the list of steps does not call it done. */
+  onContinue: (options?: { later: boolean }) => void;
 }

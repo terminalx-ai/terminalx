@@ -37,7 +37,7 @@ const REASONS: Record<CloudMirrorDivergence["reason"], string> = {
   modified: "edited here",
   deleted: "deleted here",
   replaced: "replaced here by a link or folder",
-  "in-the-way": "a file of yours is where the workspace has one",
+  "in-the-way": "a file of yours is where the VM has one",
 };
 
 function when(ms: number): string {
@@ -56,7 +56,7 @@ export function mirrorSummary(state: CloudMirrorState): string {
     case "paused":
       return state.pendingUploads > 0
         ? `Paused · ${state.pendingUploads} local ${state.pendingUploads === 1 ? "edit" : "edits"} queued for reconnect`
-        : "Paused: the workspace is not connected";
+        : "Paused: the VM is not connected";
     case "queued":
       return "Preparing to sync files…";
     case "syncing":
@@ -71,7 +71,7 @@ export function mirrorSummary(state: CloudMirrorState): string {
     case "diverged":
       return `${state.divergedTotal} local ${state.divergedTotal === 1 ? "change" : "changes"}: not syncing`;
     case "unsupported":
-      return "This workspace's runtime is too old for a mirror";
+      return "This VM's runtime is too old for a mirror";
   }
 }
 
@@ -126,11 +126,11 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
         <DialogHeader className="pr-6">
           <DialogTitle className="truncate">Local mirror · {request.workspaceName}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Sync this cloud workspace&apos;s files to a folder on this computer so you can work with local tools. When you have write access, local saves sync back to the cloud workspace;
-            gitignored paths and secrets stay out. Viewers receive a one-way copy only. This is not a backup. The files come from the workspace as they are: treat them like a
-            download{isMac ? ", and macOS asks before opening one" : ""}. An editor or build tool opened on the folder may still build or index it, which runs the workspace&apos;s code on
-            this computer. The folder cannot be opened as a project or used by an agent here. The copy is removed from this computer if you lose access to the workspace, sign out, or the
-            workspace is deleted; files you edited in it are kept aside.
+            Sync this cloud VM&apos;s files to a folder on this computer so you can work with local tools. When you have write access, local saves sync back to the cloud VM;
+            gitignored paths and secrets stay out. Viewers receive a one-way copy only. This is not a backup. The files come from the VM as they are: treat them like a
+            download{isMac ? ", and macOS asks before opening one" : ""}. An editor or build tool opened on the folder may still build or index it, which runs the VM&apos;s code on
+            this computer. The folder cannot be opened as a project or used by an agent here. The copy is removed from this computer if you lose access to the VM, sign out, or the
+            VM is deleted; files you edited in it are kept aside.
           </DialogDescription>
         </DialogHeader>
 
@@ -148,7 +148,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
             </span>
             {viewOnly && (
               <span
-                className="rounded-full bg-well px-2 py-0.5 text-2xs text-muted-foreground hairline"
+                className="rounded-[6px] bg-well px-2 py-0.5 text-xs text-muted-foreground hairline"
                 data-testid="cloud-mirror-view-only"
               >
                 One-way (view only)
@@ -162,7 +162,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                 <p className="font-medium text-foreground">
                   {state.conflicts.length === 1 ? "1 file changed in both places" : `${state.conflicts.length} files changed in both places`}
                 </p>
-                <p className="text-2xs text-muted-foreground">Sync to {thisComputer} paused for these files · everything else is in sync</p>
+                <p className="text-xs text-muted-foreground">Sync to {thisComputer} paused for these files · everything else is in sync</p>
               </div>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setResolvingConflicts(true)}>
                 Resolve conflicts
@@ -172,7 +172,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
 
           {state.phase === "synced" && (
             <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-synced-note">
-              {state.mode === "two-way" ? `File changes synced to ${thisComputer} and back to the cloud workspace.` : `File changes synced to ${thisComputer}.`}
+              {state.mode === "two-way" ? `File changes synced to ${thisComputer} and back to the cloud VM.` : `File changes synced to ${thisComputer}.`}
             </p>
           )}
 
@@ -190,8 +190,8 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
           {state.phase === "paused" && (
             <p className="text-xs text-muted-foreground">
-              The mirror updates while the workspace is open and connected. It never starts a stopped workspace.
-              {state.pendingUploads > 0 ? " Local edits made offline will upload automatically when the workspace reconnects." : ""}
+              The mirror updates while the VM is open and connected. It never wakes a stopped VM.
+              {state.pendingUploads > 0 ? " Local edits made offline will upload automatically when the VM reconnects." : ""}
             </p>
           )}
 
@@ -205,7 +205,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                     {revision.repositories.map((repository) => (
                       <span key={repository.repo} className="block text-muted-foreground">
                         {repository.repo === "." ? "" : `${repository.repo}: `}
-                        {repository.branch ?? "detached"} at {repository.head?.slice(0, 7) ?? "no commit"}, with the workspace&apos;s uncommitted files
+                        {repository.branch ?? "detached"} at {repository.head?.slice(0, 7) ?? "no commit"}, with the VM&apos;s uncommitted files
                       </span>
                     ))}
                   </>
@@ -216,7 +216,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
               {state.root && (
                 <>
                   <dt className="text-muted-foreground">Folder</dt>
-                  <dd className="break-all font-mono text-2xs">{state.root}</dd>
+                  <dd className="break-all font-mono text-xs">{state.root}</dd>
                 </>
               )}
             </dl>
@@ -226,10 +226,10 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           {state.phase === "diverged" && (
             <div className="space-y-2 rounded-lg p-3 hairline" data-testid="cloud-mirror-diverged">
               <p>
-                Files in the mirror were changed on this computer. The mirror is not being updated, and nothing here was overwritten or sent to the workspace. To sync again, choose what
+                Files in the mirror were changed on this computer. The mirror is not being updated, and nothing here was overwritten or sent to the VM. To sync again, choose what
                 happens to these {state.divergedTotal === 1 ? "" : `${state.divergedTotal} `}local {state.divergedTotal === 1 ? "change" : "changes"}:
               </p>
-              <ul className="max-h-40 space-y-0.5 overflow-y-auto font-mono text-2xs">
+              <ul className="max-h-40 space-y-0.5 overflow-y-auto font-mono text-xs">
                 {state.diverged.map((item) => (
                   <li key={item.path} className="flex gap-2">
                     <span className="min-w-0 flex-1 truncate">{item.path}</span>
@@ -245,11 +245,11 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
                   disabled={busy}
                   onClick={() => run(async () => setExportedTo(await resolveCloudMirror({ orgId, workspaceId }, "export")))}
                 >
-                  Keep a copy, then use the workspace&apos;s files
+                  Keep a copy, then use the VM&apos;s files
                 </Button>
                 {confirmDiscard ? (
                   <div className="flex w-full flex-wrap items-center gap-2 rounded-md bg-well/40 px-2.5 py-2 text-xs" data-testid="cloud-mirror-discard-confirm">
-                    <span className="min-w-0 flex-1">Discard your local edits and overwrite them with the workspace&apos;s files? This cannot be undone.</span>
+                    <span className="min-w-0 flex-1">Discard your local edits and overwrite them with the VM&apos;s files? This cannot be undone.</span>
                     <Button
                       size="sm"
                       variant="destructive"
@@ -277,7 +277,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
           {exportedTo && (
             <p className="text-xs text-muted-foreground" data-testid="cloud-mirror-exported">
-              Your versions were copied to <span className="break-all font-mono text-2xs">{exportedTo}</span>
+              Your versions were copied to <span className="break-all font-mono text-xs">{exportedTo}</span>
             </p>
           )}
 
@@ -386,7 +386,7 @@ export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string;
       type="button"
       onClick={onOpen}
       className={cn(
-        "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-xs hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         attention ? "text-warning" : "text-muted-foreground hover:text-foreground",
       )}
       data-testid="cloud-mirror-chip"

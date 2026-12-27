@@ -25,9 +25,8 @@ export function Notice({ tone, title, text, items, icon, action, testID }: {
   const { palette } = useTheme();
   const quiet = tone === "info";
   const color = tone === "warning" ? palette.warning : tone === "danger" ? palette.danger : tone === "success" ? palette.success : palette.muted;
-  const frame = quiet
-    ? { borderColor: palette.border, backgroundColor: palette.raised }
-    : { borderColor: `${color}${tone === "danger" ? "57" : tone === "warning" ? "52" : "4d"}`, backgroundColor: `${color}${tone === "danger" ? "12" : "0f"}` };
+  // A fill means it can be pressed, and a notice cannot: its tone is in its mark, and in its line when it asks for something.
+  const frame = { borderColor: quiet || tone === "success" ? palette.border : `${color}66` };
   const words = { color: quiet ? palette.muted : palette.ink };
   const Mark = quiet ? Info : tone === "success" ? CircleCheck : CircleAlert;
   return <View testID={testID} accessibilityRole={tone === "danger" || tone === "warning" ? "alert" : undefined} style={[styles.notice, frame]}>

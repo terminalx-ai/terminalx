@@ -32,7 +32,7 @@ export function MergedCleanupBanner({ count, busy = false, onArchiveAll, onDismi
   const { palette } = useTheme();
   if (count < MERGED_CLEANUP_THRESHOLD) return null;
 
-  const bg = paletteTint(palette.success, "18") ?? palette.raised;
+  const bg = "transparent";
   const border = paletteTint(palette.success, "4d") ?? palette.border;
 
   return (
@@ -81,7 +81,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginTop: 6,
     marginBottom: 6,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 11,
@@ -95,7 +95,7 @@ const styles = StyleSheet.create({
   iconWrap: {
     width: 28,
     height: 28,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
     marginTop: 1,
@@ -107,7 +107,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   title: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
     lineHeight: 18,
   },

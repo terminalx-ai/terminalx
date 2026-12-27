@@ -131,7 +131,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
           {kind === "oauth" && !advanced && !fixed && <button type="button" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setAdvanced(true)}><ChevronRight aria-hidden className="size-3.5" />Advanced client identity</button>}
           <div className="ml-auto flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button size="sm" type="submit" disabled={saving}>Save<kbd aria-hidden className="ml-0.5 font-sans text-2xs opacity-70">{isMac ? "⌘↵" : "Ctrl+Enter"}</kbd></Button>
+            <Button size="sm" type="submit" disabled={saving}>Save<kbd aria-hidden className="ml-0.5 font-sans text-xs opacity-70">{isMac ? "⌘↵" : "Ctrl+Enter"}</kbd></Button>
           </div>
         </div>
       </form>

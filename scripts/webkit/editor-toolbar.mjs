@@ -25,7 +25,7 @@ import { api } from '/src/lib/api.ts';
 import { bootAccount } from '/src/lib/account.ts';
 import { refreshDataPrivacy } from '/src/lib/dataPrivacy.ts';
 const noop = () => {};
-// Read-only service replies; render the real callers without a running workspace.
+// Read-only service replies; render the real callers without a running VM.
 api.cloudProviders = async () => ({ providers: [] });
 api.cloudWorkspaceRepositories = async () => ({ configured: true, repositories: [] });
 api.cloudSchedules = async () => ({ schedules: [] });
@@ -161,11 +161,9 @@ try {
           fits: radios.every(radio => radio.scrollWidth <= radio.clientWidth + 1),
           labels: radios.every(radio => visible(radio.querySelector('span'))),
           icons: radios.every(radio => visible(radio.querySelector('svg'))),
-          saveLabel: visible(save.querySelector('span')),
-          inlineContents: visible(toolbar.querySelector('[aria-label="Copy file contents"]')) && visible(toolbar.querySelector('[aria-label=Download]')),
+          saveShown: visible(save),
           viewOptions: visible(toolbar.querySelector('[aria-label="View options"]')),
-          reveal: visible(toolbar.querySelector('[aria-label="Reveal in Finder"]')),
-          hint: visible(save.querySelector('kbd')),
+          buttons: controls.length,
           notes: visible(toolbar.querySelector('[data-testid=editor-notes] > span')),
           tabStops: group.tabIndex === 0 && radios.every(radio => radio.tabIndex === -1),
           scrollWidth: toolbar.firstElementChild.scrollWidth,
@@ -179,14 +177,11 @@ try {
       assert(result.nameMono, `${width}: the file name is not in mono`);
       // An unchanged file has no status badge.
       assert.equal(result.badge, null);
-      assert.equal(result.hint, width >= 520);
-      assert.equal(result.saveLabel, width >= 440);
+      // One menu and Save, whatever the width: the file's name keeps the room.
+      assert(result.saveShown && result.buttons === 4, `${width}: ${JSON.stringify(result)}`);
       assert.equal(result.labels, width >= 360);
       assert.equal(result.icons, width < 360);
       assert.equal(result.notes, width >= 290);
-      assert.equal(result.reveal, width >= 220);
-      // The menu holds Copy and Download too, so their own buttons give way first.
-      assert.equal(result.inlineContents, width >= 480);
       assert(result.viewOptions, `View options button hidden at ${width}`);
       if (width >= 180) assert(result.scrollWidth <= result.clientWidth + 1, `unexpected overflow at ${width}`);
       await group.focus();
@@ -196,11 +191,7 @@ try {
       await group.getByRole('radio', { name: selected === 'Preview' ? 'Source' : 'Preview', exact: true, checked: true }).waitFor({ state: 'attached', timeout: 3000 });
       // WebKit on macOS uses Option-Tab to include buttons in keyboard navigation (FOCUS_NEXT).
       await page.keyboard.press(FOCUS_NEXT);
-      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), width >= 480 ? 'Copy file contents' : 'View options');
-      if (width >= 220 && width < 480) {
-        await page.keyboard.press(FOCUS_NEXT);
-        assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Reveal in Finder');
-      }
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'View options');
     }
     console.log(`ok toolbar geometry, responsive order, names and keyboard at ${width}px`);
   }
@@ -231,7 +222,7 @@ try {
   }
   await page.evaluate(() => window.configureToolbar({}));
   await toolbar.getByTestId('file-status').waitFor({ state: 'detached' });
-  // View options (PRO-297): the four items in order, inside the window at every width, in Preview and Source.
+  // View options (PRO-297): its items in order, inside the window at every width, in Preview and Source.
   for (const width of [700, 399, 220, 219, 120]) {
     await page.locator('#pane').evaluate((pane, width) => { pane.style.width = `${width}px`; }, width);
     for (const selected of width === 700 || width === 219 ? ['Preview', 'Source'] : ['Preview']) {
@@ -243,8 +234,7 @@ try {
       await menu.waitFor();
       await page.waitForFunction(() => [...document.querySelectorAll('[role=menu]')].every(menu => menu.getAnimations().every(animation => animation.playState === 'finished')));
       const items = await menu.evaluate(menu => [...menu.querySelectorAll('[role=menuitem],[role=menuitemcheckbox]')].map(item => item.textContent.trim()));
-      // Too narrow for its own button, Reveal in Finder follows the four after a separator.
-      assert.deepEqual(items, ['Wrap lines', 'Show whitespace', 'Copy file contents⌥⌘C', 'Download', ...(width < 220 ? ['Reveal in Finder'] : [])], `${width}/${selected}: ${items}`);
+      assert.deepEqual(items, ['Wrap lines', 'Show whitespace', 'Copy file contents⌥⌘C', 'Download', 'Reveal in Finder'], `${width}/${selected}: ${items}`);
       const geometry = await menu.evaluate(menu => {
         const box = menu.getBoundingClientRect();
         const rows = [...menu.querySelectorAll('[role=menuitem],[role=menuitemcheckbox]')];
@@ -272,13 +262,13 @@ try {
   await page.getByRole('menuitem', { name: /Copy file contents/ }).click();
   await toolbar.getByRole('button', { name: 'View options' }).click();
   await page.getByRole('menuitem', { name: 'Download' }).click();
-  await toolbar.getByRole('button', { name: 'Copy file contents' }).click();
-  await toolbar.getByRole('button', { name: 'Download' }).click();
-  assert.deepEqual(await page.evaluate(() => window.actions), ['copy', 'download', 'copy', 'download']);
+  assert.deepEqual(await page.evaluate(() => window.actions), ['copy', 'download']);
   await page.evaluate(() => window.configureToolbar({ contentsDisabled: true }));
   // The toolbar re-renders after configureToolbar returns: wait for the disabled
   // state instead of reading it once (a loaded CI runner read it too early).
-  await toolbar.getByRole('button', { name: 'Copy file contents', disabled: true }).waitFor();
+  await toolbar.getByRole('button', { name: 'View options' }).click();
+  await page.locator('[role=menuitem][aria-disabled=true]').filter({ hasText: 'Copy file contents' }).waitFor();
+  await page.keyboard.press('Escape');
   await page.evaluate(() => window.configureToolbar({}));
   console.log('ok view options toggles and actions');
   if (process.env.SHOTS) {
@@ -300,11 +290,11 @@ try {
   await toolbar.getByTestId('editor-cloud-file').waitFor({ state: 'attached' });
   assert.equal(await toolbar.getByRole('radiogroup').count(), 0);
   assert.equal(await toolbar.getByRole('button', { name: 'Reveal in Finder' }).count(), 0);
-  assert(await toolbar.getByRole('button', { name: 'Save', exact: true }).isDisabled());
+  assert.equal(await toolbar.getByRole('button', { name: 'Save', exact: true }).count(), 0, 'no Save with nothing to save');
   console.log('ok cloud/plain-text toolbar and save state');
   // The attachment tab's toolbar (PRO-290, screen 03.22) from wide to narrow.
   const attachment = page.locator('#attach [data-testid=attachment-toolbar]');
-  for (const width of [900, 520, 519, 480, 479, 360, 359, 240]) {
+  for (const width of [900, 680, 679, 600, 599, 360, 359, 240]) {
     await page.locator('#attach, #attach-media').evaluateAll((panes, width) => { for (const pane of panes) pane.style.width = `${width}px`; }, width);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const result = await attachment.evaluate((toolbar) => {
@@ -321,6 +311,7 @@ try {
         clip: visible(toolbar.querySelector('svg')),
         title: path.title,
         text: path.textContent,
+        pathWidth: box(path).width,
         fileWhole: file.scrollWidth <= file.clientWidth + 1 || box(file).width >= box(path).width - 1,
         folderTruncates: folder.scrollWidth >= folder.clientWidth,
         mono: getComputedStyle(path).fontFamily.toLowerCase().includes('mono'),
@@ -333,12 +324,14 @@ try {
       };
     });
     assert(result.clip && result.separate && result.fits && result.mono && result.fileWhole, `attachment ${width}: ${JSON.stringify(result)}`);
+    // The controls give way before the file's name does.
+    if (width >= 359) assert(result.pathWidth >= 40, `attachment ${width}: the name has ${result.pathWidth}px`);
     assert.equal(result.height, 32);
     assert.equal(result.title, '/Users/me/.terminalx/attachments/7c1d2e9a-session/k3f9qa/release-checklist-for-the-november-build.md');
     assert.equal(result.text, '~/.terminalx/attachments/7c1d2e9a-session/k3f9qa/release-checklist-for-the-november-build.md');
-    assert.equal(result.sent, width >= 480 ? 'on your message · 14:31' : null);
+    assert.equal(result.sent, width >= 600 ? 'on your message · 14:31' : null);
     assert.deepEqual(result.labels, width >= 360 ? [true, true] : [false, false]);
-    assert.equal(result.radioLabels, width >= 520);
+    assert.equal(result.radioLabels, width >= 680);
     const media = await page.locator('#attach-media [data-testid=attachment-toolbar]').evaluate((toolbar) => ({
       group: toolbar.querySelectorAll('[role=radiogroup]').length,
       sent: toolbar.querySelectorAll('[data-testid=attachment-sent]').length,
@@ -385,6 +378,8 @@ try {
   ]) {
     await page.evaluate(screen => window.showScreen(screen), screen);
     if (screen === 'CloudSchedulesDialog') await page.getByRole('button', { name: /New scheduled task/ }).click();
+    // Who can open a new VM is with its name and compute, folded under what the agent should do.
+    if (screen === 'CloudCreateWorkspace') await page.getByRole('button', { name: /^Machine and access/ }).click();
     await page.getByRole('radiogroup', { name, exact: true }).waitFor();
     // The dialog entrance scales its children. Measure after it finishes so
     // adjacent rectangles are compared at the same scale in WebKit.

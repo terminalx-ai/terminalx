@@ -155,12 +155,10 @@ describe("personal local sections", () => {
     await seed([section("Release"), section("Bugs", ["two"])]);
     const view = mount();
     fireEvent.contextMenu(screen.getByRole("button", { name: /^(No branch, )?Session one$/ }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
     const trigger = await screen.findByRole("menuitem", { name: "Move to section" });
     fireEvent.keyDown(trigger, { key: "ArrowRight" });
     nextSections = [section("Release", ["one"]), section("Bugs", ["two"])];
-    // 02.19: a heading, each section with its count, a check on the one it is in, and no "Main list".
-    expect(within(screen.getAllByRole("menu").at(-1)!).getByText("Move to section")).toBeTruthy();
+    // Each section with its count, a check on the one it is in, and no "Main list".
     expect(screen.queryByRole("menuitem", { name: "Main list" })).toBeNull();
     expect(screen.getByRole("menuitemradio", { name: "Bugs" }).textContent).toContain("1");
     expect(screen.getByRole("menuitemradio", { name: "Release" }).getAttribute("aria-checked")).toBe("false");
@@ -259,9 +257,8 @@ describe("personal local sections", () => {
     expect(release.querySelector("[data-row-place=\"Web · release · Session one\"]")).toBeTruthy();
     expect(within(release).queryByText("Web · release")).toBeNull();
     fireEvent.contextMenu(screen.getByText("Session one"));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Open in" }), { key: "ArrowRight" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy branch name" }));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Copy" }), { key: "ArrowRight" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Branch name" }));
     expect(mocks.copyText).toHaveBeenCalledWith("release");
   });
 
@@ -310,7 +307,7 @@ describe("personal local sections", () => {
     // Menu omits workstream-only actions.
     fireEvent.click(screen.getByRole("button", { name: "Menu for section Schema v3" }));
     expect(screen.queryByRole("menuitem", { name: /Open in Portfolio/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /Compact worker rows/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Compact agent rows/ })).toBeNull();
     // Agent sidebar edit toast stays hidden when portfolio flag is off.
     act(() => {
       mocks.listeners.get("sections_changed")?.({
@@ -401,7 +398,7 @@ describe("personal local sections", () => {
     // Menu: Compact worker rows toggles compactSidebar.
     nextSections = [{ ...wsSection, workstream: { ...wsSection.workstream!, compactSidebar: false } }, plainSection];
     fireEvent.click(screen.getByRole("button", { name: "Menu for section Schema v3" }));
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Compact worker rows/ }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Compact agent rows/ }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
       edit: { kind: "setCompact", id: "ws-1", compactSidebar: false },
     }));

@@ -225,7 +225,7 @@ export function ImageDiffView({
             ) : null}
           </View>
         )}
-        <View style={[styles.badge, { backgroundColor: tint(palette.warning, "26") }]}>
+        <View style={[styles.badge]}>
           <Text style={[styles.badgeText, { color: palette.warning }]}>{statusLabel}</Text>
         </View>
       </View>
@@ -238,7 +238,7 @@ export function ImageDiffView({
           {(
             [
               { id: "side-by-side", label: "Side by side" },
-              { id: "toggle", label: "Before / After" },
+              { id: "toggle", label: "Before / after" },
               { id: "overlay", label: "Overlay" },
             ] as const
           ).map((option) => {
@@ -291,7 +291,7 @@ export function ImageDiffView({
             <Text style={[styles.warningBody, { color: palette.ink }]}>
               {error || "This image exceeds the mobile transport size limit and cannot be streamed in-app."}
             </Text>
-            <Pressable
+            <Pressable hitSlop={4}
               accessibilityRole="button"
               accessibilityLabel="Retry image preview"
               onPress={() => setAttempt((n) => n + 1)}
@@ -317,7 +317,7 @@ export function ImageDiffView({
               <Text style={[styles.warningTitle, { color: palette.danger }]}>Could not load image diff</Text>
             </View>
             <Text style={[styles.warningBody, { color: palette.ink }]}>{error}</Text>
-            <Pressable
+            <Pressable hitSlop={4}
               accessibilityRole="button"
               accessibilityLabel="Retry image preview"
               onPress={() => setAttempt((n) => n + 1)}
@@ -468,13 +468,13 @@ export function ImageDiffView({
           <>
             <View style={[styles.quickCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
               <View style={styles.quickHeader}>
-                <Text style={[styles.sectionEyebrow, { color: palette.muted }]}>QUICK TOGGLE PREVIEW</Text>
+                <Text style={[styles.sectionEyebrow, { color: palette.ink }]}>Quick toggle preview</Text>
                 <Text style={[styles.rpcHint, { color: palette.faint }]}>git.mediaContent</Text>
               </View>
               <View style={styles.quickButtons}>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
-                  accessibilityLabel="Show Before"
+                  accessibilityLabel="Show before"
                   accessibilityState={{ selected: mode === "toggle" && toggleSide === "before" }}
                   onPress={() => {
                     setMode("toggle");
@@ -485,11 +485,11 @@ export function ImageDiffView({
                   {mode === "toggle" && toggleSide === "before" ? (
                     <Check size={14} color={tones.del.fg} />
                   ) : null}
-                  <Text style={[styles.quickButtonText, { color: tones.del.fg }]}>Show Before</Text>
+                  <Text style={[styles.quickButtonText, { color: tones.del.fg }]}>Show before</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
-                  accessibilityLabel="Show After"
+                  accessibilityLabel="Show after"
                   accessibilityState={{ selected: mode === "toggle" && toggleSide === "after" }}
                   onPress={() => {
                     setMode("toggle");
@@ -500,7 +500,7 @@ export function ImageDiffView({
                   {mode === "toggle" && toggleSide === "after" ? (
                     <Check size={14} color={tones.add.fg} />
                   ) : null}
-                  <Text style={[styles.quickButtonText, { color: tones.add.fg }]}>Show After</Text>
+                  <Text style={[styles.quickButtonText, { color: tones.add.fg }]}>Show after</Text>
                 </Pressable>
               </View>
             </View>
@@ -511,7 +511,7 @@ export function ImageDiffView({
                 <Text style={[styles.metaValue, { color: palette.ink }]}>{mime}</Text>
               </View>
               <View style={[styles.metaRow, { borderBottomColor: palette.border }]}>
-                <Text style={[styles.metaLabel, { color: palette.muted }]}>Before → After</Text>
+                <Text style={[styles.metaLabel, { color: palette.muted }]}>Before → after</Text>
                 <Text style={[styles.metaValue, { color: palette.ink }]}>
                   {before ? formatByteSize(beforeBytes) : "—"} → {after ? formatByteSize(afterBytes) : "—"}
                 </Text>
@@ -600,16 +600,16 @@ const styles = StyleSheet.create({
   backButton: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
   fileMeta: { flex: 1, minWidth: 0 },
   fileName: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
-  fileDir: { fontSize: 11, fontFamily: MONO_FONT, marginTop: 1 },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  badgeText: { fontSize: 11, fontWeight: "600" },
+  fileDir: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
+  badge: {  },
+  badgeText: { fontSize: 12, fontWeight: "600" },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   modeBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     padding: 4,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
   modePill: {
@@ -624,8 +624,8 @@ const styles = StyleSheet.create({
   modeText: { fontSize: 12, fontWeight: "600" },
   sideBySideRow: { flexDirection: "row", gap: 10 },
   toggleContainer: { gap: 10 },
-  sideCard: { flex: 1, borderRadius: 16, borderWidth: 1.5, overflow: "hidden" },
-  singleCard: { borderRadius: 16, borderWidth: 1.5, overflow: "hidden" },
+  sideCard: { flex: 1, borderRadius: 14, borderWidth: 1.5, overflow: "hidden" },
+  singleCard: { borderRadius: 14, borderWidth: 1.5, overflow: "hidden" },
   cardHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -635,8 +635,8 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  cardHeaderText: { fontSize: 11.5, fontWeight: "600", flexShrink: 1 },
-  cardMetaMono: { fontSize: 11, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  cardHeaderText: { fontSize: 12, fontWeight: "600", flexShrink: 1 },
+  cardMetaMono: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   sideStage: { height: 188, alignItems: "center", justifyContent: "center", padding: 12 },
   sideImage: { width: "100%", height: "100%" },
   sideFooter: {
@@ -654,19 +654,19 @@ const styles = StyleSheet.create({
   opacityPill: {
     paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  opacityPillText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  opacityPillText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   quickCard: {
     padding: 14,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   quickHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  sectionEyebrow: { fontSize: 11.5, fontWeight: "600", letterSpacing: 0.6 },
-  rpcHint: { fontSize: 11, fontFamily: MONO_FONT },
+  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
+  rpcHint: { fontSize: 12, fontFamily: MONO_FONT },
   quickButtons: { flexDirection: "row", gap: 8 },
   quickButton: {
     flex: 1,
@@ -679,7 +679,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   quickButtonText: { fontSize: 13, fontWeight: "600" },
-  metaCard: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  metaCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -701,22 +701,22 @@ const styles = StyleSheet.create({
   metaValue: { fontSize: 13, fontFamily: MONO_FONT, fontWeight: "500", fontVariant: ["tabular-nums"] },
   stateCard: {
     padding: 24,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     gap: 8,
   },
-  stateTitle: { fontSize: 14, fontWeight: "600" },
-  stateBody: { fontSize: 12.5, textAlign: "center", lineHeight: 18 },
+  stateTitle: { fontSize: 15, fontWeight: "600" },
+  stateBody: { fontSize: 13, textAlign: "center", lineHeight: 18 },
   warningCard: {
     padding: 14,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     gap: 10,
   },
   warningHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
-  warningTitle: { fontSize: 13.5, fontWeight: "600" },
-  warningBody: { fontSize: 12.5, lineHeight: 18 },
+  warningTitle: { fontSize: 13, fontWeight: "600" },
+  warningBody: { fontSize: 13, lineHeight: 18 },
   retryButton: {
     alignSelf: "flex-start",
     flexDirection: "row",

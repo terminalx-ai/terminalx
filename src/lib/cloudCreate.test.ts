@@ -185,11 +185,11 @@ describe("createWorkspace", () => {
     const message = createErrorMessage(refused.code, refused.detail);
     // #450: the refusal is the same for no login and for one limited to managers; the text says which it can be, and where to look.
     expect(message).toBe(
-      "Claude Code has no login your workspaces can use, so it can't run a first prompt: either none is connected for this organization, or the one stored is limited to workspaces only owners and admins can drive. An owner or admin can see which in Settings → Organizations → Agent logins. Or create the workspace without a prompt.",
+      "Claude Code has no login your VMs can use, so it can't run a first prompt: either none is connected for this organization, or the one stored is limited to VMs only owners and admins can drive. An owner or admin can see which in Settings → Organizations → Agent logins. Or create the VM without a prompt.",
     );
     // An owner or admin is never held back by that limit: for them it is the missing login.
     expect(createErrorMessage(refused.code, refused.detail, true)).toBe(
-      "Claude Code has no working login for this organization (none is connected, or it was revoked), so it can't run a first prompt. Connect one in Settings → Organizations → Agent logins, or create the workspace without a prompt.",
+      "Claude Code has no working login for this organization (none is connected, or it was revoked), so it can't run a first prompt. Connect one in Settings → Organizations → Agent logins, or create the VM without a prompt.",
     );
     expect(createErrorMessage(refused.code, refused.detail, false)).toBe(message);
     expect(message).not.toContain("web console");
@@ -211,7 +211,7 @@ describe("createWorkspace", () => {
     expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
     expect(api.cloudWorkspaceCreate).not.toHaveBeenCalled();
     const owner = createErrorMessage(refused.code, refused.detail, true);
-    expect(owner).toBe("Codex sign-in for this organization was revoked or expired, so it can't run a first prompt. Sign in again in Settings → Organizations → Agent logins, or create the workspace without a prompt.");
+    expect(owner).toBe("Codex sign-in for this organization was revoked or expired, so it can't run a first prompt. Sign in again in Settings → Organizations → Agent logins, or create the VM without a prompt.");
     expect(mentionsAgentLogins(owner)).toBe(true);
     expect(createErrorMessage(refused.code, refused.detail, false)).toContain("An owner or admin can sign it in again");
   });
@@ -405,7 +405,7 @@ describe("phases", () => {
     const timedOut = failureMessage(
       snapshot({ workspace: { state: "destroyed" }, operation: { state: "failed", stage: "cleanup", errorCode: "cloud_workspace_provisioning_timeout" } }),
     );
-    expect(timedOut).toBe("The workspace's machine did not finish setting up in time, so it was deleted at the provider. Create the workspace again.");
+    expect(timedOut).toBe("The VM's machine did not finish setting up in time, so it was deleted at the provider. Create the VM again.");
     expect(lifecycleErrorMessage("cloud_workspace_provisioning_timeout")).toBe(timedOut);
     expect(phaseOf(snapshot({ workspace: { state: "destroyed" }, operation: { state: "failed", errorCode: "cloud_workspace_provisioning_timeout" } }))).toBe("failed");
     // Other codes keep the generic text.
@@ -422,7 +422,7 @@ describe("phases", () => {
     expect(cloneText("repository-access-denied")).toMatch(/GitHub access/);
     expect(cloneText("repository-branch-not-found")).toMatch(/base branch does not exist/);
     expect(cloneText("repository-clone-timed-out")).toMatch(/took too long or stalled/);
-    expect(cloneText("repository-path-occupied")).toMatch(/already in the workspace/);
+    expect(cloneText("repository-path-occupied")).toMatch(/already in the VM/);
     expect(cloneText("repository-empty")).toMatch(/no commits/);
     expect(cloneText("workspace-disk-full")).toMatch(/disk space/);
     for (const category of ["repository-clone-failed", "repository-branch-not-found", "repository-clone-timed-out", "repository-path-occupied", "repository-empty", "workspace-disk-full"]) {

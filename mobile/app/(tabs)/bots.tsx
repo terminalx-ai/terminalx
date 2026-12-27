@@ -12,12 +12,10 @@ import { BotManageSheet } from "@mobile/components/bots/BotManageSheet";
 import {
   buildBotSessions,
   groupBotSessionsByStatus,
-  shouldAutoExpandBot,
   useBotsSessionsByBot,
   type BotSessionRowItem,
 } from "@mobile/components/bots/bot-sessions";
 import { BotSessionRow } from "@mobile/components/bots/BotSessionRow";
-import { BotSegmentedControl } from "@mobile/components/bots/BotToggleSwitch";
 import { buildMoveTargets, resolveBotsManageApi } from "@mobile/components/bots/helpers";
 import { useApp } from "@mobile/state/AppProvider";
 import { useBotsOverview, useNow } from "@mobile/state/bots";
@@ -38,8 +36,9 @@ import {
 } from "@mobile/ui/bots";
 import { BotQuestionSheet } from "@mobile/ui/BotQuestionSheet";
 import type { LiveStatusGroup } from "@mobile/data/session-list";
-import { LiveStatusGroupIcon, liveStatusColor } from "@mobile/ui/RowStatusMark";
+import { LiveStatusGroupIcon } from "@mobile/ui/RowStatusMark";
 import { GlassIconButton } from "@mobile/ui/glass";
+import { MenuSheet, type MenuGroup } from "@mobile/ui/page";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { withTextSizePage } from "@mobile/ui/text-size";
@@ -85,6 +84,7 @@ function BotsScreen() {
   const [open, setOpen] = useState<{ botId: string; number: number } | null>(null);
   const [managingBotId, setManagingBotId] = useState<string | null>(null);
   const [pausing, setPausing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [resuming, setResuming] = useState(false);
 
   const value = overview.value;
@@ -158,8 +158,8 @@ function BotsScreen() {
       hasFailed && status.tone !== "needs" && !bot.paused
         ? "failed"
         : teamToneToStatusKind(status.tone);
-    const autoExpand = shouldAutoExpandBot(statusKind, sessions);
-    const expanded = expandedOverrides[bot.id] ?? autoExpand;
+    // What waits is at the top of the page and what it works on is in its line: its sessions show when asked for.
+    const expanded = expandedOverrides[bot.id] ?? false;
     return { bot, status, statusKind, sessions, expanded };
   });
 
@@ -293,63 +293,32 @@ function BotsScreen() {
   const sheetBot = open ? bots.get(open.botId) : undefined;
   const managingBot = managingBotId ? bots.get(managingBotId) ?? null : null;
 
-  const resumeAllButton = canAuthor && pausedCount > 0 ? (
-    <Pressable
-      testID="resume-all-bots"
-      accessibilityRole="button"
-      accessibilityLabel="Resume all bots"
-      disabled={resuming || fleet.mutating || !connected}
-      onPress={() => void resumeAll()}
-      style={({ pressed }) => [
-        styles.headerPill,
-        {
-          backgroundColor: palette.raised,
-          borderColor: palette.border,
-          opacity: resuming || fleet.mutating || !connected ? 0.45 : pressed ? 0.72 : 1,
-        },
-      ]}
-    >
-      <Play size={14} color={palette.success} strokeWidth={2} />
-      <Text style={[styles.headerPillText, { color: palette.ink }]}>Resume all</Text>
-    </Pressable>
-  ) : null;
-
-  const pauseAllButton = team.length > 0 ? (
-    <GlassIconButton
-      label={everyPaused ? "Every bot is paused" : "Pause all bots"}
-      size={layout.isSplit ? 36 : 40}
-      disabled={everyPaused || pausing || !connected}
-      icon={<Pause size={layout.isSplit ? 16 : 18} color={palette.ink} strokeWidth={1.8} />}
-      onPress={pauseAll}
-    />
-  ) : null;
-
-  const hireBotButton = canAuthor ? (
-    <Pressable
-      testID="hire-bot-button"
-      accessibilityRole="button"
-      accessibilityLabel="Hire Bot"
-      disabled={!connected}
-      onPress={openHireBot}
-      style={({ pressed }) => [
-        styles.hirePill,
-        {
-          backgroundColor: palette.accent,
-          opacity: !connected ? 0.45 : pressed ? 0.72 : 1,
-        },
-      ]}
-    >
-      <Plus size={15} color={palette.accentInk} strokeWidth={2.2} />
-      <Text style={[styles.hirePillText, { color: palette.accentInk }]}>New</Text>
-    </Pressable>
-  ) : null;
+  const spent = fleet.spend && fleet.spend.totalUsd > 0 ? `${formatSpendUsd(fleet.spend.totalUsd)} today` : null;
+  // Pausing is for a moment like any other; it is found where a page's other actions are, not beside the title.
+  const menuGroups: MenuGroup[] = [
+    {
+      id: "group",
+      title: "Group by",
+      items: [
+        { id: "by-bot", testID: "bots-group-by-bot", label: "Bot", selected: viewMode === "byBot", onPress: () => setViewMode("byBot") },
+        { id: "by-status", testID: "bots-group-by-status", label: "Status", selected: viewMode === "byStatus", onPress: () => setViewMode("byStatus") },
+      ],
+    },
+    {
+      id: "all",
+      title: "All bots",
+      items: [
+        canAuthor && pausedCount > 0 && { id: "resume-all", testID: "resume-all-bots", label: "Resume all bots", disabled: resuming || fleet.mutating || !connected, icon: (color) => <Play size={18} color={color} strokeWidth={1.9} />, onPress: () => void resumeAll() },
+        !everyPaused && { id: "pause-all", label: "Pause all bots", detail: "Their duties stop waking. Each still answers you.", disabled: pausing || !connected, icon: (color) => <Pause size={18} color={color} strokeWidth={1.9} />, onPress: pauseAll },
+      ],
+    },
+  ];
 
   const titleActions =
     team.length > 0 || canAuthor ? (
       <View style={styles.headerActions}>
-        {!layout.isSplit ? resumeAllButton : null}
-        {!layout.isSplit ? pauseAllButton : null}
-        {hireBotButton}
+        {team.length > 0 ? <GlassIconButton testID="bots-menu" label="View and more" size={40} icon={<Ellipsis size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => setMenuOpen(true)} /> : null}
+        {canAuthor && team.length > 0 ? <GlassIconButton testID="hire-bot-button" label="New bot" size={40} prominent disabled={!connected} icon={<Plus size={20} color={palette.accentInk} strokeWidth={2} />} onPress={openHireBot} /> : null}
       </View>
     ) : undefined;
 
@@ -378,50 +347,15 @@ function BotsScreen() {
         <EmptyState busy title="Loading bots" detail={`Reading the team from ${words.your}.`} />
       ) : null}
 
-      {layout.isSplit && (resumeAllButton || pauseAllButton) ? (
-        <View testID="bots-split-actions-row" style={styles.splitHeaderActions}>
-          {resumeAllButton}
-          {pauseAllButton}
-        </View>
-      ) : null}
-
-      {value && team.length > 0 ? (
-        <View testID="bots-view-toggle-bar" style={styles.viewToggleRow}>
-          <BotSegmentedControl<BotsViewMode>
-            accessibilityLabel="Group bots view"
-            value={viewMode}
-            onChange={setViewMode}
-            options={[
-              { key: "byBot", label: "By bot", testID: "bots-group-by-bot" },
-              { key: "byStatus", label: "By status", testID: "bots-group-by-status" },
-            ]}
-          />
-        </View>
-      ) : null}
-
       {value && fleet.supported && team.length > 0 ? (
-        <Card testID="fleet-status-strip" style={styles.fleetStrip}>
-          <View style={styles.fleetStripLeft}>
-            <BotStatusDot kind={activeCount > 0 ? "working" : "paused"} />
-            <Text numberOfLines={1} style={[styles.fleetSummary, { color: palette.ink }]}>
-              {`${activeCount} active · ${pausedCount} paused`}
-            </Text>
-          </View>
-          <View style={styles.fleetStripRight}>
-            {fleet.spend ? (
-              <Text style={[styles.fleetSpend, { color: palette.muted }]}>
-                {formatSpendUsd(fleet.spend.totalUsd)}
-              </Text>
-            ) : null}
-            {handoffCounts.openHandoffs > 0 ? (
-              <View style={[styles.badgePill, { backgroundColor: `${palette.info}24` }]}>
-                <Text style={[styles.badgePillText, { color: palette.info }]}>
-                  {`${handoffCounts.openHandoffs} handoff${handoffCounts.openHandoffs === 1 ? "" : "s"}`}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        </Card>
+        <Text testID="fleet-status-strip" style={[styles.fleetSummary, { color: palette.muted }]}>
+          {[
+            `${activeCount} active`,
+            pausedCount > 0 ? `${pausedCount} paused` : null,
+            handoffCounts.openHandoffs > 0 ? `${handoffCounts.openHandoffs} ${handoffCounts.openHandoffs === 1 ? "handoff" : "handoffs"} between them` : null,
+            spent,
+          ].filter(Boolean).join(" · ")}
+        </Text>
       ) : null}
 
       {entries.length ? (
@@ -486,9 +420,7 @@ function BotsScreen() {
         team.length ? (
           viewMode === "byBot" ? (
             <>
-              <BotSection>
-                {team.length === 1 ? "Team · 1 bot" : `Team · ${team.length} bots`}
-              </BotSection>
+              <BotSection>Team</BotSection>
               <View style={styles.botCardStack}>
                 {botModels.map(({ bot, status, statusKind, sessions, expanded }) => (
                   <ExpandableBotCard
@@ -515,7 +447,7 @@ function BotsScreen() {
             <View testID="bots-by-status-view" style={styles.statusGroupStack}>
               <StatusSessionGroup
                 testID="status-group-needs-attention"
-                title="Needs attention"
+                title="Needs you"
                 liveStatus="needs_attention"
                 sessions={statusGroups.needsAttention}
                 bots={bots}
@@ -553,30 +485,23 @@ function BotsScreen() {
           )
         ) : (
           <>
-            <BotSection>Team · 0 bots</BotSection>
             {canAuthor ? (
               <View testID="bots-empty-hire" style={styles.emptyWrap}>
                 <EmptyState
                   title="No bots yet"
-                  detail="Hire your first bot from a template or custom role right from your phone."
-                />
-                <Button
-                  testID="empty-hire-bot-button"
-                  label="Hire Bot"
-                  disabled={!connected}
-                  icon={(color) => <Plus size={16} color={color} strokeWidth={2.2} />}
-                  onPress={openHireBot}
+                  detail="A bot has a role and works by itself: it reviews pull requests, watches a repository, triages issues. It asks here when it needs you."
+                  action={<Button testID="empty-hire-bot-button" label="New bot" disabled={!connected} onPress={openHireBot} />}
                 />
               </View>
             ) : fleet.supported && !fleet.canDrive ? (
               <EmptyState
                 title="No bots yet"
-                detail="This paired device is view-only. Pair as a Driver to hire or manage bots."
+                detail="This paired device is view-only. Pair it again with full use to add or change bots."
               />
             ) : (
               <EmptyState
                 title="No bots yet"
-                detail={`Hire one on ${words.your}, from Bots in the sidebar.`}
+                detail={`Add one on ${words.your}, from Bots in the sidebar.`}
               />
             )}
           </>
@@ -611,6 +536,7 @@ function BotsScreen() {
           bot={managingBot}
           moveTargets={moveTargets}
           busy={fleet.mutating}
+          onNewSession={() => openBotNewSession(managingBot)}
           onEdit={() => {
             if (layout.isSplit) {
               setSelectedBot({ botId: managingBot.id, name: managingBot.name, tab: "Settings" });
@@ -638,9 +564,11 @@ function BotsScreen() {
     </Screen>
   );
 
-  if (!layout.isSplit) return masterList;
+  const menu = <MenuSheet testID="bots-menu-sheet" visible={menuOpen} title="Bots" groups={menuGroups} onClose={() => setMenuOpen(false)} />;
+  if (!layout.isSplit) return <>{masterList}{menu}</>;
 
-  return (
+  return <>
+    {menu}
     <AdaptiveSplitLayout
       testID="bots-split-layout"
       options={{ splitMinWidth: FOLDABLE_SPLIT_MIN_WIDTH, minSplitHeight: MIN_SPLIT_HEIGHT }}
@@ -673,7 +601,7 @@ function BotsScreen() {
         />
       }
     />
-  );
+  </>;
 }
 
 /** The newest question across the bots, answerable from here (23.08: "Approve and start", "Open"). */
@@ -824,20 +752,6 @@ function ExpandableBotCard({
         </Pressable>
 
         <View style={[styles.rowActions, compact && styles.rowActionsCompact]}>
-          <Pressable
-            testID={`bot-new-session-${bot.id}`}
-            accessibilityRole="button"
-            accessibilityLabel={`New session with ${bot.name}`}
-            onPress={onNewSession}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.manageBtn,
-              compact && styles.manageBtnCompact,
-              { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
-            ]}
-          >
-            <Plus size={compact ? 14 : 15} color={palette.ink} strokeWidth={2} />
-          </Pressable>
           {canManage ? (
             <Pressable
               testID={`manage-bot-${bot.id}`}
@@ -848,12 +762,27 @@ function ExpandableBotCard({
               style={({ pressed }) => [
                 styles.manageBtn,
                 compact && styles.manageBtnCompact,
-                { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
+                { backgroundColor: pressed ? palette.selected : "transparent" },
               ]}
             >
-              <Ellipsis size={compact ? 14 : 16} color={palette.muted} />
+              <Ellipsis size={compact ? 16 : 20} color={palette.muted} />
             </Pressable>
-          ) : null}
+          ) : (
+            <Pressable
+              testID={`bot-new-session-${bot.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={`New session with ${bot.name}`}
+              onPress={onNewSession}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.manageBtn,
+                compact && styles.manageBtnCompact,
+                { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
+              ]}
+            >
+              <Plus size={compact ? 14 : 15} color={palette.ink} strokeWidth={2} />
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -862,7 +791,7 @@ function ExpandableBotCard({
           testID={`bot-sessions-${bot.id}`}
           style={[
             styles.sessionsWrap,
-            { borderTopColor: palette.border, backgroundColor: `${palette.raised}66` },
+            { borderTopColor: palette.border },
           ]}
         >
           {sessions.map((session, idx) => (
@@ -901,7 +830,7 @@ function StatusSessionGroup({
 }) {
   const { palette } = useTheme();
   if (sessions.length === 0) return null;
-  const headingColor = liveStatus === "idle" ? palette.muted : liveStatusColor(liveStatus, palette);
+  const headingColor = palette.ink;
 
   return (
     <View testID={testID} style={styles.statusGroup}>
@@ -916,7 +845,7 @@ function StatusSessionGroup({
           accessibilityRole="header"
           style={[styles.statusGroupTitle, { color: headingColor }]}
         >
-          {`${title.toUpperCase()} · ${sessions.length}`}
+          {title}
         </Text>
       </View>
       <Card>
@@ -941,41 +870,7 @@ function StatusSessionGroup({
 
 const styles = StyleSheet.create({
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
-  splitHeaderActions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
-  headerPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    minHeight: 36,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  headerPillText: { fontSize: 13, fontWeight: "600" },
-  hirePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    minHeight: 36,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-  },
-  hirePillText: { fontSize: 13, fontWeight: "700" },
-  viewToggleRow: { marginTop: -2 },
-  fleetStrip: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
-  },
-  fleetStripLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
-  fleetStripRight: { flexDirection: "row", alignItems: "center", gap: 8 },
-  fleetSummary: { fontSize: 13, fontWeight: "600" },
-  fleetSpend: { fontSize: 12, fontVariant: ["tabular-nums"] },
-  badgePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  badgePillText: { fontSize: 11, fontWeight: "600" },
+  fleetSummary: { fontSize: 15, lineHeight: 20, marginLeft: 4, marginTop: -6, fontVariant: ["tabular-nums"] },
   row: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, minHeight: 52 },
   rowText: { flex: 1, fontSize: 15 },
   agent: { padding: 14, gap: 8 },
@@ -1011,9 +906,9 @@ const styles = StyleSheet.create({
   rowActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   rowActionsCompact: { gap: 4 },
   manageBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1032,7 +927,7 @@ const styles = StyleSheet.create({
   statusGroupStack: { gap: 14 },
   statusGroup: { gap: 8 },
   statusGroupHead: { flexDirection: "row", alignItems: "center", gap: 7, marginLeft: 4 },
-  statusGroupTitle: { fontSize: 12, fontWeight: "700", letterSpacing: 0.7 },
+  statusGroupTitle: { fontSize: 15, fontWeight: "600" },
   emptyWrap: { gap: 12 },
   error: { fontSize: 13, textAlign: "center" },
 });

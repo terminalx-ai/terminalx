@@ -1964,7 +1964,7 @@ pub(crate) fn dispatch(
 /// refused (#730), so those are named only as far as the runtime serves them
 /// (`local_runtime::mobile::features`).
 ///
-/// `bots` is named only while Settings → Experimental → Bots is on
+/// `bots` is named only while Settings → Bots is on
 /// (`bots_on`): with it off, a phone shows nothing of the bots (PRO-479).
 /// Turning it on or off tells every phone to ask again (`watch_bots_switch`).
 fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool) -> Value {

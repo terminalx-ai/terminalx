@@ -9,7 +9,6 @@ vi.mock("@/lib/api", () => ({
 
 import {
   VERIFY_PR_CAPABILITY,
-  formatVerifyIsolationBadge,
   formatVerifyRuntimeLabel,
   isRemoteVerifyPrSupported,
   isTerminalVerifyState,
@@ -219,9 +218,6 @@ describe("verifyPr IPC and validation helpers", () => {
     expect(formatVerifyRuntimeLabel("cloudVm")).toBe("Cloud VM");
     expect(formatVerifyRuntimeLabel("localVm")).toBe("Local VM");
     expect(formatVerifyRuntimeLabel("localHost")).toBe("Local Host");
-    expect(formatVerifyIsolationBadge("cloudVm")).toBe("Cloud Workspace Guest");
-    expect(formatVerifyIsolationBadge("localVm")).toBe("Local VM Guest");
-    expect(formatVerifyIsolationBadge("localHost")).toBe("Local Detached Clone");
     expect(supportsWalkthroughRecording("localHost")).toBe(true);
     expect(supportsWalkthroughRecording("localVm")).toBe(false);
     expect(supportsWalkthroughRecording("cloudVm")).toBe(false);

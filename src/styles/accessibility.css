@@ -223,18 +223,6 @@
   }
 }
 
-@utility animate-menu-in {
-  animation: menu-scale-in 120ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.tx-pressable {
-  transition-property: background-color, color, box-shadow, opacity, transform;
-  transition-duration: 100ms;
-}
-
-.tx-pressable:active:not(:disabled) {
-  transform: scale(0.98);
-}
 
 /* ---------- Matrix working indicator ---------- */
 

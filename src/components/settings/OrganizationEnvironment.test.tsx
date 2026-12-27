@@ -376,7 +376,7 @@ it("lists versions as rows with a status icon, relative age and ACTIVE badge, an
     const previous = within(versions).getByLabelText("Version 1");
     expect(within(previous).getByLabelText("Built")).toBeTruthy();
     fireEvent.click(within(previous).getByRole("button", { name: "Activate" }));
-    expect(previous.textContent).toMatch(/Running workspaces and the template are not changed/);
+    expect(previous.textContent).toMatch(/Running VMs and the template are not changed/);
     expect(environment.rollback).not.toHaveBeenCalled();
     fireEvent.click(within(previous).getByRole("button", { name: "Activate v1" }));
   } finally {
@@ -460,7 +460,7 @@ it("lists a recipe as a proposal with its five results shown separately and a fa
   await settled();
   const recipes = screen.getByLabelText("Environment recipes");
   expect(recipes.textContent).toMatch(/1 check failed\./);
-  expect(recipes.textContent).toMatch(/it changes nothing until an admin applies it/);
+  expect(recipes.textContent).toMatch(/Nothing changes until an admin applies one/);
   expect(within(recipes).getByLabelText("Who observed the results").textContent).toMatch(/Re-run by TerminalX on the preparation machine.*not an independent result/);
   const machine = within(recipes).getByLabelText("Proposed machine setup");
   expect(machine.textContent).toMatch(/apt-get install -y jq ripgrep/);

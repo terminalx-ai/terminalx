@@ -251,10 +251,10 @@ describe("OpenSshHostDialog", () => {
   it("renders the modal header, subtitle, pill input, identity file field, Connect button, default config path, and SSH Config hosts", async () => {
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
 
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    expect(within(dialog).getByText("Open SSH Host")).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
+    expect(within(dialog).getByText("Open SSH host")).toBeTruthy();
     expect(
-      within(dialog).getByText("Enter [user@]host[:port], or pick a host from your SSH config. Then create the project in its window."),
+      within(dialog).getByText("Any computer you can reach over SSH. TerminalX sets itself up there, then you pick a project on it."),
     ).toBeTruthy();
 
     const input = within(dialog).getByPlaceholderText("user@host:port") as HTMLInputElement;
@@ -262,13 +262,15 @@ describe("OpenSshHostDialog", () => {
     const connectBtn = within(dialog).getByRole("button", { name: "Connect" }) as HTMLButtonElement;
     expect(connectBtn.disabled).toBe(true);
     expect(keyInput.value).toBe("");
+    // A key and another config file are for the few hosts that need them: folded until asked for.
+    expect(within(dialog).queryByRole("button", { name: "Browse..." })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Key and config file/ }));
     expect(within(dialog).getByRole("button", { name: "Browse..." })).toBeTruthy();
     expect(within(dialog).getByTestId("ssh-config-path").textContent).toBe("~/.ssh/config (default)");
-    expect(within(dialog).getByRole("button", { name: "Choose File..." })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Choose file…" })).toBeTruthy();
 
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
-    expect(rows.map((row) => row.textContent)).toEqual(["dev-box.internal", "gpu-cluster-east"]);
-    expect(rows[0].querySelector("svg")).not.toBeNull();
+    expect(rows.map((row) => within(row).getByTestId("ssh-config-host-name").textContent)).toEqual(["dev-box.internal", "gpu-cluster-east"]);
     expect(input.value).toBe("");
     const scroll = within(dialog).getByTestId("open-ssh-host-list-scroll");
     expect(scroll.className).toContain("max-h-[280px]");
@@ -293,7 +295,7 @@ describe("OpenSshHostDialog", () => {
       });
 
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), {
       target: { value: "root@203.0.113.10" },
     });
@@ -313,7 +315,7 @@ describe("OpenSshHostDialog", () => {
     // Re-submit and click Trust & Connect
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     const confirmCardAgain = await within(dialog).findByTestId("ssh-host-key-confirm");
-    fireEvent.click(within(confirmCardAgain).getByRole("button", { name: "Trust & Connect" }));
+    fireEvent.click(within(confirmCardAgain).getByRole("button", { name: "Trust and connect" }));
 
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
@@ -344,7 +346,7 @@ describe("OpenSshHostDialog", () => {
       });
 
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
     fireEvent.click(rows[0]);
 
@@ -352,7 +354,7 @@ describe("OpenSshHostDialog", () => {
     expect(warning.getAttribute("role")).toBe("alert");
     expect(warning.textContent).toContain("Remote host key has changed");
     expect(warning.textContent).toContain("ssh-keygen -R [10.0.1.20]:2222");
-    expect(within(warning).queryByRole("button", { name: "Trust & Connect" })).toBeNull();
+    expect(within(warning).queryByRole("button", { name: "Trust and connect" })).toBeNull();
     expect(mocks.invoke).not.toHaveBeenCalledWith("ssh_connect_and_pair", expect.anything());
 
     fireEvent.click(within(warning).getByRole("button", { name: "Copy remediation command" }));
@@ -375,7 +377,7 @@ describe("OpenSshHostDialog", () => {
       />,
     );
 
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
     fireEvent.click(rows[0]);
 
@@ -425,7 +427,7 @@ describe("OpenSshHostDialog", () => {
       />,
     );
 
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
     fireEvent.click(rows[0]);
 
@@ -472,7 +474,7 @@ describe("OpenSshHostDialog", () => {
       />,
     );
 
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
     fireEvent.click(rows[0]);
 
@@ -489,7 +491,7 @@ describe("OpenSshHostDialog", () => {
     mocks.openFileDialog.mockResolvedValueOnce("/Users/dev/.ssh/projectx");
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
 
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     const input = within(dialog).getByPlaceholderText("user@host:port");
     const keyInput = within(dialog).getByTestId("ssh-identity-file-input") as HTMLInputElement;
 
@@ -507,6 +509,7 @@ describe("OpenSshHostDialog", () => {
       }),
     });
 
+    fireEvent.click(within(dialog).getByRole("button", { name: /Key and config file/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Browse..." }));
     await waitFor(() => expect(keyInput.value).toBe("/Users/dev/.ssh/projectx"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Clear identity file" }));
@@ -541,7 +544,7 @@ describe("OpenSshHostDialog", () => {
     };
 
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@203.0.113.10" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
@@ -595,7 +598,7 @@ describe("OpenSshHostDialog", () => {
     });
 
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
 
     // Host A: shows old copy prompt, user clicks Not now.
@@ -616,17 +619,17 @@ describe("OpenSshHostDialog", () => {
     [
       "says that it cannot be set up or started again while no release for servers is signed",
       "no_signed_release:there is no signed TerminalX for servers from 0.2.52 to 0.2.83",
-      "· TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.",
+      "TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.",
     ],
     [
       "does not say so when the look-up failed",
       "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
-      "· no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+      "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
     ],
     [
       "shows a message it does not know whole",
       "serve_exited:could not open the store: the disk is full and nothing could be written to it",
-      "· serve_exited:could not open the store: the disk is full and nothing could be written to it",
+      "serve_exited:could not open the store: the disk is full and nothing could be written to it",
     ],
   ])("%s", async (_, message, shown) => {
     connectAndPairHandler = () => ({
@@ -637,7 +640,7 @@ describe("OpenSshHostDialog", () => {
       fallbackReason: null,
     });
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const dialog = screen.getByRole("dialog", { name: "Open SSH host" });
     fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@203.0.113.10" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     const text = await within(dialog).findByText(shown);

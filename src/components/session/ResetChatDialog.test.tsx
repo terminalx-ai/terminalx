@@ -60,11 +60,11 @@ function show(
   return { onClose, onWarning, onSuccess };
 }
 
-it("renders Confirm Undo with no code changes when preview returns 0 files and submits on Enter", async () => {
+it("asks before undoing a turn, with no code changes when preview returns 0 files and submits on Enter", async () => {
   const { onClose, onSuccess } = show(9);
-  expect(screen.getByRole("heading", { name: "Confirm Undo" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Undo this turn?" })).toBeTruthy();
   await waitFor(() =>
-    expect(screen.getByText("This undo action will not make any code changes.")).toBeTruthy(),
+    expect(screen.getByText("The chat goes back to this message. No file changes.")).toBeTruthy(),
   );
   const checkbox = screen.getByRole("checkbox", { name: "Revert file changes" }) as HTMLInputElement;
   expect(checkbox.checked).toBe(true);
@@ -82,7 +82,7 @@ it("renders file statuses (Delete, +N -M, Restore) and hides list when Revert fi
   const { onClose } = show(9);
 
   await waitFor(() =>
-    expect(screen.getByText("Confirming this undo action will make the following changes:")).toBeTruthy(),
+    expect(screen.getByText("The chat goes back to this message, and these files with it:")).toBeTruthy(),
   );
   const list = screen.getByTestId("reset-preview-files");
   expect(list.textContent).toContain("deep-audit-5-preview-tracks.md");
@@ -94,7 +94,7 @@ it("renders file statuses (Delete, +N -M, Restore) and hides list when Revert fi
   expect(list.textContent).toContain("Restore");
 
   fireEvent.click(screen.getByRole("checkbox", { name: "Revert file changes" }));
-  expect(screen.getByText("This undo action will not make any code changes.")).toBeTruthy();
+  expect(screen.getByText("The chat goes back to this message. No file changes.")).toBeTruthy();
   expect(screen.queryByTestId("reset-preview-files")).toBeNull();
 
   fireEvent.click(screen.getByTestId("reset-confirm-button"));
@@ -124,12 +124,12 @@ it("disables Revert file changes when preview reports file revert unavailable an
   expect(mocks.reset).toHaveBeenCalledWith(9, false, null, "beforeTurn");
 });
 
-it("renders Confirm Edit & Rewind with initialPreview without double-fetching", async () => {
+it("asks before rewinding to edit, with initialPreview without double-fetching", async () => {
   const { onClose, onSuccess } = show(12, {
     mode: "edit",
     initialPreview: changedPreview,
   });
-  expect(screen.getByRole("heading", { name: "Confirm Edit & Rewind" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Rewind to edit?" })).toBeTruthy();
   expect(mocks.previewReset).not.toHaveBeenCalled();
   expect(screen.getByTestId("reset-preview-files").textContent).toContain("plan.json");
 
@@ -168,7 +168,7 @@ it("warns about runtime overlap refusals and confirms anyway on second click", a
   expect(alert.textContent).toContain("b [1].txt");
   expect(onClose).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("button", { name: "Confirm anyway" }));
+  fireEvent.click(screen.getByRole("button", { name: "Undo anyway" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(mocks.reset).toHaveBeenNthCalledWith(1, 9, true, null, "beforeTurn");
   expect(mocks.reset).toHaveBeenNthCalledWith(2, 9, true, "reset:e:i:n:x", "beforeTurn");

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Circle, CircleCheck, CircleDot, CircleX, Clock, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, VideoCamera, X } from "@/icons";
+import { Circle, CircleCheck, CircleDot, CircleX, Clock, EllipsisVertical, ExternalLink, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListChecks, Maximize2, MessageSquare, RefreshCw, Sparkles, Unplug, Users, VideoCamera, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { PrConversation as Conversation } from "@terminalx/portable/workspaceGit";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -12,6 +12,7 @@ import { checksMarkOf, noteChecksMark, noteDraftPushes } from "@/lib/panelMarks"
 import { showRerunFailed } from "@/lib/checkToasts";
 import type { PrReviewer } from "@terminalx/portable/workspaceGit";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { prErrorKind } from "@/lib/prErrors";
 import { AddRemote, CommandDetails, GitError, GitHubSetup, GitLabSetup } from "./GitRecovery";
 import { prIdentity, sessionPrs, type SessionPr } from "@/lib/sessionPrs";
@@ -34,7 +35,7 @@ import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChec
 import type { PrCheck } from "@/lib/api";
 import { NextLine } from "./NextStep";
 import { PrConversation, useDocumentVisible } from "./PrConversation";
-import { MergeMenu, type MergeChoices } from "./MergeMenu";
+import { MergeButton, type MergeChoices } from "./MergeDialog";
 import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { ReviewThreads } from "./ReviewThreads";
 import { noteSessionPrs } from "@/lib/reviewThreads";
@@ -638,7 +639,7 @@ export function PrPanel({
       ? prStack.items.filter((item) => item.state === "OPEN").map((item) => item.number)
       : [];
     const stackProp = openInStack.length >= 2 ? { openNumbers: openInStack, onMergeStack: mergeStack } : null;
-    return <MergeMenu url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
+    return <MergeButton number={pr.number} url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
       archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud && !gitlab} shortcutMethod={row.current ? shortcutMethod : null}
       stack={stackProp}
       onMerge={(method, choices) => merge(row, method, choices)} />;
@@ -758,7 +759,7 @@ export function PrPanel({
       )}
       {/* Clean-up's word on a merged workspace goes under the merged pull request's WHAT NEXT; with no such row shown
           (GitHub unreachable, say), it stands on its own here. */}
-      {inline && cwd && !source.cloud && !visibleRows.some((row) => row.current && row.pr?.state === "MERGED") && <div className="px-3"><MergedWorkspaceStep cwd={cwd} /></div>}
+      {inline && cwd && !source.cloud && !visibleRows.some((row) => row.current && row.pr?.state === "MERGED") && <div className="px-3 empty:hidden"><MergedWorkspaceStep cwd={cwd} /></div>}
       {loading && prs.length === 0 && !inline && <div className="px-3 py-3 text-xs text-faint">Loading…</div>}
       {graphiteEnabled && graphiteState?.status === "missing_cli" && (
         <section
@@ -771,7 +772,7 @@ export function PrPanel({
             <Button size="xs" variant="outline" className="ml-auto" onClick={() => setTick((t) => t + 1)}>Retry</Button>
           </div>
           <p className="text-muted-foreground">{graphiteState.instructions}</p>
-          <code className="rounded border border-hairline bg-background px-2 py-1 font-mono text-2xs text-foreground">
+          <code className="rounded border border-hairline bg-background px-2 py-1 font-mono text-xs text-foreground">
             {graphiteState.installCommand}
           </code>
         </section>
@@ -910,7 +911,7 @@ export function PrPanel({
             onPublished={() => setConversationRefresh((value) => value + 1)}
           />
         ) : null;
-        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} openPrTarget={prefs.openPrIn} forge={forge} pr={pr} ready={ready} held={held} checks={checks}
+        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} openPrTarget={prefs.openPrIn} forge={forge} pr={pr} ready={ready} held={held} checks={isMerged ? null : checks}
           verifyOpen={verifyOpen} onToggleVerify={toggleVerify} verifyCard={verifyCard}
           commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && ((pr.isDraft && !gitlab) || queueable(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge) && (
           <>
@@ -923,7 +924,7 @@ export function PrPanel({
             {automergeButton}
             {ready.ok && !pr.mergeQueueEnabled && mergeMenu(row, "xs", !!working || loading || !fresh)}
           </>
-        )} /><div className="px-3 pb-3">{conversation}</div></div>;
+        )} /><div className="px-3 pt-2 pb-3">{conversation}</div>{isMerged && checks}</div>;
         return (
           <div key={row.identity} className="border-b border-hairline px-3 py-3">
             <div className="flex items-start gap-2">
@@ -982,7 +983,7 @@ export function PrPanel({
                     onClick={toggleVerify}
                   >
                     <VideoCamera className="size-3" />
-                    Verify &amp; Record PR
+                    Verify and record
                   </Button>
                 </div>
                 {verifyCard}
@@ -1170,11 +1171,11 @@ type PrSummary = { reviewers: PrReviewer[]; unresolvedThreads: number };
 
 /** A pull request's state as a pill: Open, Draft, Merged, Closed (PRO-394). */
 function StatePill({ pr }: { pr: PullRequest }) {
-  const [label, Icon, tone] = pr.state === "MERGED" ? ["Merged", GitMerge, "bg-merged/15 text-merged"] as const
-    : pr.state === "CLOSED" ? ["Closed", GitPullRequestClosed, "bg-destructive/15 text-destructive"] as const
-    : pr.isDraft ? ["Draft", GitPullRequestDraft, "bg-veil-strong text-muted-foreground"] as const
-    : ["Open", GitPullRequest, "bg-info/15 text-info"] as const;
-  return <span className={cn("flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-xs", tone)} data-testid="pr-state"><Icon className="size-3" aria-hidden />{label}</span>;
+  const [label, Icon, tone] = pr.state === "MERGED" ? ["Merged", GitMerge, "text-merged"] as const
+    : pr.state === "CLOSED" ? ["Closed", GitPullRequestClosed, "text-destructive"] as const
+    : pr.isDraft ? ["Draft", GitPullRequestDraft, "text-muted-foreground"] as const
+    : ["Open", GitPullRequest, "text-info"] as const;
+  return <span className={cn("flex shrink-0 items-center gap-1 text-xs", tone)} data-testid="pr-state"><Icon className="size-3.5" aria-hidden />{label}</span>;
 }
 
 const initials = (login: string) => login.replace(/\[bot\]$/i, "").split(/[-_.\s/]+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join("") || login.slice(0, 2).toUpperCase();
@@ -1196,7 +1197,7 @@ function reviewLine(reviewers: PrReviewer[]): string | null {
  * state pill, title and number; its branch into the base, commits and size;
  * who reviews it and its open threads.
  */
-function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPrTarget = "github", forge, onUnlink, unlinkDisabled }: { pr: PullRequest; commits?: number | null; summary?: PrSummary; linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; forge?: ProjectForge; onUnlink?: () => void; unlinkDisabled: boolean }) {
+function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPrTarget = "github", forge, onUnlink, unlinkDisabled, verifyOpen, onToggleVerify }: { verifyOpen?: boolean; onToggleVerify?: () => void; pr: PullRequest; commits?: number | null; summary?: PrSummary; linked?: boolean; onOpen?: () => void; onOpenExternal?: () => void; openPrTarget?: OpenPrTarget; forge?: ProjectForge; onUnlink?: () => void; unlinkDisabled: boolean }) {
   const review = summary ? reviewLine(summary.reviewers) : null;
   const threads = summary?.unresolvedThreads ?? 0;
   const externalAction = onOpenExternal ?? (() => void openExternalWebUrl(pr.url));
@@ -1209,9 +1210,16 @@ function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPr
         <span className="shrink-0 font-mono text-xs text-faint">#{pr.number}</span>
         {linked && <LinkedTag />}
         <span className="ml-auto flex shrink-0 items-center">
-          {onOpen && <WithTooltip label={`Open PR #${pr.number} in its own tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in its own tab`} onClick={onOpen}><Maximize2 /></Button></WithTooltip>}
-          {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={unlinkDisabled} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
           <WithTooltip label={externalLabel}><Button size="icon-xs" variant="ghost" aria-label={`${externalLabel.replace(/^Open/, `Open #${pr.number}`)}`} onClick={externalAction}><ExternalLink /></Button></WithTooltip>
+          {(onOpen || onUnlink || onToggleVerify) && <DropdownMenu>
+            <WithTooltip label="More"><DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={`More for #${pr.number}`}><EllipsisVertical /></Button></DropdownMenuTrigger></WithTooltip>
+            <DropdownMenuContent align="end">
+              {onOpen && <DropdownMenuItem onSelect={onOpen}><Maximize2 />Open in its own tab</DropdownMenuItem>}
+              {onToggleVerify && <DropdownMenuItem data-testid="pr-verify-toggle" onSelect={onToggleVerify}><VideoCamera />{verifyOpen ? "Close verification" : "Verify and record"}</DropdownMenuItem>}
+              {onUnlink && <DropdownMenuSeparator />}
+              {onUnlink && <DropdownMenuItem disabled={unlinkDisabled} onSelect={onUnlink}><Unplug />Unlink #{pr.number}</DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>}
         </span>
       </div>
       <div className="min-w-0 truncate text-xs text-muted-foreground" data-testid="pr-branch-line">
@@ -1237,12 +1245,15 @@ function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPr
 function StatusCard({ pr, ready, actions }: { pr: PullRequest; ready: ReturnType<typeof mergeReadiness>; actions: ReactNode }) {
   const tone = ready.ok && pr.mergeState !== "UNSTABLE" ? "good" : ready.waiting ? "warn" : pr.mergeable === "CONFLICTING" || pr.reviewDecision === "CHANGES_REQUESTED" || ready.label === "Checks failing" ? "bad" : "muted";
   const Icon = tone === "good" ? CircleCheck : tone === "warn" ? Clock : tone === "bad" ? CircleX : CircleDot;
-  const detail = [pr.reviewDecision && reviewLabel(pr.reviewDecision), pr.headSha && `head ${pr.headSha.slice(0, 7)}`].filter(Boolean).join(" · ");
+  // "Blocked" says nothing to do. Where a review is what holds it, say so, and not a second time under it.
+  const held = ready.label === "Blocked" && (pr.reviewDecision === "REVIEW_REQUIRED" ? "Needs a review" : pr.reviewDecision === "CHANGES_REQUESTED" ? "Changes requested" : null);
+  const title = held || ready.label;
+  const detail = [!held && pr.reviewDecision && reviewLabel(pr.reviewDecision), pr.headSha && `head ${pr.headSha.slice(0, 7)}`].filter(Boolean).join(" · ");
   return (
     <div className="flex min-h-12 min-w-0 items-center gap-2.5 border-b border-hairline px-3 py-2" data-testid="next-step" data-tone={tone}>
       <Icon className={cn("size-[15px] shrink-0", tone === "good" && "text-add", tone === "warn" && "text-warning", tone === "bad" && "text-destructive", tone === "muted" && "text-muted-foreground")} aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-xs text-foreground" data-testid="pr-status">{ready.label}</div>
+        <div className="truncate text-xs text-foreground" data-testid="pr-status">{title}</div>
         {detail && <div className="truncate text-xs text-faint">{detail}</div>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
@@ -1254,30 +1265,13 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
   const failing = pr.checks.some(isFailingCheck);
   return (
     <div className="flex min-w-0 flex-col" data-testid="branch-pr">
-      <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onOpenExternal={onOpenExternal} openPrTarget={openPrTarget} forge={forge} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} />
+      <PrHeader pr={pr} commits={commits} summary={summary} linked={linked} onOpen={onOpen} onOpenExternal={onOpenExternal} openPrTarget={openPrTarget} forge={forge} onUnlink={onUnlink} unlinkDisabled={unlinkDisabled} verifyOpen={verifyOpen} onToggleVerify={onToggleVerify} />
       {/* With a check failing, the red band under it is the status; the card stays only for what can be done besides (Mark ready). */}
       {pr.state === "OPEN" && !held && (!failing || actions) && <StatusCard pr={pr} ready={ready} actions={actions || undefined} />}
       {pr.state === "OPEN" && held && pr.mergeQueueEntry && <p className="px-3 pt-2 text-xs text-muted-foreground">{ready.label}</p>}
       {pr.state === "OPEN" && pr.mergeQueueEntry && pr.mergeQueueEntry.state !== "QUEUED" && pr.mergeQueueEntry.state !== "MERGEABLE" && <p className="px-3 pt-2 text-xs text-faint">Queue position {pr.mergeQueueEntry.position}</p>}
       {pr.detailsError && <p role="alert" className="px-3 pt-2 text-xs text-destructive">Could not refresh merge details: {pr.detailsError}</p>}
-      {onToggleVerify && (
-        <div className="flex flex-col gap-2 border-b border-hairline px-3 py-2">
-          <div>
-            <Button
-              size="xs"
-              variant={verifyOpen ? "secondary" : "outline"}
-              aria-expanded={verifyOpen}
-              data-testid="pr-verify-toggle"
-              className="text-xs"
-              onClick={onToggleVerify}
-            >
-              <VideoCamera className="size-3" />
-              Verify &amp; Record PR
-            </Button>
-          </div>
-          {verifyCard}
-        </div>
-      )}
+      {verifyCard && <div className="border-b border-hairline px-3 py-2">{verifyCard}</div>}
       {checks}
       <div className="flex min-w-0 flex-col gap-2 px-3 pt-2">
         <Deployments pr={pr} />
@@ -1331,7 +1325,7 @@ function PrDraft({ cwd, forge, head, base, bases, onBase, onOpenBases, ahead, pu
         </label>
       </>}
       <div className="flex flex-col gap-1.5">
-        <h4 className="text-xs font-medium uppercase tracking-[.08em] text-faint">Branch</h4>
+        <h4 className="text-xs font-medium text-faint">Branch</h4>
         <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="pr-draft-ahead">
           <GitCommitHorizontal className="size-3.5 shrink-0" aria-hidden />
           {ahead} {ahead === 1 ? "commit" : "commits"} ahead of {base}

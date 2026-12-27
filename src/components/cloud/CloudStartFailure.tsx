@@ -112,9 +112,9 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
       stage === "connecting-relay"
         ? "Connecting runtime through Relay…"
         : stage === "bootstrapping"
-          ? "Starting workspace runtime…"
+          ? "Starting VM runtime…"
           : stage === "ready"
-            ? "Restoring workspace session…"
+            ? "Restoring VM session…"
             : "Waking the cloud machine…";
     return (
       <div
@@ -124,7 +124,7 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
       >
         <ProcessingMark size={14} tone="info" decorative />
         <div className="min-w-0">
-          <span className="font-medium text-foreground">Resuming workspace…</span>
+          <span className="font-medium text-foreground">Waking VM…</span>
           <span className="ml-2 text-muted-foreground">{detail}</span>
         </div>
       </div>
@@ -152,13 +152,13 @@ export function CloudStartFailure({ item, failure, resuming, canInspect, onInspe
           ) : (inspect || attention.recovery.action !== "open-session") && (
             <p className="text-muted-foreground">{attention.recovery.instructions}</p>
           )}
-          {failure.retryResume && <p className="text-muted-foreground">Retrying resumes this workspace. Check the session before sending your first message again.</p>}
+          {failure.retryResume && <p className="text-muted-foreground">Retrying wakes this VM. Check the session before sending your first message again.</p>}
           {localPath && workspace.launch?.hasPrompt !== false && <p className="text-muted-foreground">To continue on {thisComputer}, enter your message in the new session.</p>}
-          {(retryError || repeated) && <p role="alert" className="text-destructive">Couldn't retry the workspace. {retryError ?? failure.message}</p>}
+          {(retryError || repeated) && <p role="alert" className="text-destructive">Couldn't retry the VM. {retryError ?? failure.message}</p>}
         </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 empty:hidden [&_button]:h-auto [&_button]:min-h-6 [&_button]:max-w-full [&_button]:whitespace-normal">
-        {failure.retryResume && <Button size="xs" variant="default" onClick={() => void retryResume()}>Retry resume</Button>}
+        {failure.retryResume && <Button size="xs" variant="default" onClick={() => void retryResume()}>Retry wake</Button>}
         {onDiagnostics && admin && <Button size="xs" variant="outline" onClick={() => {
           if (current() && managesOrganization(getAccount().status, workspace.orgId) === true) onDiagnostics();
         }}>View diagnostics</Button>}

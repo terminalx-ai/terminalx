@@ -59,8 +59,9 @@ try {
   };
   await choose("long.ts");
   await page.locator(".cm-lineWrapping").waitFor();
-  for (const mode of ["Unified", "Split"]) {
-    await page.getByRole("radio", { name: mode, exact: true }).click();
+  for (const mode of ["Unified", "Side by side"]) {
+    await page.getByRole("button", { name: "View options" }).click();
+    await page.getByRole("menuitemradio", { name: mode, exact: true }).click();
     for (const wrap of [false, true]) {
       await option("Wrap lines", wrap);
       await page.waitForFunction((wrap) => [...document.querySelectorAll('.cm-content')].every(el => el.classList.contains('cm-lineWrapping') === wrap), wrap);
@@ -77,9 +78,9 @@ try {
   await page.reload();
   await choose("long.ts");
   await page.locator(".cm-content").first().waitFor();
-  assert.equal(await page.getByRole("radio", { name: "Split", exact: true }).getAttribute("aria-checked"), "true");
   assert.equal(await page.locator(".cm-lineWrapping").count(), 0);
   await page.getByRole("button", { name: "View options" }).click();
+  assert.equal(await page.getByRole("menuitemradio", { name: "Side by side", exact: true }).getAttribute("aria-checked"), "true");
   assert.equal(await page.getByRole("menuitemcheckbox", { name: "Wrap lines" }).getAttribute("aria-checked"), "false");
   await page.keyboard.press("Escape");
   console.log("ok reload restores wrap and split mode");

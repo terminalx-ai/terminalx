@@ -15,7 +15,7 @@ import { cn } from "@/lib/cn";
  * Corners are 6px: the app's own `rounded-md` is 10px, a pill on a 24px tab.
  */
 
-const TAB_TEXT = "text-2xs font-medium outline-none @[340px]:text-xs";
+const TAB_TEXT = "text-xs font-medium outline-none";
 const TAB_TONE = {
   selected: "bg-veil-strong text-foreground",
   secondary: "bg-veil-raised text-foreground",

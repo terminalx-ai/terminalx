@@ -69,7 +69,7 @@ function isPendingAdditionView(value: unknown): value is PendingMcpAdditionView 
 
 /**
  * Open or focus a specific pending MCP gateway addition in the global approval
- * modal (for example from Settings → MCP → Review).
+ * modal (for example from Settings → MCP servers → Review).
  */
 export function openMcpGatewayApproval(
   proposal: PendingMcpAdditionView,

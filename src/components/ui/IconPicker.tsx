@@ -60,11 +60,11 @@ export function IconPicker({ value, onChange, disabled = false, label = "Icon" }
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-2">
       <legend className="mb-1 text-xs font-medium">{label}</legend>
-      <label htmlFor={id} className="flex items-center gap-2 rounded-md border border-border bg-well px-2">
-        <Search aria-hidden className="size-3.5 text-muted-foreground" />
+      <label htmlFor={id} className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-3">
+        <Search aria-hidden className="size-4 shrink-0 text-faint" />
         <input id={id} type="search" aria-label="Search icons" placeholder="Search icons…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) event.preventDefault();
-        }} className="h-8 min-w-0 flex-1 bg-transparent text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" />
+        }} className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint" />
       </label>
       <div role="group" aria-label={`${label} choices`} className="flex max-h-32 flex-wrap gap-1 overflow-y-auto scrollbar-thin">
         {choices.map((entry) => (

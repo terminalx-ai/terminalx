@@ -24,13 +24,14 @@ export function TicketTable({ rows, navigationRef, selectedId, onFocus, onOpen, 
   const body = useRef<HTMLTableSectionElement>(null);
   useImperativeHandle(navigationRef, () => ({ focusRow: (id) => [...(body.current?.rows ?? [])].find((row) => row.dataset.ticketRow === id)?.focus() }), []);
   const tabbable = rows.some((row) => row.id === selectedId) ? selectedId : rows[0]?.id;
-  const none = <span className="text-faint">—</span>;
+  // Nothing to say is an empty cell: a dash is one more thing to read.
+  const none = null;
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto scrollbar-thin px-4 pb-4">
       <table aria-label="Tickets" className="w-full min-w-[930px] table-fixed border-collapse text-left text-xs">
         <colgroup>{HEADS.map((head, index) => <col key={head} style={{ width: WIDTHS[index] }} />)}</colgroup>
         <thead className="sticky top-0 z-10 bg-background">
-          <tr className="h-9">{HEADS.map((head) => <th key={head} scope="col" className="border-b border-hairline px-3 text-2xs font-medium uppercase tracking-[.07em] text-faint">{head}</th>)}</tr>
+          <tr className="h-9">{HEADS.map((head) => <th key={head} scope="col" className="border-b border-hairline px-3 text-2xs font-medium text-faint">{head}</th>)}</tr>
         </thead>
         <tbody ref={body}>
           {rows.map((view) => {

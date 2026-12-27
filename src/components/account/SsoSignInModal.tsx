@@ -105,7 +105,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
           </DialogTitle>
           <DialogDescription className="text-xs leading-relaxed">
             {required
-              ? `Required by an admin. Sign in through ${providerName} to open ${orgName}'s workspaces.`
+              ? `Required by an admin. Sign in through ${providerName} to open ${orgName}'s VMs.`
               : `Sign in through ${providerName} to connect your work identity for ${orgName}.`}
           </DialogDescription>
         </DialogHeader>
@@ -113,7 +113,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
         {errorBanner && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
+            className="flex items-start gap-2 rounded-lg border border-destructive/30 px-3 py-2.5 text-xs text-destructive"
             data-testid="sso-provider-error"
           >
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -128,7 +128,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
                 <ProcessingMark decorative className="size-3.5" />
                 Finish signing in in your browser
               </span>
-              <span className="font-mono text-2xs text-muted-foreground" data-testid="sso-wait-timer">
+              <span className="font-mono text-xs text-muted-foreground" data-testid="sso-wait-timer">
                 {formatTimer(remainingSeconds)}
               </span>
             </div>

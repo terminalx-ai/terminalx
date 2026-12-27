@@ -68,9 +68,9 @@ const styles = StyleSheet.create({
   detail: { fontSize: 13, lineHeight: 18 },
   pad: { padding: 14, gap: 12 },
   head: { flexDirection: "row", alignItems: "center", gap: 12 },
-  mark: { width: 40, height: 40, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  mark: { width: 40, height: 40, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   title: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
-  text: { fontSize: 14, lineHeight: 21 },
+  text: { fontSize: 15, lineHeight: 21 },
   number: { fontVariant: ["tabular-nums"] },
   pair: { flexDirection: "row", gap: 8 },
 });

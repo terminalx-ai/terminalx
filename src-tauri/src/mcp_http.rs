@@ -1,5 +1,5 @@
 //! Streamable HTTP + OAuth 2.1 MCP server (`terminalx mcp http` and Desktop
-//! Settings › MCP › External MCP Server).
+//! Settings → MCP servers → Let other apps use TerminalX).
 //!
 //! Supports:
 //! - Streamable HTTP MCP (`POST /mcp` JSON-RPC 2.0 single & batch, `GET /mcp`

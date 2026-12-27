@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
-import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, History, Link2, MessageCircleQuestion, Mic, Network, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeftRight, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, ChevronDown, EllipsisVertical, History, Link2, MessageCircleQuestion, Mic, Network, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
@@ -14,6 +15,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 export function ComposerOptionsMenu({
   disabled = false,
   onLinkIssue,
+  onContinueOnDevice,
   canPlanMode = false,
   planModeActive = false,
   planModeLocked = null,
@@ -56,11 +58,14 @@ export function ComposerOptionsMenu({
   contextControl,
   turnTrackControl,
   extraControl,
+  autoPrControl,
 }: {
   disabled?: boolean;
   /** Kept for caller compatibility; all secondary actions live in the `+` popover at every width. */
   narrow?: boolean;
   onLinkIssue?: () => void;
+  /** Carry this chat on, on another computer of theirs. */
+  onContinueOnDevice?: () => void;
   canPlanMode?: boolean;
   planModeActive?: boolean;
   planModeLocked?: string | null;
@@ -106,8 +111,12 @@ export function ComposerOptionsMenu({
   contextControl?: ReactNode;
   turnTrackControl?: ReactNode;
   extraControl?: ReactNode;
+  /** Auto PR while it is off: where it is turned on. */
+  autoPrControl?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  // What a message needs now and then waits one step down, in this same menu, folded again each time it opens.
+  const [more, setMore] = useState(false);
 
   const runAndClose = (fn?: () => void) => () => {
     setOpen(false);
@@ -135,22 +144,24 @@ export function ComposerOptionsMenu({
       onToggleSideQuestion,
   );
   const hasSessionControls = Boolean(
-    permissionControl || mcpStatus || contextControl || turnTrackControl || extraControl,
+    permissionControl || mcpStatus || contextControl || turnTrackControl || extraControl || autoPrControl,
   );
   if (!hasPrimaryActions && !hasWritingEntries && !hasComposerEntries && !hasSessionControls) return null;
 
+  const hasMore = Boolean(onToggleDictate || onToggleVoiceMode || microphoneControl || hasWritingEntries || onContinueOnDevice || hasSnippets || onCreateSnippet || onSearchHistory || onStashDraft || (stashedCount > 0 && onRestoreStash));
+
   const rowClass =
-    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
+    "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-xs outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={(next) => { setOpen(next); if (next) setMore(false); }}>
       <WithTooltip label="Add context and options" side="top">
         <Popover.Trigger asChild>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+            className="size-8 shrink-0"
             aria-label="Add context and options"
             data-testid="composer-options-menu"
           >
@@ -178,7 +189,7 @@ export function ComposerOptionsMenu({
           collisionPadding={12}
           sticky="always"
           data-testid="composer-plus-popover"
-          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border border-border-control bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
         >
           {hasPrimaryActions && (
             <div className="flex flex-col gap-0.5">
@@ -204,7 +215,7 @@ export function ComposerOptionsMenu({
                 >
                   <Slash aria-hidden className="text-muted-foreground" />
                   <span className="flex-1">Slash commands</span>
-                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">/</span>
+                  <span className="ml-auto pl-3 font-mono text-xs text-faint">/</span>
                 </button>
               )}
               {onMentionFile && (
@@ -217,84 +228,10 @@ export function ComposerOptionsMenu({
                 >
                   <AtSign aria-hidden className="text-muted-foreground" />
                   <span className="flex-1">{mentionLabel}</span>
-                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">@</span>
+                  <span className="ml-auto pl-3 font-mono text-xs text-faint">@</span>
                 </button>
-              )}
-              {onToggleDictate && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={runAndClose(onToggleDictate)}
-                  data-testid="composer-overflow-dictate"
-                  className={rowClass}
-                >
-                  <Mic aria-hidden className="text-muted-foreground" />
-                  <span className="flex-1">{dictating ? "Stop dictating" : "Dictate"}</span>
-                </button>
-              )}
-              {onToggleVoiceMode && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={runAndClose(onToggleVoiceMode)}
-                  data-testid="composer-option-voice-mode"
-                  className={rowClass}
-                >
-                  <AudioLines aria-hidden className={voiceModeActive ? "text-accent" : "text-muted-foreground"} />
-                  <span className="flex-1">{voiceBarOpen || voiceModeActive ? "Hide voice mode" : "Voice mode"}</span>
-                  {voiceModeActive && <Check aria-hidden className="size-3.5 text-accent" />}
-                </button>
-              )}
-              {microphoneControl && (
-                <div
-                  data-testid="composer-option-microphone"
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
-                >
-                  <span className="inline-flex shrink-0 items-center gap-2 text-foreground">
-                    <Mic aria-hidden className="size-3.5 text-muted-foreground" />
-                    <span>Microphone</span>
-                  </span>
-                  <div className="flex min-w-0 items-center">{microphoneControl}</div>
-                </div>
               )}
             </div>
-          )}
-
-          {hasWritingEntries && (
-            <>
-              {hasPrimaryActions && <div className="my-1.5 border-t border-hairline" />}
-              <div className="flex flex-col gap-0.5" role="group" aria-label="Writing">
-                <div className="px-2 pb-0.5 pt-0.5 text-2xs font-medium text-muted-foreground">Writing</div>
-                {onOpenAiEditor && (
-                  <button
-                    type="button"
-                    disabled={disabled || aiEditorDisabled}
-                    title={aiEditorDisabled && aiEditorReason ? aiEditorReason : undefined}
-                    onClick={runAndClose(onOpenAiEditor)}
-                    data-testid="composer-overflow-ai-editor"
-                    className={rowClass}
-                  >
-                    <Sparkles aria-hidden className="text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">AI Editor</span>
-                    {aiEditorShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{aiEditorShortcut}</span>}
-                  </button>
-                )}
-                {onToggleAutocorrect && (
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={autocorrect}
-                    onClick={onToggleAutocorrect}
-                    data-testid="composer-option-autocorrect"
-                    className={rowClass}
-                  >
-                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
-                    <span className="min-w-0 flex-1 truncate">Spell check while typing</span>
-                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
-                  </button>
-                )}
-              </div>
-            </>
           )}
 
           {hasComposerEntries && (
@@ -317,8 +254,7 @@ export function ComposerOptionsMenu({
                 {onToggleSwarm && (
                   <button
                     type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={swarmActive}
+                    aria-pressed={swarmActive}
                     disabled={disabled || !!swarmDisabledReason}
                     title={swarmDisabledReason ?? undefined}
                     onClick={runAndClose(onToggleSwarm)}
@@ -326,8 +262,8 @@ export function ComposerOptionsMenu({
                     className={rowClass}
                   >
                     <Network aria-hidden className={swarmActive ? "text-accent" : "text-muted-foreground"} />
-                    <span className="min-w-0 flex-1 truncate">Swarm mode</span>
-                    {swarmSummary && <span className="ml-auto pl-2 text-2xs text-faint">{swarmSummary}</span>}
+                    <span className="min-w-0 flex-1 truncate">Team mode</span>
+                    {swarmSummary && <span className="ml-auto pl-2 text-xs text-faint">{swarmSummary}</span>}
                     <Check aria-hidden className={swarmActive ? "size-3.5 text-accent" : "size-3.5 invisible"} />
                   </button>
                 )}
@@ -343,6 +279,140 @@ export function ComposerOptionsMenu({
                     <span className="flex-1">Link issue</span>
                   </button>
                 )}
+                {onToggleSideQuestion && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={runAndClose(onToggleSideQuestion)}
+                    data-testid="composer-option-side-question"
+                    className={rowClass}
+                  >
+                    <MessageCircleQuestion aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
+                    {sideQuestionShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{sideQuestionShortcut}</span>}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {hasSessionControls && (
+            <>
+              {(hasPrimaryActions || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
+              <div className="flex flex-col gap-1.5 px-1.5 py-1" data-testid="composer-session-controls">
+                {permissionControl && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">Permissions</span>
+                    {permissionControl}
+                  </div>
+                )}
+                {autoPrControl && <div className="-mx-1.5 flex [&>button]:w-full [&>button]:justify-start [&>button]:px-2.5" data-testid="composer-option-auto-pr">{autoPrControl}</div>}
+                {mcpStatus && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">Connected tools</span>
+                    <div className="flex items-center">{mcpStatus}</div>
+                  </div>
+                )}
+                {contextControl && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">Context</span>
+                    {contextControl}
+                  </div>
+                )}
+                {turnTrackControl && (
+                  <div className="space-y-1.5 border-t border-hairline pt-1.5" data-testid="turn-track-bar">
+                    <span className="block text-xs text-muted-foreground">When the agent gets your message</span>
+                    {turnTrackControl}
+                  </div>
+                )}
+                {extraControl && (
+                  <div className="flex items-center justify-between gap-2 border-t border-hairline pt-1.5">
+                    {extraControl}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+          {hasMore && (
+            <>
+              <div className="mx-2.5 my-1.5 border-t border-hairline" />
+              <button type="button" aria-expanded={more} onClick={() => setMore((shown) => !shown)} data-testid="composer-plus-more" className={rowClass}>
+                <EllipsisVertical aria-hidden className="text-muted-foreground" />
+                <span className="flex-1">More: voice, writing and drafts</span>
+                <ChevronDown aria-hidden className={cn("ml-auto size-3.5 text-faint transition-transform", more && "rotate-180")} />
+              </button>
+              {more && (
+                <div className="tx-unfold flex flex-col gap-0.5">
+                  {onToggleDictate && (
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={runAndClose(onToggleDictate)}
+                      data-testid="composer-overflow-dictate"
+                      className={rowClass}
+                    >
+                      <Mic aria-hidden className="text-muted-foreground" />
+                      <span className="flex-1">{dictating ? "Stop dictating" : "Dictate"}</span>
+                    </button>
+                  )}
+                  {onToggleVoiceMode && (
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={runAndClose(onToggleVoiceMode)}
+                      data-testid="composer-option-voice-mode"
+                      className={rowClass}
+                    >
+                      <AudioLines aria-hidden className={voiceModeActive ? "text-accent" : "text-muted-foreground"} />
+                      <span className="flex-1">{voiceBarOpen || voiceModeActive ? "Hide voice mode" : "Voice mode"}</span>
+                      {voiceModeActive && <Check aria-hidden className="size-3.5 text-accent" />}
+                    </button>
+                  )}
+                  {microphoneControl && (
+                    <div
+                      data-testid="composer-option-microphone"
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
+                    >
+                      <span className="inline-flex shrink-0 items-center gap-2 text-foreground">
+                        <Mic aria-hidden className="size-3.5 text-muted-foreground" />
+                        <span>Microphone</span>
+                      </span>
+                      <div className="flex min-w-0 items-center">{microphoneControl}</div>
+                    </div>
+                  )}
+          {hasWritingEntries && (
+            <>
+              <div className="flex flex-col gap-0.5" role="group" aria-label="Writing">
+                {onOpenAiEditor && (
+                  <button
+                    type="button"
+                    disabled={disabled || aiEditorDisabled}
+                    title={aiEditorDisabled && aiEditorReason ? aiEditorReason : undefined}
+                    onClick={runAndClose(onOpenAiEditor)}
+                    data-testid="composer-overflow-ai-editor"
+                    className={rowClass}
+                  >
+                    <Sparkles aria-hidden className="text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">AI editor</span>
+                    {aiEditorShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{aiEditorShortcut}</span>}
+                  </button>
+                )}
+                {onToggleAutocorrect && (
+                  <button
+                    type="button"
+                    aria-pressed={autocorrect}
+                    onClick={onToggleAutocorrect}
+                    data-testid="composer-option-autocorrect"
+                    className={rowClass}
+                  >
+                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
+                    <span className="min-w-0 flex-1 truncate">Spell check while typing</span>
+                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
+                  </button>
+                )}
+              </div>
+            </>
+          )}
                 {hasSnippets && onOpenSnippets && (
                   <button
                     type="button"
@@ -353,7 +423,7 @@ export function ComposerOptionsMenu({
                   >
                     <Bookmark aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">Snippets</span>
-                    {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{snippetsShortcut}</span>}
+                    {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{snippetsShortcut}</span>}
                   </button>
                 )}
                 {!hasSnippets && onCreateSnippet && (
@@ -377,7 +447,7 @@ export function ComposerOptionsMenu({
                   >
                     <History aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">Search history</span>
-                    {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{historySearchShortcut}</span>}
+                    {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-xs text-faint">{historySearchShortcut}</span>}
                   </button>
                 )}
                 {onStashDraft && (
@@ -404,57 +474,14 @@ export function ComposerOptionsMenu({
                     <span className="flex-1">Restore stashed draft ({stashedCount})</span>
                   </button>
                 )}
-                {onToggleSideQuestion && (
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={runAndClose(onToggleSideQuestion)}
-                    data-testid="composer-option-side-question"
-                    className={rowClass}
-                  >
-                    <MessageCircleQuestion aria-hidden className="text-muted-foreground" />
-                    <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
-                    {sideQuestionShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{sideQuestionShortcut}</span>}
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-
-          {hasSessionControls && (
-            <>
-              {(hasPrimaryActions || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
-              <div className="flex flex-col gap-1.5 px-1.5 py-1" data-testid="composer-session-controls">
-                {permissionControl && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-muted-foreground">Permissions</span>
-                    {permissionControl}
-                  </div>
-                )}
-                {mcpStatus && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-muted-foreground">MCP</span>
-                    <div className="flex items-center">{mcpStatus}</div>
-                  </div>
-                )}
-                {contextControl && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-muted-foreground">Context</span>
-                    {contextControl}
-                  </div>
-                )}
-                {turnTrackControl && (
-                  <div className="space-y-1.5 border-t border-hairline pt-1.5" data-testid="turn-track-bar">
-                    <span className="block text-xs text-muted-foreground">Follow-up mode</span>
-                    {turnTrackControl}
-                  </div>
-                )}
-                {extraControl && (
-                  <div className="flex items-center justify-between gap-2 border-t border-hairline pt-1.5">
-                    {extraControl}
-                  </div>
-                )}
-              </div>
+                  {onContinueOnDevice && (
+                    <button type="button" onClick={runAndClose(onContinueOnDevice)} data-testid="tab-continue-on-device" className={rowClass}>
+                      <ArrowLeftRight aria-hidden className="text-muted-foreground" />
+                      <span className="flex-1">Continue on another device…</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
         </Popover.Content>

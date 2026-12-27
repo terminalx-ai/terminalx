@@ -11,7 +11,7 @@ const { JiraAccountRow } = await import("./JiraAccountRow");
 beforeEach(() => invoke.mockReset());
 afterEach(cleanup);
 
-describe("Settings → Integrations → Jira", () => {
+describe("Settings → Connections", () => {
   it("shows the site and account, never a token, and disconnects", async () => {
     invoke.mockImplementation(async (command: string) => {
       if (command === "jira_status") return { connected: true, site: "https://acme.atlassian.net", email: "kim@example.com", viewer: "Kim Lee" };

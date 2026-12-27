@@ -8,6 +8,7 @@ vi.mock("@/lib/api", () => ({ invoke, errorMessage: (e: unknown) => String(e) })
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: [{ name: "App", path: "/repo", kind: "git" }, { name: "Remote", path: "cloud:org:repo", kind: "git" }] }) }));
 import { EnvironmentSettings } from "./EnvironmentSettings";
+import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
@@ -116,10 +117,18 @@ describe("environment settings", () => {
     await screen.findByRole("button", { name: "Reveal KEY_9" });
     expect(screen.getAllByRole("row")).toHaveLength(12);
   });
-  it("opens a repository's variables below the Personal ones and loads a file for review", async () => {
-    await ready();
+  it("sends a project's variables to that project's own page, for projects on this computer", async () => {
+    const onOpenProject = vi.fn();
+    render(<EnvironmentSettings onOpenProject={onOpenProject} />);
+    await screen.findByRole("button", { name: "Reveal API_KEY" });
     expect(screen.queryByRole("option", { name: /Remote/ })).toBeNull();
-    fireEvent.change(screen.getByRole("combobox", { name: "Scope" }), { target: { value: "/repo" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Open the variables of a project" }), { target: { value: "/repo" } });
+    expect(onOpenProject).toHaveBeenCalledWith("/repo");
+    // One home for them: they are not also listed here.
+    expect(screen.queryByRole("region", { name: "Environment of App" })).toBeNull();
+  });
+  it("loads a file into a project's variables only after a review", async () => {
+    render(<RepositoryEnvironmentSettings projectPath="/repo" />);
     const repository = within(await screen.findByRole("region", { name: "Environment of App" }));
     await repository.findByRole("button", { name: "Reveal REPO_KEY" });
     expect(repository.queryByRole("button", { name: "Edit API_KEY" })).toBeNull();

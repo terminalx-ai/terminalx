@@ -12,7 +12,7 @@ import type { BotMessageKind, BotWakeKind, BotWakeSource, DutyWake } from "@/typ
 
 const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
 const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const NOTE = "col-span-2 rounded-lg border border-hairline bg-well px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
+const NOTE = "col-span-2 text-xs leading-relaxed text-muted-foreground";
 
 /** What wakes a duty, as the editor and the "Add a duty that wakes on" tiles group it. */
 export type WakeGroup = "schedule" | "github" | "linear" | "slack" | "bot" | "watch";
@@ -357,7 +357,7 @@ function WatchFields({ bot, source, onChange }: { bot: Bot; source: BotWakeSourc
               <p className="text-xs font-medium text-foreground">
                 {requireApproval ? "Asks for your approval before running" : "Starts automatically when this file changes"}
               </p>
-              <p className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                 This is a local file you chose on this computer. Symlinks are ignored. If this file lives in a shared folder others can edit, turn on approval below.
               </p>
             </div>

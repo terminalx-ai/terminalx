@@ -549,7 +549,7 @@ export function CodeView({
       <View style={[styles.editToolbar, { backgroundColor: themePalette.card, borderBottomColor: themePalette.border }]}>
         <View style={styles.editToolbarMeta}>
           {isDirty ? (
-            <View style={[styles.unsavedPill, { backgroundColor: tint(themePalette.warning, "24") }]}>
+            <View style={[styles.unsavedPill]}>
               <Text style={[styles.unsavedPillText, { color: themePalette.warning }]}>Unsaved</Text>
             </View>
           ) : (
@@ -621,7 +621,7 @@ export function CodeView({
                 </View>
               </View>
               <View style={styles.conflictActions}>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Reload file from disk"
                   disabled={saving}
@@ -634,7 +634,7 @@ export function CodeView({
                   <RefreshCw size={13} color={themePalette.ink} />
                   <Text style={[styles.conflictBtnText, { color: themePalette.ink }]}>Reload</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Overwrite file on disk"
                   disabled={saving}
@@ -679,7 +679,7 @@ export function CodeView({
                 Your edits to {filePath ?? "this file"} have not been saved yet.
               </Text>
               <View style={styles.conflictActions}>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Keep editing"
                   onPress={() => setPendingDiscardAction(null)}
@@ -690,7 +690,7 @@ export function CodeView({
                 >
                   <Text style={[styles.conflictBtnText, { color: themePalette.ink }]}>Keep editing</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Discard unsaved edits"
                   onPress={handleConfirmDiscard}
@@ -720,7 +720,7 @@ export function CodeView({
           />
 
           <View style={[styles.saveBar, { backgroundColor: themePalette.card, borderTopColor: themePalette.border }]}>
-            <Pressable
+            <Pressable hitSlop={2}
               accessibilityRole="button"
               accessibilityLabel="Cancel editing file"
               disabled={saving}
@@ -740,7 +740,7 @@ export function CodeView({
                 {isDirty ? `Unsaved · ${lineCount} lines` : `${lineCount} lines`}
               </Text>
             </View>
-            <Pressable
+            <Pressable hitSlop={2}
               accessibilityRole="button"
               accessibilityLabel="Save file"
               disabled={saving || !isDirty}
@@ -939,7 +939,7 @@ const styles = StyleSheet.create({
     paddingRight: 6,
     textAlign: "right",
     fontFamily: MONO_FONT,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: ROW_HEIGHT,
     fontVariant: ["tabular-nums"],
     opacity: 0.85,
@@ -973,20 +973,20 @@ const styles = StyleSheet.create({
   },
   hunkText: {
     fontFamily: MONO_FONT,
-    fontSize: 11,
+    fontSize: 12,
     letterSpacing: 0.15,
   },
   expandText: {
     fontFamily: MONO_FONT,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   commentHint: {
     width: 14,
     textAlign: "center",
     fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: "700",
+    fontSize: 12,
+    fontWeight: "600",
     opacity: 0.65,
   },
   editorContainer: { flex: 1 },
@@ -1000,9 +1000,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   editToolbarMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
-  unsavedPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
-  unsavedPillText: { fontSize: 11, fontWeight: "700" },
-  lineCountText: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  unsavedPill: {  },
+  unsavedPillText: { fontSize: 12, fontWeight: "600" },
+  lineCountText: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   modeToggle: {
     flexDirection: "row",
     padding: 3,
@@ -1013,7 +1013,7 @@ const styles = StyleSheet.create({
   modePill: {
     paddingHorizontal: 12,
     paddingVertical: 4,
-    borderRadius: 7,
+    borderRadius: 8,
   },
   modePillText: { fontSize: 12, fontWeight: "600" },
   editorBody: { flex: 1 },
@@ -1021,7 +1021,7 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 14,
     fontFamily: MONO_FONT,
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 20,
     textAlignVertical: "top",
   },
@@ -1029,34 +1029,34 @@ const styles = StyleSheet.create({
     marginHorizontal: 12,
     marginTop: 10,
     padding: 12,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
     gap: 9,
   },
   conflictTop: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   conflictCopy: { flex: 1, minWidth: 0, gap: 2 },
-  conflictTitle: { fontSize: 13, fontWeight: "700" },
+  conflictTitle: { fontSize: 13, fontWeight: "600" },
   conflictMessage: { fontSize: 12, lineHeight: 17 },
   conflictActions: { flexDirection: "row", gap: 8 },
   conflictReloadBtn: {
     flex: 1,
     minHeight: 38,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  conflictBtnText: { fontSize: 12.5, fontWeight: "600" },
+  conflictBtnText: { fontSize: 13, fontWeight: "600" },
   conflictOverwriteBtn: {
     flex: 1,
     minHeight: 38,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
-  conflictOverwriteText: { color: "#ffffff", fontSize: 12.5, fontWeight: "600" },
+  conflictOverwriteText: { color: "#ffffff", fontSize: 13, fontWeight: "600" },
   saveBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1074,10 +1074,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelEditText: { fontSize: 13.5, fontWeight: "600" },
+  cancelEditText: { fontSize: 13, fontWeight: "600" },
   saveBarMeta: { flex: 1, minWidth: 0, alignItems: "center" },
   saveBarFile: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
-  saveBarSub: { fontSize: 11, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  saveBarSub: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   saveEditBtn: {
     minHeight: 40,
     paddingHorizontal: 16,
@@ -1087,5 +1087,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  saveEditText: { fontSize: 13.5, fontWeight: "600" },
+  saveEditText: { fontSize: 13, fontWeight: "600" },
 });

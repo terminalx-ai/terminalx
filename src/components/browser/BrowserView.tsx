@@ -1315,7 +1315,7 @@ export function BrowserView({
 
         <div
           data-testid="browser-address-bar"
-          className="flex h-8 min-w-[140px] flex-1 items-center gap-1.5 rounded-full bg-well px-2.5 shadow-hairline focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40 @[460px]/browser-toolbar:gap-2 @[460px]/browser-toolbar:px-3"
+          className="flex h-8 min-w-[140px] flex-1 items-center gap-1.5 rounded-[12px] bg-well px-2.5 shadow-hairline focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40 @[460px]/browser-toolbar:gap-2 @[460px]/browser-toolbar:px-3"
         >
           {isArtifact ? (
             <Sparkles className="size-3.5 shrink-0 text-primary" aria-hidden />
@@ -1357,7 +1357,7 @@ export function BrowserView({
             placeholder="localhost:5173 or a URL"
           />
           {isArtifact && (
-            <span className="hidden shrink-0 rounded-full bg-selected px-2 py-0.5 text-2xs font-medium text-foreground shadow-hairline @[460px]:inline-flex">
+            <span className="hidden shrink-0 rounded-[12px] bg-selected px-2 py-0.5 text-xs font-medium text-foreground shadow-hairline @[460px]:inline-flex">
               Artifact
             </span>
           )}
@@ -1373,7 +1373,8 @@ export function BrowserView({
         >
         {!isArtifact && (
           <>
-            <WithTooltip label="Viewport size, zoom & stream quality">
+            {/* Shown only while it says something: at Fit, the menu has it. */}
+            {(viewportActive || (viewportOpen && !anchorViewportToOverflow)) && <WithTooltip label="Viewport size, zoom & stream quality">
               <PopoverTrigger asChild>
                 <Button
                   ref={viewportTriggerRef}
@@ -1384,7 +1385,7 @@ export function BrowserView({
                   data-testid="browser-viewport-button"
                   onClick={() => setAnchorViewportToOverflow(false)}
                   className={cn(
-                    "h-7 shrink-0 gap-1 rounded-full px-2 font-mono text-2xs tabular-nums @max-[460px]/browser-toolbar:hidden",
+                    "h-7 shrink-0 gap-1 rounded-[12px] px-2 font-mono text-xs tabular-nums @max-[460px]/browser-toolbar:hidden",
                     viewportActive && "bg-selected text-foreground shadow-hairline",
                   )}
                 >
@@ -1398,7 +1399,7 @@ export function BrowserView({
                   <span className="hidden @[640px]/browser-toolbar:inline">{viewportBadge}</span>
                 </Button>
               </PopoverTrigger>
-            </WithTooltip>
+            </WithTooltip>}
             <PopoverContent align="end" label="Viewport & display" className="w-72" data-testid="browser-viewport-popover">
               <div className="space-y-3 text-xs">
                 <div className="space-y-1.5">
@@ -1413,7 +1414,7 @@ export function BrowserView({
                         aria-pressed={rotated}
                         data-testid="browser-viewport-rotate"
                         onClick={() => setRotated((r) => !r)}
-                        className="h-6 gap-1 rounded-full px-2 text-2xs"
+                        className="h-6 gap-1 rounded-[12px] px-2 text-xs"
                       >
                         <RotateCw className="size-3" />
                         Rotate
@@ -1457,7 +1458,7 @@ export function BrowserView({
                         )}
                       >
                         <span>{preset.label}</span>
-                        <span className="font-mono text-3xs text-faint tabular-nums">
+                        <span className="font-mono text-xs text-faint tabular-nums">
                           {preset.width}×{preset.height}
                         </span>
                       </button>
@@ -1475,7 +1476,7 @@ export function BrowserView({
                         setViewportMode("custom");
                       }}
                       data-testid="browser-viewport-custom-w"
-                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-2xs text-foreground outline-none focus:border-ring"
+                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
                     />
                     <span className="text-faint">×</span>
                     <input
@@ -1489,7 +1490,7 @@ export function BrowserView({
                         setViewportMode("custom");
                       }}
                       data-testid="browser-viewport-custom-h"
-                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-2xs text-foreground outline-none focus:border-ring"
+                      className="h-7 w-full min-w-0 rounded-md border border-hairline bg-well px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
                     />
                   </div>
                 </div>
@@ -1513,7 +1514,7 @@ export function BrowserView({
                       data-testid="browser-zoom-fit"
                       onClick={() => setZoom("fit")}
                       className={cn(
-                        "h-6 rounded-full border px-1 font-mono text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "h-6 rounded-[9px] border px-1 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         zoom === "fit"
                           ? "border-accent/60 bg-selected text-foreground"
                           : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1529,7 +1530,7 @@ export function BrowserView({
                         data-testid={`browser-zoom-${Math.round(level * 100)}`}
                         onClick={() => setZoom(level)}
                         className={cn(
-                          "h-6 rounded-full border px-1 font-mono text-2xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                          "h-6 rounded-[8px] border px-1 font-mono text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           zoom === level
                             ? "border-accent/60 bg-selected text-foreground"
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
@@ -1558,7 +1559,7 @@ export function BrowserView({
                             : "border-hairline bg-well text-muted-foreground hover:text-foreground",
                         )}
                       >
-                        {fmt === "png" ? "PNG (Crisp)" : "JPEG (Fast)"}
+                        {fmt === "png" ? "PNG (crisp)" : "JPEG (fast)"}
                       </button>
                     ))}
                   </div>
@@ -1658,7 +1659,7 @@ export function BrowserView({
           </>
         )}
 
-        <WithTooltip label="Inspect React components and send annotations to the composer">
+        {inspecting && (<WithTooltip label="Inspect React components and send annotations to the composer">
           <Button
             type="button"
             variant={inspecting ? "secondary" : "ghost"}
@@ -1668,7 +1669,7 @@ export function BrowserView({
             onClick={toggleInspect}
             data-testid="browser-inspect-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+              "h-7 shrink-0 gap-1.5 rounded-[9px] text-xs font-medium @max-[460px]/browser-toolbar:hidden",
               "px-2 @[640px]/browser-toolbar:px-2.5",
               inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
             )}
@@ -1676,7 +1677,7 @@ export function BrowserView({
             <Crosshair className="size-3.5" />
             <span className="hidden @[640px]/browser-toolbar:inline">Inspect</span>
           </Button>
-        </WithTooltip>
+        </WithTooltip>)}
 
         <WithTooltip label="Annotate page and send notes to the agent">
           <Button
@@ -1688,7 +1689,7 @@ export function BrowserView({
             onClick={toggleAnnotate}
             data-testid="browser-notes-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+              "h-7 shrink-0 gap-1.5 rounded-[9px] text-xs font-medium @max-[460px]/browser-toolbar:hidden",
               "px-2 @[640px]/browser-toolbar:px-2.5",
               annotating && "bg-selected text-foreground shadow-hairline",
             )}
@@ -1701,8 +1702,7 @@ export function BrowserView({
           </Button>
         </WithTooltip>
 
-        {!isArtifact && (
-          <WithTooltip label="Toggle Console & Network drawer">
+        {!isArtifact && (consoleOpen || consoleIssueCount > 0) && (<WithTooltip label="Toggle Console & Network drawer">
             <Button
               type="button"
               variant={consoleOpen ? "secondary" : "ghost"}
@@ -1712,7 +1712,7 @@ export function BrowserView({
               onClick={() => setConsoleOpen((v) => !v)}
               data-testid="browser-console-button"
               className={cn(
-                "h-7 shrink-0 gap-1 rounded-full text-xs font-medium @max-[460px]/browser-toolbar:hidden",
+                "h-7 shrink-0 gap-1 rounded-[9px] text-xs font-medium @max-[460px]/browser-toolbar:hidden",
                 "px-2 @[640px]/browser-toolbar:px-2.5",
                 consoleOpen && "bg-selected text-foreground shadow-hairline",
               )}
@@ -1723,7 +1723,7 @@ export function BrowserView({
                 <span
                   data-testid="browser-console-badge"
                   className={cn(
-                    "inline-flex min-w-4 items-center justify-center rounded-full px-1 font-mono text-3xs font-semibold tabular-nums",
+                    "inline-flex min-w-4 items-center justify-center rounded-[9px] px-1 font-mono text-3xs font-semibold tabular-nums",
                     errorCount > 0
                       ? "bg-destructive/15 text-destructive"
                       : "bg-warning/15 text-warning",
@@ -1733,68 +1733,15 @@ export function BrowserView({
                 </span>
               )}
             </Button>
-          </WithTooltip>
+          </WithTooltip>)}
+
+
+        {paused && (
+          <Button type="button" variant="secondary" size="xs" aria-label="Resume preview" onClick={() => setPaused(false)} className="h-7 shrink-0">
+            <Play /> Resume
+          </Button>
         )}
 
-        {!isArtifact && (
-          <WithTooltip label="Send screenshot to chat">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Send screenshot to chat"
-              data-testid="browser-screenshot-button"
-              disabled={!hasFrame || sendingScreenshot}
-              onClick={() => void handleSendScreenshot()}
-              className="@max-[780px]/browser-toolbar:hidden"
-            >
-              <Camera />
-            </Button>
-          </WithTooltip>
-        )}
-
-        <WithTooltip label={copiedUrl ? "Copied URL" : "Copy URL"}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={copiedUrl ? "Copied URL" : "Copy URL"}
-            data-testid="browser-copy-url-button"
-            disabled={!effectiveUrl}
-            onClick={() => void handleCopyUrl()}
-            className="@max-[780px]/browser-toolbar:hidden"
-          >
-            {copiedUrl ? <Check className="text-success" /> : <Copy />}
-          </Button>
-        </WithTooltip>
-
-        <WithTooltip label={paused ? "Resume preview" : "Pause preview"}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={paused ? "Resume preview" : "Pause preview"}
-            aria-pressed={paused}
-            onClick={() => setPaused((v) => !v)}
-            className="@max-[780px]/browser-toolbar:hidden"
-          >
-            {paused ? <Play /> : <Pause />}
-          </Button>
-        </WithTooltip>
-
-        <WithTooltip label="Open in your browser">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Open in browser"
-            disabled={!/^https?:/i.test(page.url)}
-            onClick={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))}
-            className="@max-[780px]/browser-toolbar:hidden"
-          >
-            <ExternalLink />
-          </Button>
-        </WithTooltip>
 
         <DropdownMenu>
           <WithTooltip label="More browser actions">
@@ -1814,7 +1761,7 @@ export function BrowserView({
                 {(notes.length > 0 || consoleIssueCount > 0) && (
                   <span
                     data-testid={notes.length > 0 ? "browser-overflow-notes-badge" : "browser-overflow-console-badge"}
-                    className="absolute -top-0.5 -right-0.5 grid size-3.5 place-items-center rounded-full bg-destructive font-mono text-3xs font-semibold text-destructive-foreground tabular-nums @[460px]/browser-toolbar:hidden"
+                    className="absolute -top-0.5 -right-0.5 grid size-3.5 place-items-center rounded-[9px] bg-destructive font-mono text-3xs font-semibold text-destructive-foreground tabular-nums @[460px]/browser-toolbar:hidden"
                   >
                     {notes.length > 0 ? notes.length : errorCount > 0 ? errorCount : warningCount}
                   </span>
@@ -1854,14 +1801,14 @@ export function BrowserView({
                 <Monitor /> Viewport &amp; zoom ({viewportBadge})
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onSelect={toggleInspect}>
+            <DropdownMenuItem data-testid="browser-overflow-inspect" onSelect={toggleInspect}>
               <Crosshair /> {inspecting ? "Stop inspecting" : "Inspect elements"}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={toggleAnnotate}>
               <MessageSquarePlus /> {annotating ? "Close notes" : `Notes${notes.length > 0 ? ` (${notes.length})` : ""}`}
             </DropdownMenuItem>
             {!isArtifact && (
-              <DropdownMenuItem onSelect={() => setConsoleOpen((v) => !v)}>
+              <DropdownMenuItem data-testid="browser-overflow-console" onSelect={() => setConsoleOpen((v) => !v)}>
                 <Terminal /> {consoleOpen ? "Hide console" : `Console & network${consoleIssueCount > 0 ? ` (${consoleIssueCount})` : ""}`}
               </DropdownMenuItem>
             )}
@@ -1900,7 +1847,7 @@ export function BrowserView({
             <DropdownMenuItem disabled={!effectiveUrl} onSelect={() => void handleCopyUrl()}>
               {copiedUrl ? <Check /> : <Copy />} {copiedUrl ? "Copied URL" : "Copy URL"}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setPaused((v) => !v)}>
+            <DropdownMenuItem data-testid="browser-overflow-pause" onSelect={() => setPaused((v) => !v)}>
               {paused ? <Play /> : <Pause />} {paused ? "Resume preview" : "Pause preview"}
             </DropdownMenuItem>
             {onOpenImport && (
@@ -2066,7 +2013,7 @@ export function BrowserView({
             />
             <span
               data-testid="browser-find-count"
-              className="shrink-0 px-1 font-mono text-2xs text-muted-foreground tabular-nums"
+              className="shrink-0 px-1 font-mono text-xs text-muted-foreground tabular-nums"
             >
               {findResult.current} / {findResult.total}
             </span>
@@ -2084,7 +2031,7 @@ export function BrowserView({
                   void runFind(findQuery, { forward: true, findNext: false, matchCase: next });
                 }
               }}
-              className="h-6 w-6 text-2xs font-medium"
+              className="h-6 w-6 text-xs font-medium"
             >
               Aa
             </Button>
@@ -2199,7 +2146,7 @@ export function BrowserView({
         />
       )}
 
-      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-hairline bg-card px-3 text-2xs text-muted-foreground">
+      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-hairline bg-card px-3 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={page.title || page.url}>
           {page.title || page.url}
         </span>
@@ -2231,7 +2178,7 @@ export function BrowserView({
                   type="button"
                   data-testid="browser-profile-pill"
                   aria-label={`Switch browser profile (current: ${page.profileId})`}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-veil-raised px-2 py-0.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-selected hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <KeyRound className="size-2.5" aria-hidden />
                   <span>{page.profileId}</span>
@@ -2316,7 +2263,7 @@ export function BrowserView({
         ) : (
           <span
             data-testid="browser-profile-pill"
-            className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint"
+            className="shrink-0 rounded-[6px] bg-veil-raised px-2 py-0.5 text-xs text-faint"
           >
             {page.profileId}
           </span>

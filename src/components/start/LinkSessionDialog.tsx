@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Facts } from "@/components/ui/page";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cancelLinkSession, startLinkSession, useLinkSessionRequest } from "@/lib/linkSessionStart";
 
 /**
@@ -39,44 +40,38 @@ export function LinkSessionDialog() {
       <DialogContent
         data-link-session-dialog=""
         showClose={false}
-        width="max-w-[26rem]"
-        className="p-0"
+        width="max-w-[28rem]"
         // Opened by another app, it starts on Cancel: a keypress meant for that app never starts a session.
         onOpenAutoFocus={(event) => { event.preventDefault(); cancel.current?.focus(); }}
       >
-        <div className="px-4 pt-4">
-          <DialogTitle className="text-sm font-semibold">Start a session from a link?</DialogTitle>
-          <DialogDescription className="mt-1 text-xs text-muted-foreground">A link wants to start a session.</DialogDescription>
-          <dl aria-label="The session the link asks for" className="mt-2 grid grid-cols-[58px_minmax(0,1fr)] gap-y-1 rounded-md border border-border bg-raised px-2.5 py-2 text-xs">
-            <dt className="text-faint">Project</dt>
-            <dd className="truncate" title={project.path}>{project.name}</dd>
-            <dt className="text-faint">Branch</dt>
-            <dd className={isGit && branch ? "truncate font-mono" : "truncate text-muted-foreground"}>{branchText}</dd>
-            {link.linear && (
-              <>
-                <dt className="text-faint">Issue</dt>
-                <dd className="truncate" data-link-issue="">
-                  {issue ? <><span className="font-mono">{issue.identifier}</span> {issue.title}</> : reading ? <span className="text-muted-foreground">Reading {link.linear}…</span> : <span className="font-mono">{link.linear}</span>}
-                </dd>
-              </>
-            )}
-            {link.prompt && (
-              <>
-                <dt className="text-faint">Prompt{lines > 1 && <span className="block text-2xs" data-link-prompt-lines="">{lines} lines</span>}</dt>
-                <dd className="max-h-32 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]" data-link-prompt="">{link.prompt}</dd>
-              </>
-            )}
-          </dl>
-          {isGit && <p className="mt-2 text-xs text-muted-foreground">Merge when green stays off for a session started from a link.</p>}
-          {(blocked || error) && <p role="alert" className="mt-2 text-xs leading-[18px] text-destructive [overflow-wrap:anywhere]">{error ?? blocked}</p>}
+        <DialogHeader>
+          <DialogTitle>Start a session from a link?</DialogTitle>
+          <DialogDescription>Something outside TerminalX asks for this. Read it before you start.</DialogDescription>
+        </DialogHeader>
+        <div aria-label="The session the link asks for" role="group">
+          <Facts className="text-xs" facts={[
+            { label: "Project", value: <span className="block truncate" title={project.path}>{project.name}</span> },
+            { label: "Branch", value: <span className={isGit && branch ? "block truncate font-mono" : "text-muted-foreground"}>{branchText}</span> },
+            !!link.linear && { label: "Issue", value: <span className="block truncate" data-link-issue="">
+              {issue ? <><span className="font-mono">{issue.identifier}</span> {issue.title}</> : reading ? <span className="text-muted-foreground">Reading {link.linear}…</span> : <span className="font-mono">{link.linear}</span>}
+            </span> },
+          ]} />
+          {link.prompt && (
+            <div className="mt-4">
+              <p className="text-xs text-muted-foreground">Prompt{lines > 1 && <span data-link-prompt-lines=""> · {lines} lines</span>}</p>
+              <div className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere] scrollbar-thin" data-link-prompt="">{link.prompt}</div>
+            </div>
+          )}
+          {isGit && <p className="mt-4 text-xs text-muted-foreground">Merge when green stays off for a session started from a link.</p>}
+          {(blocked || error) && <p role="alert" className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">{error ?? blocked}</p>}
         </div>
-        <div className="mt-1 flex justify-end gap-2 px-4 py-3">
-          <Button ref={cancel} variant="outline" size="sm" className="text-muted-foreground" disabled={busy} onClick={cancelLinkSession}>Cancel</Button>
-          <Button variant="accent" size="sm" disabled={busy || reading || arming || !!blocked} aria-busy={busy || undefined} onClick={() => void startLinkSession(id)}>
+        <DialogFooter>
+          <Button ref={cancel} variant="ghost" disabled={busy} onClick={cancelLinkSession}>Cancel</Button>
+          <Button disabled={busy || reading || arming || !!blocked} aria-busy={busy || undefined} onClick={() => void startLinkSession(id)}>
             {busy && <ProcessingMark size="icon" tone="current" decorative />}
             Create session
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

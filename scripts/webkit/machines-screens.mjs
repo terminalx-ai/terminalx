@@ -338,10 +338,7 @@ try {
 
       // 21.01: the sidebar's sections and the overview with every machine.
       await page.getByRole("button", { name: /^(Overview|Dashboard)/ }).first().click();
-      // The overview's view is chosen in its Display menu since PRO-385 (02.15).
-      await page.getByRole("button", { name: "Display", exact: true }).click();
-      await page.getByRole("button", { name: "Table", exact: true }).click();
-      await page.keyboard.press("Escape");
+      await page.getByRole("radio", { name: "Table", exact: true }).click();
       await page.locator("tbody tr[data-session]").nth(6).waitFor();
       await page.waitForTimeout(300);
       await take(page, "21.01-sidebar-overview", "21.01.png");
@@ -384,7 +381,7 @@ try {
       await take(page, "21.07-new-session-where", "21.07.png");
       const m = await measure(page);
       failed += report(`21.07 new session, Where it runs (${mode})`, {
-        ...common(m, [/this (mac|computer)/i, "Runs on this machine", "Remote", "SSH Host", "Mac mini", "dev-server", /Add SSH host/]),
+        ...common(m, [/this (mac|computer)/i, "Runs on this machine", "Remote", "SSH host", "Mac mini", "dev-server", /Add SSH host/]),
       }, { small: m.small });
       await page.close();
     }
@@ -396,7 +393,7 @@ try {
       await sidebar(page);
       await page.waitForTimeout(500);
       const sections = await page.locator('[data-testid="machines-section"]').count();
-      const { settings } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
+      const { settings } = await openSettingsSection(page, "Updates and devices", { subTab: "Machines and SSH" });
       await settings.getByTestId("machines-first-run").waitFor();
       await page.waitForTimeout(300);
       await take(page, "21.02-first-run", "21.02.png");
@@ -416,7 +413,7 @@ try {
     {
       const page = await world(true);
       await sidebar(page);
-      const { settings } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
+      const { settings } = await openSettingsSection(page, "Updates and devices", { subTab: "Machines and SSH" });
       await settings.getByTestId("machines-settings").waitFor();
       // The card says its state itself since the designed page (PRO-349, #1029): ci-box's reads Needs update.
       await settings.locator('[data-testid="paired-machine"][data-machine="m-ci"][data-state="needsUpdate"]').getByText("Needs update", { exact: true }).waitFor();

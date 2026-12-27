@@ -1,3 +1,4 @@
+import { midSentence } from "@/lib/midSentence";
 import { basename } from "@/lib/paths";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -9,9 +10,9 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
-import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Network, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ArrowUp, AtSign, Bug, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, FileText, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Network, Paperclip, Plus, Settings, ShieldCheck, SlashSquare, X, Zap } from "@/icons";
 import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -61,7 +62,7 @@ import { useCloudModelClient, useRuntimeModels } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { chooseMode } from "@/lib/dialogs";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
+import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
 import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
@@ -108,6 +109,7 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 import { openLocalProject, openProjectStart } from "@/lib/projectStart";
 import { keycaps, matchesShortcut, useKeymap, joinKeycaps } from "@/lib/shortcuts";
 import { stopDictation } from "@/lib/dictation";
+import { starterTasks, useTopEntries, type StarterTask } from "@/lib/starterTasks";
 import { cn } from "@/lib/cn";
 import { ORCHESTRATE_TITLE, orchestratePrompt, useOrchestrateOffered } from "@/lib/orchestrateStart";
 import { showRunView } from "@/lib/orchestration";
@@ -150,11 +152,6 @@ function setupScriptSummary(script: string | undefined): string | null {
   return lines.length ? lines[0] + (lines.length > 1 ? " …" : "") : null;
 }
 
-/** Subtle top-center radial backdrop glow for the full-screen New Session / Home view. */
-const HOME_GLOW_STYLE = {
-  background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
-} as const;
-
 /** Solid monochrome TerminalX geometric mark centered above the Home / New Session heading. */
 function TerminalXEmblem({ className }: { className?: string }) {
   return (
@@ -188,72 +185,22 @@ function TerminalXEmblem({ className }: { className?: string }) {
   );
 }
 
-/** Deterministic subtle starry particle field rising above the full-screen Home composer. */
-const HOME_STAR_POINTS: readonly [number, number, number, number][] = [
-  [8, 72, 1.1, 0.35], [14, 58, 0.8, 0.22], [19, 84, 1.3, 0.4], [24, 66, 0.9, 0.25],
-  [29, 78, 1.0, 0.3], [33, 52, 0.8, 0.2], [38, 88, 1.4, 0.45], [42, 62, 1.0, 0.28],
-  [47, 74, 1.2, 0.38], [51, 48, 0.8, 0.18], [55, 82, 1.3, 0.42], [60, 68, 0.9, 0.26],
-  [64, 90, 1.5, 0.48], [68, 56, 1.0, 0.3], [73, 76, 1.2, 0.38], [77, 64, 0.9, 0.24],
-  [82, 86, 1.3, 0.42], [86, 54, 0.8, 0.2], [91, 70, 1.1, 0.32], [95, 80, 1.0, 0.28],
-  [12, 92, 1.0, 0.3], [27, 94, 1.2, 0.36], [45, 95, 1.1, 0.34], [58, 93, 1.4, 0.44],
-  [71, 91, 1.2, 0.36], [84, 94, 1.0, 0.3], [22, 44, 0.7, 0.16], [49, 40, 0.8, 0.16],
-  [75, 42, 0.7, 0.16], [62, 46, 0.9, 0.18], [36, 70, 0.8, 0.22], [66, 79, 1.1, 0.35],
-];
+const STARTER_ICONS: Record<StarterTask["id"], typeof FileCode2> = {
+  "web-app": FileCode2, "plan-idea": MessageCircle, script: FileCode2, conflicts: GitFork, "review-changes": GitPullRequest,
+  "review-branch": GitPullRequest, "explore-codebase": FolderGit2, "find-bug": Bug, "first-tests": ShieldCheck, readme: FileText,
+};
 
-function HomeStarfieldBackdrop() {
+/** One action in the + popover. It is a plain button: the popover holds switches and lists too, so it is no menu. */
+function PlusRow({ icon: Icon, label, hint, on, className, ...props }: { icon: typeof FileCode2; label: string; hint?: string; on?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <svg
-      aria-hidden="true"
-      data-testid="home-starfield"
-      viewBox="0 0 1000 320"
-      preserveAspectRatio="xMidYMax slice"
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-80 w-full text-foreground opacity-80"
-    >
-      {HOME_STAR_POINTS.map(([cx, cy, r, opacity], idx) => (
-        <circle key={idx} cx={cx * 10} cy={cy * 3.2} r={r * 1.15} fill="currentColor" fillOpacity={opacity} />
-      ))}
-    </svg>
+    <button type="button" aria-pressed={on} {...props}
+      className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-xs outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
+      <Icon className={cn("size-4 shrink-0", on ? "text-foreground" : "text-muted-foreground")} aria-hidden />
+      <span className="min-w-0 flex-1">{label}</span>
+      {hint && <span className="font-mono text-xs text-faint">{hint}</span>}
+      {on && <Check className="size-3.5 shrink-0" aria-hidden />}
+    </button>
   );
-}
-
-interface HomeStarterPrompt {
-  id: string;
-  label: string;
-  prompt: string;
-  icon: "webapp" | "explore" | "review";
-  selectToken?: string;
-}
-
-const HOME_STARTER_PROMPTS: readonly HomeStarterPrompt[] = [
-  {
-    id: "web-app",
-    label: "Build me a web app",
-    prompt: "Build me a web app that does <describe your app>",
-    icon: "webapp",
-    selectToken: "<describe your app>",
-  },
-  {
-    id: "explore-codebase",
-    label: "Explore and explain this codebase",
-    prompt: "Walk me through this repository's architecture, key entry points, and how to run tests",
-    icon: "explore",
-  },
-  {
-    id: "review-changes",
-    label: "Review my recent changes",
-    prompt: "Review my current branch changes for bugs, regressions, and missing tests",
-    icon: "review",
-  },
-];
-
-function HomeStarterIcon({ kind }: { kind: HomeStarterPrompt["icon"] }) {
-  if (kind === "webapp") {
-    return <FileCode2 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
-  }
-  if (kind === "explore") {
-    return <FolderGit2 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
-  }
-  return <GitPullRequest aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 }
 
 /** The dialog's unsent prompt (see `modal`). */
@@ -811,8 +758,8 @@ export function NewSessionView({
   const onAccount = accountId ? { account: accountId } : {};
   const pipelineLaunch = usePipelineLaunch(machine ? null : cloud?.project?.key ?? project?.path ?? null,
     cloud?.project ? cloudPipelineSettings(cloud.project.key) : pipelineSettings(project),
-    projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the workspace starts." : undefined,
-    cloud ? "Cloud workspaces require a person to merge." : undefined,
+    projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the VM starts." : undefined,
+    cloud ? "Cloud VMs require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
     // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
     issue ? "issue" : cloud ? "unattended" : outsideCode ? "outside" : "session");
@@ -930,12 +877,15 @@ export function NewSessionView({
     takeNewSessionPrompt?.(pendingPrompt.nonce);
     setText(pendingPrompt.text);
     const end = pendingPrompt.text.length;
-    setCaret(end);
+    // A prompt with a part left to fill in, <like this>, arrives with that part selected.
+    const blank = /<[^<>\n]+>/.exec(pendingPrompt.text);
+    setCaret(blank ? blank.index + blank[0].length : end);
     const focusComposer = () => {
       const field = ref.current;
       if (!field) return;
       field.focus();
-      field.setSelectionRange(end, end);
+      if (blank) field.setSelectionRange(blank.index, blank.index + blank[0].length);
+      else field.setSelectionRange(end, end);
     };
     focusComposer();
     const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(focusComposer) : null;
@@ -1222,7 +1172,7 @@ export function NewSessionView({
     try {
       if (plan.kind === "create") {
         // The limits are still checked first; the wait reads as one step, the create the person asked for.
-        setStarting("Creating the workspace…");
+        setStarting("Creating the VM…");
         const request = cloudRequest(promptOverride);
         const prepared = pending && retryingCloudCreate ? pending
           : placement.startsNew && placement.quote && placement.idleOptions ? await prepareCloudCreate(project, request, {
@@ -1241,7 +1191,7 @@ export function NewSessionView({
         setText("");
         launchSeen.current = false;
         setLaunching({ orgId: prepared.orgId, workspaceId: snapshot.workspace.id, projectKey: project.key });
-        setStarting("Starting the workspace…");
+        setStarting("Starting the VM…");
         held = true;
       } else {
         const draftText = promptOverride ?? text;
@@ -1263,7 +1213,7 @@ export function NewSessionView({
         let req = cloudRequest(promptOverride);
         let launchedCloudSwarm: SwarmSnapshot | null = null;
         if (parsedSwarm && remoteSwarmClient) {
-          setStarting("Starting Swarm…");
+          setStarting("Starting the team…");
           const bootstrapped = await bootstrapNewSessionSwarm(
             parsedSwarm,
             undefined,
@@ -1309,7 +1259,7 @@ export function NewSessionView({
         const why = item && resumeFailed(item) && item.latestOperation?.errorCode ? ` ${operationFailureText(item.latestOperation)}` : "";
         showCloudError(new Error(`${name} did not start.${why} Your message is kept here.`), project.orgId);
       } else if (code === "cloud_workspace_still_starting" && plan.kind !== "create") {
-        showCloudError(new Error(`${plan.node.item.workspace.name} is still starting. Your message is kept here: send it again when the workspace is ready.`), project.orgId);
+        showCloudError(new Error(`${plan.node.item.workspace.name} is still starting. Your message is kept here: send it again when the VM is ready.`), project.orgId);
       } else if (code !== "cloud_wait_stopped") showCloudError(e, project.orgId);
     } finally {
       setResuming(null);
@@ -1343,11 +1293,11 @@ export function NewSessionView({
     if (item.workspace.launch?.sessionId) return release();
     const phase = phaseOf(item);
     if (phase === "failed") return release(failureMessage(item));
-    if (phase === "canceled") return release("The workspace's start was canceled.");
+    if (phase === "canceled") return release("The VM's start was canceled.");
     // Up with no first session to open (an older server): the sidebar row is the way in.
     if (phase === "running") return release();
     const label = PHASES.find((entry) => entry.id === phase)?.label ?? "Starting";
-    setStarting(`Starting the workspace: ${label.toLowerCase()}…`);
+    setStarting(`Starting the VM: ${midSentence(label)}…`);
   }, [launching, catalog, launchProjectKey]);
 
   /**
@@ -1586,7 +1536,7 @@ export function NewSessionView({
             images: images.map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
             files: files.map(({ name }) => ({ name })),
             startedAt: Date.now(),
-            error: `Swarm did not start: ${reason}. The message is back in the composer.`,
+            error: `The team did not start: ${reason}. The message is back in the composer.`,
           });
           const typed = getDraft(tabId).trim();
           setDraft(tabId, typed ? `${promptText}\n\n${typed}` : promptText);
@@ -1652,8 +1602,8 @@ export function NewSessionView({
     if (!swarmAllowed && (machine || cloud) && parseSwarmCommand(draftText) !== null) {
       setError(
         cloud
-          ? "Swarm multi-agent orchestration runs on local workspaces. Switch to This Computer to launch a Swarm, or send a regular prompt on Cloud VM."
-          : `Swarm multi-agent orchestration runs on local workspaces. Switch to This Computer to launch a Swarm, or send a regular prompt on ${machine?.name ?? "this machine"}.`,
+          ? "A team of agents works only on this computer. Switch to This computer to start one, or send without /swarm to run on the cloud VM."
+          : `A team of agents works only on this computer. Switch to This computer to start one, or send without /swarm to run on ${machine?.name ?? "this machine"}.`,
       );
       return;
     }
@@ -1847,7 +1797,7 @@ export function NewSessionView({
         const message = stage === "pipeline"
           ? `Automation did not start: ${reason}. The message is back in the composer: send it to go on without automation.`
           : stage === "swarm"
-            ? `Swarm did not start: ${reason}. The message is back in the composer.`
+            ? `The team did not start: ${reason}. The message is back in the composer.`
             : `${reason}. The message is back in the composer.`;
         reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
         optimisticHost.reconcile(optId, s);
@@ -1938,7 +1888,7 @@ export function NewSessionView({
       const rows = placement.rows.filter(({ orgId }) => orgId === section.orgId);
       if (cloud?.project?.orgId === section.orgId && defaultCloudPlan && defaultCloudPlan.kind !== "create") {
         return [{ orgId: section.orgId, orgName: section.orgName, startKey: cloud.project.key, projectCount: 0, locked: null,
-          detail: `${defaultCloudPlan.kind === "wake" ? "Resume" : "Use"} ${defaultCloudPlan.node.item.workspace.name}` }, ...rows.filter(({ provider }) => provider)];
+          detail: `${defaultCloudPlan.kind === "wake" ? "Wake" : "Use"} ${defaultCloudPlan.node.item.workspace.name}` }, ...rows.filter(({ provider }) => provider)];
       }
       return rows;
     }
@@ -1983,7 +1933,7 @@ export function NewSessionView({
   const launchProgress = useCloudStart(undefined, launching?.projectKey === launchProjectKey ? launching : null);
   const hasProject = !!project || !!cloud || !!machine;
   const branchInfo = projectless || !hasProject ? null : cloud ? (whereShown ? null : (
-    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
+    <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud VM of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
   )) : !isGit ? (
@@ -2051,7 +2001,7 @@ export function NewSessionView({
   const effortText = menuSelection.effort ? (EFFORT_LABEL[menuSelection.effort] ?? menuSelection.effort) : null;
   const permission = PERMISSION_MODES.find((m) => m.id === menuSelection.mode);
   const modeText = permission?.label ?? menuSelection.mode;
-  const bypass = modeIsUnguarded(menuSelection.mode);
+  const swarmDraftActive = parseSwarmCommand(text) !== null;
 
   const firstName = account.state === "signed-in"
     ? (account.identity?.name?.trim().split(/\s+/)[0] || null)
@@ -2060,7 +2010,16 @@ export function NewSessionView({
     ? `Hey ${firstName}, what should we build today?`
     : "What should we build today?";
 
-  const pickStarterPrompt = (item: HomeStarterPrompt) => {
+  // What fits this project now. A project elsewhere cannot be looked into from here, so it gets the general ones.
+  const topEntries = useTopEntries(!remote && !projectless && project ? project.path : null);
+  const starters = starterTasks({
+    project: projectless ? null : remote ? { kind: "git" } : project ?? null,
+    status: remote ? null : status,
+    entries: remote ? null : topEntries,
+    worked: !remote && !!project && (store.sessions ?? []).some((session) => session.projectPath === project.path && !session.archived),
+  });
+
+  const pickStarterPrompt = (item: StarterTask) => {
     updateText(item.prompt);
     const tokenStart = item.selectToken ? item.prompt.indexOf(item.selectToken) : -1;
     const start = tokenStart >= 0 ? tokenStart : item.prompt.length;
@@ -2079,15 +2038,6 @@ export function NewSessionView({
 
   return (
     <div className={cn("relative flex min-h-0 flex-col", !modal && "h-full overflow-hidden")} data-quick-start={quick ? "" : undefined}>
-      {!modal && (
-        <div
-          aria-hidden
-          data-testid="home-radial-glow"
-          className="pointer-events-none absolute inset-x-0 top-0 h-80"
-          style={HOME_GLOW_STYLE}
-        />
-      )}
-      {!compact && !modal && <HomeStarfieldBackdrop />}
       <div
         className={cn(
           "@container relative flex min-h-0 flex-1 flex-col",
@@ -2099,32 +2049,28 @@ export function NewSessionView({
           {/* Centered monochrome emblem + greeting in full-screen Home / New Session view. */}
           {!compact && !modal && (
             <header className="mb-7 flex flex-col items-center text-center" data-testid="new-session-heading">
-              <TerminalXEmblem className="mb-4 size-14 text-foreground" />
-              <h1 className="text-3xl font-semibold leading-tight tracking-tight text-foreground">
+              <TerminalXEmblem className="mb-3 size-10 text-foreground" />
+              <h1 className="text-2xl font-semibold tracking-tight text-balance text-foreground">
                 {homeGreeting}
               </h1>
-              <p className="mt-1.5 text-sm text-muted-foreground">
-                Start a task, explore a repository, or launch an agent
-              </p>
             </header>
           )}
           <DictationStatus dictation={dictation} />
 
-          {/* Two-layer quiet composer card: outer subtle tray (20px) with subtle top-edge highlight wrapping the inner rounded textarea box (16px). */}
+          {/* One surface: where it runs at the top, the prompt, then how it runs. Only spacing keeps them apart. */}
           <div
             className={cn(
-              "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline-strong bg-frame p-1 shadow-surface",
-              !modal && "border-t-foreground/20 shadow-[inset_0_1px_0_0_color-mix(in_oklab,var(--foreground)_14%,transparent)]",
-              modal && "border-border shadow-2xl",
-              attach.dragging && "ring-2 ring-accent/60",
+              "relative overflow-hidden rounded-composer border-[0.5px] border-hairline-strong bg-composer shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+              currentSwarmProblem && "border-destructive/70 focus-within:border-destructive/70",
+              attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
             )}
             data-composer-box
             {...attach.dropZoneProps}
           >
             <DropHint dragging={attach.dragging} />
 
-            {/* Top tray: ONLY project pill and branch pill (plus active picked item or remote placement when applicable). */}
-            <div className={cn("flex min-h-9 flex-wrap items-center gap-1 px-2 py-0.5")} data-testid="new-session-header">
+            {/* Where: the computer, the project, the branch it starts from, and what was picked to start from. */}
+            <div className="flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2" data-testid="new-session-header">
               {whereMenu}
               {machine ? (
                 <>
@@ -2284,9 +2230,9 @@ export function NewSessionView({
                     <div className="flex h-7 shrink-0 items-center rounded-md bg-info/10 text-xs text-info" data-testid="picked-orchestrate" title={ORCHESTRATE_TITLE}>
                       <span className="flex h-full items-center gap-1.5 pl-2 pr-1">
                         <Zap className="size-[13px] shrink-0" aria-hidden />
-                        Orchestrate
+                        Plan a run
                       </span>
-                      <button type="button" aria-label="Remove Orchestrate" disabled={busy} onClick={() => setOrchestrateAgain(false)} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
+                      <button type="button" aria-label="Remove Plan a run" disabled={busy} onClick={() => setOrchestrateAgain(false)} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                         <X className="size-3" aria-hidden />
                       </button>
                     </div>
@@ -2321,19 +2267,13 @@ export function NewSessionView({
             </div>
 
             {outsideCode && !remote && (
-              <p role="note" data-testid="outside-code-start" className="px-2 pb-1.5 text-xs text-muted-foreground">
+              <p role="note" data-testid="outside-code-start" className="px-4 pb-1.5 text-xs text-muted-foreground">
                 This is code from <span className="text-foreground">{outsideCode}</span>. Setup, Git hooks, the project's Claude and Codex settings and private files wait until you run the setup there, the agent asks before it acts, and Auto PR starts off.
               </p>
             )}
 
-            {/* Inner rounded textarea box (16px, 0.5px rim). */}
-            <div
-              className={cn(
-                "relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20",
-                currentSwarmProblem && "border-destructive/70 focus-within:border-destructive/70",
-              )}
-            >
-              <div className="relative px-3.5 pb-1.5 pt-3">
+            <div className="relative">
+              <div className="relative px-4 pb-1.5 pt-2">
                 {prMention.menu}
                 {slashPicker.menu}
                 {picker.menu}
@@ -2412,7 +2352,7 @@ export function NewSessionView({
                 )}
               </div>
 
-              {/* Clean bottom row: +, Model selector, and Bypass toggle on the left; Mic and circular → submit on the right. */}
+              {/* How: what to add, the model, Auto PR; then permissions, the microphone and send. */}
               <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
                 {!remote && <AttachButton attach={attach} disabled={busy} hideButton />}
                 <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
@@ -2424,7 +2364,7 @@ export function NewSessionView({
                         size="icon-sm"
                         aria-label="Add context and options"
                         data-testid="new-session-add-context"
-                        className="relative size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                        className="relative size-7 shrink-0 rounded-[9px] text-muted-foreground hover:bg-veil-raised hover:text-foreground"
                         disabled={busy}
                       >
                         <Plus className="size-4" />
@@ -2439,140 +2379,54 @@ export function NewSessionView({
                       collisionPadding={12}
                       sticky="always"
                       data-testid="new-session-plus-popover"
-                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
                     >
-                      <div className="flex flex-col gap-0.5">
-                        {!remote && (
-                          <button
-                            type="button"
-                            data-testid="new-session-attach-action"
-                            onClick={() => {
-                              setPlusMenuOpen(false);
-                              void attach.chooseFiles();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                          >
-                            <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                            <span className="flex-1">Attach files or images</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          data-testid="new-session-slash-trigger"
-                          onClick={() => {
-                            setPlusMenuOpen(false);
-                            slashPicker.startSlash();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                        >
-                          <SlashSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                          <span className="flex-1">Slash commands</span>
-                          <span className="font-mono text-2xs text-faint">/</span>
-                        </button>
-                        {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
-                          <button
-                            type="button"
-                            data-testid="new-session-mention-trigger"
-                            onClick={() => {
-                              setPlusMenuOpen(false);
-                              picker.startMention();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                          >
-                            <AtSign className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                            <span className="flex-1">Mention a file</span>
-                            <span className="font-mono text-2xs text-faint">@</span>
-                          </button>
-                        )}
-                      </div>
-                      {/* Dictation fills the prompt, which a cloud draft has too: offered there as well as here. */}
-                      {dictation.available !== false && (
-                        <div className="flex flex-col gap-0.5">
-                          <button
-                            type="button"
-                            data-testid="new-session-dictate-action"
-                            onClick={() => {
-                              setPlusMenuOpen(false);
-                              dictation.toggle();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                          >
-                            <Mic className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                            <span className="flex-1">{dictation.dictating ? "Stop dictating" : "Dictate"}</span>
-                          </button>
-                        </div>
+                      {!remote && <PlusRow icon={Paperclip} label="Attach files or images" data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
+                      {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
+                        <PlusRow icon={AtSign} label="Mention a file" hint="@" data-testid="new-session-mention-trigger" onClick={() => { setPlusMenuOpen(false); picker.startMention(); }} />
                       )}
+                      <PlusRow icon={SlashSquare} label="Slash commands" hint="/" data-testid="new-session-slash-trigger" onClick={() => { setPlusMenuOpen(false); slashPicker.startSlash(); }} />
 
+                      {((localGit && project) || swarmAllowed) && <div className="mx-2.5 my-1.5 border-t border-hairline" />}
                       {localGit && project && (
                         <>
-                          {!remote && <div className="my-1.5 border-t border-hairline" />}
-                          <div className="flex flex-col gap-0.5">
-                            <button
-                              type="button"
-                              data-testid="start-from-menu-item"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                openStartFrom("prs");
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                            >
-                              <GitPullRequestArrow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="flex-1">Start from PR or branch…</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-testid="issue-chip"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                openStartFrom("issues");
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                            >
-                              <CircleDot className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="flex-1">Start from issue…</span>
-                            </button>
-                            {orchestrateShown && (
-                              <button
-                                type="button"
-                                disabled={!canSend}
-                                data-testid="orchestrate-menu-item"
-                                onClick={() => {
-                                  setPlusMenuOpen(false);
-                                  void create(true);
-                                }}
-                                className="flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
-                              >
-                                <span className="flex items-center gap-2 font-medium">
-                                  <Zap className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                                  Orchestrate
-                                </span>
-                                <span className="pl-5 text-2xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
-                              </button>
-                            )}
-                          </div>
+                          <PlusRow icon={GitPullRequestArrow} label="Start from a pull request or branch…" data-testid="start-from-menu-item" onClick={() => { setPlusMenuOpen(false); openStartFrom("prs"); }} />
+                          <PlusRow icon={CircleDot} label="Start from an issue…" data-testid="issue-chip" onClick={() => { setPlusMenuOpen(false); openStartFrom("issues"); }} />
+                          {orchestrateShown && <PlusRow icon={Zap} label="Plan a run" title={ORCHESTRATE_TITLE} disabled={!canSend} data-testid="orchestrate-menu-item" onClick={() => { setPlusMenuOpen(false); void create(true); }} />}
                         </>
                       )}
+                      {swarmAllowed && (
+                        <PlusRow icon={Network} label="Team mode" title="Splits the task between several agents" on={swarmDraftActive} data-testid="new-session-option-swarm"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            const next = toggleSwarmSlashPrefix(text);
+                            updateText(next);
+                            setSwarmError(null);
+                            ref.current?.focus({ preventScroll: true });
+                            requestAnimationFrame(() => {
+                              ref.current?.setSelectionRange(next.length, next.length);
+                              setCaret(next.length);
+                            });
+                          }}
+                        />
+                      )}
 
-                      {!machine && !projectless && isGit && (
+                      {!machine && !projectless && isGit && ((!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch))) || compact) && (
                         <>
-                          <div className="my-1.5 border-t border-hairline" />
-                          <div className="space-y-2 px-1 py-0.5" data-testid="worktree-section">
+                          <div className="mx-2.5 my-1.5 border-t border-hairline" />
+                          <div className="flex flex-col gap-2 px-2.5 py-1" data-testid="worktree-section">
                             {!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch)) && (
-                              <label className="flex items-start justify-between gap-3 rounded-lg px-1.5 py-1 text-xs">
-                                <span className="flex flex-col gap-0.5">
-                                  <span className="flex items-center gap-1.5 font-medium text-foreground">
-                                    <GitFork className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                                    {cloud ? "New worktree on the workspace" : `New worktree (${preset?.fromBranch ?? repoDefaultBase ?? "main"})`}
-                                  </span>
-                                  <span className="text-2xs text-faint">
+                              <label className="flex items-center justify-between gap-3 text-xs">
+                                <span className="min-w-0">
+                                  <span className="block text-foreground">Work on a copy</span>
+                                  <span className="block text-muted-foreground">
                                     {useWorktree
-                                      ? "A branch and folder of its own, named after the task."
+                                      ? "A new branch and folder, named after the task."
                                       : `Works directly on ${cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}.`}
                                   </span>
                                 </span>
                                 <Switch
-                                  size="sm"
-                                  aria-label={cloud ? "New worktree on the cloud workspace" : "Start on a new branch in a worktree"}
+                                  aria-label={cloud ? "New worktree on the cloud VM" : "Start on a new branch in a worktree"}
                                   checked={!!useWorktree}
                                   onCheckedChange={(on) => {
                                     if (cloud) setUseWorktree(on);
@@ -2581,101 +2435,17 @@ export function NewSessionView({
                                 />
                               </label>
                             )}
-                            <PipelineLaunchControls launch={pipelineLaunch} disabled={busy} plain />
+                            {/* With room, Auto PR has a button of its own in the row below. */}
+                            {compact && <PipelineLaunchControls launch={pipelineLaunch} disabled={busy} plain />}
                           </div>
                         </>
                       )}
 
-                      <div className="my-1.5 border-t border-hairline" />
-                      <div className="px-1 py-0.5" role="radiogroup" aria-label="Permissions" data-testid="agent-mode">
-                        <div className="flex items-center gap-1.5 px-1.5 pb-1 text-2xs font-medium uppercase tracking-wide text-faint">
-                          {bypass ? <TriangleAlert className="size-3 text-warning" aria-hidden /> : <ShieldCheck className="size-3" aria-hidden />}
-                          <span>Permissions · {bypass ? "Bypass" : modeText}</span>
-                        </div>
-                        {PERMISSION_MODES.map((m) => {
-                          const selected = m.id === menuSelection.mode;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => menuSelection.selectMode(m.id)}
-                              className={cn(
-                                "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                                selected && "bg-veil-card",
-                              )}
-                            >
-                              <span className="min-w-0 flex-1">
-                                <span className="block text-xs text-foreground">{m.label}</span>
-                                <span className="block text-2xs text-faint">{m.hint}</span>
-                              </span>
-                              {selected && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" aria-hidden />}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {swarmAllowed && (() => {
-                        const swarmDraftActive = parseSwarmCommand(text) !== null;
-                        return (
-                          <>
-                            <div className="my-1.5 border-t border-hairline" />
-                            <div className="flex flex-col gap-0.5">
-                              <button
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={swarmDraftActive}
-                                data-testid="new-session-option-swarm"
-                                onClick={() => {
-                                  setPlusMenuOpen(false);
-                                  const next = toggleSwarmSlashPrefix(text);
-                                  updateText(next);
-                                  setSwarmError(null);
-                                  ref.current?.focus({ preventScroll: true });
-                                  requestAnimationFrame(() => {
-                                    ref.current?.setSelectionRange(next.length, next.length);
-                                    setCaret(next.length);
-                                  });
-                                }}
-                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                              >
-                                <Network className={cn("size-3.5 shrink-0", swarmDraftActive ? "text-accent" : "text-muted-foreground")} aria-hidden />
-                                <span className="flex-1">Swarm mode</span>
-                                <Check className={swarmDraftActive ? "size-3.5 shrink-0 text-accent" : "size-3.5 shrink-0 invisible"} aria-hidden />
-                              </button>
-                            </div>
-                          </>
-                        );
-                      })()}
-
                       {onOpenSettings && (
                         <>
-                          <div className="my-1.5 border-t border-hairline" />
-                          <div className="flex flex-col gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                onOpenSettings("agents");
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                            >
-                              <Settings className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="flex-1">Manage agents</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                onOpenSettings("shortcuts");
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                            >
-                              <Keyboard className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="flex-1">Keyboard shortcuts</span>
-                            </button>
-                          </div>
+                          <div className="mx-2.5 my-1.5 border-t border-hairline" />
+                          <PlusRow icon={Settings} label="Manage agents" onClick={() => { setPlusMenuOpen(false); onOpenSettings("agents"); }} />
+                          <PlusRow icon={Keyboard} label="Keyboard shortcuts" onClick={() => { setPlusMenuOpen(false); onOpenSettings("shortcuts"); }} />
                         </>
                       )}
                     </Popover.Content>
@@ -2691,16 +2461,16 @@ export function NewSessionView({
                       data-testid="agent-menu"
                       aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${menuSelection.account ? ` on ${menuSelection.account.label}` : ""}`}
                       title={`${menuSelection.harness?.name ?? "Agent"}${menuSelection.account ? ` · ${menuSelection.account.label}` : ""} · ${modeText}`}
-                      className="flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       {menuSelection.harness && <AgentMark id={menuSelection.harness.id} className="size-3.5 shrink-0" decorative brand />}
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
                       {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
                       {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
-                      <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
+                      <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
+                  <DropdownMenuContent align="start" side="top" sideOffset={8} className={AGENT_MODEL_MENU_CONTENT_CLASS}>
                     <AgentModelMenu
                       context="new"
                       current={{
@@ -2764,12 +2534,13 @@ export function NewSessionView({
                     reported={menuSelection.mode}
                     label={modeText}
                     disabled={busy}
-                    heading={remote ? "Remote Permissions" : "Local Permissions"}
+                    heading="What it may do without asking"
                     settingsMode={prefs.lastMode}
                     onChoose={menuSelection.selectMode}
                     testId="new-session-permission-mode"
                   />
-                  {prefs.aiEditor && (
+                  {/* It edits what is written, so it comes with the first words. */}
+                  {prefs.aiEditor && (aiEditorOpen || !!text.trim()) && (
                     <ComposerAiEditor
                       draft={text}
                       backend={aiEditorBackend}
@@ -2800,13 +2571,13 @@ export function NewSessionView({
                     data-testid="new-session-create"
                     title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
                     className={cn(
-                      "flex size-7 shrink-0 items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:size-3.5",
+                      "tx-pressable flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:size-4",
                       canSend
                         ? "bg-accent text-accent-foreground shadow-button hover:bg-accent/90"
-                        : "bg-veil-strong text-muted-foreground opacity-70",
+                        : "bg-(--control) text-faint",
                     )}
                   >
-                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowRight aria-hidden />}
+                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUp aria-hidden />}
                   </button>
                 </div>
               </div>
@@ -2855,7 +2626,7 @@ export function NewSessionView({
                 >
                   <CircleAlert aria-hidden className="size-3 shrink-0" />
                   {currentSwarmProblem === "invalid_workers"
-                    ? `Worker count must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
+                    ? `The number of agents must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
                     : "Type a goal after /swarm, like “/swarm build feature X --workers 3”"}
                 </div>
               )}
@@ -2894,23 +2665,16 @@ export function NewSessionView({
             </div>
           )}
           {!compact && !modal && !(machine && !machine.project) && (
-            <div
-              className="mt-4 flex flex-wrap items-center justify-center gap-2"
-              data-testid="home-starter-prompts"
-            >
-              {HOME_STARTER_PROMPTS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={busy}
-                  data-testid={`home-starter-${item.id}`}
-                  onClick={() => pickStarterPrompt(item)}
-                  className="inline-flex items-center gap-2 rounded-full border border-hairline-strong bg-composer/70 px-3.5 py-1.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:border-border hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
-                >
-                  <HomeStarterIcon kind={item.icon} />
-                  <span>{item.label}</span>
-                </button>
-              ))}
+            // Gone once something is written: a suggestion would replace it. The row keeps its height, so nothing jumps.
+            <div className={cn("mt-4 flex flex-wrap items-center justify-center gap-1 transition-opacity", text.trim() && "invisible opacity-0")} data-testid="home-starter-prompts">
+              {starters.map((item) => {
+                const Icon = STARTER_ICONS[item.id];
+                return (
+                  <Button key={item.id} variant="ghost" size="sm" disabled={busy} title={item.note} data-testid={`home-starter-${item.id}`} onClick={() => pickStarterPrompt(item)}>
+                    <Icon aria-hidden />{item.label}
+                  </Button>
+                );
+              })}
             </div>
           )}
           {footer}

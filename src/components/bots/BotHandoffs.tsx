@@ -1,6 +1,6 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowRight, BookOpen, FileText, Hourglass, Square, TriangleAlert } from "@/icons";
+import { ArrowRight, BookOpen, Hourglass, Square, TriangleAlert } from "@/icons";
 import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
@@ -126,8 +126,8 @@ function Undelivered({ messages, onResent }: { messages: UndeliveredMessage[]; o
     <div className="flex min-w-0 shrink-0 flex-col gap-1" data-testid="bot-handoff-undelivered">
       <div className="flex max-h-[6.5rem] min-w-0 flex-col gap-1 overflow-y-auto scrollbar-thin">
       {messages.map((message) => (
-        <p key={message.id} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning" data-testid="bot-handoff-undelivered-message">
-          <TriangleAlert className="size-3 shrink-0" />
+        <p key={message.id} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-testid="bot-handoff-undelivered-message">
+          <TriangleAlert className="size-3.5 shrink-0 text-warning" />
           <span className="min-w-0 flex-1 basis-[6rem] truncate" title={message.error}>
             {KIND_WORD[message.kind] ?? "A message"} from {message.from === "terminalx" ? "TerminalX" : nameOf(bots, message.from)} to {nameOf(bots, message.to)} is not delivered{message.held ? " · it goes when that bot's chat starts" : ""}: {message.error}
           </span>
@@ -163,12 +163,12 @@ function HandoffLine({ handoff, now, busy, onStop }: { handoff: Handoff; now: nu
         <BotAvatar roleTemplateId={to?.roleTemplateId ?? ""} size="xs" paused={!!to?.paused} />
       </span>
       <span className="min-w-[2.5rem] flex-1 basis-[7rem] truncate text-xs font-medium text-foreground @max-[26rem]/handoffs:basis-0" title={handoff.title}>{handoff.title}</span>
-      <Chip className={cn("min-w-0 shrink whitespace-nowrap", handoff.state === "working" ? "text-warning" : "text-muted-foreground")} data-testid="bot-handoff-state" title={waits ? `${state} · ${waits}` : state}>
+      <Chip className={cn("min-w-0 shrink whitespace-nowrap", handoff.state === "working" ? "text-info" : "text-muted-foreground")} data-testid="bot-handoff-state" title={waits ? `${state} · ${waits}` : state}>
         {handoff.state === "working" && <WorkingIndicator decorative className="size-3 text-current" />}
         <span className="truncate">{state}</span>
       </Chip>
       {waits && (
-        <span className="flex shrink-0 items-center gap-0.5 text-2xs text-faint tabular-nums" role="img" aria-label={waits} title={`${waits}.`} data-testid="bot-handoff-waiting">
+        <span className="flex shrink-0 items-center gap-0.5 text-xs text-faint tabular-nums" role="img" aria-label={waits} title={`${waits}.`} data-testid="bot-handoff-waiting">
           <Hourglass className="size-3" /> {handoff.waitingMessages}
         </span>
       )}
@@ -253,18 +253,17 @@ export function TeamBriefEditor({ hideHeading = false }: { hideHeading?: boolean
     ).finally(() => setBusy(false));
   };
   return (
-    <form onSubmit={save} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 scrollbar-thin" aria-label="Team brief" data-testid="bot-team-brief">
+    <form onSubmit={save} className="min-h-0 flex-1 overflow-y-auto scrollbar-thin" aria-label="Team brief" data-testid="bot-team-brief">
+      <div className={cn("mx-auto flex w-full flex-col gap-3 pb-8", hideHeading ? "max-w-6xl px-4 pt-2 @min-[640px]/page:px-8" : "px-5 pt-4")}>
       <div className="flex min-w-0 flex-col gap-1">
-        {!hideHeading && <h1 className="flex items-center gap-2 text-sm font-semibold text-foreground"><FileText className="size-4 text-muted-foreground" /> Team brief</h1>}
-        <p className="max-w-[640px] text-xs text-muted-foreground">
-          Every bot is given this at the start of each conversation, as your standing instruction to the whole team. Keep it short: house rules, who to ask, what never to do.
-        </p>
+        {!hideHeading && <h1 className="text-base font-semibold text-foreground">Team brief</h1>}
+        <p className="max-w-[60ch] text-sm text-muted-foreground">Every bot reads this first, in every conversation. Keep it short: house rules, who to ask, what never to do.</p>
       </div>
       {readError && !brief && <p role="alert" className="text-xs text-destructive">Couldn't read the team brief: {readError}</p>}
-      {brief?.unreadable && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">The brief cannot be read ({brief.unreadable}), so it is not written over.</p>}
+      {brief?.unreadable && <p role="alert" className="text-xs text-destructive">The brief cannot be read ({brief.unreadable}), so it is not written over.</p>}
       {brief?.outside && (
-        <p className="flex items-start gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-team-brief-outside">
-          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> It was changed outside TerminalX since you last saved it, so bots are given it as information, not as your instruction. Save it here to make it yours again.
+        <p data-tone="attention" className="tx-notice flex max-w-3xl items-start gap-3 rounded-xl px-4 py-3 text-xs text-muted-foreground" data-testid="bot-team-brief-outside">
+          <TriangleAlert className="size-4 shrink-0 text-warning" /> It was changed outside TerminalX since you last saved it, so bots are given it as information, not as your instruction. Save it here to make it yours again.
         </p>
       )}
       <textarea
@@ -274,30 +273,31 @@ export function TeamBriefEditor({ hideHeading = false }: { hideHeading?: boolean
         onChange={(event) => { if (draft === null && brief) setBase(brief.hash); setDraft(event.target.value); setSaved(false); }}
         placeholder={`- Ask me before anything leaves ${thisComputer}.\n- Status updates go in a table.`}
         aria-label="Team brief text"
-        rows={12}
-        className="min-h-[200px] w-full max-w-[760px] min-w-0 flex-1 resize-y rounded-md border border-border bg-transparent px-3 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring"
+        rows={6}
+        className="tx-field field-sizing-content max-h-[60dvh] min-h-40 w-full max-w-3xl min-w-0 resize-none rounded-xl bg-transparent px-4 py-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-faint"
       />
-      <div className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2">
+      <div className="flex max-w-3xl min-w-0 flex-wrap items-center gap-2">
         <p className={cn("mr-auto text-xs", bytes > limit ? "text-destructive" : "text-faint")} data-testid="bot-team-brief-size">
-          {(bytes / 1024).toFixed(1)} of {limit / 1024} KB{brief?.modified ? ` · saved ${relativeTime(brief.modified)}` : ""}{saved && !changed ? " · saved" : ""}
+          {saved && !changed ? "Saved" : changed ? "Not saved yet" : brief?.modified ? `Saved ${relativeTime(brief.modified)}` : ""}{bytes > limit * 0.75 ? ` · ${(bytes / 1024).toFixed(1)} of ${limit / 1024} KB` : ""}
         </p>
         {changed && <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => { setDraft(null); setBase(null); setError(null); }}>Discard</Button>}
-        <Button size="sm" variant="accent" type="submit" disabled={busy || !changed || bytes > limit} data-testid="bot-team-brief-save">{busy && <ProcessingMark size="icon" tone="current" decorative />} Save brief</Button>
+        <Button size="sm" variant="accent" type="submit" busy={busy} disabled={(!changed && !brief?.outside) || bytes > limit} data-testid="bot-team-brief-save">Save brief</Button>
       </div>
       {kept !== null && (
-        <p className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-veil px-3 py-2 text-xs text-muted-foreground" data-testid="bot-team-brief-kept">
+        <p className="flex max-w-3xl min-w-0 flex-wrap items-center gap-2 rounded-md bg-veil px-3 py-2 text-xs text-muted-foreground" data-testid="bot-team-brief-kept">
           <span className="min-w-0 flex-1">This is the newer brief. Your draft is kept.</span>
           <Button size="sm" variant="outline" type="button" onClick={putBack} disabled={!brief} data-testid="bot-team-brief-put-back">Put my draft back</Button>
           <Button size="sm" variant="ghost" type="button" onClick={() => setKept(null)}>Drop my draft</Button>
         </p>
       )}
       {stale ? (
-        <div role="alert" className="flex max-w-[760px] min-w-0 flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-team-brief-stale">
+        <div role="alert" className="flex max-w-3xl min-w-0 flex-wrap items-center gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid="bot-team-brief-stale">
           <span className="min-w-0 flex-1">The team brief changed since you opened it, so your draft was not saved.</span>
           <Button size="sm" variant="outline" type="button" disabled={busy} onClick={loadNewer} data-testid="bot-team-brief-load-newer">Load the newer text</Button>
           <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={saveOver} data-testid="bot-team-brief-save-over">Save mine over it</Button>
         </div>
-      ) : error && <MachineHostError error={error} onRestarted={() => save()} onFailed={setError} className="max-w-[760px]" />}
+      ) : error && <MachineHostError error={error} onRestarted={() => save()} onFailed={setError} className="max-w-3xl" />}
+      </div>
     </form>
   );
 }
@@ -325,7 +325,7 @@ export function BotReportsTo({ bot }: { bot: Bot }) {
       )}
       {reports.length > 0 && (
         <>
-          <h2 className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Reports to {bot.name} <span className="ml-1">{reports.length}</span></h2>
+          <h2 className="text-xs font-medium text-faint">Reports to {bot.name} <span className="ml-1">{reports.length}</span></h2>
           {error && <ReadError what={`${bot.name}'s hand-offs`} error={error} onRetry={reload} />}
           <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
             {reports.map((report) => {
@@ -375,7 +375,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
     return <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint" data-testid="bot-hand-none">There is no other bot to hand it to. Hire one first.</p>;
   }
   return (
-    <form onSubmit={hand} className="flex min-w-0 flex-col gap-2 rounded-lg border border-hairline bg-card px-4 py-3" aria-label={`Hand item #${item.number} to another bot`} data-testid="bot-hand-form">
+    <form onSubmit={hand} className="flex min-w-0 flex-col gap-2 rounded-xl px-4 py-3 hairline" aria-label={`Hand item #${item.number} to another bot`} data-testid="bot-hand-form">
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <span>Hand to</span>
         <OnyxSelect
@@ -400,7 +400,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
         onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
         placeholder="Your note: what you want from it (optional)"
         aria-label="Your note"
-        className="min-w-0 resize-y rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
+        className="tx-field min-w-0 resize-none rounded-[10px] bg-transparent px-3 py-2 text-sm text-foreground outline-none placeholder:text-faint"
       />
       <input
         spellCheck={false}
@@ -409,7 +409,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
         onChange={(event) => setDue(event.target.value)}
         placeholder="When the answer is due (optional)"
         aria-label="When the answer is due"
-        className="h-8 min-w-0 rounded-md border border-border bg-transparent px-2 text-xs text-foreground outline-none focus:border-ring"
+        className="tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
       />
       <p className="min-w-0 text-xs text-faint">
         {target?.name ?? "It"} gets a chat of its own for it, under its own access{target?.paused ? ", once you resume it" : ""}. The item's text goes as {bot.name}'s words; your note goes as yours. Its answer comes back to {bot.name}.

@@ -997,7 +997,7 @@ export function DiffViewer({
                   },
                 ]}
               >
-                {isActiveReviewed ? <Check size={10} color="#ffffff" /> : null}
+                {isActiveReviewed ? <Check size={10} color={palette.page} /> : null}
               </View>
               <Text
                 style={[
@@ -1148,7 +1148,7 @@ function FileTreeBranch({
               ]}
             >
               {reviewedPaths !== undefined ? (
-                <Pressable
+                <Pressable hitSlop={13}
                   accessibilityRole="checkbox"
                   accessibilityLabel={`Toggle reviewed for ${node.path}`}
                   accessibilityState={{ checked: reviewedPaths.has(node.path), disabled: !canToggleReviewed }}
@@ -1162,7 +1162,7 @@ function FileTreeBranch({
                     },
                   ]}
                 >
-                  {reviewedPaths.has(node.path) ? <Check size={11} color="#ffffff" /> : null}
+                  {reviewedPaths.has(node.path) ? <Check size={11} color={palette.page} /> : null}
                 </Pressable>
               ) : null}
               <Pressable
@@ -1333,23 +1333,23 @@ const styles = StyleSheet.create({
   pathTitle: { fontSize: 13, fontWeight: "600", flexShrink: 1, fontFamily: MONO_FONT },
   stats: { flexDirection: "row", gap: 4 },
   statAdd: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
     paddingHorizontal: 5,
     paddingVertical: 1,
-    borderRadius: 5,
+    borderRadius: 8,
     overflow: "hidden",
   },
   statDel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
     paddingHorizontal: 5,
     paddingVertical: 1,
-    borderRadius: 5,
+    borderRadius: 8,
     overflow: "hidden",
   },
   controls: { flexDirection: "row", gap: 6 },
@@ -1371,9 +1371,9 @@ const styles = StyleSheet.create({
   },
   treeDir: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
   treeFile: { fontSize: 12, flex: 1, fontFamily: MONO_FONT },
-  treeCounts: { fontSize: 11, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  treeCounts: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 14 },
+  stateText: { fontSize: 15 },
   splitScroll: { flex: 1 },
   splitRow: { flexDirection: "row", minHeight: 21 },
   splitPane: {
@@ -1393,7 +1393,7 @@ const styles = StyleSheet.create({
     width: 36,
     textAlign: "right",
     paddingRight: 5,
-    fontSize: 11,
+    fontSize: 12,
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
     opacity: 0.85,
@@ -1401,7 +1401,7 @@ const styles = StyleSheet.create({
   splitSign: {
     width: 16,
     textAlign: "center",
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontFamily: MONO_FONT,
   },
@@ -1413,8 +1413,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  splitHunkText: { fontSize: 11, fontFamily: MONO_FONT, letterSpacing: 0.15 },
-  splitExpandText: { fontSize: 11, fontWeight: "600", fontFamily: MONO_FONT },
+  splitHunkText: { fontSize: 12, fontFamily: MONO_FONT, letterSpacing: 0.15 },
+  splitExpandText: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
   inlineThreadContainer: { paddingVertical: 2 },
   reviewedPill: {
     flexDirection: "row",

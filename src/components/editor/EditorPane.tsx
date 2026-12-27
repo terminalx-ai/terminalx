@@ -622,7 +622,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   }, [visible, status, source, entry.rel, checkForChange]);
 
   return (
-    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-card">
+    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-background">
       {attachment ? (
         <AttachmentToolbar
           path={attachment.path}
@@ -704,7 +704,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       )}
       {status === "loading" && <div className="p-4 text-sm text-muted-foreground">Loading…</div>}
       {status === "offline" && (
-        <div className="p-4 text-sm text-muted-foreground">Open the cloud workspace to read {entry.name}. Unsaved changes are kept until then.</div>
+        <div className="p-4 text-sm text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
       )}
       {preview && status === "ready" && (
         excalidraw ? (

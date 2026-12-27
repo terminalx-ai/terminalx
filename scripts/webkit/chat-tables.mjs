@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
-const prose = "Moves the session's launch settings into one component, so New Session, issue start and handoff agree on the model.";
+const prose = "Moves the session's launch settings into one component, so New session, issue start and handoff agree on the model.";
 const hash = "9f29b53a".repeat(16);
 const wide = [
   "| Ticket | What | PR | Status | Next | ETA |",

@@ -75,7 +75,7 @@ it("refuses a checkout the runtime names outside the root, and a workspace witho
 
 it("opens nothing when SSH is held", async () => {
   m.ready = false;
-  await expect(openWorkspaceInEditor(target, "vscode")).rejects.toThrow("Workspace SSH is unavailable");
+  await expect(openWorkspaceInEditor(target, "vscode")).rejects.toThrow("VM SSH is unavailable");
   expect(opened()).toEqual([]);
 });
 

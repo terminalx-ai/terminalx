@@ -116,12 +116,12 @@ const definite = (failure: unknown) => typeof (failure as Partial<OrganizationEn
 
 function ActiveVersion({ version }: { version: EnvironmentVersion | null }) {
   if (!version) {
-    return <p className="text-xs text-muted-foreground">No version is published yet. New workspaces on this provider clone their repositories when they start.</p>;
+    return <p className="text-xs text-muted-foreground">No version is published yet. New VMs on this provider clone their repositories when they start.</p>;
   }
   return (
     <div className="text-xs" aria-label="Active environment version">
       <p>
-        New workspaces start from version {version.number}, published {formatTime(version.publishedAt ?? version.finishedAt)}.
+        New VMs start from version {version.number}, published {formatTime(version.publishedAt ?? version.finishedAt)}.
       </p>
       {version.repositories.length > 0 && (
         <ul className="mt-1 flex flex-col gap-0.5 text-muted-foreground">
@@ -515,7 +515,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
     <div className="flex flex-col gap-4" data-testid="organization-environment">
       <div className="flex items-start justify-between gap-3">
         <p className="text-xs leading-relaxed text-muted-foreground">
-          The machine image new cloud workspaces start from: the tools installed on it, and each repository already cloned and set up. Changes here touch no running workspace, and nothing new is used until a version is built.
+          The machine image new cloud VMs start from: the tools installed on it, and each repository already cloned and set up. Changes here touch no running VM, and nothing new is used until a version is built.
         </p>
         <Button variant="ghost" size="icon-sm" aria-label="Refresh cloud environment" disabled={loading} onClick={() => void load(status.provider)}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
@@ -531,7 +531,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
       {status.supported && <ActiveVersion version={active} />}
       {!status.supported ? (
         <p className="text-xs" role="status">
-          {name} cannot build environment images yet. Workspaces on {name} clone their repositories when they start, so there is nothing to configure here.
+          {name} cannot build environment images yet. VMs on {name} clone their repositories when they start, so there is nothing to configure here.
         </p>
       ) : !status.canManage ? (
         <>
@@ -579,7 +579,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                               {log?.versionId === version.id ? "Hide log" : "View log"}
                             </Button>
                             {version.publication === "published" && (
-                              <span className="flex h-6 items-center rounded-md border border-add/60 px-2 text-xs font-semibold uppercase tracking-wide text-add">Active</span>
+                              <span className="flex h-6 items-center rounded-md border border-add/60 px-2 text-xs font-semibold text-add">Active</span>
                             )}
                             {version.rollbackAvailable && version.publication !== "published" && (
                               <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirming(`rollback:${version.id}`)}>
@@ -590,7 +590,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                         </div>
                         {confirming === `rollback:${version.id}` && (
                           <div className="flex flex-wrap items-center gap-2 pb-3 text-xs">
-                            <p className="min-w-0 flex-1">Make version {version.number} the active one? New workspaces will start from it. Running workspaces and the template are not changed.</p>
+                            <p className="min-w-0 flex-1">Make version {version.number} the active one? New VMs will start from it. Running VMs and the template are not changed.</p>
                             <Button size="sm" disabled={disabled} onClick={() => run(`rollback:${version.id}`, (current) => organizationEnvironment.rollback(version.id, current.contextRevision))}>
                               {busy === `rollback:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : `Activate v${version.number}`}
                             </Button>

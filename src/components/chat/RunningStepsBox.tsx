@@ -208,18 +208,18 @@ export function RunningStepsBox({
       role="region"
       aria-label="Running steps"
       className={cn(
-        "mb-2.5 min-w-0 rounded-xl border border-border-subtle bg-surface-subtle/35 px-4 py-3",
+        "mb-2.5 min-w-0 rounded-xl px-4 py-3 hairline",
         className,
       )}
       data-testid="running-steps-box"
     >
       {summary && (
         <div
-          className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle/70 pb-2 text-xs"
+          className="mb-2 flex items-baseline justify-between gap-2 text-xs"
           data-testid="running-steps-header"
         >
-          <span className="font-medium text-foreground/85">{heading}</span>
-          <span className="tabular-nums text-faint" data-testid="running-steps-progress">
+          <span className="font-medium text-foreground">{heading}</span>
+          <span className="tabular-nums text-muted-foreground" data-testid="running-steps-progress">
             {summary.done}/{summary.total} done
           </span>
         </div>
@@ -240,7 +240,7 @@ export function RunningStepsBox({
             ) : step.status === "skipped" ? (
               <Circle className="mt-0.5 size-4 shrink-0 text-faint/50" aria-label="Skipped" />
             ) : (
-              <Circle className="mt-0.5 size-4 shrink-0 text-faint/80" aria-label="Pending" />
+              <Circle className="mt-0.5 size-4 shrink-0 text-faint/80" aria-label="To do" />
             )}
             <span
               className={cn(

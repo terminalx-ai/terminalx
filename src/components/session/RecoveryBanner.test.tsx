@@ -107,7 +107,7 @@ describe("session recovery UI smoke", () => {
     expect(screen.getByTestId("permission-detail").textContent).toBe(command);
     expect(screen.getByText("/workspace/app")).toBeTruthy();
     expect(screen.getByText("Run the focused regression test")).toBeTruthy();
-    expect(screen.getByText("Run a command")).toBeTruthy();
+    expect(screen.getByText("Run a command?")).toBeTruthy();
   });
 
   it("shows capacity recovery, model selection, then a permission request with allow, deny and stop", () => {
@@ -124,7 +124,7 @@ describe("session recovery UI smoke", () => {
     fireEvent.click(screen.getByRole("button", { name: "Switch & retry" }));
     expect(p.onRetry).toHaveBeenCalledWith("available");
     rerender(<RecoveryBanner {...p} waiting asks={[ask]} />);
-    expect(screen.getByText(/^Run a command$/)).toBeTruthy();
+    expect(screen.getByText(/^Run a command\?$/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Allow/ }));
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
@@ -318,7 +318,7 @@ describe("session recovery UI smoke", () => {
       expect(button.title).toBe(reason);
       // The same quiet outline: neither keeps the accent fill that reads as "press me".
       expect(button.className).not.toMatch(/\bbg-accent\b/);
-      expect(button.className).toMatch(/\bborder-border\b/);
+      expect(button.className).toContain("tx-pressable");
       expect(button.className).toMatch(/\btext-muted-foreground\b/);
     }
     // No Return hint on a button Return cannot press.
@@ -327,7 +327,7 @@ describe("session recovery UI smoke", () => {
     const blocked = screen.getAllByTestId("answer-blocked");
     expect(blocked).toHaveLength(1);
     expect(blocked[0].textContent).toBe(reason);
-    expect(allow.closest("div.rounded-xl")?.contains(blocked[0])).toBe(true);
+    expect(allow.closest("[data-ask-card]")?.contains(blocked[0])).toBe(true);
     fireEvent.click(allow);
     expect(p.onPermission).not.toHaveBeenCalled();
 

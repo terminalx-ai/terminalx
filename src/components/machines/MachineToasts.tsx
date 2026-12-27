@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
-import { CircleCheck, CircleX, ShieldAlert, X } from "@/icons";
+import { CircleCheck, CircleX, ShieldAlert } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
 import { dismissMachineToast, useMachineToasts, type MachineToast } from "@/lib/machineToasts";
 import { dismissNotice, openNotice, type Notice } from "@/lib/notify";
@@ -12,37 +12,19 @@ import { runningText, useRunningSessions } from "./useRunningSessions";
  * session that needs the person (with Open), and a pairing that failed (with
  * Try again). Each has its icon, a title, one line, and a close button.
  */
-function ToastCard({ icon, title, detail, action, onClose, testId }: { icon: ReactNode; title: string; detail: string; action?: ReactNode; onClose: () => void; testId: string }) {
-  return (
-    <div role="status" className="pointer-events-auto flex items-start gap-3 rounded-xl bg-popover p-4 text-sm shadow-surface hairline animate-fade-in" data-testid={testId}>
-      <span className="mt-0.5 shrink-0 [&_svg]:size-4">{icon}</span>
-      <div className="grid min-w-0 flex-1 gap-0.5">
-        <div className="truncate font-medium text-foreground">{title}</div>
-        <div className="text-xs text-muted-foreground">{detail}</div>
-        {action && <div className="mt-2.5 flex items-center gap-2">{action}</div>}
-      </div>
-      <button type="button" aria-label="Dismiss" onClick={onClose} className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground">
-        <X className="size-3.5" />
-      </button>
-    </div>
-  );
-}
-
 /** "Mac mini needs you": a machine session's wait, raised by `raiseMachineAttention`. */
 export function MachineNoticeCard({ notice }: { notice: Notice }) {
   return (
-    <ToastCard
-      testId="machine-toast-needs-you"
-      icon={<ShieldAlert className="text-warning" />}
+    <CornerNotice
+      data-testid="machine-toast-needs-you"
+      icon={ShieldAlert}
+      tone="attention"
       title={notice.title}
-      detail={notice.body}
-      action={
-        <Button size="sm" variant="outline" onClick={() => openNotice(notice)}>
-          Open
-        </Button>
-      }
-      onClose={() => dismissNotice(notice.id)}
-    />
+      actions={<Button size="sm" variant="secondary" onClick={() => openNotice(notice)}>Open</Button>}
+      onDismiss={() => dismissNotice(notice.id)}
+    >
+      {notice.body}
+    </CornerNotice>
   );
 }
 
@@ -54,33 +36,22 @@ function ConnectedToast({ toast }: { toast: Extract<MachineToast, { kind: "conne
   // The route as it is now: a move to a direct route while the toast shows is the one named.
   const route = linked ? state.route : toast.route;
   const detail = [routeText(route), running === null ? null : runningText(running)].filter(Boolean).join(" · ");
-  return <ToastCard testId="machine-toast-connected" icon={<CircleCheck className="text-add" />} title={`Connected to ${toast.name}`} detail={detail} onClose={() => dismissMachineToast(toast.id)} />;
+  return <CornerNotice data-testid="machine-toast-connected" icon={CircleCheck} tone="done" title={`Connected to ${toast.name}`} onDismiss={() => dismissMachineToast(toast.id)}>{detail}</CornerNotice>;
 }
 
 function PairFailedToast({ toast }: { toast: Extract<MachineToast, { kind: "pairFailed" }> }) {
   const retry = toast.retry;
   return (
-    <ToastCard
-      testId="machine-toast-pair-failed"
-      icon={<CircleX className="text-destructive" />}
+    <CornerNotice
+      data-testid="machine-toast-pair-failed"
+      icon={CircleX}
+      tone="failed"
       title={`Couldn’t pair with ${toast.name}`}
-      detail={toast.detail}
-      action={
-        retry ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              dismissMachineToast(toast.id);
-              retry();
-            }}
-          >
-            Try again
-          </Button>
-        ) : undefined
-      }
-      onClose={() => dismissMachineToast(toast.id)}
-    />
+      actions={retry && <Button size="sm" variant="secondary" onClick={() => { dismissMachineToast(toast.id); retry(); }}>Try again</Button>}
+      onDismiss={() => dismissMachineToast(toast.id)}
+    >
+      {toast.detail}
+    </CornerNotice>
   );
 }
 

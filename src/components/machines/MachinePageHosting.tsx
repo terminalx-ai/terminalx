@@ -37,19 +37,19 @@ export function MachinePageHosting({ name, client, connected, manage }: { name: 
     const sudo = hosting.runsAs ? sudoText(hosting.runsAs) : null;
     const onChange = manage ? (listen: MachineListen, allowPublic: boolean) => void hosting.setListen(listen, allowPublic) : undefined;
     body = (
-      <div className="px-3.5 py-3">
+      <div className="px-3.5 py-2">
         <div className="grid gap-2.5 text-xs" data-testid="machine-hosting" data-listen={status.choice}>
           {status.askPublic && (
-            <div role="alert" className="grid gap-2 rounded-lg border border-hairline bg-well px-3.5 py-3" data-testid="machine-hosting-ask-public">
+            <div role="alert" data-tone="attention" className="tx-notice grid gap-2 rounded-xl px-4 py-3" data-testid="machine-hosting-ask-public">
               <p className="text-foreground">
                 {name} listens on a public address. Since this update, callers from public addresses are refused until you decide; it stays reachable through the relay and your private networks.
               </p>
               {onChange && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="outline" disabled={hosting.busy} onClick={() => onChange("all", true)}>
+                  <Button size="sm" variant="secondary" disabled={hosting.busy} onClick={() => onChange("all", true)}>
                     Keep the public address
                   </Button>
-                  <Button size="sm" variant="outline" disabled={hosting.busy} onClick={() => onChange("lan", false)}>
+                  <Button size="sm" variant="secondary" disabled={hosting.busy} onClick={() => onChange("lan", false)}>
                     Close it
                   </Button>
                 </div>
@@ -109,7 +109,7 @@ export function MachinePageHosting({ name, client, connected, manage }: { name: 
     body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{text}</p>;
   }
   return (
-    <section className="grid gap-2.5" data-testid="machine-page-hosting" aria-label="Listening and privileges">
+    <section className="grid gap-1" data-testid="machine-page-hosting" aria-label="Listening and privileges">
       <h3 className={pageHeading}>Listening and privileges</h3>
       <div className={pageCard}>{body}</div>
     </section>

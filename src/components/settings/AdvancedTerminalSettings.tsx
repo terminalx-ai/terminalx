@@ -14,6 +14,7 @@ import {
 } from "@/lib/newTabPresets";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { useSessionStore } from "@/lib/sessions";
+import { SettingsSelect } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 function nextPresetId(): string {
@@ -24,7 +25,7 @@ function nextPresetId(): string {
 }
 
 /**
- * Settings › Advanced controls for Terminal scrollback (1–64 MB), New tab
+ * Settings → Advanced controls for Terminal scrollback (1–64 MB), New tab
  * presets (name + command), and Default for new tabs (PRO-192).
  */
 export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean } = {}) {
@@ -96,7 +97,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
     const name = draftName.trim();
     const command = draftCommand.trim();
     if (!name || !command) {
-      setPresetError("Enter both a preset name and a command.");
+      setPresetError("Give it a name and a command.");
       return;
     }
     if (editingId) {
@@ -129,7 +130,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
           <div className="flex items-center gap-2">
             <input
               type="range"
-              aria-label="Terminal scrollback slider"
+              aria-label="Terminal history slider"
               min={MIN_TERMINAL_SCROLLBACK_MB}
               max={MAX_TERMINAL_SCROLLBACK_MB}
               step={1}
@@ -142,7 +143,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
             />
             <input
               type="number"
-              aria-label="Terminal scrollback"
+              aria-label="Terminal history in MB"
               min={MIN_TERMINAL_SCROLLBACK_MB}
               max={MAX_TERMINAL_SCROLLBACK_MB}
               step={1}
@@ -152,7 +153,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                 const value = Number(event.target.value);
                 if (!Number.isNaN(value)) void commitScrollback(value);
               }}
-              className="h-7 w-16 rounded-md border border-hairline bg-well px-2 text-right font-mono text-xs tabular-nums text-foreground outline-none focus:border-ring"
+              className="tx-field h-8 w-16 rounded-[10px] px-2 text-right font-mono text-xs tabular-nums text-foreground outline-none"
             />
             <span className="text-xs text-muted-foreground">MB</span>
           </div>
@@ -168,9 +169,9 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
         <div className={inCard ? "px-4 py-3.5" : "border-b border-hairline py-3.5"} data-testid="new-tab-presets-editor">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium text-foreground"}>New tab presets</div>
+              <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium text-foreground"}>Saved commands</div>
               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                Saved commands shown under Presets in the + new-tab menu. Each preset opens in a new terminal tab.
+                Offered under Presets in the + menu. Each opens in a new terminal tab.
               </p>
             </div>
             {!adding && !editingId && (
@@ -185,18 +186,18 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                   setPresetError(null);
                 }}
               >
-                <Plus className="size-3.5" /> Add preset
+                <Plus className="size-3.5" /> Add command
               </Button>
             )}
           </div>
 
           {prefs.newTabPresets.length > 0 ? (
-            <ul aria-label="Saved new tab presets" className="mt-3 flex flex-col divide-y divide-hairline rounded-lg border border-hairline bg-well/40">
+            <ul aria-label="Saved new tab presets" className="mt-3 flex flex-col divide-y divide-hairline border-t border-hairline">
               {prefs.newTabPresets.map((preset) => (
-                <li key={preset.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <li key={preset.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-foreground">{preset.name}</div>
-                    <div className="truncate font-mono text-2xs text-muted-foreground">{preset.command}</div>
+                    <div className="truncate font-mono text-xs text-muted-foreground">{preset.command}</div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     <Button
@@ -221,15 +222,13 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                 </li>
               ))}
             </ul>
-          ) : (
-            !adding && <p className="mt-2 text-xs text-faint">No presets yet.</p>
-          )}
+          ) : null}
 
           {(adding || editingId) && (
-            <div className="mt-3 flex flex-col gap-2 rounded-lg border border-hairline bg-well p-3 text-xs">
+            <div className="mt-3 flex flex-col gap-2 border-t border-hairline pt-3 text-xs">
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
-                  <span className="font-medium text-foreground">Preset name</span>
+                  <span className="font-medium text-foreground">Name</span>
                   <input
                     type="text"
                     aria-label="Preset name"
@@ -237,7 +236,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                     maxLength={80}
                     onChange={(event) => setDraftName(event.target.value)}
                     placeholder="e.g. Tail logs"
-                    className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+                    className="tx-field h-8 rounded-[10px] px-3 text-xs text-foreground outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
@@ -256,7 +255,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                     }}
                     placeholder="e.g. pnpm dev"
                     spellCheck={false}
-                    className="h-8 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
+                    className="tx-field h-8 rounded-[10px] px-3 font-mono text-xs text-foreground outline-none"
                   />
                 </label>
               </div>
@@ -270,7 +269,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                   <X className="size-3" /> Cancel
                 </Button>
                 <Button type="button" size="xs" onClick={savePreset}>
-                  <Check className="size-3" /> {editingId ? "Save preset" : "Add preset"}
+                  <Check className="size-3" /> {editingId ? "Save" : "Add"}
                 </Button>
               </div>
             </div>
@@ -281,11 +280,10 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
       <RegisteredSetting
         setting="advanced.defaultNewTab"
         control={
-          <select
-            aria-label="Default for new tabs"
+          <SettingsSelect
+            aria-label="New tabs open"
             value={prefs.defaultNewTab}
             onChange={(event) => setPrefs({ defaultNewTab: event.target.value as DefaultNewTab })}
-            className="h-7 min-w-44 rounded-md border border-hairline bg-well px-2 text-xs text-foreground outline-none focus:border-ring"
           >
             <option value="">Ask every time (open menu)</option>
             <option value="terminal">Terminal</option>
@@ -307,7 +305,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                 ))}
               </optgroup>
             )}
-          </select>
+          </SettingsSelect>
         }
       />
     </>

@@ -59,13 +59,13 @@ try {
       const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 900 }, { extra: fixture, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      const { settings } = await openSettingsSection(page, "Models", { subTab: "Stats & usage" });
-      await settings.getByRole("heading", { name: "Stats & usage", level: 2, exact: true }).waitFor();
-      await settings.getByText("Agents spawned", { exact: true }).waitFor();
-      await settings.getByText("Usage overview", { exact: true }).waitFor();
+      const { settings } = await openSettingsSection(page, "Usage");
+      await settings.getByRole("heading", { name: "Usage", level: 2, exact: true }).waitFor();
+      await settings.getByText(/your agents were set to work/).waitFor();
+      await settings.getByRole("heading", { name: "The last 30 days" }).waitFor();
       await page.evaluate(() => document.fonts.ready);
       await page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running"));
-      const modelsTabs = await settings.getByRole("tablist", { name: "Models sections" }).getByRole("tab").allTextContents();
+      const agentPages = await settings.getByRole("group", { name: "Agents", exact: true }).getByRole("button").allTextContents();
       const measured = await settings.locator('section[aria-labelledby="settings-section-title"]').evaluate((column) => {
         const box = column.getBoundingClientRect();
         const page = column.querySelector('[data-search-page="stats"]').getBoundingClientRect();
@@ -76,7 +76,7 @@ try {
           return rect.width && (rect.right > box.right + 1 || rect.left < box.left - 1);
         }).map((element) => element.textContent?.slice(0, 80));
         // The cards of one row must not overlap each other.
-        const cards = [...column.querySelectorAll("article, [data-setting-id] .rounded-xl")].map((element) => element.getBoundingClientRect());
+        const cards = [...column.querySelectorAll("article, [data-setting-id] figure, [data-setting-id] li")].map((element) => element.getBoundingClientRect());
         const overlaps = cards.some((a, i) => cards.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1
           && !(a.left <= b.left && a.right >= b.right && a.top <= b.top && a.bottom >= b.bottom) && !(b.left <= a.left && b.right >= a.right && b.top <= a.top && b.bottom >= a.bottom)));
         const order = ["stats.activity", "stats.accountLimits", "stats.analytics"].map((id) => column.querySelector(`[data-setting-id="${id}"]`)?.getBoundingClientRect().top ?? -1);
@@ -84,7 +84,7 @@ try {
       });
       if (shots) await page.screenshot({ path: join(shots, `settings-stats-${colorScheme}-${width}.png`) });
       failed += report(`settings stats & usage ${colorScheme} ${width}`, {
-        "listed in Models right after Default models and Swarm": modelsTabs.join("|").includes("Default models|Swarm|Stats & usage"),
+        "a page of its own, the last under Agents": agentPages.at(-1) === "Usage",
         "Refresh at the top right, beside the title": measured.refreshRight > measured.pageRight - 40 && measured.refreshTop < measured.titleBottom,
         "wider than the other pages where the window allows": width < 1200 || measured.pageWidth > 44 * 16,
         "activity, then usage limits, then analytics": measured.order.every((top, index) => top >= 0 && (index === 0 || top > measured.order[index - 1])),

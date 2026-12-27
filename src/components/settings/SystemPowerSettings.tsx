@@ -17,20 +17,6 @@ export interface FullDiskAccessStatus {
 export const FDA_OPEN_ERROR =
   "Couldn’t open System Settings. Open Privacy & Security › Full Disk Access and turn on TerminalX.";
 
-/**
- * macOS power & Full Disk Access rows on Settings → General (PRO-151).
- * Hidden automatically on non-macOS platforms where these macOS APIs do not apply.
- */
-export function SystemPowerRows() {
-  if (!isMac) return null;
-  return (
-    <>
-      <KeepAwakeAgentsRow />
-      <FullDiskAccessRow />
-    </>
-  );
-}
-
 export function KeepAwakeAgentsRow() {
   const keepAwake = useKeepAwake();
   const [busy, setBusy] = useState(false);
@@ -118,19 +104,19 @@ export function FullDiskAccessRow() {
           granted ? (
             <span
               data-testid="fda-granted"
-              className="inline-flex items-center gap-1 rounded-full bg-well px-2.5 py-1 text-xs font-medium text-add"
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <Check className="size-3.5" aria-hidden /> Granted
+              <Check className="size-3.5" aria-hidden /> Allowed
             </span>
           ) : (
             <div className="flex items-center gap-2">
               <span className="text-xs text-muted-foreground" data-testid="fda-not-granted">
-                {status ? "Not granted" : "Checking…"}
+                {status ? "Not allowed yet" : "Checking…"}
               </span>
               <Button
                 size="sm"
                 variant="outline"
-                className="rounded-full"
+               
                 disabled={opening}
                 onClick={() => void openSettings()}
               >

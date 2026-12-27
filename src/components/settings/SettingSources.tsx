@@ -1,13 +1,15 @@
 // PRO-140: where a value comes from, on the Settings pages: source badges, the
 // row menu of a setting kept in the user file, Open settings.json, the Can't
 // save toast and the badges legend. The words come from src/lib/settingSources.
-import { Children, isValidElement, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { thisComputer, fileManager } from "@/lib/platform";
 import { bindingText, isMac } from "@/lib/shortcuts";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { configuration, type SettingsEditor } from "@/lib/configuration";
-import { AlertCircle, Check, ChevronDown, Code, Copy, FileJson, FileText, Folder, FolderGit2, Lock, MousePointer2, UserRound, UserRoundPen, X, Zap } from "@/icons";
+import { AlertCircle, ChevronDown, Code, Copy, FileJson, FileText, Folder, FolderGit2, Lock, MousePointer2, UserRound, UserRoundPen, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { InNoticeColumn } from "@/components/ui/NoticeColumn";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -17,7 +19,7 @@ import { copyText } from "@/lib/clipboard";
 import { showError } from "@/lib/errorToasts";
 import { createSettingsFile, dismissSaveFailure, useSettingsFile, type SettingsFileStatus } from "@/lib/settingsFile";
 import {
-  cantSaveCopy, cantSaveEffect, cantSaveStays, cantSaveTitle, effectSentence, formatSettingValue, setUserKeys, SOURCE_BADGES, type SourceBadgeKind,
+  cantSaveCopy, cantSaveEffect, cantSaveStays, cantSaveTitle, effectSentence, SOURCE_BADGES, type SourceBadgeKind,
 } from "@/lib/settingSources";
 import type { SettingsFileLayer, SettingsFileProblem } from "@/types/settingsSources";
 import { settingValueLabel, userKeyDefault } from "./SettingRowActions";
@@ -77,161 +79,6 @@ export const shownPath = (file: Pick<SettingsFileStatus, "path" | "displayPath">
 /** The user file exists before anything opens it, so an editor never opens nothing. */
 async function ensureUserFile(file: SettingsFileStatus): Promise<void> {
   if (!file.exists) await createSettingsFile();
-}
-
-function nodeText(node: ReactNode): string {
-  if (typeof node === "string") return node.trim();
-  if (typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(nodeText).filter(Boolean).join(" ").trim();
-  if (isValidElement<{ children?: ReactNode }>(node)) return nodeText(node.props.children);
-  return "";
-}
-
-function firstTextLeaf(node: ReactNode): string | undefined {
-  if (typeof node === "string") {
-    const trimmed = node.trim();
-    return trimmed || undefined;
-  }
-  if (typeof node === "number") return String(node);
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = firstTextLeaf(child);
-      if (found) return found;
-    }
-    return undefined;
-  }
-  if (isValidElement<{ children?: ReactNode }>(node)) return firstTextLeaf(node.props.children);
-  return undefined;
-}
-
-function findSelectedOptionLabel(node: ReactNode, selectedValue: string): string | undefined {
-  for (const child of Children.toArray(node)) {
-    if (!isValidElement<Record<string, unknown>>(child)) continue;
-    if (child.type === "option" && String(child.props.value ?? "") === selectedValue) {
-      const text = nodeText(child.props.children as ReactNode);
-      if (text) return text;
-    }
-    const nested = findSelectedOptionLabel(child.props.children as ReactNode, selectedValue);
-    if (nested) return nested;
-  }
-  return undefined;
-}
-
-function findSelectedRadioLabel(node: ReactNode): string | undefined {
-  for (const child of Children.toArray(node)) {
-    if (!isValidElement<Record<string, unknown>>(child)) continue;
-    if (
-      child.props.role === "radio"
-      && (child.props["aria-checked"] === true || child.props["aria-checked"] === "true" || child.props.checked === true)
-    ) {
-      const ariaLabel = typeof child.props["aria-label"] === "string" ? child.props["aria-label"].trim() : "";
-      if (ariaLabel) return ariaLabel;
-      const leaf = firstTextLeaf(child.props.children as ReactNode);
-      if (leaf) return leaf;
-    }
-    const nested = findSelectedRadioLabel(child.props.children as ReactNode);
-    if (nested) return nested;
-  }
-  return undefined;
-}
-
-function extractPrimaryControlLabel(node: ReactNode, depth = 0): string | undefined {
-  if (!node || depth > 8) return undefined;
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = extractPrimaryControlLabel(child, depth + 1);
-      if (found) return found;
-    }
-    return undefined;
-  }
-  if (!isValidElement<Record<string, unknown>>(node)) return undefined;
-  const props = node.props;
-
-  // Segmented control: { value, options: [{ value, label, "aria-label"? }] }
-  if (Array.isArray(props.options) && props.value !== undefined) {
-    const match = (props.options as Array<Record<string, unknown>>).find((opt) => opt && opt.value === props.value);
-    if (match) {
-      const text = nodeText(match.label as ReactNode) || (typeof match["aria-label"] === "string" ? match["aria-label"].trim() : "");
-      if (text) return text;
-    }
-  }
-
-  // Native <select value={...}>
-  if (node.type === "select" && props.value !== undefined) {
-    const text = findSelectedOptionLabel(props.children as ReactNode, String(props.value));
-    if (text) return text;
-  }
-
-  // Custom radiogroup with role="radio" items (e.g. Theme, Accent, Markdown style)
-  if (props.role === "radiogroup") {
-    const text = findSelectedRadioLabel(props.children as ReactNode);
-    if (text) return text;
-  }
-
-  // Switch / boolean toggle (ignore radio inputs)
-  if (typeof props.checked === "boolean" && props.type !== "radio" && props.role !== "radio") {
-    return props.checked ? "On" : "Off";
-  }
-
-  return extractPrimaryControlLabel(props.children as ReactNode, depth + 1);
-}
-
-function extractInputFallbackValue(node: ReactNode, depth = 0): unknown {
-  if (!node || depth > 8) return undefined;
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = extractInputFallbackValue(child, depth + 1);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  }
-  if (!isValidElement<Record<string, unknown>>(node)) return undefined;
-  if (node.type === "input" && node.props.value !== undefined && node.props.type !== "radio" && node.props.type !== "checkbox") {
-    return node.props.value;
-  }
-  return extractInputFallbackValue(node.props.children as ReactNode, depth + 1);
-}
-
-function resolveUserFileBadgeLabel(
-  control: ReactNode,
-  setKeys: readonly string[],
-  preferences?: Record<string, unknown>,
-): string | undefined {
-  const fromControl = extractPrimaryControlLabel(control);
-  if (fromControl) return fromControl;
-
-  if (preferences) {
-    for (const key of setKeys) {
-      if (!key.startsWith("preferences.")) continue;
-      const prop = key.slice("preferences.".length);
-      if (prop in preferences) {
-        const formatted = formatSettingValue(preferences[prop], key);
-        if (formatted) return formatted;
-      }
-    }
-  }
-
-  const rawInput = extractInputFallbackValue(control);
-  if (rawInput !== undefined) {
-    const coerced = typeof rawInput === "string" && /^\d+(\.\d+)?$/.test(rawInput.trim()) ? Number(rawInput.trim()) : rawInput;
-    const formatted = formatSettingValue(coerced, setKeys[0]);
-    if (formatted) return formatted;
-  }
-
-  return undefined;
-}
-
-/**
- * The selected value badge beside the title of a registry row kept in the user
- * file, while the file sets one of the row's keys. The row's one “…” menu
- * (Reset to default, Copy setting link, Saved in …) is SettingRowActions (PRO-374).
- */
-export function UserFileRowAccessory({ keys, control }: { keys: readonly string[]; control?: ReactNode }) {
-  const { file } = useSettingsFile();
-  const set = file ? setUserKeys(keys, file.setKeys ?? []) : [];
-  if (!file || !set.length) return null;
-  const label = resolveUserFileBadgeLabel(control, set, file.preferences);
-  return <SourceBadge kind="yours" label={label} />;
 }
 
 /** Where each app in Open in comes from: its colour on a small tile, as the design draws them (11.10). */
@@ -312,11 +159,11 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
           return <DropdownMenuItem key={app.label} onSelect={() => openIn(index)}>
             <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
             {app.label}
-            <span aria-hidden className="ml-auto pl-4 text-2xs text-faint">{index + 1}</span>
+            <span aria-hidden className="ml-auto pl-4 text-xs text-faint">{index + 1}</span>
           </DropdownMenuItem>;
         })}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={copy}><Copy />Copy path<kbd aria-hidden className="ml-auto rounded border border-hairline px-1 font-sans text-2xs text-faint">{bindingText("mod+shift+c")}</kbd></DropdownMenuItem>
+        <DropdownMenuItem onSelect={copy}><Copy />Copy path<kbd aria-hidden className="ml-auto rounded border border-hairline px-1 font-sans text-xs text-faint">{bindingText("mod+shift+c")}</kbd></DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </div>;
@@ -365,23 +212,29 @@ export function CantSaveToast({ settingTitle }: {
     reset.current = window.setTimeout(() => setCopy("idle"), 2000);
   };
   // In the window's notice column with the toasts, so the two never land on each other (#1499).
-  return <InNoticeColumn><div role="alert" aria-labelledby="cant-save-title" data-cant-save="" className="pointer-events-auto flex w-full items-start gap-2.5 rounded-xl bg-popover p-3.5 text-sm text-card-foreground tx-elevated animate-fade-in">
-    <AlertCircle aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
-    <div className="min-w-0 flex-1">
-      <div id="cant-save-title" className="font-medium">{title}</div>
-      <p className="mt-0.5 break-words text-xs text-muted-foreground">
+  return (
+    <InNoticeColumn>
+      <CornerNotice
+        role="alert"
+        label={title}
+        data-cant-save=""
+        icon={AlertCircle}
+        tone="failed"
+        title={title}
+        onDismiss={() => dismissSaveFailure(saveFailure.id)}
+        dismissLabel="Close"
+        actions={<>
+          <Button size="sm" variant="secondary" onClick={() => void openSettingsPath(file.path, displayPath)}><FileText />Open file</Button>
+          <Button size="sm" variant="ghost" onClick={onCopy}>
+            <CopySwap copied={copy === "copied"} />
+            {copy === "copied" ? "Copied" : copy === "failed" ? "Couldn’t copy" : "Copy error"}
+          </Button>
+        </>}
+      >
         {stayed?.title ? cantSaveStays(stayed.title, stayedValue) : <>{problem.key && <span className="font-mono text-foreground">{problem.key}</span>}{problem.key && ": "}{problem.message.replace(/\.$/, "")}. {cantSaveEffect(problem)}</>}
-      </p>
-      <div className="mt-2.5 flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" onClick={() => void openSettingsPath(file.path, displayPath)}><FileText />Open file</Button>
-        <Button size="sm" variant="ghost" className="hairline" onClick={onCopy}>
-          {copy === "copied" ? <Check className="text-add" /> : <Copy />}
-          {copy === "copied" ? "Copied" : copy === "failed" ? "Couldn’t copy" : "Copy error"}
-        </Button>
-      </div>
-    </div>
-    <button type="button" aria-label="Close" onClick={() => dismissSaveFailure(saveFailure.id)} className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"><X className="size-3.5" /></button>
-  </div></InNoticeColumn>;
+      </CornerNotice>
+    </InNoticeColumn>
+  );
 }
 
 const LEGEND: Record<SourceBadgeKind, ReactNode> = {
@@ -398,7 +251,7 @@ export const LAYERED_BADGES: readonly SourceBadgeKind[] = ["managed", "project",
 export function BadgeLegend({ kinds }: { kinds: readonly SourceBadgeKind[] }) {
   if (!kinds.length) return null;
   return <section aria-label="Badges" className="tx-card-calm mt-8 p-4">
-    <h3 className="mb-2.5 text-2xs font-medium uppercase tracking-[0.07em] text-faint">Badges</h3>
+    <h3 className="mb-2.5 text-xs font-medium text-faint">Badges</h3>
     <ul className="flex flex-col gap-2">
       {kinds.map((kind) => <li key={kind} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><SourceBadge kind={kind} />{LEGEND[kind]}</li>)}
     </ul>

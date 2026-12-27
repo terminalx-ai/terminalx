@@ -41,7 +41,7 @@ export function FileChip({ name, refused, onRemove, onOpen, title, className }: 
     <>
       <Glyph aria-hidden className={cn("size-[13px] shrink-0", refused ? "text-destructive" : "text-muted-foreground")} />
       <span className="min-w-0 max-w-[180px] truncate">{name}</span>
-      {refused && <span className="shrink-0 text-2xs text-destructive">{refused}</span>}
+      {refused && <span className="shrink-0 text-xs text-destructive">{refused}</span>}
     </>
   );
   const frame = cn(

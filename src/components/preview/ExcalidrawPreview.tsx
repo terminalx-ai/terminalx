@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Maximize2, Moon, Sun, ZoomIn, ZoomOut } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { SurfaceState } from "@/components/ui/SurfaceState";
 import { cn } from "@/lib/cn";
 import {
   parseExcalidrawDocument,
@@ -354,27 +355,21 @@ export function ExcalidrawPreview({
         <div
           data-testid="excalidraw-thumbnail-error"
           className={cn(
-            "flex h-full w-full flex-col items-center justify-center gap-1 bg-well p-2 text-center text-muted-foreground",
+            "flex h-full w-full flex-col items-center justify-center gap-1 p-2 text-center text-muted-foreground",
             className,
           )}
         >
           <AlertTriangle className="size-4 text-warning" />
-          <span className="text-3xs">Invalid diagram</span>
+          <span className="text-xs">Can’t be drawn</span>
         </div>
       );
     }
     return (
       <div
-        role="alert"
         data-testid="excalidraw-error"
-        className={cn(
-          "flex h-full w-full flex-col items-center justify-center gap-2 bg-well p-6 text-center",
-          className,
-        )}
+        className={cn("flex h-full w-full items-center justify-center", className)}
       >
-        <AlertTriangle className="size-5 text-destructive" />
-        <p className="text-xs font-medium text-foreground">Could not render Excalidraw diagram</p>
-        <p className="max-w-md text-xs text-muted-foreground">{parsed.error}</p>
+        <SurfaceState status="error" title="This diagram can’t be drawn" description={`${parsed.error}. The file is unchanged; open its text to put it right.`} />
       </div>
     );
   }
@@ -387,7 +382,7 @@ export function ExcalidrawPreview({
         <div
           data-testid="excalidraw-thumbnail-empty"
           className={cn(
-            "flex h-full w-full items-center justify-center bg-well text-2xs text-faint",
+            "flex h-full w-full items-center justify-center text-xs text-faint",
             className,
           )}
         >
@@ -413,11 +408,19 @@ export function ExcalidrawPreview({
     );
   }
 
+  if (scene.isEmpty) {
+    return (
+      <div data-testid="excalidraw-empty" className={cn("flex h-full w-full items-center justify-center", className)}>
+        <SurfaceState status="empty" title="Nothing drawn yet" description="This diagram shows here once something is drawn in it." />
+      </div>
+    );
+  }
+
   const resolvedBackground =
     themeMode === "light"
       ? "#ffffff"
       : themeMode === "dark"
-        ? "#18181b"
+        ? "#000000"
         : scene.backgroundColor === "transparent"
           ? "#ffffff"
           : scene.backgroundColor;
@@ -432,16 +435,12 @@ export function ExcalidrawPreview({
     >
       <div
         data-testid="excalidraw-toolbar"
-        className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline bg-card px-2.5 text-xs"
+        className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline px-2.5 text-xs"
       >
-        <span
-          data-testid="excalidraw-element-count"
-          className="text-2xs text-muted-foreground tabular-nums"
-        >
-          {scene.elementCount} {scene.elementCount === 1 ? "element" : "elements"}
-        </span>
-
         <div className="ml-auto flex items-center gap-1">
+          {fitMode ? null : (
+            <span data-testid="excalidraw-zoom-level" className="min-w-10 text-end text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+          )}
           <WithTooltip label="Zoom out">
             <Button
               type="button"
@@ -455,12 +454,6 @@ export function ExcalidrawPreview({
               <ZoomOut aria-hidden className="size-3.5" />
             </Button>
           </WithTooltip>
-          <span
-            data-testid="excalidraw-zoom-level"
-            className="min-w-10 text-center font-mono text-2xs text-muted-foreground tabular-nums"
-          >
-            {fitMode ? "Fit" : `${Math.round(zoom * 100)}%`}
-          </span>
           <WithTooltip label="Zoom in">
             <Button
               type="button"
@@ -500,8 +493,7 @@ export function ExcalidrawPreview({
             variant="ghost"
             size="xs"
             onClick={cycleTheme}
-            aria-label={`Background: ${themeLabel}`}
-            title="Toggle canvas background"
+            title="Change the background"
             data-testid="excalidraw-theme-toggle"
           >
             {themeMode === "dark" ? (
@@ -509,22 +501,11 @@ export function ExcalidrawPreview({
             ) : (
               <Sun aria-hidden className="size-3" />
             )}
-            {themeLabel}
+            Background: {themeLabel}
           </Button>
         </div>
       </div>
 
-      {scene.isEmpty ? (
-        <div
-          data-testid="excalidraw-empty"
-          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 bg-well p-6 text-center"
-        >
-          <p className="text-xs font-medium text-foreground">Empty Excalidraw diagram</p>
-          <p className="text-xs text-muted-foreground">
-            This file contains no visible elements.
-          </p>
-        </div>
-      ) : (
         <div
           ref={viewportRef}
           data-testid="excalidraw-viewport"
@@ -548,7 +529,6 @@ export function ExcalidrawPreview({
             zoom={zoom}
           />
         </div>
-      )}
     </div>
   );
 }

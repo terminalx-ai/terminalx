@@ -59,7 +59,7 @@ describe("AppMenu", () => {
     render(<TooltipProvider><AppMenu mac={false} /></TooltipProvider>);
     open("Menu");
     open("View");
-    const toggle = await screen.findByRole("menuitemcheckbox", { name: "Status Bar" });
+    const toggle = await screen.findByRole("menuitemcheckbox", { name: "Status bar" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     expect(mocks.setStatusSettings).toHaveBeenCalledWith({ visible: false });

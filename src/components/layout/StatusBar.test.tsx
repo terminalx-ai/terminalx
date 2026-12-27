@@ -332,7 +332,7 @@ describe("status bar usage", () => {
   it("opens the full stats view from the usage popover footer", () => {
     render(<StatusBar onOpenUsageDetails={openStats} />);
     fireEvent.click(screen.getByRole("button", { name: /Claude 5h 12% used/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Open Stats & Usage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open usage" }));
     expect(openStats).toHaveBeenCalledOnce();
   });
 
@@ -1245,8 +1245,8 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
   expect(bar.className).toContain("text-xs");
 
   const awake = screen.getByTestId("status-keeping-awake");
-  expect(awake.className).toContain("tx-status-pill");
-  expect(awake.className).toContain("tx-pill-success");
+  // A state is a word with a dot, not a filled badge.
+  expect(awake.className).not.toContain("tx-status-pill");
   expect(awake.textContent).toContain("Keeping awake");
 
   openResources();

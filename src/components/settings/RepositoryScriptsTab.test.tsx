@@ -229,7 +229,7 @@ it("explains the environment a script runs with", async () => {
   expect(info.textContent).toContain("$TERMINALX_REPO_ROOT is the project root");
   expect(within(info).getAllByRole("listitem")).toHaveLength(3);
   expect(within(info).getByRole("button", { name: "your and the project’s variables" })).toBeTruthy();
-  expect(info.textContent).not.toContain("No matching workspace");
+  expect(info.textContent).not.toContain("No matching VM");
   expect(reportContext.githubRepo).not.toHaveBeenCalled();
   expect(reportContext.client).not.toHaveBeenCalled();
 });
@@ -272,7 +272,7 @@ it("reports only from a connected manager runtime listing this repository and cl
   expect(call).toHaveBeenCalledWith("environment.cancel", expect.anything());
   await waitFor(() => expect(reportContext.githubRepo).toHaveBeenCalledWith("/b"));
   fireEvent.click(await screen.findByRole("button", { name: "Environment info" }));
-  expect(await screen.findByText("No matching workspace with tool reporting is connected.")).toBeTruthy();
+  expect(await screen.findByText("No matching VM with tool reporting is connected.")).toBeTruthy();
   expect(call.mock.calls.filter(([method]) => method === "environment.report")).toHaveLength(1);
 });
 

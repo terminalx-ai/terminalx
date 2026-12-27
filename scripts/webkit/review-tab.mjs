@@ -109,7 +109,8 @@ try {
     await openRightPanelTab(page, "changes");
     const scope = page.getByRole("button", { name: "Changes scope", exact: true });
     await page.getByText("slug.js", { exact: true }).first().waitFor();
-    await page.getByRole("button", { name: "Open full Review tab", exact: true }).click();
+    await page.getByRole("button", { name: "Changes view", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Open in its own tab", exact: true }).click();
     const stack = page.getByTestId("review-stack").filter({ visible: true });
     await stack.waitFor();
     await stack.locator(".cm-content").first().waitFor();
@@ -232,7 +233,7 @@ try {
         text: node.textContent,
         quote: !!node.querySelector("blockquote"),
         filled: !!add && getComputedStyle(add).backgroundColor !== "rgba(0, 0, 0, 0)",
-        outlined: !!all && getComputedStyle(all).borderTopWidth !== "0px" && getComputedStyle(all).borderTopColor !== "rgba(0, 0, 0, 0)",
+        quietAll: !!all && getComputedStyle(all).backgroundColor === "rgba(0, 0, 0, 0)",
         quietEdit: !!edit && getComputedStyle(edit).backgroundColor === "rgba(0, 0, 0, 0)",
       };
     });
@@ -268,15 +269,15 @@ try {
       "one Review tab stacks every file": tabTitle === 1 && reviewTabs === 1 && shape.files.join() === "src/slug.js,test/slug.test.js",
       "opening a file further down lands on it once the files above have loaded": landed.loadedAbove >= 1 && (Math.abs(landed.offset) <= 2 || (landed.atEnd && landed.offset >= 0)) && landed.scrolled > 1000,
       "file headers carry path, +/− and Viewed": shape.header?.includes("src/slug.js") && shape.header.includes("+4") && shape.header.includes("−1") && shape.viewed,
-      "one toolbar row: Unified, Split, Hide whitespace": shape.toolbar === "UnifiedSplitHide whitespace" && shape.toolbarHeight <= 35 && clean(toolbarLayout),
+      "one toolbar row: how far the reading is, the size, and one menu": /^0 of 8 viewed\+\d+ −\d+$/.test(shape.toolbar ?? "") && shape.toolbarHeight <= 41 && clean(toolbarLayout),
       "code starts right under the toolbar and file header": shape.codeOffset > 0 && shape.codeOffset <= 100,
       "gutter marks only changed lines and numbers the removed one": shape.markers.length === 4 && shape.markers.every((m) => m === "+") && shape.removedNumber === "2",
       "comment + shows on the hovered line only": shape.plusHidden && hoverPlus.length === 1 && hoverPlus[0] === "4",
       "changed text is a flat tint, not underlined": shape.underlined === 0,
-      "draft opens under its line with author, line and Draft state": draftPlace.under && draftPlace.text.includes("Developer") && draftPlace.text.includes("line 4 · comment for the agent") && draftPlace.text.includes("Draft · not saved") && draftPlace.text.includes("Cancel") && draftPlace.text.includes("esc") && draftPlace.text.includes("⌘⏎") && clean(draftLayout),
+      "draft opens under its line with author, line and Draft state": draftPlace.under && draftPlace.text.includes("Developer") && draftPlace.text.includes("line 4 · comment for the agent") && draftPlace.text.includes("Draft · not saved") && draftPlace.text.includes("Cancel") && draftPlace.text.includes("⌘⏎") && clean(draftLayout),
       "discard asks in an in-app popover under the draft": askPlace.inView && askPlace.belowCard && askPlace.text.includes("What you wrote on line 4 will be lost") && clean(askLayout),
       "saved card: author, on line N, Draft, no quote": card.text.includes("Developer") && card.text.includes("on line 4") && card.text.includes("Draft") && !card.quote && clean(cardLayout),
-      "card actions: filled Add to chat, outlined Add all 2, quiet Edit · Delete": card.filled && card.outlined && card.quietEdit,
+      "card actions: filled Add to chat, quiet Add all 2, Edit · Delete": card.filled && card.quietAll && card.quietEdit,
       "resolved thread collapses to one row": resolvedShape.height < 90 && resolvedShape.text.includes("Resolved") && resolvedShape.text.includes("Unresolve") && resolvedShape.text.includes("· 2 replies") && clean(resolvedLayout),
       "thread text is 13px with the reply box and Send to agent helper": openShape.body === "13px" && /mono/i.test(openShape.code) && openShape.reply && openShape.text.includes("Send to agent adds the comment") && clean(openLayout),
       "composer says the comments are ready to send": stripText.includes("2 review comments ready to send") && stripText.includes("they go to the agent as one message") && clean(stripLayout),

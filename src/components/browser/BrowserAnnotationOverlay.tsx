@@ -293,7 +293,7 @@ export function BrowserAnnotationOverlay({
               }}
               data-testid={`annotation-tool-${id}`}
               className={cn(
-                "flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[440px]:px-2.5",
+                "flex h-6 shrink-0 items-center gap-1 rounded-[8px] px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[440px]:px-2.5",
                 tool === id ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -305,14 +305,14 @@ export function BrowserAnnotationOverlay({
         {hoveredSelector && (
           <span
             data-testid="annotation-hovered-selector"
-            className="hidden min-w-0 max-w-48 truncate rounded-full bg-veil px-2 py-0.5 font-mono text-2xs text-muted-foreground @[480px]:inline-block"
+            className="hidden min-w-0 max-w-48 truncate rounded-[8px] bg-veil px-2 py-0.5 font-mono text-xs text-muted-foreground @[480px]:inline-block"
             title={hoveredSelector}
           >
             {hoveredSelector}
           </span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <span className="hidden text-2xs text-faint @[520px]:inline">Esc to exit</span>
+          <span className="hidden text-xs text-faint @[520px]:inline">Esc to exit</span>
           <Button
             type="button"
             variant="ghost"
@@ -435,7 +435,7 @@ export function BrowserAnnotationOverlay({
                   left: `clamp(10px, ${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%, calc(100% - 10px))`,
                   top: `clamp(10px, ${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%, calc(100% - 10px))`,
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-full border border-background bg-destructive font-mono text-2xs font-semibold text-destructive-foreground shadow-sm hover:scale-110"
+                className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-[11px] border border-background bg-destructive font-mono text-xs font-semibold text-destructive-foreground shadow-sm hover:scale-110"
               >
                 {item.number}
               </button>
@@ -449,12 +449,12 @@ export function BrowserAnnotationOverlay({
               className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-md rounded-2xl border border-card-edge bg-popover/95 p-3.5 shadow-elevated backdrop-blur-md"
             >
               <div className="mb-1.5 flex items-center gap-2 text-xs">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-destructive font-mono text-2xs font-semibold text-destructive-foreground">
+                <span className="grid size-5 shrink-0 place-items-center rounded-[11px] bg-destructive font-mono text-xs font-semibold text-destructive-foreground">
                   {draft.editingId ? notes.find((n) => n.id === draft.editingId)?.number ?? notes.length : notes.length + 1}
                 </span>
                 <span className="font-medium capitalize text-foreground">{draft.tool}</span>
                 {draft.selector && (
-                  <code className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                  <code className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                     {draft.selector}
                   </code>
                 )}
@@ -490,7 +490,7 @@ export function BrowserAnnotationOverlay({
                   onClick={saveDraft}
                   data-testid="annotation-note-save"
                 >
-                  Save note ↵
+                  Save note
                 </Button>
               </div>
             </div>
@@ -517,7 +517,7 @@ export function BrowserAnnotationOverlay({
                   closeDraft();
                 }}
                 data-testid="annotation-clear-all"
-                className="text-2xs text-muted-foreground hover:text-destructive"
+                className="text-xs text-muted-foreground hover:text-destructive"
               >
                 Clear all
               </button>
@@ -529,12 +529,12 @@ export function BrowserAnnotationOverlay({
                 Draw a box or arrow, drop a pin, or pick an element on the screenshot to leave a note for the agent.
               </p>
             ) : (
-              <ul className="space-y-1.5">
+              <ul>
                 {notes.map((item) => (
                   <li
                     key={item.id}
                     data-testid={`annotation-note-item-${item.number}`}
-                    className="group rounded-xl border border-hairline bg-surface-subtle p-2.5 text-xs"
+                    className="group rounded-lg px-2 py-2 text-xs hover:bg-veil"
                   >
                     <div className="flex items-start gap-2">
                       <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-destructive font-mono text-3xs font-semibold text-destructive-foreground">
@@ -542,7 +542,7 @@ export function BrowserAnnotationOverlay({
                       </span>
                       <div className="min-w-0 flex-1">
                         {item.selector && (
-                          <div className="mb-0.5 truncate font-mono text-2xs text-muted-foreground" title={item.selector}>
+                          <div className="mb-0.5 truncate font-mono text-xs text-muted-foreground" title={item.selector}>
                             {item.selector}
                           </div>
                         )}
@@ -582,19 +582,19 @@ export function BrowserAnnotationOverlay({
               </ul>
             )}
           </div>
-          <div className="shrink-0 border-t border-hairline p-2">
+          {notes.length > 0 && <div className="shrink-0 border-t border-hairline p-2">
             <Button
               type="button"
               size="sm"
               className="w-full gap-1.5"
-              disabled={notes.length === 0 || sending}
+              busy={sending} disabled={sending}
               onClick={() => void onSend()}
               data-testid="annotation-send-button"
             >
               <Send className="size-3.5" />
-              <span>{sending ? "Sending…" : sendLabel}</span>
+              <span>{sendLabel}</span>
             </Button>
-          </div>
+          </div>}
         </aside>
       </div>
     </div>

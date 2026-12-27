@@ -112,14 +112,14 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
         <div className="col-span-2 flex flex-col gap-1.5 border-t border-hairline pt-3">
           <span className="text-xs font-medium">Wakes on</span>
           {group === "unknown" ? (
-            <span role="note" className="text-2xs text-faint">An event this version does not know: it is kept as it is and not checked here.</span>
+            <span role="note" className="text-xs text-faint">An event this version does not know: it is kept as it is and not checked here.</span>
           ) : (
             <Segmented<WakeGroup> aria-label="Wakes on" value={group} onChange={(next) => patch({ wake: wakeForGroup(next, bot) })} options={WAKE_GROUPS} />
           )}
         </div>
         {input.wake ? (group !== "unknown" && <BotDutyWake bot={bot} bots={bots} home={home} wake={input.wake} onChange={(wake) => patch({ wake })} />) : <>
         <div className="col-span-2 flex flex-col gap-1.5">
-          <span className="text-2xs text-faint">{describeSchedule(input.schedule)} · {input.schedule.timezone}</span>
+          <span className="text-xs text-faint">{describeSchedule(input.schedule)} · {input.schedule.timezone}</span>
           <Segmented<ScheduleKind> aria-label="Schedule type" value={input.schedule.kind} onChange={setScheduleKind} options={[{ value: "preset", label: "Preset" }, { value: "cron", label: "Cron" }]} />
         </div>
         {input.schedule.kind === "preset" ? (
@@ -204,7 +204,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
         </label>}
 
         {builtin ? (
-          <p className="col-span-2 border-t border-hairline pt-3 text-2xs text-faint">Its report is a note in {bot.name}'s home chat. Nothing reaches your notifications unless it is urgent.</p>
+          <p className="col-span-2 border-t border-hairline pt-3 text-xs text-faint">Its report is a note in {bot.name}'s home chat. Nothing reaches your notifications unless it is urgent.</p>
         ) : <div className="col-span-2 flex flex-col gap-1.5 border-t border-hairline pt-3" role="radiogroup" aria-label="Reports to">
           <span className="text-xs font-medium">Reports to</span>
           <div className="flex flex-wrap gap-1.5" data-testid="duty-reports-to">
@@ -230,7 +230,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
             })}
             {unknownTarget && <span className="flex h-7 items-center rounded-md border border-primary bg-primary/10 px-2.5 text-xs text-foreground">{input.reportsTo}</span>}
           </div>
-          <span className="text-2xs text-faint">
+          <span className="text-xs text-faint">
             {input.reportsTo === "lead"
               ? "A note in its lead's home chat. Nothing reaches your notifications unless it is urgent."
               : input.reportsTo === "slack"

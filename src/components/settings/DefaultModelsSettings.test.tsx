@@ -103,7 +103,7 @@ describe("DefaultModelsSettings (PRO-219 + P7)", () => {
 
   it("shows empty hint when no favourites are saved", () => {
     render(<DefaultModelsSettings />);
-    expect(screen.getByTestId("favourites-empty").textContent).toContain("Star a model to pin it here");
+    expect(screen.getByTestId("favourites-empty").textContent).toContain("press the star beside a model");
   });
 
   it("renders unified favourites with DEFAULT badge on index 0 and reorders via drag-and-drop", async () => {

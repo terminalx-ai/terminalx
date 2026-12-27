@@ -235,10 +235,7 @@ for (const colorScheme of ["light", "dark"]) {
   {
     // The sidebar destination is "Overview" since PRO-384 (#1046).
     await page.getByRole("button", { name: /^Overview/ }).first().click();
-    // The overview's view is chosen in its Display menu since PRO-385 (02.15).
-    await page.getByRole("button", { name: "Display", exact: true }).click();
-    await page.getByRole("button", { name: "Table", exact: true }).click();
-    await page.keyboard.press("Escape");
+    await page.getByRole("radio", { name: "Table", exact: true }).click();
     const table = page.getByRole("table", { name: "Sessions", exact: true });
     await table.locator("tbody tr[data-session]").first().waitFor();
     const headers = (await table.locator("thead th").allTextContents()).map((text) => text.trim());
@@ -246,14 +243,17 @@ for (const colorScheme of ["light", "dark"]) {
     const rows = await table.locator("tbody tr[data-session]").evaluateAll((trs, index) => trs.map((tr) => ({ key: tr.dataset.session, where: tr.children[index]?.textContent?.trim() ?? "" })), whereIndex);
     const whereOf = (key) => rows.find((row) => row.key === key)?.where;
     await shoot(page, `overview-table-${colorScheme}`);
-    await page.getByRole("button", { name: /All machines/ }).click();
-    const items = page.getByRole("menuitem");
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
+    await page.getByRole("menuitem", { name: /^Where/ }).click();
+    const items = page.getByRole("menu").last().getByRole("menuitem");
     await items.first().waitFor();
     const entries = (await items.allTextContents()).map((text) => text.replace(/\s+/g, " ").trim());
     // Past the menu's open animation, so the shot shows it as it rests.
     await page.waitForTimeout(400);
     await shoot(page, `overview-machines-menu-${colorScheme}`);
+    // One Escape for the places, one for the Filter menu they are in.
     await page.keyboard.press("Escape");
+    if (await page.getByRole("menu").count()) await page.keyboard.press("Escape");
     const count = (name) => Number(entries.find((entry) => entry.startsWith(name))?.slice(name.length).trim());
     failed += report(`overview (${colorScheme})`, {
       "the table has a Where column": whereIndex >= 0,

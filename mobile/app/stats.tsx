@@ -169,10 +169,9 @@ export default function StatsScreen() {
     [sortedProviders],
   );
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
+  const warningSoft = "transparent";
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
-  const successSoft = paletteTint(palette.success, "24") ?? palette.raised;
+  const successSoft = "transparent";
 
   const resourcePillText = useMemo(() => {
     const parts: string[] = [];
@@ -198,7 +197,7 @@ export default function StatsScreen() {
     <View style={{ flex: 1, backgroundColor: palette.page }}>
       {split.isEmbeddedInSplit ? (
         <ScreenHeader
-          title="Stats & usage"
+          title="Usage"
           trailing={
             statsApi ? (
               <GlassIconButton
@@ -216,7 +215,7 @@ export default function StatsScreen() {
       ) : (
         <Stack.Screen
           options={{
-            title: "Stats & usage",
+            title: "Usage",
             headerLargeTitle: false,
             headerRight: () =>
               statsApi ? (
@@ -280,7 +279,7 @@ export default function StatsScreen() {
                 ).map((item) => {
                   const selected = timeframe === item.id;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={5}
                       key={item.id}
                       testID={`stats-range-${item.id}`}
                       accessibilityRole="button"
@@ -291,7 +290,7 @@ export default function StatsScreen() {
                       }}
                       style={[
                         styles.timeframeItem,
-                        selected && { backgroundColor: palette.card },
+                        selected && { backgroundColor: palette.thumb },
                       ]}
                     >
                       <Text
@@ -307,7 +306,7 @@ export default function StatsScreen() {
                 })}
               </View>
 
-              <Pressable
+              <Pressable hitSlop={4}
                 testID="stats-open-resources"
                 accessibilityRole="button"
                 accessibilityLabel="Open host resources"
@@ -321,7 +320,7 @@ export default function StatsScreen() {
                       stats.orphanedProcesses.length > 0
                         ? (paletteTint(palette.warning, "55") ?? palette.border)
                         : palette.border,
-                    opacity: pressed ? 0.72 : 1,
+                    transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -397,7 +396,7 @@ export default function StatsScreen() {
                       <Text style={[styles.metricLabel, { color: palette.muted }]}>
                         Active days
                       </Text>
-                      <Activity size={14} color={palette.accent} />
+                      <Activity size={14} color={palette.muted} />
                     </View>
                     <Text style={[styles.metricValue, styles.tabular, { color: palette.ink }]}>
                       {String(stats.usage.activeDays)}
@@ -414,7 +413,7 @@ export default function StatsScreen() {
                       <Text style={[styles.metricLabel, { color: palette.muted }]}>
                         Sessions
                       </Text>
-                      <Layers size={14} color={palette.info} />
+                      <Layers size={14} color={palette.muted} />
                     </View>
                     <Text style={[styles.metricValue, styles.tabular, { color: palette.ink }]}>
                       {String(totals.sessions)}
@@ -431,7 +430,7 @@ export default function StatsScreen() {
                       <Text style={[styles.metricLabel, { color: palette.muted }]}>
                         Tokens
                       </Text>
-                      <Gauge size={14} color={palette.success} />
+                      <Gauge size={14} color={palette.muted} />
                     </View>
                     <Text style={[styles.metricValue, styles.tabular, { color: palette.ink }]}>
                       {formatTokenCount(stats.usage.totalTokens)}
@@ -448,7 +447,7 @@ export default function StatsScreen() {
                       <Text style={[styles.metricLabel, { color: palette.muted }]}>
                         Est. cost
                       </Text>
-                      <DollarSign size={14} color={palette.warning} />
+                      <DollarSign size={14} color={palette.muted} />
                     </View>
                     <Text style={[styles.metricValue, styles.tabular, { color: palette.ink }]}>
                       {formatUsd(stats.usage.estimatedCostUsd)}
@@ -477,7 +476,7 @@ export default function StatsScreen() {
                       {activeDaySummary}
                     </Text>
                   </View>
-                  <View style={[styles.streakPill, { backgroundColor: accentSoft }]}>
+                  <View style={[styles.streakPill]}>
                     <Flame size={12} color={palette.accent} />
                     <Text
                       style={[styles.streakText, styles.tabular, { color: palette.accent }]}
@@ -577,7 +576,7 @@ export default function StatsScreen() {
                                   : account.agent}
                             </Text>
                           </View>
-                          <View style={[styles.pill, { backgroundColor: statusBadge.bg }]}>
+                          <View style={[styles.pill]}>
                             <Text style={[styles.pillText, { color: statusBadge.fg }]}>
                               {statusBadge.label}
                             </Text>
@@ -749,7 +748,7 @@ const styles = StyleSheet.create({
     minWidth: 44,
     minHeight: 34,
     paddingHorizontal: 10,
-    borderRadius: 7,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -767,7 +766,7 @@ const styles = StyleSheet.create({
   },
   resourcePillText: { fontSize: 12, fontWeight: "600" },
   errorCard: { padding: 14, gap: 8 },
-  errorTitle: { fontSize: 15, fontWeight: "700" },
+  errorTitle: { fontSize: 15, fontWeight: "600" },
   loadingCard: {
     padding: 20,
     flexDirection: "row",
@@ -793,7 +792,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   metricLabel: { fontSize: 12, fontWeight: "600" },
-  metricValue: { fontSize: 22, fontWeight: "700", letterSpacing: -0.4 },
+  metricValue: { fontSize: 20, fontWeight: "600", letterSpacing: -0.4 },
   metricSub: { fontSize: 12 },
   heatmapCard: { padding: 14, gap: 12 },
   heatmapHeader: {
@@ -804,14 +803,9 @@ const styles = StyleSheet.create({
   },
   cardTitle: { fontSize: 15, fontWeight: "600" },
   subcopy: { fontSize: 12, lineHeight: 17 },
-  streakPill: {
-    flexDirection: "row",
+  streakPill: { flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
+    gap: 4 },
   streakText: { fontSize: 12, fontWeight: "600" },
   heatmapGrid: {
     flexDirection: "row",
@@ -834,7 +828,7 @@ const styles = StyleSheet.create({
   },
   legendScale: { flexDirection: "row", alignItems: "center", gap: 4 },
   legendSwatch: { width: 10, height: 10, borderRadius: 2 },
-  legendLabel: { fontSize: 11 },
+  legendLabel: { fontSize: 12 },
   stackGap: { gap: 10 },
   quotaCard: { padding: 14, gap: 12 },
   quotaHeader: {
@@ -843,8 +837,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 10,
   },
-  pill: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 3 },
-  pillText: { fontSize: 11, fontWeight: "600" },
+  pill: {  },
+  pillText: { fontSize: 12, fontWeight: "600" },
   quotaWindow: { gap: 5 },
   quotaWindowTop: {
     flexDirection: "row",
@@ -853,7 +847,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   windowLabel: { fontSize: 13, fontWeight: "600", flex: 1 },
-  windowPct: { fontSize: 13, fontWeight: "700" },
+  windowPct: { fontSize: 13, fontWeight: "600" },
   progressTrack: { height: 7, borderRadius: 999, overflow: "hidden" },
   progressFill: { height: "100%", borderRadius: 999 },
   quotaWindowFoot: {
@@ -864,7 +858,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   resetRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  footText: { fontSize: 11 },
+  footText: { fontSize: 12 },
   providerRow: { padding: 14, gap: 8 },
   providerTop: {
     flexDirection: "row",

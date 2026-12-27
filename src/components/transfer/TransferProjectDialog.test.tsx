@@ -178,7 +178,7 @@ describe("TransferProjectDialog", () => {
     const list = within(dialog).getByTestId("transfer-target-list");
     expect(within(list).getByTestId("transfer-target-local").textContent).toContain("This Mac");
     expect(within(list).getByTestId("transfer-target-machine:m-ssh").textContent).toContain("SSH tunnel");
-    expect(within(list).getByTestId("transfer-target-machine:m-ssh").textContent).toContain("Matching repo");
+    expect(within(list).getByTestId("transfer-target-machine:m-ssh").textContent).toContain("has this repository");
     expect(within(list).getByTestId("transfer-target-cloud:org-1:ws-1").textContent).toContain("bott.dev · sandbox");
 
     const unavailable = within(list).getByTestId("transfer-target-machine:m-old") as HTMLButtonElement;
@@ -426,7 +426,7 @@ describe("TransferProjectDialog", () => {
     );
   });
 
-  it("displays Include Claude/Codex transcripts & checkpoints checkbox and toggles transfer inclusion", async () => {
+  it("takes the agent transcripts along unless they are taken off", async () => {
     mocks.listTransferTargets.mockReturnValue(sampleTargets());
     mocks.transferProject.mockResolvedValue({
       projectName: "my-app",
@@ -452,7 +452,7 @@ describe("TransferProjectDialog", () => {
     render(<TransferProjectDialog source={LOCAL_SOURCE} onClose={vi.fn()} />);
 
     const artifactsSection = screen.getByTestId("transfer-include-session-artifacts");
-    expect(artifactsSection.textContent).toContain("Include Claude/Codex transcripts & checkpoints");
+    expect(artifactsSection.textContent).toContain("Agent transcripts and restore points");
     const checkbox = within(artifactsSection).getByRole("checkbox") as HTMLInputElement;
     expect(checkbox.checked).toBe(true);
 
@@ -472,7 +472,7 @@ describe("TransferProjectDialog", () => {
     );
     expect(await screen.findByTestId("transfer-success")).toBeTruthy();
     expect(screen.getByTestId("transfer-success").textContent).toContain(
-      "Bundled 1 transcript & checkpoint artifact.",
+      "With 1 transcript or restore point.",
     );
   });
 
@@ -536,12 +536,12 @@ describe("TransferProjectDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Transfer project" }));
 
     const guard = await screen.findByTestId("transfer-conflict-guard");
-    expect(screen.getByText("Working Tree Fingerprint Mismatch")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Work on .* would be overwritten$/ })).toBeTruthy();
     expect(within(guard).getByTestId("conflict-source-fingerprint").textContent).toBe("a91f3c…c04a");
     expect(within(guard).getByTestId("conflict-target-fingerprint").textContent).toBe("7b2e88…91df");
 
     const dirtyList = within(guard).getByTestId("conflict-dirty-paths");
-    expect(dirtyList.textContent).toContain("Conflicting files on target host (3)");
+    expect(dirtyList.textContent).toMatch(/^Changed there 3/);
     expect(dirtyList.textContent).toContain("src/policy/sessionScope.ts");
     expect(dirtyList.textContent).toContain("src/runtime/mcpRouter.ts");
     expect(dirtyList.textContent).toContain(".env.local");
@@ -552,7 +552,7 @@ describe("TransferProjectDialog", () => {
     // Safe default: Abort Transfer leaves target untouched and returns safe cancelled notice
     fireEvent.click(screen.getByTestId("transfer-abort"));
     const cancelled = await screen.findByTestId("transfer-cancelled");
-    expect(cancelled.textContent).toContain("Transfer aborted safely. Target host files remain untouched.");
+    expect(cancelled.textContent).toContain("Transfer cancelled. The work there was not touched.");
     expect(mocks.transferProject).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });

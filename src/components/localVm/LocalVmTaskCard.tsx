@@ -166,7 +166,7 @@ export function LocalVmTaskCard({ task, destinationRoot, readOnly, manualControl
         }}>Stop task and take over</Button></DialogFooter>
       </DialogContent></Dialog>
       <Dialog open={abandonOpen} onOpenChange={setAbandonOpen}><DialogContent>
-        <DialogHeader><DialogTitle>Abandon this task?</DialogTitle><DialogDescription>Only when its guest can no longer answer, because the VM is gone or will not start. The task is marked abandoned and its outcome stays unknown: whatever its worker was doing is not undone or replayed, and the guest keeps its own record. Stop all and Delete VM then stop waiting for it. If the VM starts again, the task shows what its worker did. If the guest answers, cancel the task instead.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Abandon this task?</DialogTitle><DialogDescription>Only when its guest can no longer answer, because the VM is gone or will not start. The task is marked abandoned and its outcome stays unknown: whatever its agent was doing is not undone or replayed, and the guest keeps its own record. Stop all and Delete VM then stop waiting for it. If the VM starts again, the task shows what its worker did. If the guest answers, cancel the task instead.</DialogDescription></DialogHeader>
         <DialogFooter><Button variant="ghost" onClick={() => setAbandonOpen(false)}>Keep waiting</Button><Button variant="destructive" disabled={!!busy || readOnly} onClick={() => {
           setAbandonOpen(false);
           void run("Abandoning task", async () => { setResult(await localVmRequest("task.abandon", { target: task.target, confirm: true })); });

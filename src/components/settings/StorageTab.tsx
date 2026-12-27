@@ -1,4 +1,4 @@
-import { RegisteredSetting } from "./settingsRegistry";
+import { RegisteredSetting, RowDetail } from "./settingsRegistry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -113,34 +113,27 @@ export function StorageTab() {
   return (
     <RegisteredSetting setting="storage.leftovers"><div className="flex flex-col gap-6">
       <section aria-label="Worktree clean-up">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Worktrees</h3>
+        <h3 className="mb-2 text-xs font-medium text-foreground">Workspaces you may be done with</h3>
         <div className="flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-foreground">Worktree clean-up</div>
+            <div className="text-sm font-medium text-foreground">Go through your workspaces</div>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Worktrees that still have sessions are not leftovers. To review and remove the safe ones across all open projects, on this computer and on
-              connected cloud workspaces, use the worktree clean-up.
+              See which ones are safe to remove, in every open project, here and in the cloud.
             </p>
           </div>
           <Button variant="outline" size="sm" className="shrink-0" onClick={() => openWorktreeCleanup()}>
-            Clean up worktrees…
+            Clean up…
           </Button>
         </div>
       </section>
 
       <section aria-label="Leftovers">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Leftovers</h3>
+        <h3 className="mb-2 text-xs font-medium text-foreground">Left behind</h3>
         <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-          <div className="space-y-2 px-4 py-3.5">
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              Deleting a session or workspace can leave things behind: a workspace no session uses, an agent's conversations for a workspace that is gone, a
-              branch with no workspace. They are listed here with what they take on disk. Only what is clean and merged into the default branch can be
-              deleted from here; the rest says why it is kept, and can still be deleted from the sidebar, which asks a second time. Deleting is permanent;
-              nothing is moved to the Trash.
-            </p>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              Agent conversations are matched to a removed workspace by the folder they say they were written in. If another install of the app (a
-              development build, for example) still has a session from that workspace, its conversations are among them.
+          <div className="px-4 py-3.5">
+            <p className="max-w-[62ch] text-xs leading-relaxed text-muted-foreground">
+              Workspaces no session uses, chats of workspaces that are gone, and branches without one. Only what is clean and merged can be deleted here, and it is deleted for good.
+              <RowDetail text="The rest says why it is kept, and can still be deleted from the sidebar, which asks a second time. Agent conversations are matched to a removed workspace by the folder they say they were written in. If another install of the app (a development build, for example) still has a session from that workspace, its conversations are among them." />
             </p>
           </div>
 
@@ -190,7 +183,7 @@ export function StorageTab() {
               {run?.checking ? "Checking everything again before anything is deleted…" : progress.current ? `Deleting ${progress.current.label}…` : "Working…"}
             </span>
           </div>
-          <p className="mt-1.5 text-2xs text-muted-foreground">You can leave Settings: this carries on, and shows in the corner of the window.</p>
+          <p className="mt-1.5 text-xs text-muted-foreground">You can leave Settings. This carries on, and shows in the corner of the window.</p>
         </div>
       )}
 
@@ -210,7 +203,7 @@ export function StorageTab() {
         <section key={path} aria-label={group.name} className="flex flex-col">
           <div className="mb-2">
             <h3 className="text-xs font-medium text-foreground">{group.name}</h3>
-            <div className="truncate font-mono text-2xs text-faint">{path}</div>
+            <div className="truncate font-mono text-xs text-faint">{path}</div>
           </div>
           <ul className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
             {group.items.map((item) => {
@@ -229,14 +222,14 @@ export function StorageTab() {
                   />
                   <label htmlFor={inputId} className="min-w-0 flex-1">
                     <span className="block truncate text-xs text-foreground">{describe(item)}</span>
-                    <span className="block text-2xs text-muted-foreground">{KIND_LABEL[item.kind]}</span>
+                    <span className="block text-xs text-muted-foreground">{KIND_LABEL[item.kind]}</span>
                     {item.paths[0] && item.kind !== "branch" && (
-                      <span className="block truncate font-mono text-2xs text-faint">
+                      <span className="block truncate font-mono text-xs text-faint">
                         {item.paths[0]}
                         {item.paths.length > 1 ? ` and ${item.paths.length - 1} more` : ""}
                       </span>
                     )}
-                    {reason && <span className="block text-2xs text-warning">Kept: {failure ? archiveFailureMessage(failure) : reason}</span>}
+                    {reason && <span className="block text-xs text-warning">Kept: {failure ? archiveFailureMessage(failure) : reason}</span>}
                   </label>
                   {failure && item.kind === "worktree" && item.paths[0] && <Button size="xs" variant="outline" onClick={() => openWorkspaceRemove({ projectPath: item.projectPath, path: item.paths[0], name: item.name, mode: "settle", archiveFailure: failure })}>Review removal / Open log</Button>}
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.kind === "branch" ? "" : formatSize(item.sizeBytes)}</span>
@@ -270,7 +263,7 @@ export function StorageTab() {
                 <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
                   <div className="min-w-0 flex-1">
                     <div className="break-words text-xs text-foreground">{describe(item)}</div>
-                    <div className="break-words text-2xs text-muted-foreground">
+                    <div className="break-words text-xs text-muted-foreground">
                       {item.projectName} · {KIND_LABEL[item.kind]}
                     </div>
                   </div>

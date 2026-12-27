@@ -5,6 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import { Streamdown } from "streamdown";
 import { useSessionStore } from "@/lib/sessions";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
+import { Facts } from "@/components/ui/page";
+import { CircleDot } from "@/icons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 
 export interface IssueConfirmationRequest {
@@ -98,17 +101,21 @@ export function IssueConfirmation() {
     } finally { setSending(false); }
   };
   return <>
-    {!expired && (
+    {!expired && !open && (
       // In the window's notice deck, which keeps it clear of the composer and the held tray.
       <InNoticeColumn>
-      <aside role="alert" aria-label="Pending issue request" className="pointer-events-auto z-(--z-notice) flex w-full items-center gap-3 rounded-lg border bg-popover p-3 text-sm shadow-lg">
-        <div className="min-w-0 max-w-64">
-          <p className="truncate font-medium">{q.title}</p>
-          <p className="truncate text-muted-foreground">{q.sessionTitle ?? "Unknown session"} · {q.project}</p>
-          <p className="text-xs tabular-nums text-muted-foreground" data-testid="issue-confirmation-countdown">Expires in {remainingSeconds}s</p>
-        </div>
-        <Button size="sm" onClick={() => setReview({ id: request.id, navigation: store.navigationVersion, context })}>Review</Button>
-      </aside>
+        <CornerNotice
+          role="alert"
+          className="z-(--z-notice)"
+          label="Pending issue request"
+          icon={CircleDot}
+          tone="attention"
+          title={q.title}
+          actions={<Button size="sm" variant="secondary" onClick={() => setReview({ id: request.id, navigation: store.navigationVersion, context })}>Review</Button>}
+        >
+          <span className="block truncate">{q.sessionTitle ?? "Unknown session"} · {q.project}</span>
+          <span className="block tabular-nums" data-testid="issue-confirmation-countdown">Expires in {remainingSeconds}s</span>
+        </CornerNotice>
       </InNoticeColumn>
     )}
     <Dialog open={open} onOpenChange={(next) => { if (!next) dismiss(); }}>
@@ -120,14 +127,13 @@ export function IssueConfirmation() {
           </DialogDescription>
         </DialogHeader>
         <DialogScrollArea aria-label="Issue request details" className="min-h-0 [overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap">
-          <dl className="mb-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-            <dt>Session (reported)</dt><dd>{q.sessionTitle ?? "Unknown session"}{q.sessionId && <span className="block text-xs text-muted-foreground">{q.sessionId}</span>}</dd>
-            <dt>Project</dt><dd>{q.project}</dd>
-            <dt>Target</dt><dd>{q.target}</dd>
-            <dt>Action</dt><dd>{q.agree}</dd>
-          </dl>
-          <p className="mb-3 text-sm">{q.summary}</p>
-          {q.description != null && <div className="rounded-lg border p-3">
+          <p className="mb-4 text-sm text-foreground">{q.summary}</p>
+          <Facts facts={[
+            { label: "Project", value: q.project },
+            { label: "Target", value: q.target },
+            { label: "Session (reported)", value: <>{q.sessionTitle ?? "Unknown session"}{q.sessionId && <span className="block font-mono text-xs text-muted-foreground">{q.sessionId}</span>}</> },
+          ]} />
+          {q.description != null && <div className="mt-4 border-t border-hairline pt-4">
             <div className="prose-chat select-text">
               <Streamdown mode="static" controls={false} components={{
                 // Request content must not load remote images or hide a link's destination.
@@ -135,9 +141,9 @@ export function IssueConfirmation() {
                 a: ({ children, href }) => <span>{children} ({href})</span>,
               }}>{q.description}</Streamdown>
             </div>
-            <details className="mt-3 text-sm"><summary className="cursor-pointer">Source text</summary><pre className="mt-2 whitespace-pre-wrap font-mono text-xs">{q.description}</pre></details>
+            <details className="mt-3 text-xs text-muted-foreground"><summary className="cursor-pointer">Source text</summary><pre className="mt-2 whitespace-pre-wrap font-mono text-xs">{q.description}</pre></details>
           </div>}
-          <p className="mt-3 text-sm text-muted-foreground">{q.notice ?? "This changes the issue tracker and may notify other people. Cancel if you did not request it."}</p>
+          <p className="mt-4 text-xs text-muted-foreground">{q.notice ?? "This changes the issue tracker and may notify other people. Cancel if you did not request it."}</p>
         </DialogScrollArea>
         {expired && <p role="alert" className="mt-2 text-sm text-destructive" data-testid="issue-confirmation-expired">Expired. This request can no longer be approved.</p>}
         {error && !expired && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
@@ -146,7 +152,7 @@ export function IssueConfirmation() {
             <Button ref={cancel} variant="outline" onClick={dismiss}>Close</Button>
           ) : (
             <>
-              <Button ref={cancel} variant="outline" disabled={sending} onClick={() => void answer(false)}>Cancel request</Button>
+              <Button ref={cancel} variant="secondary" disabled={sending} onClick={() => void answer(false)}>Cancel request</Button>
               <Button disabled={sending} onClick={() => void answer(true)}>{q.agree}</Button>
             </>
           )}

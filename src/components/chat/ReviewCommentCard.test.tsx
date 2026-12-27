@@ -24,9 +24,7 @@ it("shows a saved comment's location, agent name, note and quoted source", () =>
   expect(screen.getByText("Reviewer")).toBeDefined();
   expect(screen.getByText(comment.note)).toBeDefined();
   expect(screen.queryByText(comment.lineText)).toBeNull();
-  const details = screen.getByText("Quoted lines").parentElement as HTMLDetailsElement;
-  details.open = true;
-  fireEvent(details, new Event("toggle"));
+  fireEvent.click(screen.getByRole("button", { name: "Quoted lines" }));
   expect(screen.getByText(comment.lineText)).toBeDefined();
 });
 
@@ -40,12 +38,12 @@ it("keeps an inclusive range and renders body and source as plain text", () => {
 
 it("never claims a pending, interrupted or failed call was saved", () => {
   const { rerender } = render(<ToolCallRow call={{ ...call, result: undefined }} />);
-  expect(screen.getByText("Saving comment on")).toBeDefined();
+  expect(screen.getByText("Commenting on")).toBeDefined();
   expect(screen.queryByText("Commented on")).toBeNull();
   rerender(<ToolCallRow call={{ ...call, result: undefined, abandoned: true }} />);
   expect(screen.getByText("Comment interrupted on")).toBeDefined();
   rerender(<ToolCallRow call={{ ...call, result: { text: "Line is past the end of the file.", isError: true } }} />);
-  expect(screen.getByText("Could not comment on")).toBeDefined();
+  expect(screen.getByText("Couldn't comment on")).toBeDefined();
   expect(screen.getByText("Line is past the end of the file.")).toBeDefined();
   expect(screen.queryByText(comment.note)).toBeNull();
 });
@@ -63,9 +61,7 @@ it("mounts only a bounded preview of large or legacy quotes when expanded", () =
   const quote = Array.from({ length: 1000 }, (_, i) => `quoted ${i}`).join("\n");
   const { container } = render(<ToolCallRow call={{ ...call, input: { ...comment, startLine: 1, endLine: 1000, lineText: quote } }} />);
   expect(container.querySelector("pre")).toBeNull();
-  const details = screen.getByText("Quoted lines (preview of 1000 lines)").parentElement as HTMLDetailsElement;
-  details.open = true;
-  fireEvent(details, new Event("toggle"));
+  fireEvent.click(screen.getByRole("button", { name: "Quoted lines (preview of 1000 lines)" }));
   const preview = container.querySelector("pre")!;
   expect(preview.textContent?.split("\n")).toHaveLength(20);
   expect(preview.textContent).toContain("quoted 19");

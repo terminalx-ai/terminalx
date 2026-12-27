@@ -73,6 +73,12 @@ afterEach(cleanup);
 
 const toggle = () => screen.getByRole("switch", { name: "Native Codex" });
 
+/** The page's text with every "More" opened: the rest of an explanation is one press away, on its own row. */
+function explained(): string {
+  for (const more of screen.queryAllByRole("button", { name: "More" })) fireEvent.click(more);
+  return (screen.getByTestId("experimental-settings").textContent ?? "").replace(/Less(?=[A-Z]|$)/g, " ");
+}
+
 describe("Settings → Experimental: session cost (PRO-273)", () => {
   const cost = () => screen.getByRole("switch", { name: "Session cost" });
 
@@ -81,7 +87,7 @@ describe("Settings → Experimental: session cost (PRO-273)", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(cost().hasAttribute("disabled")).toBe(false));
     expect(cost().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("not what you are billed");
+    expect(explained()).toContain("not what you are billed");
     fireEvent.click(cost());
     await waitFor(() => expect(mocks.setSessionCost).toHaveBeenCalledWith(true));
     await waitFor(() => expect(cost().getAttribute("aria-checked")).toBe("true"));
@@ -94,7 +100,7 @@ describe("Settings → Experimental: no Machines switch (PRO-360)", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
     expect(screen.queryByRole("switch", { name: "Machines" })).toBeNull();
-    expect(screen.getByTestId("experimental-settings").textContent).not.toContain("Settings → Machines");
+    expect(explained()).not.toContain("Settings → Machines");
   });
 });
 
@@ -103,8 +109,8 @@ describe("Settings → Experimental (#644)", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
     expect(toggle().getAttribute("aria-checked")).toBe("false");
-    const text = screen.getByTestId("experimental-settings").textContent ?? "";
-    for (const said of ["connect to Codex directly", "shows when it compacts", "Codex 0.164.0 or newer", "Codex’s own terminal"]) {
+    const text = explained() ?? "";
+    for (const said of ["connect to Codex directly", "shows when it shortens its memory", "Codex 0.164.0 or newer", "Codex’s own terminal"]) {
       expect(text).toContain(said);
     }
   });
@@ -145,7 +151,7 @@ describe("Settings → Experimental: orchestration runs hidden", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
     expect(screen.queryByRole("switch", { name: "Orchestration runs" })).toBeNull();
-    expect(screen.getByTestId("experimental-settings").textContent).not.toContain("Settings → Orchestrator");
+    expect(explained()).not.toContain("Settings → Runs");
   });
 });
 
@@ -165,7 +171,7 @@ describe("Settings → Experimental: OpenCode (PRO-157)", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(openCode().hasAttribute("disabled")).toBe(false));
     expect(openCode().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("Tabs already on OpenCode run either way.");
+    expect(explained()).toContain("Tabs already on OpenCode run whether this is on or off.");
     fireEvent.click(openCode());
     await waitFor(() => expect(openCode().getAttribute("aria-checked")).toBe("true"));
     expect(mocks.setOpenCode).toHaveBeenCalledWith(true);
@@ -212,7 +218,7 @@ describe("Settings → Experimental: Graphite stacks (PRO-259)", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(gtSwitch().hasAttribute("disabled")).toBe(false));
     expect(gtSwitch().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("When off, TerminalX never runs gt.");
+    expect(explained()).toContain("While this is off, TerminalX never runs gt.");
     fireEvent.click(gtSwitch());
     await waitFor(() => expect(mocks.setGraphiteStacks).toHaveBeenCalledWith(true));
     await waitFor(() => expect(gtSwitch().getAttribute("aria-checked")).toBe("true"));
@@ -271,9 +277,8 @@ describe("Settings → Experimental: New worktrees from remote main", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(remoteMainSwitch().hasAttribute("disabled")).toBe(false));
     expect(remoteMainSwitch().getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain(
-      "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
-    );
+    expect(explained()).toContain("New workspaces start from the newest main on the remote, so they meet fewer merge conflicts.");
+    expect(explained()).toContain("Offline, it uses your local copy of the branch.");
 
     fireEvent.click(remoteMainSwitch());
     await waitFor(() => expect(mocks.setWorktreeFromRemoteMain).toHaveBeenCalledWith(false));
@@ -345,7 +350,7 @@ describe("Settings → Experimental: agents start and prompt sessions", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(sessionTools().hasAttribute("disabled")).toBe(false));
     expect(sessionTools().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("plan, manual or accept-edits mode still cannot use them");
+    expect(explained()).toContain("plan, manual or accept-edits mode still cannot use them");
     fireEvent.click(sessionTools());
     await waitFor(() => expect(mocks.setAgentSessionToolsMcp).toHaveBeenCalledWith(true));
     await waitFor(() => expect(sessionTools().getAttribute("aria-checked")).toBe("true"));
@@ -369,7 +374,7 @@ describe("Settings → Experimental: Cursor", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(cursor().hasAttribute("disabled")).toBe(false));
     expect(cursor().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("Install cursor-agent and sign in to it yourself");
+    expect(explained()).toContain("Install cursor-agent and sign in to it yourself");
     fireEvent.click(cursor());
     await waitFor(() => expect(mocks.setCursor).toHaveBeenCalledWith(true));
     await waitFor(() => expect(cursor().getAttribute("aria-checked")).toBe("true"));
@@ -387,7 +392,7 @@ describe("Settings → Experimental: custom ACP agents", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(custom().hasAttribute("disabled")).toBe(false));
     expect(custom().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("asks you to approve it when you add or change it");
+    expect(explained()).toContain("asks you to approve it when you add or change it");
     fireEvent.click(custom());
     await waitFor(() => expect(mocks.setCustomAgents).toHaveBeenCalledWith(true));
     await waitFor(() => expect(custom().getAttribute("aria-checked")).toBe("true"));
@@ -413,7 +418,7 @@ describe("Settings → Experimental: Jira", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(jira().hasAttribute("disabled")).toBe(false));
     expect(jira().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("Manage Jira Cloud issues on the Issues page");
+    expect(explained()).toContain("start work from Jira Cloud issues, on the Issues page");
     fireEvent.click(jira());
     await waitFor(() => expect(mocks.setJira).toHaveBeenCalledWith(true));
     await waitFor(() => expect(jira().getAttribute("aria-checked")).toBe("true"));
@@ -441,7 +446,7 @@ describe("Settings → Experimental: GitLab", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(gitlab().hasAttribute("disabled")).toBe(false));
     expect(gitlab().getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByTestId("experimental-settings").textContent).toContain("Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself.");
+    expect(explained()).toContain("TerminalX goes through the GitLab CLI (glab), which you install and sign in to yourself.");
     fireEvent.click(gitlab());
     await waitFor(() => expect(mocks.setGitlab).toHaveBeenCalledWith(true));
     await waitFor(() => expect(gitlab().getAttribute("aria-checked")).toBe("true"));

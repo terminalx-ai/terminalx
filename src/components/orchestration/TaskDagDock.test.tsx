@@ -75,7 +75,7 @@ afterEach(() => {
 });
 
 describe("TaskDagDock (PRO-616)", () => {
-  it("renders topological dependency tiers, machine badges, and interactive decision-gate approval", () => {
+  it("puts tasks in the steps they can run in, names where each runs, and takes the decision on the task that waits for it", () => {
     const onStartNode = vi.fn();
 
     function Harness() {
@@ -108,17 +108,20 @@ describe("TaskDagDock (PRO-616)", () => {
 
     render(<Harness />);
 
-    // 4 topological tiers rendered
+    // A column a step.
     expect(screen.getByTestId("dag-tier-0")).toBeTruthy();
     expect(screen.getByTestId("dag-tier-1")).toBeTruthy();
     expect(screen.getByTestId("dag-tier-2")).toBeTruthy();
     expect(screen.getByTestId("dag-tier-3")).toBeTruthy();
 
     // Machine badges displayed
-    expect(screen.getByTestId("dag-node-machine-deploy").textContent).toContain("vm:vm-us-east-1");
-    expect(screen.getByTestId("dag-node-machine-bench").textContent).toContain("ssh:gpu-box-1");
+    expect(screen.getByTestId("dag-node-machine-deploy").textContent).toBe("Cloud VM vm-us-east-1");
+    expect(screen.getByTestId("dag-node-machine-bench").textContent).toBe("Machine gpu-box-1");
 
-    // Deploy cannot be dispatched before gate approval
+    // On this computer is where everything runs unless said.
+    expect(screen.queryByTestId("dag-node-machine-build")).toBeNull();
+
+    // Deploy cannot be started before gate approval
     expect(screen.queryByTestId("dag-start-node-deploy")).toBeNull();
 
     // Enter note and approve decision gate
@@ -127,9 +130,9 @@ describe("TaskDagDock (PRO-616)", () => {
     });
     fireEvent.click(screen.getByTestId("dag-gate-approve-gate-prod"));
 
-    // Verdict displayed and deploy unlocks with Dispatch button
+    // Verdict displayed and deploy can be started
     expect(screen.getByTestId("dag-gate-verdict-gate-prod").textContent).toContain(
-      "Approved by @coordinator — Green CI checks",
+      "Approved by @coordinator: Green CI checks",
     );
     const dispatchBtn = screen.getByTestId("dag-start-node-deploy");
     fireEvent.click(dispatchBtn);
@@ -214,43 +217,33 @@ describe("TaskDagDock (PRO-616)", () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(sideNode.className).toContain("opacity-45");
-    expect(deployNode.className).not.toContain("opacity-45");
+    expect(sideNode.className).toContain("opacity-40");
+    expect(deployNode.className).not.toContain("opacity-40");
   });
 
-  it("renders a muted pending shield icon for a non-actionable decision gate waiting on upstream work", () => {
+  it("asks nothing of the person for a decision whose turn has not come", () => {
     const waitingDag: TaskDag = {
-      ...makeDag(),
-      nodes: makeDag().nodes.map((node) =>
-        node.id === "build" ? { ...node, status: "running" } : node,
-      ),
-    };
-
-    render(<TaskDagDock dag={waitingDag} />);
-
-    const gateIcon = screen.getByTestId("dag-gate-icon-gate-prod");
-    expect(gateIcon.getAttribute("data-gate-icon")).toBe("pending");
-    expect(gateIcon.getAttribute("class")).toContain("text-muted-foreground");
-    expect(gateIcon.getAttribute("class")).not.toContain("text-destructive");
-    expect(screen.queryByTestId("dag-gate-approve-gate-prod")).toBeNull();
-  });
-
-  it("marks running nodes and gates waiting on the person with the shared status pinwheel, not pulsing dots or spinners", () => {
-    const glyph = (el: Element) => el.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel");
-    const { container, unmount } = render(<TaskDagDock dag={makeDag()} />);
-    expect(glyph(screen.getByTestId("dag-node-gate-prod"))).toBe("needs-you");
-    expect(glyph(screen.getByTestId("dag-status-pills"))).toBe("needs-you");
-    expect(container.querySelector(".animate-pulse-soft, .animate-spin")).toBeNull();
-    unmount();
-
-    const runningDag: TaskDag = {
       ...makeDag(),
       nodes: makeDag().nodes.map((node) => (node.id === "build" ? { ...node, status: "running" } : node)),
     };
-    const running = render(<TaskDagDock dag={runningDag} />);
-    expect(glyph(screen.getByTestId("dag-node-build"))).toBe("working");
-    // A gate still waiting on upstream work is not the person's turn yet.
-    expect(glyph(screen.getByTestId("dag-node-gate-prod"))).not.toBe("needs-you");
-    expect(running.container.querySelector(".animate-pulse-soft, .animate-spin")).toBeNull();
+    render(<TaskDagDock dag={waitingDag} />);
+    const gate = screen.getByTestId("dag-node-gate-prod");
+    expect(screen.getByTestId("dag-gate-icon-gate-prod").getAttribute("data-gate-icon")).toBe("pending");
+    expect(gate.textContent).toContain("Asks you later");
+    expect(gate.textContent).not.toContain("Needs you");
+    expect(gate.textContent).toContain("After Build Workspace");
+    expect(screen.queryByTestId("dag-gate-approve-gate-prod")).toBeNull();
+    // Only what is at work breathes.
+    expect(screen.getByTestId("dag-node-build").querySelector(".tx-breathe")).toBeTruthy();
+    expect(gate.querySelector(".tx-breathe")).toBeNull();
+  });
+
+  it("says how things stand in one line, and offers no place to filter by when every task runs in one", () => {
+    const { unmount } = render(<TaskDagDock dag={makeDag()} />);
+    expect(screen.getByTestId("dag-progress-text").textContent).toBe("1 of 4 done, 1 waits for your decision. The longest chain is 4 steps, about 4m 30s.");
+    expect(screen.getByTestId("dag-node-gate-prod").textContent).toContain("Needs you");
+    unmount();
+    render(<TaskDagDock dag={{ ...makeDag(), nodes: makeDag().nodes.map((node) => ({ ...node, machineTarget: { kind: "local", hostId: "local" } })) }} />);
+    expect(screen.queryByRole("group", { name: "Show tasks that run on" })).toBeNull();
   });
 });

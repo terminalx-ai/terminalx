@@ -97,11 +97,11 @@ afterEach(() => {
 describe("PRO-147 General behavior settings", () => {
   it("switches Send key between Enter and Mod+Enter, rewriting composer bindings as a pair", async () => {
     vi.resetModules();
-    const { GeneralBehaviorRows } = await import("./GeneralBehaviorSettings");
+    const { SendKeyRow } = await import("./GeneralBehaviorSettings");
     const { bindingsOf, matchesShortcut } = await import("@/lib/shortcuts");
     const { getPrefs } = await import("@/lib/prefs");
 
-    render(<GeneralBehaviorRows />);
+    render(<SendKeyRow />);
 
     expect(bindingsOf("composer.send")).toEqual(["enter"]);
     expect(bindingsOf("composer.newLine")).toEqual(["shift+enter"]);
@@ -132,11 +132,11 @@ describe("PRO-147 General behavior settings", () => {
 
   it("switches Follow-ups while the agent works between Queue and Steer", async () => {
     vi.resetModules();
-    const { GeneralBehaviorRows } = await import("./GeneralBehaviorSettings");
+    const { FollowUpsRow } = await import("./GeneralBehaviorSettings");
     const { getPrefs } = await import("@/lib/prefs");
 
-    render(<GeneralBehaviorRows />);
-    const group = screen.getByRole("radiogroup", { name: "Follow-ups while the agent works" });
+    render(<FollowUpsRow />);
+    const group = screen.getByRole("radiogroup", { name: "Messages while the agent works" });
     const queue = within(group).getByRole("radio", { name: "Queue" });
     const steer = within(group).getByRole("radio", { name: "Steer" });
     expect(steer.getAttribute("aria-checked")).toBe("true");
@@ -153,11 +153,11 @@ describe("PRO-147 General behavior settings", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const { setAppWindowForTest } = await import("@/lib/appWindow");
     setAppWindowForTest("main");
-    const { GeneralBehaviorRows } = await import("./GeneralBehaviorSettings");
+    const { NotificationsSettingsTab } = await import("./NotificationsSettingsTab");
     const notify = await import("@/lib/notify");
 
-    render(<GeneralBehaviorRows />);
-    const toggle = screen.getByRole("switch", { name: "Desktop notifications" });
+    render(<NotificationsSettingsTab />);
+    const toggle = screen.getByRole("switch", { name: /^Notifications on this / });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_notifications_enabled"));
     expect(toggle.getAttribute("aria-checked")).toBe("true");
 
@@ -185,11 +185,11 @@ describe("PRO-147 General behavior settings", () => {
 
   it("plays the selected completion sound on Test and at turn end, and stays silent for No sound", async () => {
     vi.resetModules();
-    const { GeneralBehaviorRows } = await import("./GeneralBehaviorSettings");
+    const { CompletionSoundControl } = await import("./GeneralBehaviorSettings");
     const { playSound } = await import("@/lib/notify");
     const { getPrefs } = await import("@/lib/prefs");
 
-    render(<GeneralBehaviorRows />);
+    render(<CompletionSoundControl />);
     const select = screen.getByLabelText("Completion sound") as HTMLSelectElement;
     const testButton = screen.getByRole("button", { name: /Test/i });
 
@@ -219,11 +219,11 @@ describe("PRO-147 General behavior settings", () => {
 
   it("strips the stock “You’re absolutely right!” opener only when Hide switch is enabled", async () => {
     vi.resetModules();
-    const { GeneralLowerBehaviorRows } = await import("./GeneralBehaviorSettings");
+    const { HideSycophanticOpenerRow } = await import("./GeneralBehaviorSettings");
     const { stripSycophanticOpener } = await import("@/lib/replyFilter");
     const { getPrefs } = await import("@/lib/prefs");
 
-    render(<GeneralLowerBehaviorRows />);
+    render(<HideSycophanticOpenerRow />);
     const toggle = screen.getByRole("switch", { name: /Hide “You’re absolutely right”/i });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
@@ -237,7 +237,7 @@ describe("PRO-147 General behavior settings", () => {
 
   it("fires idle restart only when no tab is working or holding a queued message", async () => {
     vi.resetModules();
-    const { GeneralLowerBehaviorRows } = await import("./GeneralBehaviorSettings");
+    const { RestartWhenIdleRow } = await import("./GeneralBehaviorSettings");
     const sessions = await import("@/lib/sessions");
     const idleUpdate = await import("@/lib/idleUpdate");
     const updates = await import("@/lib/updates");
@@ -251,8 +251,8 @@ describe("PRO-147 General behavior settings", () => {
     };
     sessions.upsertSession(session);
 
-    render(<GeneralLowerBehaviorRows />);
-    const toggle = screen.getByRole("switch", { name: "Restart to update when idle" });
+    render(<RestartWhenIdleRow />);
+    const toggle = screen.getByRole("switch", { name: "Update when nothing is running" });
     fireEvent.click(toggle);
 
     await act(async () => {

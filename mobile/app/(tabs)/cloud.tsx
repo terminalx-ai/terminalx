@@ -128,7 +128,7 @@ function CloudScreen() {
   // Signed out, the page scrolls as the signed-out Machines tab does, so Sign in is never left under the tab bar at the
   // largest text sizes; the heading has the whole width of the page, so it wraps between words there (PRO-599).
   if (!app.session) return <Screen title="Cloud" maxWidth={480} contentContainerStyle={styles.signedOut}><View testID="cloud-signed-out" style={styles.signedOutBody}>
-    <View style={styles.signedOutText}><Text accessibilityRole="header" maxFontSizeMultiplier={SIGNED_OUT_TITLE_MAX_SCALE} style={[styles.signedOutTitle, { color: palette.ink }]}>Sign in for cloud workspaces</Text><Text maxFontSizeMultiplier={SIGNED_OUT_DETAIL_MAX_SCALE} style={[styles.signedOutDetail, { color: palette.muted }]}>Cloud workspaces belong to your TerminalX account.</Text></View>
+    <View style={styles.signedOutText}><Text accessibilityRole="header" maxFontSizeMultiplier={SIGNED_OUT_TITLE_MAX_SCALE} style={[styles.signedOutTitle, { color: palette.ink }]}>Sign in for cloud VMs</Text><Text maxFontSizeMultiplier={SIGNED_OUT_DETAIL_MAX_SCALE} style={[styles.signedOutDetail, { color: palette.muted }]}>Cloud VMs belong to your TerminalX account.</Text></View>
     <Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />
     {app.error ? <Text accessibilityRole="alert" style={[styles.signInError, { color: palette.danger }]}>{app.error}</Text> : null}
   </View></Screen>;
@@ -156,7 +156,7 @@ function CloudScreen() {
     />
   ) : null;
   // + launches a workspace (25.05), once there is an organization to launch it in.
-  const launch = snapshot.organizations.length ? <GlassIconButton testID="launch-workspace" label="New workspace" icon={<Plus size={22} color={palette.ink} strokeWidth={2} />} onPress={() => router.push("/cloud/new")} /> : null;
+  const launch = snapshot.organizations.length ? <GlassIconButton testID="launch-workspace" label="New VM" icon={<Plus size={22} color={palette.ink} strokeWidth={2} />} onPress={() => router.push("/cloud/new")} /> : null;
   const open = (item: CloudWorkspaceItem) => {
     const target = { workspaceId: item.workspace.id, orgId: item.workspace.orgId, title: workspaceTitle(snapshot, item.workspace) };
     if (layout.isSplit) {
@@ -198,7 +198,7 @@ function CloudScreen() {
     contentContainerStyle={[styles.content, !listed ? { maxWidth: 560, width: "100%", alignSelf: "center" } : null, { paddingTop: paddingTop + styles.content.paddingTop, paddingBottom: bar + 24 }]}
     refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={paddingTop} />}
     ListHeaderComponent={<><LargeTitle title="Cloud" onLayout={(event) => top.onTitleLayout(event, paddingTop + styles.content.paddingTop)}>{automationsShortcut}{launch}</LargeTitle><Pressable accessibilityRole="button" accessibilityLabel="Manage organizations" onPress={() => router.push("/account")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={{ color: palette.accent }}>Manage organizations</Text></Pressable>{snapshot.error ? setupPage ? <View style={styles.warning}><Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /></View> : <Text accessibilityRole="alert" style={[styles.notice, { color: palette.warning }]}>{codeText(snapshot.error)}</Text> : null}</>}
-    renderSectionHeader={({ section }) => <View style={styles.sectionHeader}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.muted }]}>{section.title}</Text>{section.error ? <Text style={[styles.notice, { color: palette.warning }]}>{codeText(section.error)}</Text> : null}</View>}
+    renderSectionHeader={({ section }) => <View style={styles.sectionHeader}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.ink }]}>{section.title}</Text>{section.error ? <Text style={[styles.notice, { color: palette.warning }]}>{codeText(section.error)}</Text> : null}</View>}
     renderItem={({ item, index, section }) => <CloudWorkspaceRow item={item} title={workspaceTitle(snapshot, item.workspace)} first={index === 0} last={index === section.data.length - 1} onPress={() => open(item)} actions={pinActions(item)} style={layout.isSplit && activeWorkspace?.workspaceId === item.workspace.id ? { backgroundColor: palette.selected } : undefined} />}
     ListEmptyComponent={firstLoad ? <Placeholders />
       : snapshot.error && !snapshot.organizations.length ? undefined
@@ -220,7 +220,7 @@ function CloudScreen() {
       hasSelection={Boolean(activeWorkspace)}
       detail={
         activeWorkspace ? (
-          <Suspense fallback={<SplitDetailPlaceholder title="Loading workspace…" detail="Connecting to cloud workspace." />}>
+          <Suspense fallback={<SplitDetailPlaceholder title="Loading VM…" detail="Connecting to cloud VM." />}>
             <LazyCloudWorkspaceDetailView
               key={`${activeWorkspace.orgId}/${activeWorkspace.workspaceId}`}
               workspaceId={activeWorkspace.workspaceId}
@@ -233,9 +233,9 @@ function CloudScreen() {
       }
       emptyDetail={
         <SplitDetailPlaceholder
-          title="Select a workspace"
-          detail="Choose a cloud workspace from the sidebar to inspect its sessions, terminal, or desktop."
-          actionLabel={snapshot.organizations.length ? "New workspace" : undefined}
+          title="Select a VM"
+          detail="Choose a cloud VM from the sidebar to inspect its sessions, terminal, or desktop."
+          actionLabel={snapshot.organizations.length ? "New VM" : undefined}
           onAction={snapshot.organizations.length ? () => router.push("/cloud/new") : undefined}
         />
       }
@@ -246,7 +246,7 @@ function CloudScreen() {
 /** The name of the organization being set up, over its steps, as a section of the list is headed. */
 function SetupHeading({ title, first }: { title: string; first?: boolean }) {
   const { palette } = useTheme();
-  return <View style={[styles.sectionHeader, first && styles.firstHeader]}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.muted }]}>{title}</Text></View>;
+  return <View style={[styles.sectionHeader, first && styles.firstHeader]}><Text accessibilityRole="header" numberOfLines={1} style={[styles.sectionTitle, { color: palette.ink }]}>{title}</Text></View>;
 }
 
 /**
@@ -262,7 +262,7 @@ function EmptyOrganizations({ organizations, open, onToggle, onOpen }: { organiz
       <Text numberOfLines={1} style={[styles.foldedText, { color: palette.muted }]}>{label}</Text>
       {open ? <ChevronDown size={18} color={palette.faint} /> : <ChevronRight size={18} color={palette.faint} />}
     </Pressable>
-    {open ? organizations.map((organization) => <Pressable key={organization.orgId} testID={`empty-organization-${organization.orgId}`} accessibilityRole="button" accessibilityLabel={`${organization.name}, ${SETUP_TEXT.folded.toLowerCase()}`} onPress={() => onOpen(organization)} style={({ pressed }) => [styles.emptyRow, { borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}>
+    {open ? organizations.map((organization) => <Pressable key={organization.orgId} testID={`empty-organization-${organization.orgId}`} accessibilityRole="button" accessibilityLabel={`${organization.name}, ${SETUP_TEXT.folded.replace("Set", "set")}`} onPress={() => onOpen(organization)} style={({ pressed }) => [styles.emptyRow, { borderTopColor: palette.border }, pressed && { backgroundColor: palette.raised }]}>
       <Text numberOfLines={1} style={[styles.emptyName, { color: palette.ink }]}>{organization.name}</Text>
       <ChevronRight size={18} color={palette.faint} />
     </Pressable>) : null}
@@ -272,7 +272,7 @@ function EmptyOrganizations({ organizations, open, onToggle, onOpen }: { organiz
 /** Rows in the list's shape, drawn while the first list is read. */
 function Placeholders() {
   const { palette } = useTheme();
-  return <View accessibilityLabel="Loading cloud workspaces" accessibilityRole="progressbar" testID="cloud-placeholders">
+  return <View accessibilityLabel="Loading cloud VMs" accessibilityRole="progressbar" testID="cloud-placeholders">
     <View style={[styles.barHeading, { backgroundColor: palette.raised }]} />
     <View style={[styles.folded, styles.placeholderCard, { backgroundColor: palette.card, borderColor: palette.border }]}>{Array.from({ length: PLACEHOLDER_ROWS }, (_, index) => <View key={index} style={[styles.row, styles.placeholderRow, index > 0 && { borderTopColor: palette.border, borderTopWidth: StyleSheet.hairlineWidth }]}>
       <View style={[styles.barMark, { backgroundColor: palette.raised }]} />
@@ -290,19 +290,19 @@ const styles = StyleSheet.create({
   signedOutBody: { flex: 1, justifyContent: "center", gap: 12, paddingVertical: 24 },
   signedOutText: { gap: 6 },
   signedOutTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  signedOutDetail: { fontSize: 14, lineHeight: 20, textAlign: "center" },
+  signedOutDetail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   screen: { flex: 1 },
   content: { paddingHorizontal: 16, paddingTop: 6 },
   sectionHeader: { marginTop: 18, marginBottom: 8, paddingHorizontal: 4, gap: 3 },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.84, textTransform: "uppercase" },
-  signInError: { fontSize: 14, lineHeight: 19, textAlign: "center" },
+  sectionTitle: { fontSize: 15, fontWeight: "600" },
+  signInError: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   notice: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
   firstHeader: { marginTop: 4 },
   intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4, marginBottom: 14 },
   warning: { marginTop: 8, marginBottom: 4 },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", gap: 12, alignItems: "flex-start" },
   body: { flex: 1, minWidth: 0 },
-  folded: { marginTop: 14, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  folded: { marginTop: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   placeholderCard: { marginTop: 0 },
   placeholderRow: { alignItems: "center" },
   foldedRow: { minHeight: 48, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 10 },

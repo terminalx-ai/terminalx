@@ -49,6 +49,7 @@ import {
   hostAdminTone,
   updaterStateMeta,
 } from "@mobile/components/host-admin/format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 const FALLBACK_AGENTS: readonly { id: string; label: string }[] = [
   { id: "claude", label: "Claude Code" },
@@ -111,7 +112,7 @@ function ConnectedMachineSettingsScreen() {
 
   const agentOptions = useMemo<{ id: string | null; label: string }[]>(() => {
     const base: { id: string | null; label: string }[] = [
-      { id: null, label: "Auto (Host default)" },
+      { id: null, label: "Auto (host default)" },
     ];
     if (sessionOptions?.agents?.length) {
       for (const ag of sessionOptions.agents) {
@@ -242,7 +243,7 @@ function ConnectedMachineSettingsScreen() {
             />
             <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
               {connected
-                ? `Connected · ${admin.canDrive ? "Driver" : "View-only"}`
+                ? `Connected${admin.canDrive ? "" : " · View only"}`
                 : "Disconnected"}
               {updater?.platform ? ` · ${updater.platform}` : ""}
             </Text>
@@ -254,10 +255,9 @@ function ConnectedMachineSettingsScreen() {
             accessibilityLabel={`Host version ${updater.currentVersion}`}
             style={[
               styles.versionBadge,
-              { backgroundColor: successColors.bg, borderColor: successColors.border },
             ]}
           >
-            <Text style={[styles.versionBadgeText, { color: successColors.fg }]}>
+            <Text style={[styles.versionBadgeText, { color: palette.muted }]}>
               {isCompactFoldable ? `v${updater.currentVersion}` : `Host v${updater.currentVersion}`}
             </Text>
           </View>
@@ -305,19 +305,19 @@ function ConnectedMachineSettingsScreen() {
           />
         ) : null}
 
-        {/* 1. Default Agent, Model & Reasoning Effort */}
+        {/* 1. Default agent, Model & Reasoning effort */}
         {admin.settings && admin.supported !== false ? (
           <View style={styles.section} testID="machine-defaults-section">
-            <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-              DEFAULT AGENT &amp; MODEL
+            <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+              Default agent and model
             </Text>
 
             <Card>
-              {/* Default Agent Row */}
+              {/* Default agent Row */}
               <Pressable
                 testID="machine-default-agent-row"
                 accessibilityRole="button"
-                accessibilityLabel={`Default Agent, ${formatAgentLabel(admin.settings.defaultAgent)}`}
+                accessibilityLabel={`Default agent, ${formatAgentLabel(admin.settings.defaultAgent)}`}
                 disabled={settingsDisabled}
                 onPress={() => {
                   setAgentPickerOpen((prev) => !prev);
@@ -329,7 +329,7 @@ function ConnectedMachineSettingsScreen() {
                   settingsDisabled && styles.disabledRow,
                 ]}
               >
-                <Text style={[styles.rowLabel, { color: palette.ink }]}>Default Agent</Text>
+                <Text style={[styles.rowLabel, { color: palette.ink }]}>Default agent</Text>
                 <View style={styles.rowValueWrap}>
                   <Text style={[styles.rowValue, { color: palette.muted }]}>
                     {formatAgentLabel(admin.settings.defaultAgent)}
@@ -380,11 +380,11 @@ function ConnectedMachineSettingsScreen() {
                 </View>
               ) : null}
 
-              {/* Default Model Row */}
+              {/* Default model Row */}
               <Pressable
                 testID="machine-default-model-row"
                 accessibilityRole="button"
-                accessibilityLabel={`Default Model, ${selectedModelLabel}`}
+                accessibilityLabel={`Default model, ${selectedModelLabel}`}
                 disabled={settingsDisabled}
                 onPress={() => {
                   setModelPickerOpen((prev) => !prev);
@@ -397,7 +397,7 @@ function ConnectedMachineSettingsScreen() {
                   settingsDisabled && styles.disabledRow,
                 ]}
               >
-                <Text style={[styles.rowLabel, { color: palette.ink }]}>Default Model</Text>
+                <Text style={[styles.rowLabel, { color: palette.ink }]}>Default model</Text>
                 <View style={styles.rowValueWrap}>
                   <Text numberOfLines={1} style={[styles.rowValue, { color: palette.muted }]}>
                     {selectedModelLabel}
@@ -445,14 +445,14 @@ function ConnectedMachineSettingsScreen() {
                 </View>
               ) : null}
 
-              {/* Reasoning Effort Segmented Control */}
+              {/* Reasoning effort Segmented Control */}
               <View
                 style={[
                   styles.effortRow,
                   { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
                 ]}
               >
-                <Text style={[styles.rowLabel, { color: palette.ink }]}>Reasoning Effort</Text>
+                <Text style={[styles.rowLabel, { color: palette.ink }]}>Reasoning effort</Text>
                 <View
                   style={[
                     styles.effortSegment,
@@ -463,7 +463,7 @@ function ConnectedMachineSettingsScreen() {
                     const selected = (admin.settings?.defaultEffort ?? null) === effort;
                     const key = effort ?? "auto";
                     return (
-                      <Pressable
+                      <Pressable hitSlop={7}
                         key={key}
                         testID={`machine-effort-${key}`}
                         accessibilityRole="button"
@@ -501,8 +501,8 @@ function ConnectedMachineSettingsScreen() {
         {admin.accounts && admin.supported !== false ? (
           <View style={styles.section} testID="machine-accounts-section">
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                LOCAL AGENT ACCOUNTS
+              <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                Local agent accounts
               </Text>
               <Text style={[styles.sectionMeta, { color: palette.faint }]}>
                 Keys stay on {hostName}
@@ -526,7 +526,7 @@ function ConnectedMachineSettingsScreen() {
                       ]}
                     >
                       <Text style={[styles.providerBannerText, { color: palette.muted }]}>
-                        {formatAgentLabel(group.provider).toUpperCase()}
+                        {formatAgentLabel(group.provider)}
                       </Text>
                     </View>
                   ) : null}
@@ -542,7 +542,7 @@ function ConnectedMachineSettingsScreen() {
                     const busy = admin.busyAction === `account:${group.provider}`;
 
                     const metaParts = [
-                      account.plan || (account.kind === "apiKey" ? "API Key" : null),
+                      account.plan || (account.kind === "apiKey" ? "API key" : null),
                       roomLeft !== null ? `${roomLeft}% window left` : null,
                       resetText,
                       account.rateLimitStatus === "limited"
@@ -595,7 +595,7 @@ function ConnectedMachineSettingsScreen() {
                               {account.label}
                             </Text>
                             {isDefault ? (
-                              <View style={[styles.badge, { backgroundColor: accentColors.bg }]}>
+                              <View style={[styles.badge]}>
                                 <Text style={[styles.badgeText, { color: accentColors.fg }]}>
                                   Default
                                 </Text>
@@ -613,7 +613,7 @@ function ConnectedMachineSettingsScreen() {
                           <Check size={18} color={palette.accent} />
                         ) : admin.canDrive ? (
                           <Text style={[styles.setDefaultText, { color: palette.accent }]}>
-                            Set Default
+                            Make default
                           </Text>
                         ) : null}
                       </Pressable>
@@ -651,7 +651,7 @@ function ConnectedMachineSettingsScreen() {
                             enabled: next,
                           })
                         }
-                        trackColor={{ true: palette.accent }}
+                        {...switchColors(palette, group.autoSwitch.enabled)}
                       />
                     </View>
                   ) : null}
@@ -664,12 +664,12 @@ function ConnectedMachineSettingsScreen() {
         {/* 3. Privacy & Capabilities */}
         {admin.supported !== false ? (
           <View style={styles.section} testID="machine-privacy-section">
-            <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-              PRIVACY &amp; CAPABILITIES
+            <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+              Privacy and features
             </Text>
 
             <Card>
-              {/* Data Privacy Mode */}
+              {/* Data privacy mode */}
               {admin.settings ? (
                 <View style={styles.switchRow}>
                   <View
@@ -683,12 +683,12 @@ function ConnectedMachineSettingsScreen() {
                   <View style={styles.flex}>
                     <View style={styles.titleBadgeRow}>
                       <Text style={[styles.rowLabel, { color: palette.ink }]}>
-                        Data Privacy Mode
+                        Data privacy mode
                       </Text>
                       {privacyManaged ? (
                         <View
                           testID="data-privacy-managed-badge"
-                          style={[styles.badge, { backgroundColor: palette.raised }]}
+                          style={[styles.badge]}
                         >
                           <Lock size={10} color={palette.muted} />
                           <Text style={[styles.badgeText, { color: palette.muted }]}>Managed</Text>
@@ -703,11 +703,11 @@ function ConnectedMachineSettingsScreen() {
                   </View>
                   <Switch
                     testID="machine-data-privacy-switch"
-                    accessibilityLabel="Data Privacy Mode"
+                    accessibilityLabel="Data privacy mode"
                     value={Boolean(admin.settings.dataPrivacyMode)}
                     disabled={settingsDisabled || privacyManaged}
                     onValueChange={(next) => void admin.updateSettings({ dataPrivacyMode: next })}
-                    trackColor={{ true: palette.accent }}
+                    {...switchColors(palette, Boolean(admin.settings.dataPrivacyMode))}
                   />
                 </View>
               ) : null}
@@ -716,7 +716,7 @@ function ConnectedMachineSettingsScreen() {
               <Pressable
                 testID="machine-open-customizations-row"
                 accessibilityRole="button"
-                accessibilityLabel="Customizations, Skills, Plugins, and MCP Servers"
+                accessibilityLabel="Customizations, skills, plugins, and MCP servers"
                 onPress={() => router.push("/customizations")}
                 style={({ pressed }) => [
                   styles.pickerRow,
@@ -730,7 +730,7 @@ function ConnectedMachineSettingsScreen() {
                 <View style={styles.flex}>
                   <Text style={[styles.rowLabel, { color: palette.ink }]}>Customizations</Text>
                   <Text style={[styles.rowSub, { color: palette.muted }]}>
-                    Skills, Plugins, and MCP Servers
+                    Skills, plugins, and MCP servers
                   </Text>
                 </View>
                 <ChevronRight size={18} color={palette.faint} />
@@ -756,7 +756,7 @@ function ConnectedMachineSettingsScreen() {
                     value={admin.settings.nativeCodex}
                     disabled={settingsDisabled}
                     onValueChange={(next) => void admin.updateSettings({ nativeCodex: next })}
-                    trackColor={{ true: palette.accent }}
+                    {...switchColors(palette, admin.settings.nativeCodex)}
                   />
                 </View>
               ) : null}
@@ -768,8 +768,8 @@ function ConnectedMachineSettingsScreen() {
         {admin.devices && admin.supported !== false ? (
           <View style={styles.section} testID="machine-devices-section">
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                PAIRED DEVICES · {admin.devices.devices.length}
+              <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                Paired devices · {admin.devices.devices.length}
               </Text>
               <Text style={[styles.sectionMeta, { color: palette.faint }]}>Host access</Text>
             </View>
@@ -781,7 +781,7 @@ function ConnectedMachineSettingsScreen() {
                 const confirming = pendingRevokeId === device.id;
                 const revoking = admin.busyAction === `device:${device.id}`;
                 const seenAgo = formatRelativeTimeAgo(device.lastSeenAt);
-                const scopeLabel = device.scope === "driver" ? "Driver" : "Viewer";
+                const scopeLabel = device.scope === "driver" ? "Can control" : "View only";
 
                 return (
                   <View
@@ -808,7 +808,7 @@ function ConnectedMachineSettingsScreen() {
                           {isCurrent ? (
                             <View
                               testID={`device-current-badge-${device.id}`}
-                              style={[styles.badge, { backgroundColor: accentColors.bg }]}
+                              style={[styles.badge]}
                             >
                               <Text style={[styles.badgeText, { color: accentColors.fg }]}>
                                 This phone
@@ -832,7 +832,7 @@ function ConnectedMachineSettingsScreen() {
                       </View>
 
                       {!isCurrent ? (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           testID={`device-revoke-button-${device.id}`}
                           accessibilityRole="button"
                           accessibilityLabel={`Revoke ${device.name}`}
@@ -842,7 +842,7 @@ function ConnectedMachineSettingsScreen() {
                             styles.revokePill,
                             {
                               backgroundColor: dangerColors.bg,
-                              opacity: !admin.canDrive || revoking ? 0.45 : pressed ? 0.72 : 1,
+                              opacity: !admin.canDrive || revoking ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                             },
                           ]}
                         >
@@ -878,7 +878,7 @@ function ConnectedMachineSettingsScreen() {
                           </View>
                         </View>
                         <View style={styles.confirmButtons}>
-                          <Pressable
+                          <Pressable hitSlop={2}
                             testID={`device-revoke-cancel-${device.id}`}
                             accessibilityRole="button"
                             onPress={() => setPendingRevokeId(null)}
@@ -891,7 +891,7 @@ function ConnectedMachineSettingsScreen() {
                               Cancel
                             </Text>
                           </Pressable>
-                          <Pressable
+                          <Pressable hitSlop={2}
                             testID={`device-revoke-submit-${device.id}`}
                             accessibilityRole="button"
                             disabled={revoking}
@@ -905,8 +905,8 @@ function ConnectedMachineSettingsScreen() {
                               },
                             ]}
                           >
-                            <Text style={[styles.confirmBtnText, { color: "#ffffff" }]}>
-                              {revoking ? "Revoking…" : "Revoke Device"}
+                            <Text style={[styles.confirmBtnText, { color: palette.page }]}>
+                              {revoking ? "Revoking…" : "Revoke device"}
                             </Text>
                           </Pressable>
                         </View>
@@ -922,7 +922,7 @@ function ConnectedMachineSettingsScreen() {
         {/* 5. Host App Updates */}
         {updater && updaterMeta && admin.supported !== false ? (
           <View style={styles.section} testID="machine-updater-section">
-            <Text style={[styles.sectionTitle, { color: palette.muted }]}>HOST APP UPDATES</Text>
+            <Text style={[styles.sectionTitle, { color: palette.ink }]}>Host app updates</Text>
 
             <Card style={styles.updaterCard}>
               <View style={styles.updaterHeader}>
@@ -934,7 +934,6 @@ function ConnectedMachineSettingsScreen() {
                     <View
                       style={[
                         styles.badge,
-                        { backgroundColor: hostAdminTone(palette, updaterMeta.tone).bg },
                       ]}
                     >
                       <Text
@@ -977,7 +976,7 @@ function ConnectedMachineSettingsScreen() {
                     TerminalX Desktop will restart to apply the update. Active phone connections will reconnect automatically.
                   </Text>
                   <View style={styles.confirmButtons}>
-                    <Pressable
+                    <Pressable hitSlop={2}
                       testID="updater-install-cancel"
                       accessibilityRole="button"
                       onPress={() => setConfirmInstallOpen(false)}
@@ -988,7 +987,7 @@ function ConnectedMachineSettingsScreen() {
                     >
                       <Text style={[styles.confirmBtnText, { color: palette.ink }]}>Cancel</Text>
                     </Pressable>
-                    <Pressable
+                    <Pressable hitSlop={2}
                       testID="updater-install-submit"
                       accessibilityRole="button"
                       disabled={admin.busyAction === "updater:install"}
@@ -1005,7 +1004,7 @@ function ConnectedMachineSettingsScreen() {
                       <Text style={[styles.confirmBtnText, { color: palette.accentInk }]}>
                         {admin.busyAction === "updater:install"
                           ? "Installing…"
-                          : "Install & Restart"}
+                          : "Install & restart"}
                       </Text>
                     </Pressable>
                   </View>
@@ -1013,10 +1012,10 @@ function ConnectedMachineSettingsScreen() {
               ) : (
                 <View style={styles.updaterActions}>
                   {updaterMeta.canInstall ? (
-                    <Pressable
+                    <Pressable hitSlop={1}
                       testID="updater-install-button"
                       accessibilityRole="button"
-                      accessibilityLabel="Install Update"
+                      accessibilityLabel="Install update"
                       disabled={!admin.canDrive || admin.busyAction === "updater:install"}
                       onPress={() => setConfirmInstallOpen(true)}
                       style={({ pressed }) => [
@@ -1034,12 +1033,12 @@ function ConnectedMachineSettingsScreen() {
                     >
                       <ArrowUpCircle size={16} color={palette.accentInk} />
                       <Text style={[styles.updaterPrimaryText, { color: palette.accentInk }]}>
-                        Install Update
+                        Install update
                       </Text>
                     </Pressable>
                   ) : null}
 
-                  <Pressable
+                  <Pressable hitSlop={1}
                     testID="updater-check-button"
                     accessibilityRole="button"
                     accessibilityLabel="Check for updates"
@@ -1051,7 +1050,7 @@ function ConnectedMachineSettingsScreen() {
                       {
                         backgroundColor: palette.raised,
                         borderColor: palette.border,
-                        opacity: admin.busyAction === "updater" ? 0.5 : pressed ? 0.75 : 1,
+                        opacity: admin.busyAction === "updater" ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}
                   >
@@ -1080,17 +1079,12 @@ const styles = StyleSheet.create({
     gap: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 18, fontWeight: "700", letterSpacing: -0.3 },
+  title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   subtitleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  subtitle: { fontSize: 12.5, flex: 1 },
-  versionBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  versionBadgeText: { fontSize: 11.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  subtitle: { fontSize: 13, flex: 1 },
+  versionBadge: {  },
+  versionBadgeText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   content: { padding: 16, gap: 16 },
   section: { gap: 8 },
   sectionHeader: {
@@ -1100,7 +1094,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 4,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, paddingHorizontal: 4 },
+  sectionTitle: { fontSize: 15, fontWeight: "600", paddingHorizontal: 4 },
   sectionMeta: { fontSize: 12, paddingHorizontal: 4 },
   emptyCard: { padding: 14 },
   pickerRow: {
@@ -1115,8 +1109,8 @@ const styles = StyleSheet.create({
   disabledRow: { opacity: 0.5 },
   rowLabel: { fontSize: 15, fontWeight: "600" },
   rowValueWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "56%" },
-  rowValue: { fontSize: 14 },
-  rowSub: { fontSize: 12.5, lineHeight: 18, marginTop: 2 },
+  rowValue: { fontSize: 15 },
+  rowSub: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   inlinePicker: {
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -1126,12 +1120,12 @@ const styles = StyleSheet.create({
   pickerOption: {
     paddingHorizontal: 10,
     paddingVertical: 9,
-    borderRadius: 9,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  pickerOptionText: { fontSize: 14, fontWeight: "500" },
+  pickerOptionText: { fontSize: 15, fontWeight: "500" },
   effortRow: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -1155,13 +1149,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  effortPillText: { fontSize: 12.5, fontWeight: "600" },
+  effortPillText: { fontSize: 13, fontWeight: "600" },
   providerBanner: {
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  providerBannerText: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  providerBannerText: { fontSize: 12, fontWeight: "600" },
   accountRow: {
     padding: 14,
     flexDirection: "row",
@@ -1177,16 +1171,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   titleBadgeRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  badge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    flexDirection: "row",
+  badge: { flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-  },
-  badgeText: { fontSize: 11, fontWeight: "600" },
-  setDefaultText: { fontSize: 12.5, fontWeight: "600" },
+    gap: 4 },
+  badgeText: { fontSize: 12, fontWeight: "600" },
+  setDefaultText: { fontSize: 13, fontWeight: "600" },
   switchRow: {
     padding: 14,
     flexDirection: "row",
@@ -1202,11 +1191,11 @@ const styles = StyleSheet.create({
   revokePill: {
     minHeight: 34,
     paddingHorizontal: 12,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
-  revokePillText: { fontSize: 12.5, fontWeight: "600" },
+  revokePillText: { fontSize: 13, fontWeight: "600" },
   confirmBox: {
     padding: 14,
     gap: 10,
@@ -1217,8 +1206,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   confirmHeader: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  confirmTitle: { fontSize: 14.5, fontWeight: "600" },
-  confirmBody: { fontSize: 12.5, lineHeight: 18, marginTop: 2 },
+  confirmTitle: { fontSize: 15, fontWeight: "600" },
+  confirmBody: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   confirmButtons: { flexDirection: "row", gap: 8 },
   confirmBtn: {
     flex: 1,
@@ -1229,7 +1218,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  confirmBtnText: { fontSize: 13.5, fontWeight: "600" },
+  confirmBtnText: { fontSize: 13, fontWeight: "600" },
   updaterCard: { padding: 14, gap: 12 },
   updaterHeader: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   updaterActions: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -1237,22 +1226,22 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 42,
     paddingHorizontal: 14,
-    borderRadius: 11,
+    borderRadius: 12,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  updaterPrimaryText: { fontSize: 14, fontWeight: "600" },
+  updaterPrimaryText: { fontSize: 15, fontWeight: "600" },
   updaterSecondaryBtn: {
     minHeight: 42,
     paddingHorizontal: 14,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
-  updaterSecondaryText: { fontSize: 13.5, fontWeight: "600" },
+  updaterSecondaryText: { fontSize: 13, fontWeight: "600" },
 });
 
 export default withTextSizePage(ConnectedMachineSettingsScreen);

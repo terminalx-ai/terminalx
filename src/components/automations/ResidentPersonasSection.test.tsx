@@ -82,27 +82,33 @@ afterEach(() => {
   resetBotsPageForTests();
 });
 
+/** The templates are read again each time the fold opens. */
+const reopen = () => {
+  const fold = screen.getByRole("button", { name: /^Persona templates/ });
+  fireEvent.click(fold);
+  fireEvent.click(fold);
+};
+
 describe("ResidentPersonasSection", () => {
   it("starts collapsed as a read-only preview and loads templates only when expanded", async () => {
     render(<ResidentPersonasSection />);
 
-    expect(screen.getByTestId("resident-personas-preview-badge").textContent).toBe("Read-only preview");
+    const fold = screen.getByRole("button", { name: /^Persona templates/ });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(mocks.listResidentPersonas).not.toHaveBeenCalled();
     expect(screen.queryByTestId("resident-persona-card")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Show resident persona templates" }));
+    fireEvent.click(fold);
 
     const card = await screen.findByTestId("resident-persona-card");
     expect(within(card).getByText("Repo Steward")).toBeTruthy();
     expect(within(card).getByText("claude-sonnet-4-6")).toBeTruthy();
-    expect(within(card).getByTestId("operator-scope-badge-repo-steward").textContent).toBe(
-      "/operator scoped (template)",
-    );
-    expect(within(card).getByText("Destructive blocked")).toBeTruthy();
-    expect(within(card).getByText("read_file")).toBeTruthy();
-    expect(within(card).getByText("git_status")).toBeTruthy();
+    const scope = within(card).getByTestId("operator-scope-badge-repo-steward").textContent;
+    expect(scope).toContain("read_file, ");
+    expect(scope).toContain("git_status");
+    expect(scope).toContain("Destructive commands are blocked");
     expect(within(card).getByText("Weekday Morning Triage")).toBeTruthy();
-    expect(within(card).getByText("Default on")).toBeTruthy();
+    expect(within(card).queryByText(/off at first/)).toBeNull();
     // Never renders misleading green active-agent pills on read-only templates
     expect(card.querySelector(".tx-pill-success")).toBeNull();
 
@@ -116,7 +122,7 @@ describe("ResidentPersonasSection", () => {
 
     const occurrences = within(card).getByTestId("habit-occurrences-daily-triage");
     await waitFor(() => {
-      expect(occurrences.textContent).toContain("Simulated next runs (UTC):");
+      expect(occurrences.textContent).toContain("would run");
       expect(occurrences.textContent).toContain("Tue, Dec 8 · 09:00 UTC");
       expect(occurrences.textContent).toContain("Wed, Dec 9 · 09:00 UTC");
     });
@@ -157,7 +163,7 @@ describe("ResidentPersonasSection", () => {
     fireEvent.change(within(preview).getByLabelText("Used tokens for Repo Steward"), {
       target: { value: "100000" },
     });
-    fireEvent.click(within(preview).getByRole("button", { name: "Evaluate rotation" }));
+    fireEvent.click(within(preview).getByRole("button", { name: "Work it out" }));
 
     await waitFor(() =>
       expect(mocks.evaluateResidentRotation).toHaveBeenCalledWith({
@@ -175,7 +181,7 @@ describe("ResidentPersonasSection", () => {
     fireEvent.change(within(preview).getByLabelText("Rotation threshold percent for Repo Steward"), {
       target: { value: "80abc" },
     });
-    fireEvent.click(within(preview).getByRole("button", { name: "Evaluate rotation" }));
+    fireEvent.click(within(preview).getByRole("button", { name: "Work it out" }));
     expect(within(preview).getByRole("alert").textContent).toMatch(/between 5% and 100%/i);
     expect(within(preview).queryByTestId("rotation-result-repo-steward")).toBeNull();
 
@@ -186,7 +192,7 @@ describe("ResidentPersonasSection", () => {
     fireEvent.change(within(preview).getByLabelText("Used tokens for Repo Steward"), {
       target: { value: "170000" },
     });
-    fireEvent.click(within(preview).getByRole("button", { name: "Evaluate rotation" }));
+    fireEvent.click(within(preview).getByRole("button", { name: "Work it out" }));
 
     await waitFor(() =>
       expect(within(preview).getByTestId("rotation-result-repo-steward").textContent).toContain(
@@ -209,7 +215,7 @@ describe("ResidentPersonasSection", () => {
     await screen.findByTestId("resident-persona-card");
 
     // Trigger a second refresh while the first habit lookup is still pending
-    fireEvent.click(screen.getByRole("button", { name: "Refresh resident personas" }));
+    reopen();
     await waitFor(() => expect(mocks.nextHabitOccurrences).toHaveBeenCalledTimes(2));
 
     // Newer call finishes first with Dec 15
@@ -230,20 +236,20 @@ describe("ResidentPersonasSection", () => {
     expect(await screen.findByTestId("resident-personas-empty")).toBeTruthy();
 
     mocks.listResidentPersonas.mockRejectedValueOnce(new Error("ipc unavailable"));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh resident personas" }));
+    reopen();
     const err = await screen.findByTestId("resident-personas-error");
     expect(err.textContent).toContain("ipc unavailable");
 
     mocks.listResidentPersonas.mockResolvedValueOnce(PERSONAS);
     mocks.nextHabitOccurrences.mockRejectedValueOnce("invalid cron expression");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh resident personas" }));
+    reopen();
     const occ = await screen.findByTestId("habit-occurrences-daily-triage");
     await waitFor(() => expect(occ.textContent).toContain("invalid cron expression"));
   });
 
-  it("renders a Bots cross-link only when experimental Bots is enabled and opens Bots team on click", () => {
+  it("leads to Bots only when experimental Bots is enabled and opens Bots team on click", () => {
     const { rerender } = render(<ResidentPersonasSection />);
-    expect(screen.queryByTestId("resident-personas-bots-link")).toBeNull();
+    expect(screen.queryByTestId("resident-personas-open-bots")).toBeNull();
 
     noteExperimentalSettings({
       nativeCodex: false,
@@ -258,10 +264,7 @@ describe("ResidentPersonasSection", () => {
     openAutomations();
     rerender(<ResidentPersonasSection />);
 
-    const banner = screen.getByTestId("resident-personas-bots-link");
-    expect(banner.textContent).toMatch(/memory, duties, and Slack\/Telegram live in Bots/i);
-
-    fireEvent.click(within(banner).getByTestId("resident-personas-open-bots"));
+    fireEvent.click(screen.getByTestId("resident-personas-open-bots"));
     expect(getSessionStore().view).toBe("bots");
     expect(getBotsPage()).toEqual({ page: "team" });
   });

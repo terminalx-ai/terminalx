@@ -111,9 +111,9 @@ describe("why a first task did not start", () => {
   it("is one of the desktop's sentences for every category the runtime and server report", () => {
     const said = Object.fromEntries(["agent-unavailable", "agent-start-failed", "agent-model-unavailable", "repository-clone-failed", "repository-access-denied", "repository-branch-not-found", "repository-clone-timed-out", "repository-path-occupied", "repository-empty", "workspace-disk-full", "repository-sync-failed", "branch-create-failed", "runtime-interrupted", "runtime-storage-replaced", "payload-invalid", "launch-intent-unavailable", "runtime-unsupported", "prompt-send-failed"].map((category) => [category, taskFailure({ state: "failed", category })]));
     expect(said).toMatchObject({
-      "agent-unavailable": "The agent is not installed in the workspace image.",
+      "agent-unavailable": "The agent is not installed in the VM image.",
       "repository-empty": "The repository has no commits yet, so there is nothing to start from.",
-      "runtime-unsupported": "This workspace's runtime cannot start agents from a first prompt, so it was not sent. Open the workspace to start the agent yourself.",
+      "runtime-unsupported": "This VM's runtime cannot start agents from a first prompt, so it was not sent. Open the VM to start the agent yourself.",
       "prompt-send-failed": "The agent started, but the first task may not have reached it.",
     });
     for (const sentence of Object.values(said)) expect(sentence).not.toBe("The agent did not start.");
@@ -122,13 +122,13 @@ describe("why a first task did not start", () => {
   it("names the agent's login for every login category, in the phone's own place for fixing it", () => {
     for (const category of ["agent-sign-in-required", "agent_credential_expired", "credential-revoked", "credential_reauth"]) {
       expect(agentLoginFailure(category)).toBe(true);
-      expect(taskFailure({ state: "failed", category })).toMatch(/^The agent has no working login in this workspace.*An owner or admin can see which in Agent logins\.$/);
+      expect(taskFailure({ state: "failed", category })).toMatch(/^The agent has no working login in this VM.*An owner or admin can see which in Agent logins\.$/);
     }
     expect(agentLoginFailure("repository-empty")).toBe(false);
   });
 
   it("says the prompt expired, and never shows a code it does not know", () => {
-    expect(taskFailure({ state: "expired" })).toBe("The workspace took too long to start, and its first prompt expired.");
+    expect(taskFailure({ state: "expired" })).toBe("The VM took too long to start, and its first prompt expired.");
     expect(taskFailure({ state: "failed", category: "brand-new-category" })).toBe("The agent did not start.");
     expect(taskFailure({ state: "failed" })).toBe("The agent did not start.");
   });

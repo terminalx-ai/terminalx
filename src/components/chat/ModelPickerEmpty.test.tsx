@@ -27,7 +27,7 @@ describe("an empty model list", () => {
     expect(screen.getByText(/Codex answered with an empty model list/)).toBeTruthy();
     expect(screen.getByText(/Its ChatGPT sign-in may have expired/)).toBeTruthy();
     expect(screen.getByText(/Claude Code models still work/)).toBeTruthy();
-    screen.getByRole("menuitem", { name: "Open Settings › Agents" }).click();
+    screen.getByRole("menuitem", { name: "Open Settings → Agents" }).click();
     expect(onOpenSettings).toHaveBeenCalled();
     screen.getByRole("menuitem", { name: "Retry" }).click();
     expect(onRetry).toHaveBeenCalled();

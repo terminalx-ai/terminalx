@@ -69,8 +69,8 @@ describe("ComposerPermissionMenu Plan Mode pill", () => {
   });
 
   it("names each mode once: the pill and the menu use the shared label and hint", () => {
-    render(<ComposerPermissionMenu picked={BYPASS_MODE} label="Bypass permissions" onChoose={vi.fn()} />);
-    expect(screen.getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
+    render(<ComposerPermissionMenu picked={BYPASS_MODE} label="Full access" onChoose={vi.fn()} />);
+    expect(screen.getByTestId("permission-mode-label").textContent).toBe("Full access");
     fireEvent.click(screen.getByTestId("permission-mode"));
     for (const mode of PERMISSION_MODES) {
       expect(screen.getByTestId(`permission-option-${mode.id}`).textContent).toBe(`${mode.label}${mode.hint}`);

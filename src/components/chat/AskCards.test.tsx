@@ -113,7 +113,7 @@ it("chooses equal option labels, and questions with equal text, independently ac
 });
 
 // #775: in bypass mode a Claude card is Claude Code's own safety check asking. The card says so, and says the agent's description of the command is the agent's.
-const safetyReason = "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify.";
+const safetyReason = "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify.";
 const bypassAsk: PendingAsk = {
   requestId: "r", toolUseId: "", seq: 1, kind: "permission", toolName: "Bash",
   input: { command: 'a=("${(@f)$(printf "x\\ny")}"); echo ${#a}', description: "Clear the composer and type the prompt" },
@@ -199,9 +199,9 @@ it("shows an apply_patch approval as each file's name, its counts and the change
     "+new",
   );
   render(<PermissionCard ask={editAsk("apply_patch", { command })} onAnswer={vi.fn()} />);
-  expect(titleOf()).toBe("Edit 4 files");
+  expect(titleOf()).toBe("Edit 4 files?");
   // One line: the label, what is asked and its counts, then the mode and project at its end.
-  expect(screen.getByTestId("ask-header").textContent).toBe("ApprovalEdit 4 files+6 −2");
+  expect(screen.getByTestId("ask-header").textContent).toBe("ApprovalEdit 4 files?+6 −2");
   // The first file is open; the others are folded to their header, saying how much each holds.
   expect(screen.getAllByTestId("permission-diff-folded").map((f) => f.textContent)).toEqual(["Show 2 lines", "Show 2 lines"]);
   expect(rowsOf(fileSections()[1])).toEqual([]);
@@ -233,7 +233,7 @@ it("shows an apply_patch approval as each file's name, its counts and the change
 
 it("names a single-file patch, with no total beside the heading (PRO-156)", () => {
   render(<PermissionCard ask={editAsk("apply_patch", { command: ["apply_patch", patchOf("*** Update File: README.md", "-hello", "+hello raccoon")] })} onAnswer={vi.fn()} />);
-  expect(titleOf()).toBe("Edit a file");
+  expect(titleOf()).toBe("Edit a file?");
   expect(screen.getAllByTestId("permission-diff-counts").map((c) => c.textContent)).toEqual(["+1 −1"]);
   expect(rowsOf(fileSections()[0]).map((r) => r.textContent)).toEqual(["−hello", "+hello raccoon"]);
 });
@@ -284,12 +284,12 @@ it("quotes a patch it cannot read whole instead of drawing part of it (PRO-156)"
   render(<PermissionCard ask={editAsk("apply_patch", { command })} onAnswer={vi.fn()} />);
   expect(screen.queryByTestId("permission-diff")).toBeNull();
   expect(screen.getByTestId("permission-detail").textContent).toBe(command);
-  expect(titleOf()).toBe("Edit files");
+  expect(titleOf()).toBe("Edit files?");
 });
 
 it("shows Claude Code's Edit, MultiEdit and Write requests the same way (PRO-156)", () => {
   const { rerender } = render(<PermissionCard ask={editAsk("Edit", { file_path: "/w/demo/src/a.ts", old_string: "const a = 1;\nconst b = 2;", new_string: "const a = 1;\nconst b = 3;" })} onAnswer={vi.fn()} />);
-  expect(titleOf()).toBe("Edit a file");
+  expect(titleOf()).toBe("Edit a file?");
   expect(screen.getByTestId("permission-diff-path").textContent).toBe("src/a.ts");
   expect(screen.getByTestId("permission-diff-counts").textContent).toBe("+1 −1");
   expect(rowsOf(fileSections()[0]).map((r) => r.textContent)).toEqual([" const a = 1;", "−const b = 2;", "+const b = 3;"]);
@@ -301,7 +301,7 @@ it("shows Claude Code's Edit, MultiEdit and Write requests the same way (PRO-156
   expect(rowsOf(fileSections()[0]).map((r) => r.textContent)).toEqual(["Edit 1 of 2", "−a", "+b", "Edit 2 of 2 · every match", "−c", "+d"]);
 
   rerender(<PermissionCard ask={{ ...editAsk("Write", { file_path: "/w/demo/notes.md", content: "# Notes\n\nDone.\n" }), requestId: "write" }} onAnswer={vi.fn()} />);
-  expect(titleOf()).toBe("Write a file");
+  expect(titleOf()).toBe("Write a file?");
   expect(fileSections()[0].textContent).toContain("whole file");
   expect(screen.getByTestId("permission-diff-counts").textContent).toBe("+3");
   expect(rowsOf(fileSections()[0], "add").map((r) => r.textContent)).toEqual(["1+# Notes", "2+ ", "3+Done."]);
@@ -317,7 +317,7 @@ it("shows no diff to a reader the card's details are hidden from (PRO-156)", () 
   expect(screen.queryByTestId("permission-diff")).toBeNull();
   expect(screen.queryByTestId("permission-detail")).toBeNull();
   expect(screen.queryByText(/A=2/)).toBeNull();
-  expect(titleOf()).toBe("Edit files");
+  expect(titleOf()).toBe("Edit files?");
 });
 
 const threeWay: PendingAsk = { ...bypassAsk, reason: undefined, cwd: "/repos/tx-review-lab/.raccoon/worktrees/make-slugify", options: [
@@ -331,13 +331,13 @@ it("ends the bar on the primary Allow, after Deny and the session allowance, and
   render(<PermissionCard ask={threeWay} onAnswer={vi.fn()} takesKeys />);
   expect(barLabels()).toEqual(["Deny⌫", `Allow for this session${bindingText("mod+enter")}`, "Allow⏎"]);
   expect((document.activeElement as HTMLElement | null)?.hasAttribute("data-ask-card")).toBe(true);
-  expect(screen.getByText("The agent waits until you decide.")).toBeTruthy();
+  expect(screen.queryByText("The agent waits until you decide.")).toBeNull();
 });
 
 it("puts the permission mode and project at the header's end and no session directory under the diff (PRO-382)", () => {
   render(<PermissionCard ask={threeWay} onAnswer={vi.fn()} meta="Ask every time · tx-review-lab" />);
   expect(screen.getByTestId("ask-meta").textContent).toBe("Ask every time · tx-review-lab");
-  expect(screen.getByTestId("permission-title").textContent).toBe("Run a command");
+  expect(screen.getByTestId("permission-title").textContent).toBe("Run a command?");
   expect(screen.queryByText(/Session directory/)).toBeNull();
 });
 
@@ -807,10 +807,11 @@ it("still lets Skip send the empty answer set with nothing chosen", () => {
 
 // Chips in the chat keep their fill but draw no outline.
 const outlineClasses = (el: Element) => [...el.classList].filter((c) => /^(border|ring)(-|$)/.test(c));
-it("draws the approval pill, sub-agent badge and cloud browser tag without an outline", () => {
+it("draws the approval mark, sub-agent badge and cloud browser tag without an outline", () => {
   const { unmount } = render(<PermissionCard ask={{ ...threeWay, agentId: "sub-42", agentType: "code-reviewer" }} onAnswer={vi.fn()} />);
-  const pill = document.querySelector(".tx-status-pill")!;
-  expect(pill.classList.contains("tx-pill-flat")).toBe(true);
+  // Only a mark leads the question; the word is there for a screen reader.
+  expect(document.querySelector(".tx-status-pill")).toBeNull();
+  expect(within(screen.getByTestId("ask-header")).getByText("Approval").className).toContain("sr-only");
   const badge = screen.getByTestId("permission-subagent-badge");
   expect(outlineClasses(badge)).toEqual([]);
   expect(badge.className).toContain("bg-veil-strong");

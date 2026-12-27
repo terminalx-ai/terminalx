@@ -38,7 +38,7 @@ describe("dropping on a cloud agent's terminal", () => {
 
   it.each([
     ["the person who may type there", null],
-    ["a viewer", "Viewers cannot type in this workspace."],
+    ["a viewer", "Viewers cannot type in this VM."],
     ["someone without control of the tab", "Someone is driving this tab."],
   ])("refuses files and text for %s", async (_who, blocked) => {
     render(<CloudAgentTerminal target={target} generation="g1" tabId="t1" active blocked={blocked} />);

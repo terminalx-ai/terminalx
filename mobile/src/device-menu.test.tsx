@@ -67,6 +67,8 @@ const click = (label: string) => act(async () => {
   expect(button(label), label).toBeDefined();
   button(label)!.click();
 });
+// On Sessions the machine in use's actions are in the header's one menu; on Machines each row has its own button.
+const openOptions = async (label: string) => { if (!button(label)) await click("View and more"); await click(label); };
 const longPress = (text: string) => act(async () => {
   // The row (or the Sessions header's name) that shows the text; the "…" button shows none.
   const target = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
@@ -110,14 +112,14 @@ const itemDisabled = (label: string) => [...container.querySelectorAll<HTMLButto
 const screens: [string, () => ReactNode][] = [["the device list", () => <MachinesScreen />], ["the sessions screen", () => <SessionsScreen />]];
 
 describe.each(screens)("the device menu on %s", (_where, screen) => {
-  // Sessions opens the machine in use's actions from "…" beside search, labelled "Machine options" (PRO-465).
+  // Sessions opens the machine in use's actions from the "…" beside search, as "Machine options" (PRO-465).
   const options = (name: string) => _where === "the sessions screen" ? "Machine options" : `Device options for ${name}`;
   it("shows the computer's real name, and opens from the options button and from a long press", async () => {
     await show(screen());
     expect(container.textContent).toContain("Paresh’s Mac mini");
     expect(container.textContent).not.toContain("Paired Mac");
     // The button is labelled for assistive technology with the name it acts on.
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     expect(menuOpen()).toBe(true);
     for (const action of ["Rename", "Reconnect", "Forget this machine"]) expect(button(action), action).toBeDefined();
     // 22.05: a sheet closed by a tap outside it, with no Cancel of its own.
@@ -134,21 +136,21 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
     const modal = () => container.querySelector<HTMLElement>("[data-voiceover-modal]")!;
     const escape = async () => { await act(async () => { modal().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }); };
     await show(screen());
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     // VoiceOver reads only inside the sheet: a way out is there, not just the backdrop behind it.
     expect(modal().querySelector("button[aria-label='Close']")).not.toBeNull();
     expect(modal().hasAttribute("data-escape")).toBe(true);
     await escape();
     expect(menuOpen()).toBe(false);
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await act(async () => { modal().querySelector<HTMLButtonElement>("button[aria-label='Close']")!.click(); });
     expect(menuOpen()).toBe(false);
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await click("Rename");
     expect(modal().querySelector("button[aria-label='Close']")).not.toBeNull();
     await escape();
     expect(menuOpen()).toBe(false);
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await click("Forget this machine");
     expect(modal().textContent).toContain("Cancel");
     await escape();
@@ -166,7 +168,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
     for (const [facts, words] of states) {
       mocks.app = { ...mocks.app, connectionStage: "connected", connectionAttempt: 0, connectionWaiting: false, online: true, loadingSessions: false, ...facts };
       await show(screen());
-      await click(options("Paresh’s Mac mini"));
+      await openOptions(options("Paresh’s Mac mini"));
       const menu = container.querySelector("[data-modal]")!.textContent!;
       expect(menu, words).toContain(words);
       for (const old of ["attempt", "Can’t", "Reconnecting", "retrying"]) expect(menu).not.toContain(old);
@@ -178,7 +180,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
 
   it("renames on the phone, bounded, and can go back to the computer's own name", async () => {
     await show(screen());
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await click("Rename");
     const input = container.querySelector("input[aria-label='Name for this machine']") as HTMLInputElement;
     expect(input.value).toBe("Paresh’s Mac mini");
@@ -196,7 +198,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
     mocks.app = { ...mocks.app, hosts: [custom], activeHost: custom };
     await show(screen());
     expect(container.textContent).toContain("Studio");
-    await click(options("Studio"));
+    await openOptions(options("Studio"));
     await click("Rename");
     expect((container.querySelector("input[aria-label='Name for this machine']") as HTMLInputElement).value).toBe("Studio");
     await click("Use its own name (Paresh’s Mac mini)");
@@ -205,7 +207,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
 
   it("reconnects that computer", async () => {
     await show(screen());
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await click("Reconnect");
     expect(mocks.app.reconnectHost).toHaveBeenCalledWith("host-aaaa1111");
     expect(menuOpen()).toBe(false);
@@ -213,7 +215,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
 
   it("forgets only after a confirmation that says what it does and does not change; Cancel changes nothing", async () => {
     await show(screen());
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await click("Forget this machine");
     expect(mocks.app.forgetHost).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Forget Paresh’s Mac mini?");
@@ -224,7 +226,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
     expect(menuOpen()).toBe(false);
     expect(mocks.app.forgetHost).not.toHaveBeenCalled();
     expect(mocks.app.renameHost).not.toHaveBeenCalled();
-    await click(options("Paresh’s Mac mini"));
+    await openOptions(options("Paresh’s Mac mini"));
     await click("Forget this machine");
     await click("Forget");
     expect(mocks.app.forgetHost).toHaveBeenCalledWith("host-aaaa1111");
@@ -233,7 +235,7 @@ describe.each(screens)("the device menu on %s", (_where, screen) => {
 
 it("returns to the device list after forgetting from the sessions screen", async () => {
   await show(<SessionsScreen />);
-  await click("Machine options");
+  await openOptions("Machine options");
   await click("Forget this machine");
   await click("Forget");
   expect(mocks.navigate).toHaveBeenCalledWith("/(tabs)");
@@ -255,7 +257,7 @@ describe("one list of machines (#987)", () => {
     ], [online, offline, unpaired]);
     await show(<MachinesScreen />);
     const text = container.textContent!;
-    expect(text).toContain("Studio MacBookActiveConnected");
+    expect(text).toContain("Studio MacBookConnected");
     expect(text).toContain("Mac miniOnline · tap to switch");
     expect(text).toContain("Office iMacOffline · last seen 2 days ago");
     expect(text).toContain("Available to pairBuild serverSigned in to your account");
@@ -384,7 +386,7 @@ describe("one list of machines (#987)", () => {
     }
     expect(container.querySelector("[data-pairing-scanner]")).not.toBeNull();
     const sheet = container.querySelector("[data-modal]")?.textContent;
-    expect(sheet).toContain("choose Pair Phone (QR)");
+    expect(sheet).toContain("choose Pair a phone");
     expect(sheet).toContain("in your own terminal app, not in TerminalX, and run:~/.terminalx/current/terminalx-serve pair --phone");
     expect(sheet).toContain("Not found? Run the install command there first:curl -fsSL https://terminalx.ai/install.sh | sh");
     expect(mocks.app.pairAvailable).not.toHaveBeenCalled();
@@ -513,20 +515,20 @@ describe("switching machine from the sessions header", () => {
     await longPress("Paresh’s Mac mini");
     expect(button("Disconnect")).toBeDefined();
     await click("Close");
-    await click("Machine options");
+    await openOptions("Machine options");
     expect(button("Disconnect")).toBeDefined();
   });
 
   it("disconnects and keeps the pairing; Pair again goes to pairing", async () => {
     twoMore();
     await show(<SessionsScreen />);
-    await click("Machine options");
+    await openOptions("Machine options");
     expect(container.textContent).toContain("Stays paired. Connect again from Machines.");
     await click("Disconnect");
     expect(mocks.app.disconnectHost).toHaveBeenCalledTimes(1);
     expect(mocks.app.forgetHost).not.toHaveBeenCalled();
     expect(mocks.navigate).toHaveBeenCalledWith("/(tabs)");
-    await click("Machine options");
+    await openOptions("Machine options");
     await click("Pair again");
     await show(<MachinesScreen />);
     expect(container.querySelector("[data-pairing-scanner]")).not.toBeNull();

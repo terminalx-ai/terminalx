@@ -133,15 +133,15 @@ describe("the Hand-offs page: the list of chains (PRO-540, 23.16)", () => {
     const chain = open[1];
     expect(within(chain).getAllByTestId("bot-avatar").map((avatar) => avatar.dataset.role)).toEqual(["cto", "chief-of-staff", "ux-designer", "qa-engineer"]);
     expect(within(chain).getByTestId("bots-handoffs-chain-state").textContent).toBe("Working");
-    expect(within(chain).getByTestId("bots-handoffs-chain-state").className).toContain("text-info");
+    expect(within(chain).getByTestId("bots-handoffs-chain-state").querySelector(".text-info")).toBeTruthy();
     expect(within(chain).getByText("Offline mode: get the screens designed before any build work")).toBeTruthy();
     expect(within(chain).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^4 hand-offs · 3 deep · started (\d|yesterday)/);
     expect(within(closed[1]).getByTestId("bots-handoffs-chain-state").textContent).toBe("Answered");
     expect(within(closed[1]).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^1 hand-off · answered \d/);
     expect(within(closed[0]).getByTestId("bots-handoffs-chain-state").textContent).toBe("Stopped by you");
     expect(within(closed[0]).getByTestId("bots-handoffs-chain-line").textContent).toMatch(/^1 hand-off · stopped by you \d/);
-    // The header counts open chains, and what waits for a paused bot.
-    expect(screen.getByTestId("bots-handoffs-counts").textContent).toBe("2 open1 waits for a paused bot");
+    // What is open is counted on the page's own switch; what only waits for a paused bot is said here.
+    expect(screen.getByTestId("bots-handoffs-counts").textContent).toBe("1 hand-off waits for a paused bot.");
   });
 
   it("shows the newest open chain's thread first, and another's when it is picked", async () => {
@@ -283,8 +283,8 @@ describe("the Hand-offs page: its states (PRO-540, 23.19)", () => {
     list = listOf([]);
     render(<BotsHandoffs />);
     const empty = await screen.findByTestId("bots-handoffs-empty");
-    expect(within(empty).getByRole("heading", { name: "No hand-offs yet" })).toBeTruthy();
-    expect(empty.textContent).toContain("When one bot hands work to another, the chain shows here as one thread.");
+    expect(within(empty).getByText("No hand-offs yet")).toBeTruthy();
+    expect(empty.textContent).toContain("When one bot passes work to another, you can follow it here as one thread.");
     expect(within(empty).queryAllByRole("button")).toHaveLength(0);
     expect(screen.queryByTestId("bots-handoffs-list")).toBeNull();
     expect(screen.queryByTestId("bots-handoffs-counts")).toBeNull();
@@ -294,7 +294,7 @@ describe("the Hand-offs page: its states (PRO-540, 23.19)", () => {
     list = new Error("/Users/you/.raccoon/bot-handoffs.json cannot be read; it is left as it is");
     render(<BotsHandoffs />);
     const row = await screen.findByTestId("bots-handoffs-error");
-    expect(row.getAttribute("role")).toBe("alert");
+    expect(within(row).getByRole("alert")).toBeTruthy();
     expect(row.textContent).toContain("Couldn't read the hand-offs: /Users/you/.raccoon/bot-handoffs.json cannot be read; it is left as it is");
     expect(screen.queryByText("No hand-offs yet")).toBeNull();
     expect(screen.queryByTestId("bots-handoffs-empty")).toBeNull();
@@ -397,12 +397,6 @@ describe("the ways in to the Hand-offs page (PRO-540)", () => {
     expect(steps().filter((step) => step.getAttribute("aria-current"))).toHaveLength(0);
   });
 
-  it("Bots goes back to the team", async () => {
-    showBotsHandoffs();
-    render(<BotsHandoffs />);
-    fireEvent.click(await screen.findByTestId("bots-handoffs-back"));
-    expect(getBotsPage()).toEqual({ page: "team", focus: true });
-  });
 });
 
 describe("the Hand-offs page folded to one column under 820 wide (PRO-572, 23.18)", () => {
@@ -441,9 +435,8 @@ describe("the Hand-offs page folded to one column under 820 wide (PRO-572, 23.18
     expect(screen.queryByTestId("bots-handoffs-list")).toBeNull();
     expect(screen.getByTestId("bots-handoffs-all").textContent?.trim()).toBe("All hand-offs");
     expect(screen.getByTestId("bots-handoffs-position").textContent).toBe("1 of 2 open");
-    expect(document.activeElement).toBe(screen.getByTestId("bots-handoffs-title"));
-    // Bots still goes back to the team.
-    expect(screen.getByTestId("bots-handoffs-back").textContent?.trim()).toBe("Bots");
+    // The focus moves in an effect of its own, which a loaded machine can run after the thread is found.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("bots-handoffs-title")));
   });
 
   it("All hand-offs shows the list alone with the same chain still marked and the keyboard on it; opening another shows its thread alone", async () => {
@@ -502,10 +495,6 @@ describe("the Hand-offs page folded to one column under 820 wide (PRO-572, 23.18
     expect(within(status).getByTestId("bots-handoffs-step-state")).toBeTruthy();
     expect(status.querySelector("time")?.className).toContain("ml-auto");
     expect(within(stepOf(1)).getByTestId("bots-handoffs-step-scope").className).not.toContain("line-clamp");
-    // The sentence under the title has its own line and is not cut short.
-    const about = screen.getByTestId("bots-handoffs-about");
-    expect(about.className).toContain("basis-full");
-    expect(about.className).not.toContain("truncate");
   });
 
   it("the wide page keeps both columns, 28 a level, the clamped scope, and the keyboard where it was", async () => {
@@ -521,7 +510,6 @@ describe("the Hand-offs page folded to one column under 820 wide (PRO-572, 23.18
     expect(document.activeElement).toBe(chainRow(1));
     expect(steps().map((step) => step.style.marginLeft)).toEqual(["0px", "28px", "56px", "56px"]);
     expect(within(stepOf(1)).getByTestId("bots-handoffs-step-scope").className).toContain("line-clamp-2");
-    expect(screen.getByTestId("bots-handoffs-about").className).toContain("truncate");
   });
 
   it("folds and unfolds as the page's own width crosses 820, keeping the chain that shows", async () => {
@@ -580,7 +568,7 @@ describe("the Hand-offs page folded to one column under 820 wide (PRO-572, 23.18
     expect((await screen.findByTestId("bots-handoffs-reading")).textContent).toBe(" Reading the hand-offs…");
     expect(screen.queryByTestId("bots-handoffs-list")).toBeNull();
     await act(async () => arrive(listOf([])));
-    expect(within(screen.getByTestId("bots-handoffs-empty")).getByRole("heading", { name: "No hand-offs yet" })).toBeTruthy();
+    expect(within(screen.getByTestId("bots-handoffs-empty")).getByText("No hand-offs yet")).toBeTruthy();
     loading.unmount();
 
     mocks.invoke.mockImplementation(route);

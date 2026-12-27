@@ -31,7 +31,7 @@ const fixture = (mode) => `localStorage.setItem("raccoon.mode", ${JSON.stringify
   const A = window.__PW_STUB__.answers;
   const file = window.__PW_STUB__.settingsFile;
   file.exists = true;
-  file.preferences = { linkActions: true };
+  file.preferences = { linkActions: false };
   file.setKeys = ["preferences.linkActions"];
   const problem = { key: "preferences.sounds", line: 7, message: "Unexpected “,” before “}”", effect: "lastGood" };
   window.__PW_BREAK__ = () => {
@@ -96,18 +96,18 @@ try {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("main", { name: "Settings", exact: true });
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
-    await nav.getByRole("button", { name: "General", exact: true }).click();
+    await nav.getByRole("button", { name: "Browser and links", exact: true }).click();
     const checks = {};
 
     // 09.04: selected value badge beside a title, and its row menu.
     const row = settings.locator('[data-setting-id="general.linkActions"]');
     await row.scrollIntoViewIfNeeded();
-    checks["Selected value beside a row the file sets"] = await row.locator('[data-source-badge="yours"]').filter({ hasText: "On" }).isVisible();
-    checks["no badge on a row the file does not set"] = await settings.locator('[data-setting-id="general.animations"]').locator('[data-source-badge="yours"]').count() === 0;
+    checks["a dot beside a row that is not at its default"] = await row.getByRole("img", { name: "Changed from the default" }).isVisible();
+    checks["no dot on a row the file does not set"] = await settings.locator('[data-setting-id="general.websiteLinks"]').locator("[data-setting-changed]").count() === 0;
     // PRO-374: one “…” per row, holding Reset to default (with the default), Copy setting link, Save for this project… and Saved in.
     checks["one row menu per row"] = await row.getByRole("button", { name: /actions/i }).count() === 1;
     await row.hover();
-    await row.getByRole("button", { name: "Actions for Link actions" }).click();
+    await row.getByRole("button", { name: "Actions for Offer both browsers on every link" }).click();
     const rowMenu = page.getByRole("menu");
     checks["row menu offers Reset to default"] = await rowMenu.getByRole("menuitem", { name: "Reset to default" }).isEnabled();
     checks["Reset to default names the default"] = (await rowMenu.getByRole("menuitem", { name: "Reset to default" }).textContent()).endsWith("On");
@@ -116,12 +116,14 @@ try {
     checks["row menu says where it is saved"] = await rowMenu.getByText("~/.raccoon/settings.json", { exact: true }).isVisible();
     await shoot(browser, page, "09.04-row-menu", mode);
     await rowMenu.getByRole("menuitem", { name: "Reset to default" }).click();
-    await row.locator('[data-source-badge="yours"]').waitFor({ state: "detached" });
-    checks["Reset to default removes the badge"] = true;
+    await row.locator("[data-setting-changed]").waitFor({ state: "detached" });
+    checks["Reset to default removes the dot"] = true;
 
     // 09.32: the layered value's badge and its popover.
+    await nav.getByRole("button", { name: "General", exact: true }).click();
+    await settings.getByRole("button", { name: "Settings file", exact: true }).click();
     const editor = settings.locator('[data-setting-id="general.layeredConfiguration"]');
-    const repositorySelect = editor.getByLabel("Repository", { exact: true });
+    const repositorySelect = editor.getByLabel("Project", { exact: true });
     await repositorySelect.locator('option[value="/repos/p0"]').waitFor({ state: "attached" });
     await repositorySelect.selectOption("/repos/p0");
     await page.waitForFunction(() => document.querySelector('[aria-label="Layered configuration"] input[aria-label="Custom prefix"]')?.value === "tx/");
@@ -163,8 +165,8 @@ try {
 
     // Notifications holds the moved sound row with its registry metadata intact.
     await nav.getByRole("button", { name: "Notifications", exact: true }).click();
-    checks["Notifications renders general.sounds without a user badge when unset"] = await settings.locator('[data-setting-id="general.sounds"]').count() === 1
-      && await settings.locator('[data-setting-id="general.sounds"]').locator('[data-source-badge="yours"]').count() === 0;
+    checks["Notifications holds general.sounds, with no dot when unset"] = await settings.locator('[data-setting-id="general.sounds"]').count() === 1
+      && await settings.locator('[data-setting-id="general.sounds"]').locator("[data-setting-changed]").count() === 0;
 
     // 09.40: Experimental sub-tab omits the removed Badges legend as well.
     await nav.getByRole("button", { name: "General", exact: true }).click();
@@ -175,15 +177,17 @@ try {
     // 09.43: a save refused by an invalid file.
     await nav.getByRole("button", { name: "General", exact: true }).click();
     await page.evaluate(() => window.__PW_BREAK__());
+    await settings.getByRole("button", { name: "Settings file", exact: true }).click();
     const openButton = settings.getByRole("button", { name: "Open personal settings.json · line 7" });
     await openButton.waitFor();
     checks["Open personal settings.json names the line in the destructive colour"] = await openButton.evaluate((node) => node.parentElement.className.includes("text-destructive"));
-    // PRO-374 (09.43): no banner above the title; the red header link and the toast only.
+    await nav.getByRole("button", { name: "Browser and links", exact: true }).click();
+    // PRO-374 (09.43): no banner above the title; the red button on General and the toast only.
     checks["no banner above the title"] = await settings.getByRole("alert").count() === 0;
     await row.locator('[role="switch"]').click();
     const toast = page.getByRole("alert", { name: "Can’t save: ~/.raccoon/settings.json has an error on line 7" });
     await toast.waitFor();
-    checks["Can’t save names the setting that stayed"] = (await toast.textContent()).includes("Link actions stays on until the file is fixed; nothing else changed.");
+    checks["Can’t save names the setting that stayed"] = (await toast.textContent()).includes("Offer both browsers on every link stays on until the file is fixed; nothing else changed.");
     await shoot(browser, page, "09.43-cant-save", mode);
     await toast.getByRole("button", { name: "Copy error" }).click();
     await page.waitForFunction(() => window.__PW_CALLS__.some((call) => call[0] === "copy_text"));

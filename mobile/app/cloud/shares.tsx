@@ -7,6 +7,7 @@ import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { codeText } from "@mobile/cloud/words";
 import { useApp } from "@mobile/state/AppProvider";
 import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
+import { switchColors } from "@mobile/ui/switch-colors";
 import { useTheme } from "@mobile/ui/theme";
 
 /**
@@ -21,7 +22,7 @@ export default function CloudSharesScreen() {
   const catalog = useCloudCatalog();
   return <>
     <Stack.Screen options={{ title: "Sharing" }} />
-    {catalog && params.orgId ? <Shares catalog={catalog} orgId={params.orgId} workspaceId={params.workspaceId} /> : <EmptyState title="Sharing unavailable" detail="Sign in, then open the workspace again." />}
+    {catalog && params.orgId ? <Shares catalog={catalog} orgId={params.orgId} workspaceId={params.workspaceId} /> : <EmptyState title="Sharing unavailable" detail="Sign in, then open the VM again." />}
   </>;
 }
 
@@ -104,12 +105,12 @@ function Shares({ catalog, orgId, workspaceId }: { catalog: CloudCatalog; orgId:
   };
 
   const put = (share: Pick<CloudShare, "userId">, next: { role: "viewer" | "driver"; canApprove: boolean }) => change(share.userId, () => catalog.api.putShare(orgId, workspaceId, share.userId, next));
-  const remove = (share: CloudShare) => Alert.alert(`Remove ${catalog.people.name(share.userId)}?`, "They lose access to this workspace at once, on every device.", [
+  const remove = (share: CloudShare) => Alert.alert(`Remove ${catalog.people.name(share.userId)}?`, "They lose access to this VM at once, on every device.", [
     { text: "Cancel", style: "cancel" },
     { text: "Remove", style: "destructive", onPress: () => void change(share.userId, () => catalog.api.revokeShare(orgId, workspaceId, share.userId)) },
   ]);
 
-  if (!state) return <Screen>{failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : <EmptyState title="Loading" detail="Reading who this workspace is shared with." busy />}{failure ? <Button label="Try again" kind="secondary" onPress={() => void load()} /> : null}</Screen>;
+  if (!state) return <Screen>{failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : <EmptyState title="Loading" detail="Reading who this VM is shared with." busy />}{failure ? <Button label="Try again" kind="secondary" onPress={() => void load()} /> : null}</Screen>;
 
   const manage = state.you.canManageShares;
   const sharedIds = new Set(state.shares.map((share) => share.userId));
@@ -120,7 +121,7 @@ function Shares({ catalog, orgId, workspaceId }: { catalog: CloudCatalog; orgId:
   return <Screen>
     {failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : null}
     <SectionTitle>Shared with</SectionTitle>
-    {state.shares.length === 0 ? <Text style={[styles.notice, { color: palette.muted }]}>This workspace is not shared with anyone yet.</Text> : null}
+    {state.shares.length === 0 ? <Text style={[styles.notice, { color: palette.muted }]}>This VM is not shared with anyone yet.</Text> : null}
     {state.shares.map((share) => <Card key={share.userId} style={styles.card}>
       <Text numberOfLines={1} style={[styles.name, { color: palette.ink }]}>{catalog.people.name(share.userId)}</Text>
       <Text numberOfLines={1} style={[styles.meta, { color: palette.muted }]}>{share.email}</Text>
@@ -128,7 +129,7 @@ function Shares({ catalog, orgId, workspaceId }: { catalog: CloudCatalog; orgId:
         <View style={styles.roles}>{(["viewer", "driver"] as const).map((role) => <Pressable key={role} accessibilityRole="button" accessibilityLabel={`${catalog.people.name(share.userId)}: ${role === "viewer" ? "View only" : "Can send"}`} accessibilityState={{ selected: share.role === role }} disabled={busy !== null || share.role === role} onPress={() => void put(share, { role, canApprove: share.canApprove })} style={[styles.role, { backgroundColor: share.role === role ? palette.selected : palette.raised }]}><Text style={[styles.roleText, { color: palette.ink }]}>{role === "viewer" ? "View only" : "Can send"}</Text></Pressable>)}</View>
         <View style={styles.approve}>
           <Text style={[styles.meta, styles.flex, { color: palette.ink }]}>Can approve permissions</Text>
-          <Switch accessibilityLabel={`${catalog.people.name(share.userId)}: can approve permissions`} value={share.canApprove} disabled={busy !== null} onValueChange={(value) => void put(share, { role: share.role, canApprove: value })} />
+          <Switch accessibilityLabel={`${catalog.people.name(share.userId)}: can approve permissions`} value={share.canApprove} disabled={busy !== null} onValueChange={(value) => void put(share, { role: share.role, canApprove: value })} {...switchColors(palette, share.canApprove)} />
         </View>
         <Button label="Remove" kind="danger" disabled={busy !== null} onPress={() => remove(share)} />
       </> : <Text style={[styles.meta, { color: palette.muted }]}>{share.role === "viewer" ? "View only" : "Can send"}{share.canApprove ? " · can approve permissions" : ""}</Text>}
@@ -145,7 +146,7 @@ function Shares({ catalog, orgId, workspaceId }: { catalog: CloudCatalog; orgId:
           <Button label="Add: can send" kind="secondary" accessibilityLabel={`Add ${member.displayName?.trim() || member.email}, can send`} disabled={busy !== null} onPress={() => void put(member, { role: "driver", canApprove: false })} />
         </View>
       </Card>)}
-    </> : <Text style={[styles.notice, { color: palette.muted }]}>{"Only managers and the workspace's creator can change who it is shared with."}</Text>}
+    </> : <Text style={[styles.notice, { color: palette.muted }]}>{"Only managers and the VM's creator can change who it is shared with."}</Text>}
   </Screen>;
 }
 
@@ -153,12 +154,12 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   notice: { fontSize: 13, lineHeight: 18, paddingHorizontal: 3 },
   card: { padding: 14, gap: 8 },
-  name: { fontSize: 16, fontWeight: "700" },
+  name: { fontSize: 16, fontWeight: "600" },
   meta: { fontSize: 13, lineHeight: 18 },
   roles: { flexDirection: "row", gap: 8 },
   // One under the other: two labelled buttons side by side do not fit a small phone.
   add: { gap: 8 },
   role: { flex: 1, minHeight: 44, borderRadius: 10, alignItems: "center", justifyContent: "center" },
-  roleText: { fontSize: 14, fontWeight: "600" },
+  roleText: { fontSize: 15, fontWeight: "600" },
   approve: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 },
 });

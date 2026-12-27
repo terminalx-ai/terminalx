@@ -70,7 +70,7 @@ export const INCOMPATIBLE_REASON = "Update TerminalX on that machine to pair it"
 /** A server has no window to pair in: the phone scans a QR code made for it. Short, for the line under its name. */
 export const TERMINAL_PAIRING = "Pair with a QR code";
 /** Where that QR code comes from, in full. A terminal TerminalX runs is refused: only a person's own may pair. */
-export const SERVER_QR_HELP = "On your computer, open this server’s page in TerminalX and choose Pair Phone (QR). If it is not there, connect to the server with SSH in your own terminal app, not in TerminalX, and run:";
+export const SERVER_QR_HELP = "On your computer, open this server’s page in TerminalX and choose Pair a phone. If it is not there, connect to the server with SSH in your own terminal app, not in TerminalX, and run:";
 export const SERVER_QR_COMMAND = "~/.terminalx/current/terminalx-serve pair --phone";
 /** A server set up by an older app has no such path until the install command ran there; it ends no work. */
 export const SERVER_QR_NOT_FOUND = "Not found? Run the install command there first:";

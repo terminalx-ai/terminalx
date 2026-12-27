@@ -103,7 +103,7 @@ it("shows the banner in the window's toast stack, not over the composer", async 
   const banner = await screen.findByRole("status", { name: "Local startup incident" });
   expect(banner.closest("[data-notice-stack]")).toBe(screen.getByText("Claude Code finished").closest("[data-notice-stack]"));
   expect(banner.className).not.toContain("bottom-16");
-  expect(screen.getByText("1 affected pane. New local validation is held until launch health is demonstrated.")).toBeTruthy();
+  expect(screen.getByText(`1 affected pane. New heavy checks on ${thisComputer} wait until programs start normally again.`)).toBeTruthy();
 });
 
 it("hides the banner for this incident, keeps it hidden after a reload, and shows it for a new incident", async () => {

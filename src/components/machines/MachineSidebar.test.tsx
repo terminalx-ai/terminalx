@@ -296,7 +296,7 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(titles()).toEqual(["Add read markers", "Bisect the flaky relay e2e"]);
     fireEvent.click(screen.getByRole("button", { name: "Session menu for Bisect the flaky relay e2e" }));
     const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent?.trim());
-    expect(items).toEqual(["Rename", "Pin", "Fork", "Stop", "Mark unread", "Copy name", "Copy session ID", "Transfer to another machine…", "Archive", "Delete session…"]);
+    expect(items).toEqual(["Rename", "Pin", "Fork", "Stop", "Mark as unread", "Copy name", "Copy session ID", "Transfer to another machine…", "Archive", "Delete session…"]);
     fireEvent.click(screen.getByRole("menuitem", { name: /Pin/ }));
     await waitFor(() => expect(mini.updates).toEqual([{ sessionId: "s-flaky", patch: { pinned: true } }]));
     // Pinned, the older session moves above the newer one, as a pinned local row does.

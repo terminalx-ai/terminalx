@@ -68,9 +68,9 @@ afterEach(cleanup);
 async function continueIn(session: SessionEntry) {
   mocks.prepare.mockResolvedValue({ sessionId: session.id, tabId: "source", title: session.title, cwd: session.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
   render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
   const shown = ["Resolve conflicts automatically", "Merge when green"].map((name) => inMore().getByRole("switch", { name }).getAttribute("aria-checked"));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("issue_pipeline_continue", expect.anything()));
   const [, args] = mocks.invoke.mock.calls.find(([command]) => command === "issue_pipeline_continue")!;
   return { shown, sent: (args as { options: unknown }).options };
@@ -94,9 +94,9 @@ async function continueAsNewSession(session: SessionEntry) {
   mocks.destination.mockResolvedValue({ stage: "delivered" });
   mocks.prepare.mockResolvedValue({ sessionId: session.id, tabId: "source", title: session.title, cwd: session.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
   render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
   const shown = ["Resolve conflicts automatically", "Merge when green"].map((name) => inMore().getByRole("switch", { name }).getAttribute("aria-checked"));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.destination).toHaveBeenCalledTimes(1));
   const [, target, settings] = mocks.destination.mock.calls[0];
   return { shown, target, settings };
@@ -151,10 +151,10 @@ it.each(["/other", ""])("choosing destination %j leaves source pipeline authorit
   mocks.destination.mockResolvedValue({ stage: "delivered" });
   mocks.prepare.mockResolvedValue({ sessionId: session.id, tabId: source.id, title: session.title, cwd: session.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
   render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
   fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: projectPath } });
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(mocks.destination).toHaveBeenCalledTimes(1));
   expect(mocks.destination.mock.calls[0][2].pipeline).toBeUndefined();
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
@@ -178,10 +178,10 @@ it("unblocks ContinuationDialog when a reservation clears in the live pipeline s
   await screen.findByTestId("continuation-checkout-reserved");
   // Toggle off new worktree so Start is blocked while checks run.
   fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
-  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
 
   // Live store clears checkingLocally while the dialog stays open: Start unblocks immediately.
   upsertPipeline({ ...livePipeline, checkingLocally: false, modified: "2026-12-25T10:01:00Z" });
   await waitFor(() => expect(screen.queryByTestId("continuation-checkout-reserved")).toBeNull());
-  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false);
 });

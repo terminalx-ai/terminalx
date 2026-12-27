@@ -637,7 +637,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
           data-dictation-phase={dictating ? state.phase : "idle"}
           data-dictation-ptt={dictating && held ? "true" : undefined}
           className={cn(
-            "h-7 shrink-0 rounded-full transition-colors",
+            "h-7 shrink-0 rounded-[9px] transition-colors",
             dictating
               ? held
                 ? "gap-1.5 border border-accent/60 bg-accent/10 px-2.5 text-foreground hover:bg-accent/15"
@@ -657,7 +657,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
               {held && (
                 <span
                   data-testid="dictation-ptt-indicator"
-                  className="text-2xs font-medium uppercase tracking-wide text-accent"
+                  className="text-2xs font-medium text-accent"
                 >
                   PTT
                 </span>

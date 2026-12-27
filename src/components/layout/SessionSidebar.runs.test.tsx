@@ -184,7 +184,7 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     mount();
     await waitFor(() => expect(document.querySelectorAll("[data-queued-piece]")).toHaveLength(2));
     expect(workerRows()).toHaveLength(0);
-    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the workers of Talk lead" }));
+    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the agents of Talk lead" }));
     expect(document.querySelectorAll("[data-queued-piece]")).toHaveLength(0);
     // Folded, the queued pieces count in the run's progress, as done out of total.
     expect(within(leadRow()).getByTestId("lead-progress").textContent).toBe("0/2");
@@ -194,7 +194,7 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     await boot(family(), [runOf(pieces())]);
     mount();
     await waitFor(() => expect(workerRows()).toHaveLength(3));
-    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the workers of Talk lead" }));
+    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the agents of Talk lead" }));
     expect(workerRows()).toHaveLength(0);
     expect(within(leadRow()).getByTestId("lead-progress").textContent).toBe("1/4");
     expect(within(leadRow()).getByTestId("lead-running").getAttribute("aria-label")).toBe("2 running");
@@ -205,7 +205,7 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     expect(within(leadRow()).getByTestId("lead-progress").textContent).toBe("2/4");
     expect(within(leadRow()).getByTestId("lead-running").getAttribute("aria-label")).toBe("1 running");
     // Open, the lead shows what the run has cost instead.
-    fireEvent.click(within(leadRow()).getByRole("button", { name: "Unfold the workers of Talk lead" }));
+    fireEvent.click(within(leadRow()).getByRole("button", { name: "Unfold the agents of Talk lead" }));
     expect(leadRow().querySelector("[data-row-meta=spend]")?.textContent).toBe("$1.86");
   });
 
@@ -218,7 +218,7 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     await waitFor(() => expect(workerRows()).toHaveLength(3));
     // Open: the worker's own row carries its one "Needs approval" mark.
     await waitFor(() => expect(workerRows()[1].querySelector("[data-session-status]")?.getAttribute("data-status-label")).toBe("Needs approval"));
-    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the workers of Talk lead" }));
+    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the agents of Talk lead" }));
     const needs = within(leadRow()).getByTestId("lead-needs");
     expect(needs.dataset.needs).toBe("approval");
     expect(needs.textContent).toBe("1");
@@ -241,7 +241,7 @@ describe("a lead and its workers in the sidebar (PRO-281)", () => {
     await waitFor(() => expect(workerRows()).toHaveLength(3));
     // Open, the lead carries the run's own: the budget, and the blocked piece, which is answered in its Run view (PRO-361, 18.03).
     expect(within(leadRow()).getByTestId("lead-needs").getAttribute("title")).toBe("Needs you\nOver budget: $1.86 of $1.00\nTyped store module: Check still fails after 3 tries");
-    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the workers of Talk lead" }));
+    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the agents of Talk lead" }));
     const needs = within(leadRow()).getByTestId("lead-needs");
     expect(needs.dataset.needs).toBe("attention");
     expect(needs.getAttribute("title")).toBe("Needs you\nOver budget: $1.86 of $1.00\nTyped store module: Check still fails after 3 tries");
@@ -302,9 +302,9 @@ describe("a session that only started others (PRO-337)", () => {
     expect(within(starter()).queryByTestId("lead-glyph")).toBeNull();
 
     // Folded, the run's lead sums up its run; the starter shows no run summary.
-    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the workers of Talk lead" }));
+    fireEvent.click(within(leadRow()).getByRole("button", { name: "Fold the agents of Talk lead" }));
     expect(within(leadRow()).getByTestId("lead-progress").textContent).toBe("1/4");
-    fireEvent.click(within(starter()).getByRole("button", { name: "Fold the workers of Talk starter" }));
+    fireEvent.click(within(starter()).getByRole("button", { name: "Fold the agents of Talk starter" }));
     expect(workerRows()).toHaveLength(0);
     for (const summary of ["lead-progress", "lead-running", "lead-needs", "lead-glyph"]) expect(within(starter()).queryByTestId(summary)).toBeNull();
     expect(within(starter()).getByTestId("starter-mark")).toBeTruthy();
@@ -402,7 +402,7 @@ describe("tidy worker rows (PRO-364)", () => {
       const under = within(row()).getByTestId("lead-workers");
       expect([...under.querySelectorAll(":scope > li")].map((entry) => (entry as HTMLElement).dataset.worker)).toEqual(lead.workers);
       // Folded, it shows its run's progress.
-      fireEvent.click(within(row()).getByRole("button", { name: `Fold the workers of ${lead.title}` }));
+      fireEvent.click(within(row()).getByRole("button", { name: `Fold the agents of ${lead.title}` }));
       expect(within(row()).queryByTestId("lead-workers")).toBeNull();
       expect(within(row()).getByTestId("lead-progress").textContent).toBe(`1/${lead.workers.length}`);
     }

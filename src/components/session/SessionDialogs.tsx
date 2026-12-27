@@ -160,9 +160,9 @@ function CloudLinkIssueDialog({ sessionKey, onClose }: { sessionKey: string; onC
       onLink={async (issue) => {
         const { connectedCloudClient } = await import("@/lib/cloudConnections");
         const client = connectedCloudClient(cloudWorkspaceKey(parsed.orgId, parsed.workspaceId));
-        if (!client) throw new Error("Connect to this workspace to link an issue.");
+        if (!client) throw new Error("Connect to this VM to link an issue.");
         if (!client.hasCapability("session/7")) {
-          throw new Error("Update this workspace's runtime to link issues.");
+          throw new Error("Update this VM's runtime to link issues.");
         }
         if (issue.provider !== "github" && issue.provider !== "linear" && issue.provider !== "jira") {
           throw new Error("Unsupported issue provider.");
@@ -354,7 +354,7 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
         {running && <p role="status" className="mt-3 text-xs text-warning">An agent is working in this chat. Moving stops it; it resumes the same conversation in the project when you open the tab.</p>}
         {!running && session.tabs.length > 0 && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Its agents restart in the project and resume the same conversation. If an agent cannot resume there, the history stays in the tab and “Continue in New Session…” carries it on.
+            Its agents restart in the project and resume the same conversation. If an agent cannot resume there, the history stays in the tab and “Continue in a new session…” carries it on.
           </p>
         )}
         {scratch && scratch.files > 0 && (

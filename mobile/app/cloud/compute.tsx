@@ -82,7 +82,7 @@ function Providers({ catalog, orgId }: { catalog: CloudCatalog; orgId: string })
         onPress={provider.canManage ? () => router.push(computeProviderHref(orgId, provider.id)) : undefined}
       />)}
     </Card>
-    {manages && providers.some(keyStored) ? <Text style={[styles.help, { color: palette.muted }]}>One provider is enough. A workspace picks its provider when it is launched.</Text> : null}
+    {manages && providers.some(keyStored) ? <Text style={[styles.help, { color: palette.muted }]}>One provider is enough. A VM picks its provider when it is launched.</Text> : null}
   </Screen>;
 }
 
@@ -91,7 +91,7 @@ const styles = StyleSheet.create({
   help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
   retry: { paddingHorizontal: 8 },
   placeholder: { minHeight: 76, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14 },
-  placeholderMark: { width: 32, height: 32, borderRadius: 9 },
+  placeholderMark: { width: 32, height: 32, borderRadius: 10 },
   placeholderBody: { flex: 1, gap: 9 },
   bar: { height: 10, borderRadius: 5 },
   barFaint: { width: "80%", opacity: 0.6 },

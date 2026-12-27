@@ -796,7 +796,7 @@ export interface BotsSetQuietHoursParams {
 }
 
 // ---------------------------------------------------------------------------
-// PRO-639 — Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
+// PRO-639 — Live swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
 // ---------------------------------------------------------------------------
 
 export type SwarmMemberState = "working" | "waiting" | "blocked" | "stopped" | "done" | "killed";

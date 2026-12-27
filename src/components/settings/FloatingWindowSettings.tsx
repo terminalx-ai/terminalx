@@ -1,3 +1,4 @@
+import { SettingsCardGroup } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -145,10 +146,10 @@ const RETENTION: { id: string; label: string; days: number }[] = [
   { id: "7", label: "7 days", days: 7 },
   { id: "30", label: "30 days", days: 30 },
   { id: "90", label: "90 days", days: 90 },
-  { id: "0", label: "For ever", days: 0 },
+  { id: "0", label: "Never", days: 0 },
 ];
 
-/** Settings → General: how the floating window sits among other windows, and how long idle quick chats are kept. */
+/** Settings → Chats: how the floating window sits among other windows, and how long idle quick chats are kept. */
 export function QuickChatSettings() {
   const { status } = useFloating();
   const [error, setError] = useState<string | null>(null);
@@ -163,21 +164,15 @@ export function QuickChatSettings() {
   // A number of days set some other way (the settings file) is shown as it is, beside the usual choices.
   const options = RETENTION.some((option) => option.days === days) ? RETENTION : [...RETENTION, { id: String(days), label: `${days} days`, days }];
   return (
-    <section aria-label="Quick chats" className="mt-4" data-testid="quick-chat-settings">
-      <h3 className="mb-2 text-xs font-medium text-foreground">Quick chats</h3>
-      <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-        <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
-          <RegisteredSetting setting="general.floatingOnTop"
-            control={<Switch checked={status?.alwaysOnTop ?? true} disabled={!status} onCheckedChange={(value) => save({ alwaysOnTop: value })} />}
-          />
-        </div>
-        <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
-          <RegisteredSetting setting="general.quickChatRetention"
-            stacked
-            control={<Segmented value={String(days)} options={options.map((option) => ({ value: option.id, label: option.label }))} onChange={(value) => save({ retentionDays: Number(value) })} />}
-          />
-        </div>
-      </div>
+    <section aria-label="Quick chats" data-testid="quick-chat-settings">
+      <SettingsCardGroup ariaLabel="Quick chat settings">
+        <RegisteredSetting setting="general.floatingOnTop"
+          control={<Switch checked={status?.alwaysOnTop ?? true} disabled={!status} onCheckedChange={(value) => save({ alwaysOnTop: value })} />}
+        />
+        <RegisteredSetting setting="general.quickChatRetention"
+          control={<Segmented aria-label="Delete idle quick chats after" value={String(days)} options={options.map((option) => ({ value: option.id, label: option.label }))} onChange={(value) => save({ retentionDays: Number(value) })} />}
+        />
+      </SettingsCardGroup>
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
     </section>
   );

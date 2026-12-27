@@ -50,12 +50,11 @@ const SAMPLE_DIAGRAM = JSON.stringify({
 });
 
 describe("ExcalidrawPreview", () => {
-  it("renders read-only SVG with element count, zoom controls, and background theme toggle", () => {
+  it("renders read-only SVG with zoom controls, and background theme toggle", () => {
     render(<ExcalidrawPreview content={SAMPLE_DIAGRAM} title="System Diagram" />);
 
     expect(screen.getByTestId("excalidraw-preview")).toBeTruthy();
-    expect(screen.getByTestId("excalidraw-element-count").textContent).toBe("3 elements");
-    expect(screen.getByTestId("excalidraw-zoom-level").textContent).toBe("Fit");
+    expect(screen.queryByTestId("excalidraw-zoom-level")).toBeNull();
 
     const svg = screen.getByTestId("excalidraw-svg");
     expect(svg.getAttribute("aria-label")).toBe("System Diagram diagram");
@@ -85,7 +84,7 @@ describe("ExcalidrawPreview", () => {
     expect(zoom100Btn.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(fitBtn);
-    expect(screen.getByTestId("excalidraw-zoom-level").textContent).toBe("Fit");
+    expect(screen.queryByTestId("excalidraw-zoom-level")).toBeNull();
     expect(fitBtn.getAttribute("aria-pressed")).toBe("true");
     expect(viewport.className).toContain("cursor-default");
 
@@ -111,7 +110,7 @@ describe("ExcalidrawPreview", () => {
   it("renders clear error fallback for malformed JSON and empty state for empty diagrams", () => {
     const { rerender } = render(<ExcalidrawPreview content="{not valid json" />);
     expect(screen.getByTestId("excalidraw-error").textContent).toContain(
-      "Could not render Excalidraw diagram",
+      "This diagram can’t be drawn",
     );
 
     rerender(
@@ -120,7 +119,7 @@ describe("ExcalidrawPreview", () => {
       />,
     );
     expect(screen.getByTestId("excalidraw-empty").textContent).toContain(
-      "Empty Excalidraw diagram",
+      "Nothing drawn yet",
     );
   });
 });

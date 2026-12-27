@@ -220,10 +220,10 @@ export function CloudAgentSessions({
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 py-1.5">
         <span className="text-xs font-medium text-muted-foreground">
-          {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this workspace"}
+          {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this VM"}
         </span>
         {rows.length > 0 && (
-          <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+          <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
             {rows.length}
           </span>
         )}
@@ -266,9 +266,9 @@ export function CloudAgentSessions({
           }}
         />
       )}
-      {error && <p role="alert" className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Agent: {error}</p>}
+      {error && <p role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Agent: {error}</p>}
       {tabsError && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">
+        <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">
           <span className="min-w-0 flex-1 break-words">Couldn’t read this workspace’s agent tabs. {tabsError}</span>
           <Button size="xs" variant="outline" className="shrink-0" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button>
         </div>
@@ -289,7 +289,7 @@ export function CloudAgentSessions({
                 {/* Unread is the dot beside the title, as on a local row: the title keeps its weight, so it never re-truncates. */}
                 <span data-unread={row.unread ? "true" : undefined} className="min-w-0 flex-1 truncate font-medium text-foreground">{row.title}</span>
                 {row.unread && <UnreadDot />}
-                {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-2xs text-faint">{row.tabs.length} tabs</span>}
+                {row.tabs.length > 1 && <span className="shrink-0 rounded bg-well px-1.5 py-0.5 text-xs text-faint">{row.tabs.length} tabs</span>}
                 <span className={cn("shrink-0 text-xs", row.lead.info.signIn || row.lead.info.status === "waiting" ? "text-warning" : "text-muted-foreground")}>{turnLabel(row.lead)}</span>
                 {row.lead.info.status === "in_progress" && row.lead.info.process !== "exited" && !row.lead.info.signIn && <StatusPinwheel state="working" decorative className="size-3" />}
                 {row.unread && <span className="sr-only" data-testid="cloud-agent-unread">Unread</span>}
@@ -311,7 +311,7 @@ export function CloudAgentSessions({
                 <Bot className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium text-foreground">{session.title}</span>
                 {replicaStale && (
-                  <span className="shrink-0 rounded-full border border-hairline bg-well px-1.5 py-0.5 text-2xs text-muted-foreground">
+                  <span className="shrink-0 rounded-[8px] border border-hairline bg-well px-1.5 py-0.5 text-xs text-muted-foreground">
                     Cached
                   </span>
                 )}
@@ -325,13 +325,13 @@ export function CloudAgentSessions({
           {!snapshot.loaded ? (
             <ProcessingMark tone="current" decorative className="size-4" />
           ) : manage ? (
-            machine ? `No agent sessions on ${machine.name} yet. Start one with + Agent.` : "No agent sessions in this workspace yet. Start one with + Agent."
+            machine ? `No agent sessions on ${machine.name} yet. Start one with + Agent.` : "No agent sessions in this VM yet. Start one with + Agent."
           ) : connected ? (
-            machine ? `No agent sessions on ${machine.name}.` : "No agent sessions in this workspace."
+            machine ? `No agent sessions on ${machine.name}.` : "No agent sessions in this VM."
           ) : machine ? (
             `Agent sessions appear here once ${machine.name} is connected or has saved conversations.`
           ) : (
-            "Agent sessions appear here once the workspace is connected or has saved conversations."
+            "Agent sessions appear here once the VM is connected or has saved conversations."
           )}
         </div>
       )}
@@ -354,9 +354,9 @@ const SIGN_IN_STATES: Record<string, string> = {
 /** Why a creator's own route (PRO-18) gives this tab's agent nothing: never replaced by the organization's login. */
 const ROUTE_REASONS: Record<string, string> = {
   "route-shared-workspace":
-    "its route's stored credential is personal and is never sent to a workspace others can drive. The workspace's creator can switch it to a credential helper or back to the organization login",
-  "route-runtime-unsupported": "this workspace's TerminalX is too old for its route. Restart the workspace to update it",
-  "route-template-unsupported": "this workspace's TerminalX does not apply its route's endpoint type. Restart the workspace to update it, or set the route up again",
+    "its route's stored credential is personal and is never sent to a VM others can drive. The VM's creator can switch it to a credential helper or back to the organization login",
+  "route-runtime-unsupported": "this VM's TerminalX is too old for its route. Restart the VM to update it",
+  "route-template-unsupported": "this VM's TerminalX does not apply its route's endpoint type. Restart the VM to update it, or set the route up again",
   "route-unavailable": "its route's stored credential could not be read. Its creator can enter it again",
   "route-creator-left": "its route belongs to someone who is no longer a member",
 };
@@ -385,10 +385,10 @@ export function signInMessage(info: Pick<AgentTabInfo, "harness" | "signIn">, ma
   // The organization route its sessions ran on no longer applies, with no other login in its place (PRO-310).
   if (signIn.reason === ORGANIZATION_ROUTE_REMOVED) {
     const fix = mayManage ? `Connect a ${agent} login in ${AGENT_LOGIN_PLACE}, then send again.` : `Ask an owner or admin to connect a ${agent} login, then send again.`;
-    return `Sign in to continue: ${organization?.trim() || "the organization"}’s ${agent} route no longer applies to this workspace, and there is no other ${agent} login here. ${fix}`;
+    return `Sign in to continue: ${organization?.trim() || "the organization"}’s ${agent} route no longer applies to this VM, and there is no other ${agent} login here. ${fix}`;
   }
   const route = signIn.reason ? ROUTE_REASONS[signIn.reason] : undefined;
-  if (route) return `Needs sign-in: ${agent} uses its own route in this workspace, and ${route} (Settings → Organizations → Your model access).`;
+  if (route) return `Needs sign-in: ${agent} uses its own route in this VM, and ${route} (Settings → Organizations → Your model access).`;
   if (signIn.state === SIGN_IN_REQUIRED) {
     const what = `${agent} sign-in for ${organization?.trim() || "this organization"} was revoked or expired`;
     const fix = !mayManage
@@ -467,7 +467,7 @@ export function SignInNotice({ info, organizationId }: { info: Pick<AgentTabInfo
   // A login the provider refused is signed in again where its organization's logins are, at that agent's sign-in (#667).
   const again = signInAgain(info, mayManage);
   return (
-    <p className="border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-xs text-warning" role="status" data-testid="cloud-agent-sign-in">
+    <p className="border-b border-warning/25 px-4 py-1.5 text-xs text-warning" role="status" data-testid="cloud-agent-sign-in">
       {message}{" "}
       {again ? (
         <Button type="button" size="xs" className="ml-1 align-baseline" data-testid="cloud-agent-sign-in-again" onClick={() => openAgentLogins(organizationId, again)}>
@@ -530,7 +530,7 @@ function NewAgentForm({
   const [launch, setLaunch] = useState(launchDefaults);
   // The workspace's own models once it answers; until then the cloud's aliases.
   const selection = useSessionAgent(harnesses, false, client, { value: launch, onChange: setLaunch });
-  const pipelineLaunch = usePipelineLaunch(null, pipelineSettings(null), "This session starts on the base checkout. Start a worktree session from the cloud project to automate conflicts.", "Cloud workspaces require a person to merge.");
+  const pipelineLaunch = usePipelineLaunch(null, pipelineSettings(null), "This session starts on the base checkout. Start a worktree session from the cloud project to automate conflicts.", "Cloud VMs require a person to merge.");
   const { harness, modelId, effort, mode } = selection;
   const [busy, setBusy] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
@@ -627,13 +627,13 @@ export function commandError(e: unknown): string {
   // Why a message's images did not go, already in words.
   if (e instanceof CloudImageError) return e.message;
   const code = errorText(e);
-  if (code === KEY_MISSING) return "Connect to this workspace once so this device can encrypt commands for it.";
+  if (code === KEY_MISSING) return "Connect to this VM once so this device can encrypt commands for it.";
   // The key is there but could not be read: connecting again would not help.
   if (code === KEY_STORE_UNAVAILABLE) {
-    return `This device could not read its key for this workspace from ${secretStoreShort}, so the command was not sent. Unlock it or allow TerminalX to use it, then send again.`;
+    return `This device could not read its key for this VM from ${secretStoreShort}, so the command was not sent. Unlock it or allow TerminalX to use it, then send again.`;
   }
   if (code === DEV_SCOPE_NOTICE) return DEV_SCOPE_NOTICE;
-  if (code === "cloud_workspace_collaboration_forbidden") return "Your access to this workspace does not allow this. Ask an admin for driver or approver access.";
+  if (code === "cloud_workspace_collaboration_forbidden") return "Your access to this VM does not allow this. Ask an admin for driver or approver access.";
   return `Could not queue the command (${code}).`;
 }
 

@@ -135,15 +135,15 @@ describe("Settings → Shortcuts", () => {
     fireEvent.click(within(editor()).getByRole("button", { name: "Replace" }));
     expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+k"]);
     expect(bindingsOf("app.commandPalette")).toEqual([]);
-    expect(within(row("app.commandPalette")).getByRole("button", { name: "Command palette: no shortcut. Set one" }).textContent).toBe("Not set");
+    expect(within(row("app.commandPalette")).getByRole("button", { name: "Command palette: no shortcut. Set one" }).textContent).toBe("Set keys");
   });
 
-  it("clears a shortcut, and sets one again from Not set", () => {
+  it("clears a shortcut, and sets one again from the empty place", () => {
     render(<ShortcutsTab />);
     fireEvent.click(chip("app.issues"));
     fireEvent.click(within(editor()).getByRole("button", { name: "Remove" }));
     expect(getPrefs().shortcuts).toEqual({ "app.issues": [] });
-    expect(chip("app.issues").textContent).toBe("Not set");
+    expect(chip("app.issues").textContent).toBe("Set keys");
     record("app.issues", { key: "I", code: "KeyI", ctrlKey: true, shiftKey: true });
     // Nothing to remove on a row with no keys.
     expect(within(editor()).queryByRole("button", { name: "Remove" })).toBeNull();
@@ -160,11 +160,13 @@ describe("Settings → Shortcuts", () => {
     expect(getPrefs().shortcuts).toEqual({ "app.issues": [] });
     expect(bindingsOf("app.toggleSidebar")).toEqual(["mod+b"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset all to defaults" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset all" }));
+    expect(screen.getByText("Reset every shortcut?")).toBeTruthy();
     expect(getPrefs().shortcuts).toEqual({ "app.issues": [] });
     fireEvent.click(screen.getByRole("button", { name: "Reset all" }));
     expect(getPrefs().shortcuts).toEqual({});
-    expect(screen.getByRole("button", { name: "Reset all to defaults" }).hasAttribute("disabled")).toBe(true);
+    // Nothing left to reset, so nothing offers it.
+    expect(screen.queryByRole("button", { name: "Reset all" })).toBeNull();
   });
 
   it("asks before a reset takes keys another action uses now", () => {

@@ -9,7 +9,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@/lib/terminal", () => ({ selectSessionTab: calls.select }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ harnesses: [{ id: "claude", name: "Claude Code", available: false }, { id: "codex", name: "Codex", available: false }] }) }));
-vi.mock("@/components/session/HandoffScene", () => ({ HandoffScene: () => null }));
 // The pills are New Session's own; here they report what the dialog asked of them.
 vi.mock("@/components/session/SessionAgentControls", () => ({ SessionAgentControls: () => <div data-testid="agent-controls" /> }));
 vi.mock("@/lib/useSessionAgent", () => ({
@@ -97,7 +96,7 @@ describe("Continue in a new tab, on a machine (PRO-408)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Can't send until Mac mini is back");
     expect(screen.getByText(/The new tab is open/)).toBeTruthy();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send Handoff" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send the handoff" })); });
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(addAgentTab).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledTimes(2);

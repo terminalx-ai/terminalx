@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Github, Lock, RefreshCw, Search } from "@/icons";
+import { ArrowUpRight, Check, EllipsisVertical, Github, RefreshCw, Search } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { Notice, Row, Rows } from "@/components/ui/page";
+import { NoAccessNote } from "@/components/ui/SurfaceState";
 import { GithubConnectWaiting } from "@/components/GithubConnectWaiting";
 import { organizationMembers } from "@/lib/organizationMembers";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
@@ -45,33 +48,9 @@ interface ServerSearch {
 
 type Busy = "connect" | "cancel" | "save" | null;
 
-/** "Procyon Labs" → "procyon-labs": the folder the workspace keeps its repositories in. */
-function folderOf(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return slug || "workspace";
-}
-
 /** "procyon-labs/terminalx" → "terminalx". */
 function shortName(fullName: string): string {
   return fullName.slice(fullName.lastIndexOf("/") + 1) || fullName;
-}
-
-/** "a", "a and b", "a, b and c", with the names set apart. */
-function Joined({ names }: { names: string[] }) {
-  return (
-    <span className="min-w-0">
-      {names.map((name, index) => (
-        <span key={name}>
-          {index > 0 && <span className="text-muted-foreground">{index === names.length - 1 ? " and " : ", "}</span>}
-          <span className="font-medium">{name}</span>
-        </span>
-      ))}
-    </span>
-  );
 }
 
 const choiceKey = (choice: RepositoryChoice) => `${choice.installationId}:${choice.githubRepositoryId}`;
@@ -293,20 +272,6 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
   const dropped = (summary?.repositories ?? []).filter((repository) => repository.state !== "accessible").length;
   const tooMany = choices.length > MAX_SELECTED_REPOSITORIES;
 
-  const nameOf = (choice: RepositoryChoice): string | null => {
-    const fromList =
-      lists[choice.installationId]?.live?.repositories.find((repository) => repository.githubRepositoryId === choice.githubRepositoryId) ??
-      (search?.installationId === choice.installationId ? search.live?.repositories.find((repository) => repository.githubRepositoryId === choice.githubRepositoryId) : undefined);
-    if (fromList) return fromList.fullName;
-    return summary?.repositories.find((repository) => repository.installationId === choice.installationId && repository.githubRepositoryId === choice.githubRepositoryId)?.fullName ?? null;
-  };
-  const chosenNames = choices
-    .map(nameOf)
-    .filter((name): name is string => Boolean(name))
-    .sort((a, b) => a.localeCompare(b));
-  const shortNames = chosenNames.map(shortName);
-  const shown = chosenNames.map((fullName, index) => (shortNames.filter((name) => name === shortNames[index]).length > 1 ? fullName : shortNames[index]!));
-
   const toggle = (installationId: string, ids: number[], on: boolean) => {
     setDrafts((current) => {
       const draft = new Set(current[installationId] ?? stored(installationId));
@@ -320,14 +285,15 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
 
   const save = async () => {
     if (busy) return;
+    const later = choices.length === 0;
     if (!summary || !canManage || notConfigured || !changed) {
-      onContinue();
+      onContinue({ later });
       return;
     }
     if (tooMany) return;
     const saved = await act("save", (revision) => organizationGithubApp.saveRepositories(choices, revision));
     if (saved !== null) {
-      onContinue();
+      onContinue({ later });
       return;
     }
     // Refused or unknown: the lists are read again from GitHub so the next try is against what it holds.
@@ -343,67 +309,43 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
   let body: ReactNode;
   if (notConfigured) {
     body = (
-      <div className="rounded-xl border border-hairline bg-card p-4 text-xs leading-[19px] text-muted-foreground" role="status">
-        The GitHub App is not configured on this server, so cloud workspaces cannot reach GitHub through an installation yet. An administrator of this TerminalX server has to set it
-        up first. You can go on and connect GitHub later from Settings.
-      </div>
+      <Notice title="GitHub is not set up on this server yet">
+        An administrator of this TerminalX server has to add its GitHub App first. Go on, and connect GitHub later from Settings.
+      </Notice>
     );
   } else if (!summary) {
-    body = (
-      <div className="rounded-xl border border-hairline bg-card p-4 text-xs">
-        {loading ? (
-          <div className="flex items-center gap-2 text-muted-foreground" role="status">
-            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading GitHub access…
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-destructive">{error}</span>
-            <Button variant="outline" size="sm" onClick={() => void load()}>
-              Try again
-            </Button>
-          </div>
-        )}
-      </div>
+    body = loading ? (
+      <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+        <ProcessingMark tone="current" decorative className="size-4" /> Loading GitHub access…
+      </p>
+    ) : (
+      <Notice tone="failed" title="GitHub access could not be read" action={<Button variant="secondary" size="sm" onClick={() => void load()}>Try again</Button>}>{error}</Notice>
     );
   } else if (summary.installations.length === 0) {
     body = (
-      <div className="rounded-xl border border-hairline bg-card p-5" data-testid="cloud-setup-github-install">
-        <div className="flex items-start gap-3">
-          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-raised">
-            <Github className="size-4.5" />
-          </span>
-          <div className="min-w-0">
-            <div className="text-sm font-medium">Install the GitHub App</div>
-            <p className="mt-1 text-xs leading-[19px] text-muted-foreground">
-              Install the TerminalX GitHub App on the GitHub account or organization that owns your repositories. Each workspace gets short-lived access to the repositories you
-              choose, and nothing else.
+      <div data-testid="cloud-setup-github-install" className="flex flex-col items-start gap-3">
+        {!canManage ? (
+          <NoAccessNote>Only owners and admins of {organization.name} can connect GitHub. Ask one of them, or go on and come back later.</NoAccessNote>
+        ) : waiting ? (
+          <div className="w-full">{waitingPanel}</div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" className="h-9" busy={busy === "connect"} disabled={Boolean(busy) && busy !== "connect"} onClick={() => void connect()}>
+                <Github /> Install the GitHub App
+              </Button>
+              <Button variant="ghost" className="h-9" disabled={Boolean(busy)} onClick={() => void connect(true)}>
+                Connect existing installation
+              </Button>
+            </div>
+            <p className="max-w-[60ch] text-xs text-muted-foreground">
+              Your browser opens GitHub, where you choose the account and what it may reach. VMs get short-lived access to those repositories and nothing else. For an app that is installed already, use the GitHub account you sign in to TerminalX with.
             </p>
-            {canManage ? (
-              <div className="mt-3">
-                {waiting ? (
-                  waitingPanel
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" className="h-8" disabled={Boolean(busy)} onClick={() => void connect()}>
-                      {busy === "connect" ? <ProcessingMark size="icon" tone="current" decorative /> : <Github />}
-                      Install the GitHub App
-                    </Button>
-                    <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void connect(true)}>
-                      Connect existing installation
-                    </Button>
-                    <p className="w-full text-xs text-muted-foreground">For an existing installation, use the GitHub account linked to your TerminalX sign-in.</p>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="mt-3 text-xs text-muted-foreground">Only owners and admins of {organization.name} can connect GitHub. Ask one of them, or go on and come back later.</p>
-            )}
-          </div>
-        </div>
+          </>
+        )}
       </div>
     );
   } else {
-    const logins = summary.installations.map((installation) => installation.accountLogin);
     const listing = active ? lists[active] : undefined;
     const activeInstallation = connected.find((installation) => installation.id === active) ?? null;
     const draft = active ? (drafts[active] ?? new Set(stored(active))) : new Set<number>();
@@ -423,145 +365,91 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
     const allOn = Boolean(rows?.length) && rows!.every((repository) => draft.has(repository.githubRepositoryId));
     const missing = listing?.live?.missing ?? [];
 
-    body = (
-      <div className="rounded-xl border border-hairline bg-card">
-        <div className="flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline px-4 py-2 text-xs">
-          <span className="grid size-5 place-items-center rounded-full bg-add/15 text-add">
-            <Check className="size-3" />
-          </span>
-          <span className="ml-1 text-muted-foreground">GitHub App installed on</span>
-          <Joined names={logins} />
-          {manageUrl && (
-            <button type="button" className="ml-auto flex items-center gap-1 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => openOnGithub(manageUrl)}>
-              Manage on GitHub <ArrowUpRight className="size-3" />
-            </button>
-          )}
-        </div>
-
-        {!canManage ? (
-          <div className="px-4 py-3">
-            <p className="text-xs text-muted-foreground">Only owners and admins of {organization.name} can choose repositories. These are the ones workspaces can use now.</p>
-            {summary.repositories.length ? (
-              <ul aria-label="Chosen repositories" className="mt-2 grid gap-1">
-                {summary.repositories.map((repository) => (
-                  <li key={repository.id} className="flex items-center gap-2 rounded-md bg-well px-2.5 py-1.5 text-xs">
-                    <span className="min-w-0 flex-1 truncate font-mono">{repository.fullName}</span>
-                    <span className={repository.state === "accessible" ? "text-xs text-faint" : "text-xs text-warning"}>
-                      {repository.state === "accessible" ? (repository.private ? "Private" : "Public") : repositoryExplanation(repository)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mt-2 text-xs text-faint">No repositories are chosen yet.</p>
-            )}
+    body = !canManage ? (
+      <>
+        <NoAccessNote>Only owners and admins of {organization.name} choose repositories.</NoAccessNote>
+        {summary.repositories.length ? (
+          <div className="mt-4">
+            <Rows label="Chosen repositories">
+              {summary.repositories.map((repository) => (
+                <Row key={repository.id} title={repository.fullName} meta={repository.state === "accessible" ? (repository.private ? "Private" : "Public") : undefined}
+                  note={repository.state === "accessible" ? undefined : repositoryExplanation(repository)} />
+              ))}
+            </Rows>
           </div>
-        ) : (
-          <div className="px-4 pt-3 pb-4">
-            <div className="flex items-center gap-3">
-              <span className="grid size-5 place-items-center rounded-full border border-hairline text-2xs">2</span>
-              <span className="text-xs font-medium">Choose repositories</span>
-              <WithTooltip label="Read the installations and repositories from GitHub again">
-                <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Refresh from GitHub" disabled={loading || Boolean(listing?.loading)} onClick={refreshAll}>
-                  {loading || listing?.loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
-                </Button>
-              </WithTooltip>
-            </div>
-            <div className="mt-2.5 overflow-hidden rounded-lg border border-hairline bg-raised sm:ml-8">
-              <label className="flex h-9 items-center gap-2 border-b border-hairline px-3 text-xs">
-                <Search className="size-3.5 shrink-0 text-faint" aria-hidden />
+        ) : <p className="mt-2 text-sm text-muted-foreground">None is chosen yet.</p>}
+      </>
+    ) : (
+      <>
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1" role="radiogroup" aria-label="GitHub accounts">
+            {connected.map((installation) => {
+              const count = lists[installation.id]?.live;
+              const current = installation.id === active;
+              return (
+                <button
+                  key={installation.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={current}
+                  className={cn(
+                    "tx-pressable inline-flex h-8 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                    current ? "bg-(--control) font-medium text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
+                  )}
+                  onClick={() => {
+                    setActive(installation.id);
+                    setQuery("");
+                  }}
+                >
+                  <InstallationMark installation={installation} />
+                  <span className="min-w-0 truncate">{installation.accountLogin}</span>
+                  {count && <span className="text-xs font-normal text-faint tabular-nums">{count.repositories.length}{count.truncated ? "+" : ""}</span>}
+                </button>
+              );
+            })}
+          </div>
+          <WithTooltip label="Read GitHub again">
+            <Button variant="ghost" size="icon" aria-label="Refresh from GitHub" busy={loading || Boolean(listing?.loading)} onClick={refreshAll}><RefreshCw /></Button>
+          </WithTooltip>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="More for GitHub"><EllipsisVertical /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={Boolean(busy) || waiting} onSelect={() => void connect()}><Github /> Add a GitHub account…</DropdownMenuItem>
+              <DropdownMenuItem disabled={Boolean(busy) || waiting} onSelect={() => void connect(true)}><Github /> Connect existing installation…</DropdownMenuItem>
+              {manageUrl && <DropdownMenuItem onSelect={() => openOnGithub(manageUrl)}><ArrowUpRight /> Manage on GitHub</DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        {others.length > 0 && (
+          <p className="mt-2 text-xs text-warning">
+            {others.map((installation) => `${installation.accountLogin}: ${(INSTALLATION_STATE_LABEL[installation.state] ?? installation.state).toLowerCase()}`).join(" · ")}
+          </p>
+        )}
+        {waiting && <div className="mt-3">{waitingPanel}</div>}
+        <div className="mt-3 overflow-hidden rounded-xl shadow-[inset_0_0_0_1px_var(--hairline-strong)]">
+              <label className="flex h-10 items-center gap-2 border-b border-hairline px-3 text-sm">
+                <Search className="size-4 shrink-0 text-faint" aria-hidden />
                 <input
                   aria-label="Filter repositories"
                   type="search"
-                  placeholder="Filter by name"
+                  placeholder="Find a repository"
                   maxLength={200}
                   {...NO_AUTOCORRECT_INPUT_PROPS}
                   className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                 />
-                <span className="shrink-0 text-xs text-muted-foreground" aria-live="polite">
-                  {choices.length} selected
-                </span>
-              </label>
-              <div className="flex flex-col md:h-[260px] md:flex-row">
-                <div className="flex max-h-[140px] w-full shrink-0 flex-col border-b border-hairline md:max-h-none md:w-[210px] md:border-r md:border-b-0">
-                  <div className="flex h-8 items-center px-3 text-xs text-faint">Installations</div>
-                  <div className="min-h-0 flex-1 overflow-y-auto" role="radiogroup" aria-label="Installations">
-                    {connected.map((installation) => {
-                      const count = lists[installation.id]?.live;
-                      const current = installation.id === active;
-                      return (
-                        <button
-                          key={installation.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={current}
-                          className={cn(
-                            "mx-1.5 flex h-8 w-[calc(100%-12px)] items-center gap-2 rounded-md px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                            current ? "bg-selected" : "hover:bg-veil-raised",
-                          )}
-                          onClick={() => {
-                            setActive(installation.id);
-                            setQuery("");
-                          }}
-                        >
-                          <InstallationMark installation={installation} />
-                          <span className="min-w-0 flex-1 truncate">{installation.accountLogin}</span>
-                          {count && (
-                            <span className="text-xs text-faint">
-                              {count.repositories.length}
-                              {count.truncated ? "+" : ""}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    {others.length > 0 && (
-                      <>
-                        <div className="px-3 pt-3 pb-1 text-xs text-faint">Not connected</div>
-                        {others.map((installation) => (
-                          <div key={installation.id} className="mx-1.5 flex h-8 items-center gap-2 px-2 text-xs text-faint" title={INSTALLATION_STATE_LABEL[installation.state] ?? installation.state}>
-                            <InstallationMark installation={installation} muted />
-                            <span className="min-w-0 flex-1 truncate">{installation.accountLogin}</span>
-                            <span className="text-xs">{INSTALLATION_STATE_LABEL[installation.state] ?? installation.state}</span>
-                            <Lock className="size-3 shrink-0" aria-hidden />
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="flex h-10 shrink-0 items-center gap-2 border-t border-hairline px-3 text-left text-xs outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
-                    disabled={Boolean(busy) || waiting}
-                    onClick={() => void connect()}
-                  >
-                    {busy === "connect" ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <Github className="size-3.5" />}
-                    Connect organization
-                  </button>
-                  <Button variant="ghost" size="xs" disabled={Boolean(busy) || waiting} onClick={() => void connect(true)}>
-                    Connect existing installation
+                {activeInstallation && rows && rows.length > 0 && (
+                  <Button variant="ghost" size="xs" onClick={() => toggle(activeInstallation.id, rows!.map((repository) => repository.githubRepositoryId), !allOn)}>
+                    {allOn ? "Clear all" : "Select all"}
                   </Button>
-                </div>
-                <div className="flex min-w-0 flex-1 flex-col">
+                )}
+              </label>
+                <div className="flex max-h-[320px] min-w-0 flex-col">
                   {activeInstallation ? (
                     <>
-                      <div className="flex h-8 shrink-0 items-center px-3 text-xs text-faint">
-                        <span className="min-w-0 truncate">
-                          {activeInstallation.accountLogin}
-                          {listing?.live && ` · ${listing.live.repositories.length}${listing.live.truncated ? "+" : ""} repositor${listing.live.repositories.length === 1 ? "y" : "ies"}`}
-                        </span>
-                        {rows && rows.length > 0 && (
-                          <button
-                            type="button"
-                            className="ml-auto shrink-0 rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                            onClick={() => toggle(activeInstallation.id, rows!.map((repository) => repository.githubRepositoryId), !allOn)}
-                          >
-                            {allOn ? "Clear all" : "Select all"}
-                          </button>
-                        )}
-                      </div>
                       <div className="min-h-0 flex-1 overflow-y-auto">
                         {rows === null ? (
                           rowsLoading ? (
@@ -578,7 +466,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                           )
                         ) : rows.length === 0 ? (
                           <p className="px-3 py-2 text-xs text-muted-foreground">
-                            {trimmedQuery ? "No repositories match." : "This installation grants no repositories. Grant some on GitHub, then refresh."}
+                            {trimmedQuery ? "No repositories match." : "GitHub lets TerminalX see no repository here. Allow some on GitHub, then refresh."}
                           </p>
                         ) : (
                           <ul aria-label={`Repositories of ${activeInstallation.accountLogin}`}>
@@ -586,7 +474,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                               const on = draft.has(repository.githubRepositoryId);
                               return (
                                 <li key={repository.githubRepositoryId}>
-                                  <label className="flex h-[30px] cursor-pointer items-center gap-2.5 px-3 hover:bg-veil-raised">
+                                  <label className="flex h-9 cursor-pointer items-center gap-2.5 px-3 hover:bg-(--control)">
                                     <input
                                       type="checkbox"
                                       className="peer sr-only"
@@ -604,7 +492,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                                     >
                                       {on && <Check className="size-3" />}
                                     </span>
-                                    <span className="min-w-0 truncate font-mono text-xs" title={repository.fullName}>
+                                    <span className="min-w-0 flex-1 truncate text-sm" title={repository.fullName}>
                                       {shortName(repository.fullName) === repository.fullName || repository.fullName.startsWith(`${activeInstallation.accountLogin}/`) ? shortName(repository.fullName) : repository.fullName}
                                     </span>
                                     <span className="shrink-0 truncate text-xs text-faint">
@@ -626,16 +514,15 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                       </div>
                     </>
                   ) : (
-                    <p className="px-3 py-2 text-xs text-muted-foreground">No installation can be used right now. Connect an organization, or fix the installation on GitHub.</p>
+                    <p className="px-3 py-2 text-xs text-muted-foreground">No GitHub account can be used right now. Add one, or repair it on GitHub.</p>
                   )}
                 </div>
-              </div>
-            </div>
+        </div>
             {listing?.live?.truncated && !trimmedQuery && (
-              <p className="mt-2 text-xs text-muted-foreground sm:ml-8">GitHub listed only the first {listing.live.repositories.length.toLocaleString()} repositories. Filter by name to find the rest.</p>
+              <p className="mt-2 text-xs text-muted-foreground">GitHub listed only the first {listing.live.repositories.length.toLocaleString()} repositories. Filter by name to find the rest.</p>
             )}
             {missing.length > 0 && (
-              <div className="mt-2 flex items-start gap-2 text-xs leading-[18px] text-warning sm:ml-8">
+              <div className="mt-2 flex items-start gap-2 text-xs leading-[18px] text-warning">
                 <span className="min-w-0 flex-1">
                   No longer granted to the installation, so they are removed when you continue: {missing.map((repository) => repository.fullName).join(", ")}. To keep them, grant them on GitHub,
                   then refresh.
@@ -648,42 +535,22 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
               </div>
             )}
             {changed && dropped > 0 && (
-              <p className="mt-2 text-xs text-muted-foreground sm:ml-8">
-                Continuing also removes {dropped} chosen repositor{dropped === 1 ? "y" : "ies"} that workspaces can no longer reach.
+              <p className="mt-2 text-xs text-muted-foreground">
+                Continuing also removes {dropped} chosen repositor{dropped === 1 ? "y" : "ies"} that VMs can no longer reach.
               </p>
             )}
-            {waiting && <div className="mt-3 sm:ml-8">{waitingPanel}</div>}
-          </div>
-        )}
-      </div>
+      </>
     );
   }
 
-  const folder = `~/${folderOf(organization.name)}/`;
-  const note = notConfigured || !summary || choices.length === 0 ? "Choose later" : `${choices.length} repositor${choices.length === 1 ? "y" : "ies"}`;
+  const note = notConfigured || !summary || choices.length === 0
+    ? "A VM without a repository starts empty. You can choose some later."
+    : `${choices.length} repositor${choices.length === 1 ? "y" : "ies"} on every VM`;
 
   return (
     <StepPage
-      title="Connect GitHub"
-      description="Pick the repositories cloud workspaces clone. Every workspace gets its own copy of each one."
-      asideLabel="Each workspace gets"
-      aside={
-        <>
-          <div className="rounded-xl border border-hairline bg-well p-4 font-mono text-xs leading-[22px]" data-testid="cloud-setup-github-tree">
-            <div className="text-muted-foreground">{folder}</div>
-            {shown.length ? (
-              shown.map((name, index) => (
-                <div key={`${name}:${index}`} className="truncate">
-                  {index === shown.length - 1 ? "└─" : "├─"} {name}
-                </div>
-              ))
-            ) : (
-              <div className="text-faint">└─ no repositories yet</div>
-            )}
-          </div>
-          <p className="mt-3 text-xs leading-[18px] text-faint">Commits from cloud workspaces are authored as the person who sent the message.</p>
-        </>
-      }
+      title="Which repositories may agents work on?"
+      description="Every cloud VM gets its own copy of each one. Commits carry the name of the person who asked for the work."
     >
       {body}
       {notice && (
@@ -694,7 +561,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
       {tooMany && <StepError>Choose at most {MAX_SELECTED_REPOSITORIES} repositories in total.</StepError>}
       <StepActions note={note}>
         <PrimaryButton busy={busy === "save"} disabled={busy === "save" || busy === "connect" || busy === "cancel" || tooMany} onClick={() => void save()}>
-          Continue
+          {choices.length === 0 ? "Do this later" : "Continue"}
         </PrimaryButton>
       </StepActions>
       {summary && <StepError>{error}</StepError>}
@@ -702,16 +569,16 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
   );
 }
 
-function InstallationMark({ installation, muted = false }: { installation: GithubInstallation; muted?: boolean }) {
+function InstallationMark({ installation }: { installation: GithubInstallation }) {
   const letter = (installation.accountLogin[0] ?? "?").toUpperCase();
   const organization = installation.accountType.toLowerCase() === "organization";
   return (
     <span
       aria-hidden
       className={cn(
-        "grid size-4 shrink-0 place-items-center text-3xs font-bold",
+        "grid size-4 shrink-0 place-items-center text-xs font-bold",
         organization ? "rounded" : "rounded-full",
-        muted ? "bg-muted text-faint" : organization ? "bg-accent text-accent-foreground" : "bg-accent/15 text-accent",
+        organization ? "bg-accent text-accent-foreground" : "bg-accent/15 text-accent",
       )}
     >
       {letter}

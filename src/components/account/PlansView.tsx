@@ -17,7 +17,7 @@ const TIERS = [
   },
   {
     id: "pro", name: "Pro", description: "Cloud and organizations of your own",
-    features: ["Everything in Free", "Create organizations and invite teammates", "Cloud workspaces on your own compute", "Cloud automations and desktop"],
+    features: ["Everything in Free", "Create organizations and invite teammates", "Cloud VMs on your own compute", "Cloud automations and desktop"],
   },
   {
     id: "teams", name: "Teams", description: "One bill for your organization",

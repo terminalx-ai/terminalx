@@ -76,13 +76,13 @@ describe("PRO-618 ReleaseRolloutCard", () => {
     expect(screen.getByTestId("org-freeze-notice").textContent).toContain(
       "Release freeze during launch week",
     );
-    expect(screen.getByTestId("canary-status-row").textContent).toContain("24h Cooldown (14h left)");
+    expect(screen.getByTestId("canary-status-row").textContent).toContain("Held for a day (14h left)");
     expect(screen.getByTestId("remote-update-status").textContent).toContain(
-      "Phase 2 Ready to Apply",
+      "Ready to install",
     );
-    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("Healthy");
+    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("The window answers: yes");
 
-    fireEvent.click(screen.getByRole("button", { name: "Apply & restart" }));
+    fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
     expect(onApply).toHaveBeenCalledWith("tok-ready-1");
   });
 
@@ -108,7 +108,7 @@ describe("PRO-618 ReleaseRolloutCard", () => {
 
     // Confirm downgrade opt-in -> invokes callback with allowDowngradeWithReset: true.
     fireEvent.click(
-      screen.getByRole("button", { name: "Switch anyway (acknowledge reset risk)" }),
+      screen.getByRole("button", { name: "Switch anyway" }),
     );
     expect(onChannelChange).toHaveBeenCalledWith("stable", {
       allowDowngradeWithReset: true,
@@ -142,9 +142,9 @@ describe("PRO-618 ReleaseRolloutCard", () => {
       />,
     );
 
-    expect(screen.getByTestId("canary-status-row").textContent).toContain("5% Canary Cohort");
+    expect(screen.getByTestId("canary-status-row").textContent).toContain("You are among the first 5% to get it");
     expect(screen.getByTestId("remote-update-status").textContent).toContain(
-      "Draining 3 active turns",
+      "Waiting for 3 turns",
     );
   });
 });

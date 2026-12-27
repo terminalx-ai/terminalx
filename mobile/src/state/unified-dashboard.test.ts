@@ -274,7 +274,7 @@ describe("buildUnifiedDashboard grouping, filtering, and banners", () => {
     makeCloudItem("ws-revoked", "running", { name: "Revoked", you: { role: "none", canApprove: false } }),
   ]);
 
-  it("merges multi-machine + cloud items into By Status lanes with accurate counts", () => {
+  it("merges multi-machine + cloud items into By status lanes with accurate counts", () => {
     const model = buildUnifiedDashboard(hostSources, cloudSnapshot, { groupBy: "status" });
 
     expect(model.counts).toEqual({
@@ -299,7 +299,7 @@ describe("buildUnifiedDashboard grouping, filtering, and banners", () => {
     ]);
   });
 
-  it("supports By Machine / Project grouping with foreground host first and Cloud after hosts", () => {
+  it("supports By machine / project grouping with foreground host first and Cloud after hosts", () => {
     const model = buildUnifiedDashboard(hostSources, cloudSnapshot, { groupBy: "machine" });
 
     expect(model.sections.map((s) => s.key)).toEqual(["host:mac-1", "host:linux-1", "cloud:org-1"]);

@@ -7,7 +7,7 @@ import type { SessionEntry } from "@/types/session";
 
 /**
  * What the paused bots hold (PRO-474, 23.12), as the sidebar rows, a bot's header and the Bots page show it. Booted
- * with the bots, only while Settings → Experimental → Bots is on, and read only while some bot is paused: with none
+ * with the bots, only while Settings → Bots is on, and read only while some bot is paused: with none
  * paused nothing is held, and nothing is asked for.
  *
  * It is read again, gathered for a moment, when the bots change (a pause or a resume), when a bot's list, its
@@ -245,8 +245,8 @@ export function heldLine(bot: Bot, held: PauseHeld | null): string {
   const entries = heldFor(held, bot.id);
   const parts: string[] = [];
   const { stopped, finishing } = workers(bot, held);
-  if (finishing > 0) parts.push(`${plural(finishing, "worker finishes its", "workers finish their")} current step, then ${finishing === 1 ? "stops" : "stop"}`);
-  else if (stopped > 0) parts.push(`${plural(stopped, "worker", "workers")} stopped after ${stopped === 1 ? "its" : "their"} current step`);
+  if (finishing > 0) parts.push(`${plural(finishing, "agent finishes its", "agents finish their")} current step, then ${finishing === 1 ? "stops" : "stop"}`);
+  else if (stopped > 0) parts.push(`${plural(stopped, "agent", "agents")} stopped after ${stopped === 1 ? "its" : "their"} current step`);
   const chats = bot.paused?.stopped?.chats ?? 0;
   if (chats > 0) parts.push(`${plural(chats, "chat", "chats")} stopped mid-turn`);
   const duties = bot.paused?.stopped?.duties ?? 0;
@@ -272,7 +272,7 @@ export function pausedStatus(bot: Bot, held: PauseHeld | null): string {
   if (bot.resumeRequest) return "Paused · asks to resume";
   const entries = heldFor(held, bot.id);
   const { stopped } = workers(bot, held);
-  if (stopped > 0) return `Paused · ${plural(stopped, "worker", "workers")} stopped`;
+  if (stopped > 0) return `Paused · ${plural(stopped, "agent", "agents")} stopped`;
   const answers = entries.filter((entry) => entry.source === "answer").length;
   if (answers > 0) return "Paused · your answer is kept";
   if ((held?.bots.find((value) => value.id === bot.id)?.needsYou ?? 0) > 0) return "Paused · waits for your answer";

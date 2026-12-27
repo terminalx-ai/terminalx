@@ -1,59 +1,28 @@
-import { useEffect, useState } from "react";
-import { ChevronsUpDown, Volume2 } from "@/icons";
+import { Volume2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { RegisteredSetting, type SettingId } from "./settingsRegistry";
-import { SETTINGS_PILL_SELECT_CLASS, SETTINGS_PILL_SELECT_WRAPPER_CLASS } from "./SettingsCard";
+import { RegisteredSetting } from "./settingsRegistry";
+import { SettingsSelect } from "./SettingsCard";
 import { COMPLETION_SOUND_GROUPS, resolveCompletionSound, type CompletionSoundId } from "@/lib/completionSounds";
-import { loadDesktopNotifications, setDesktopNotifications, useDesktopNotifications } from "@/lib/desktopNotifications";
 import { playCompletionSound } from "@/lib/notify";
-import { NotificationSettingsStatusCard } from "@/components/ui/NotificationsOffCard";
-import { errorMessage } from "@/lib/api";
 import { isMac } from "@/lib/platform";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { currentSendKey, setSendKey, type SendKeyMode } from "@/lib/sendKey";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 
-/**
- * Everyday behaviour rows on Settings → General (PRO-147):
- * Send key, Follow-ups while the agent works, Desktop notifications,
- * Completion sound with Test, Hide “You’re absolutely right”, and
- * Restart to update when idle (also shared with About › Updates for PRO-304).
- */
-export function GeneralBehaviorRows() {
-  return (
-    <>
-      <SendKeyRow />
-      <FollowUpsRow />
-      <DesktopNotificationsRow />
-      <CompletionSoundRow />
-    </>
-  );
-}
-
-export function GeneralLowerBehaviorRows() {
-  return (
-    <>
-      <HideSycophanticOpenerRow />
-      <LongPasteAsAttachmentRow />
-      <RichComposerRow />
-      <RestartWhenIdleRow setting="general.restartWhenIdle" />
-    </>
-  );
-}
-
+/** Which key sends. It writes the pair of composer shortcuts, so Shortcuts and this row always agree. */
 export function SendKeyRow() {
   const keymap = useKeymap();
   const mode = currentSendKey(keymap);
   const modLabel = isMac ? "⌘ Enter" : "Ctrl+Enter";
   const hint = mode === "mod+enter"
-    ? (isMac ? "↵ adds a new line, like an editor" : "Enter adds a new line, like an editor")
-    : (isMac ? "⇧↵ adds a new line" : "Shift+Enter adds a new line");
+    ? "Enter starts a new line."
+    : `${bindingText("shift+enter")} starts a new line.`;
 
   return (
     <RegisteredSetting
       setting="general.sendKey"
-      description={`Choose which key sends a message in every composer. ${hint}.`}
+      description={hint}
       control={
         <Segmented<SendKeyMode>
           aria-label="Send key"
@@ -73,15 +42,15 @@ export function FollowUpsRow() {
   const prefs = usePrefs();
   const keymap = useKeymap();
   const altBinding = keymap["composer.sendAlternate"][0] ?? (currentSendKey(keymap) === "mod+enter" ? "mod+shift+enter" : "mod+enter");
-  const altHint = `${bindingText(altBinding)} does the other one for a single message.`;
+  const altHint = `${bindingText(altBinding)} does the other for one message.`;
 
   return (
     <RegisteredSetting
       setting="general.followUps"
-      description={`Choose whether follow-ups queue until the turn ends or steer the agent immediately. ${altHint}`}
+      description={`Queue holds what you write until the turn ends. Steer sends it to the agent at once. ${altHint}`}
       control={
         <Segmented<"hold" | "now">
-          aria-label="Follow-ups while the agent works"
+          aria-label="Messages while the agent works"
           value={prefs.followUps}
           onChange={(followUps) => setPrefs({ followUps })}
           options={[
@@ -91,53 +60,6 @@ export function FollowUpsRow() {
         />
       }
     />
-  );
-}
-
-export function DesktopNotificationsRow() {
-  const enabled = useDesktopNotifications();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void loadDesktopNotifications();
-  }, []);
-
-  const toggle = async (next: boolean) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await setDesktopNotifications(next);
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <RegisteredSetting
-        setting="general.notifications"
-        control={
-          <Switch
-            aria-label="Desktop notifications"
-            checked={enabled}
-            disabled={busy}
-            onCheckedChange={(next) => void toggle(next)}
-          />
-        }
-      />
-      {error && (
-        <div
-          className="px-4 py-2.5 text-xs text-pill-error-fg"
-          role="alert"
-        >
-          {error}
-        </div>
-      )}
-      <NotificationSettingsStatusCard />
-    </>
   );
 }
 
@@ -152,12 +74,10 @@ export function CompletionSoundControl() {
 
   return (
     <div className="flex items-center gap-2">
-      <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[9.5rem]`}>
-        <select
+      <SettingsSelect
           aria-label="Completion sound"
           value={selected}
           onChange={(event) => onChange(event.target.value as CompletionSoundId)}
-          className={SETTINGS_PILL_SELECT_CLASS}
         >
           <option value="none">No sound</option>
           {COMPLETION_SOUND_GROUPS.map((group) => (
@@ -169,30 +89,17 @@ export function CompletionSoundControl() {
               ))}
             </optgroup>
           ))}
-        </select>
-        <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
-      </span>
+        </SettingsSelect>
       <Button
         type="button"
         size="sm"
         variant="outline"
-        className="rounded-full"
         disabled={selected === "none" || volume <= 0}
         onClick={() => playCompletionSound(selected, { force: true })}
       >
         <Volume2 className="size-3.5" aria-hidden /> Test
       </Button>
     </div>
-  );
-}
-
-export function CompletionSoundRow() {
-  return (
-    <RegisteredSetting
-      setting="general.sounds"
-      label="Completion sound"
-      control={<CompletionSoundControl />}
-    />
   );
 }
 
@@ -235,7 +142,7 @@ export function RichComposerRow() {
       setting="general.richComposer"
       control={
         <Switch
-          aria-label="Rich composer with inline chips"
+          aria-label="Show mentions as chips"
           checked={prefs.richComposer}
           onCheckedChange={(richComposer) => setPrefs({ richComposer })}
         />
@@ -244,14 +151,14 @@ export function RichComposerRow() {
   );
 }
 
-export function RestartWhenIdleRow({ setting }: { setting: Extract<SettingId, "general.restartWhenIdle" | "about.restartWhenIdle"> }) {
+export function RestartWhenIdleRow() {
   const prefs = usePrefs();
   return (
     <RegisteredSetting
-      setting={setting}
+      setting="about.restartWhenIdle"
       control={
         <Switch
-          aria-label="Restart to update when idle"
+          aria-label="Update when nothing is running"
           checked={prefs.restartToUpdateWhenIdle}
           onCheckedChange={(restartToUpdateWhenIdle) => setPrefs({ restartToUpdateWhenIdle })}
         />

@@ -61,7 +61,7 @@ export function ShellTabMenu({
               <Terminal size={17} color={palette.accent} />
               <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>{tab.title}</Text>
             </View>
-            <View style={[styles.statusBadge, { backgroundColor: tab.running ? `${palette.success}20` : nonZeroExit ? `${palette.danger}22` : palette.raised }]}>
+            <View style={[styles.statusBadge]}>
               {tab.running ? <StatusDot color={palette.success} /> : null}
               <Text style={[styles.statusText, { color: tab.running ? palette.success : nonZeroExit ? palette.danger : palette.muted }]}>
                 {statusLabel}
@@ -76,7 +76,7 @@ export function ShellTabMenu({
           {canManage ? (
             <>
               <View style={styles.section}>
-                <Text style={[styles.sectionLabel, { color: palette.muted }]}>Rename terminal</Text>
+                <Text style={[styles.sectionLabel, { color: palette.ink }]}>Rename terminal</Text>
                 <View style={styles.renameRow}>
                   <View style={[styles.inputBox, { backgroundColor: palette.raised, borderColor: palette.border }]}>
                     <TextInput
@@ -107,7 +107,7 @@ export function ShellTabMenu({
               {error ? <Text accessibilityRole="alert" style={[styles.error, { color: palette.danger }]}>{error}</Text> : null}
 
               {confirmKill ? (
-                <View style={[styles.confirmBox, { backgroundColor: `${palette.danger}16`, borderColor: `${palette.danger}44` }]}>
+                <View style={[styles.confirmBox, { borderColor: `${palette.danger}44` }]}>
                   <Text style={[styles.confirmText, { color: palette.ink }]}>
                     {tab.running ? `Kill "${tab.title}"? Its running shell process will be terminated.` : `Remove exited terminal "${tab.title}"?`}
                   </Text>
@@ -141,18 +141,18 @@ export function ShellTabMenu({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 12 },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 12 },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   titleGroup: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
   title: { fontSize: 17, fontWeight: "600", flexShrink: 1 },
-  statusBadge: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999 },
+  statusBadge: { flexDirection: "row", alignItems: "center", gap: 6 },
   statusText: { fontSize: 12, fontWeight: "600" },
   meta: { fontSize: 13 },
   section: { gap: 6 },
-  sectionLabel: { fontSize: 12, fontWeight: "600", textTransform: "uppercase", letterSpacing: 0.5 },
+  sectionLabel: { fontSize: 15, fontWeight: "600" },
   renameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  inputBox: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 42, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11 },
+  inputBox: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11 },
   input: { flex: 1, fontSize: 15, paddingVertical: 8 },
   confirmBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 10 },
   confirmText: { fontSize: 13, lineHeight: 19 },

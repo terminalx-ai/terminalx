@@ -3,6 +3,7 @@ import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { updateProject, useSessionStore } from "@/lib/sessions";
 import type { RepositoryAction, RepositoryPreviewUrl } from "@/lib/repositoryActions";
+import { Blank } from "@/components/ui/page";
 import { RepositoryActionsSettings } from "./RepositoryActionsSettings";
 import { RepositoryPromptsSection } from "./RepositoryPromptsSection";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -47,7 +48,7 @@ export function RepositoryActionsPage({ projectPath, readRepositoryFile, header 
     );
     return () => { current = false; };
   }, [path, readRepositoryFile]);
-  if (!project) return <p className="text-sm text-muted-foreground">Open a repository to configure its actions.</p>;
+  if (!project) return <Blank title="No project is open">Open a project to give it commands for its Run menu.</Blank>;
   const save = async (actions: RepositoryAction[]) => {
     try { await updateProject(project.path, { actions }); }
     catch (cause) {
@@ -58,7 +59,7 @@ export function RepositoryActionsPage({ projectPath, readRepositoryFile, header 
   // Design 11.06: the page title and what it holds, then Run actions and Action prompts.
   return <div className="flex flex-col gap-6">
     {header && <header className="min-w-0">
-      <h3 className="text-xl font-semibold tracking-tight">Actions</h3>
+      <h3 className="text-2xl font-semibold tracking-tight">Actions</h3>
       <p className="mt-1 text-xs text-muted-foreground">{ACTIONS_SUBTITLE}</p>
     </header>}
     <RepositoryActionsSettings

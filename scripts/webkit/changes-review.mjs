@@ -69,9 +69,9 @@ try {
     assert.deepEqual(await suggestions.getByRole("button").evaluateAll((rows) => rows.map((row) => row.querySelector("span")?.textContent)), ["Automatic", "main", "origin/release"]);
     await suggestions.getByRole("button", { name: /^origin\/release/ }).click();
     await page.getByRole("button", { name: "Comparison target", exact: true }).filter({ hasText: "vs release" }).waitFor();
-    await page.getByRole("radio", { name: "Folders" }).click();
+    await page.getByRole("button", { name: "List options", exact: true }).click(); await page.getByRole("menuitemradio", { name: "By folder", exact: true }).click();
     await page.getByRole("button", { name: "Folder src", exact: true }).click();
-    await page.getByRole("button", { name: "Filter files" }).click();
+    await page.getByRole("button", { name: "List options", exact: true }).click(); await page.getByRole("menuitem", { name: "Filter files…", exact: true }).click();
     await page.getByLabel("Filter changed files").fill("long-file");
     await page.getByRole("button", { name: /long-file-name.ts/ }).click();
     await page.locator(".cm-content").first().waitFor();
@@ -83,9 +83,9 @@ try {
     await page.getByText("1 of 3 viewed").waitFor();
     assert.equal(await viewed.isChecked(), true);
     await page.evaluate(() => { window.reviewRevision = 2; window.dispatchEvent(new Event("focus")); });
-    await page.getByText("Changed since viewed", { exact: true }).waitFor();
+    await page.getByLabel("Changed since viewed: src/deep/long-file-name.ts").waitFor();
     assert.equal(await viewed.isChecked(), false);
-    await page.getByRole("radio", { name: "Folders" }).click();
+    await page.getByRole("button", { name: "List options", exact: true }).click(); await page.getByRole("menuitemradio", { name: "By folder", exact: true }).click();
     for (const width of [360, 320]) {
       await page.setViewportSize({ width, height: 800 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no horizontal overflow at ${width}px`);

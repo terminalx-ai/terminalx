@@ -61,7 +61,7 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
   const visible = collab.participants.slice(0, PARTICIPANT_CHIPS);
   const overflow = collab.participants.slice(PARTICIPANT_CHIPS);
   return (
-    <div className="flex min-w-0 items-center gap-1.5" data-testid="cloud-participants" aria-label="People in this workspace">
+    <div className="flex min-w-0 items-center gap-1.5" data-testid="cloud-participants" aria-label="People in this VM">
       <Users className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       {visible.map((person) => {
         const self = person.userId === you?.userId;
@@ -71,15 +71,15 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
         return (
           <span
             key={person.userId}
-            className="inline-flex items-center gap-1 rounded-full border border-hairline py-0.5 pl-0.5 pr-2 text-2xs"
+            className="inline-flex items-center gap-1 rounded-[6px] border border-hairline py-0.5 pl-0.5 pr-2 text-xs"
             data-testid="cloud-participant"
             title={describe(person)}
           >
-            {profiles ? <MemberProfile member={memberOf(person.userId)} online className={cn("size-5 text-3xs", typing && "ring-1 ring-accent")} /> : (
-              <span className={cn("flex size-5 items-center justify-center rounded-full bg-well text-3xs font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
+            {profiles ? <MemberProfile member={memberOf(person.userId)} online className={cn("size-5 text-xs", typing && "ring-1 ring-accent")} /> : (
+              <span className={cn("flex size-5 items-center justify-center rounded-[6px] bg-well text-xs font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
             )}
             <span className="max-w-24 truncate">{name}</span>
-            <span className="rounded bg-well px-1 text-2xs text-muted-foreground">{ROLE_BADGE[person.role] ?? person.role}</span>
+            <span className="rounded bg-well px-1 text-xs text-muted-foreground">{ROLE_BADGE[person.role] ?? person.role}</span>
             {person.surfaces > 1 && <span className="text-faint">×{person.surfaces}</span>}
             {where && <span className="max-w-28 truncate text-muted-foreground">on {where}</span>}
             {typing && (
@@ -92,10 +92,10 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
       })}
       {overflow.length > 0 && (
         <span
-          className="inline-flex h-5 shrink-0 items-center rounded-full border border-hairline bg-well px-1.5 text-2xs tabular-nums text-muted-foreground"
+          className="inline-flex h-5 shrink-0 items-center rounded-[6px] border border-hairline bg-well px-1.5 text-xs tabular-nums text-muted-foreground"
           data-testid="cloud-participants-overflow"
           title={overflow.map(describe).join("\n")}
-          aria-label={`${overflow.length} more ${overflow.length === 1 ? "person" : "people"} in this workspace`}
+          aria-label={`${overflow.length} more ${overflow.length === 1 ? "person" : "people"} in this VM`}
         >
           +{overflow.length}
         </span>
@@ -136,17 +136,17 @@ export function PresenceAvatars({ collabKey, you, tabLabel, nudgeSession }: { co
           member={memberOf(person.userId)}
           online
           extra={nudgeSession && <SessionNudge session={nudgeSession} userId={person.userId} />}
-          className={cn("size-5 text-3xs ring-2 ring-chrome", person.activity === "typing" && "ring-accent")}
+          className={cn("size-5 text-xs ring-2 ring-chrome", person.activity === "typing" && "ring-accent")}
           title={describe(person)}
           data-testid="session-presence-person"
         /> : (
-          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-full bg-veil-strong text-3xs font-medium text-foreground ring-2 ring-chrome", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
+          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-[6px] bg-veil-strong text-xs font-medium text-foreground ring-2 ring-chrome", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
             {initials(nameOf(person.userId))}
           </span>
         )
       ))}
       {others.length > shown.length && (
-        <span className="flex h-5 items-center rounded-full bg-veil-strong px-1 text-3xs tabular-nums text-muted-foreground ring-2 ring-chrome" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
+        <span className="flex h-5 items-center rounded-[6px] bg-veil-strong px-1 text-xs tabular-nums text-muted-foreground ring-2 ring-chrome" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
           +{others.length - shown.length}
         </span>
       )}
@@ -169,7 +169,7 @@ export function AccessChip({ you, viewOnly = false, className }: { you: Workspac
     role === "viewer"
       ? sharingKnown(you)
         ? "Shared with you as a viewer: you can read it; ask an admin for driver access to send or type."
-        : "View only: this attachment can read the workspace, but not send, type or change anything in it."
+        : "View only: this attachment can read the VM, but not send, type or change anything in it."
       : role === "driver"
         ? you?.canApprove
           ? "Shared with you as a driver: you can send to agents, type in terminals, and approve permission requests."
@@ -177,7 +177,7 @@ export function AccessChip({ you, viewOnly = false, className }: { you: Workspac
         : "Not shared with you: ask an organization admin or its creator to share it.";
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-1 rounded-sm border border-hairline bg-veil-raised px-1 text-2xs text-muted-foreground", className)}
+      className={cn("flex shrink-0 items-center gap-1 rounded-sm border border-hairline bg-veil-raised px-1 text-xs text-muted-foreground", className)}
       title={title}
       data-testid="cloud-access-chip"
       data-role={role}
@@ -200,7 +200,7 @@ export function ShareBadge({ you, sharedWith, className }: { you?: { role: Works
   if (!sharedWith) return null;
   return (
     <span
-      className={cn("flex shrink-0 items-center gap-0.5 text-2xs tabular-nums text-faint", className)}
+      className={cn("flex shrink-0 items-center gap-0.5 text-xs tabular-nums text-faint", className)}
       title={`Shared with ${sharedWith} ${sharedWith === 1 ? "person" : "people"}`}
       data-testid="cloud-share-badge"
     >
@@ -216,19 +216,19 @@ const LOCK_COPY: Record<SessionLock, { title: string; body: string }> = {
     body: "It is no longer shared with you, or it was made private or deleted. Ask an organization admin or its creator if you still need it.",
   },
   "not-shared": {
-    title: "This workspace has not been shared with you",
+    title: "This VM has not been shared with you",
     body: "You can see that it exists, but not its agent tabs, terminals or files. Ask an organization admin or its creator to share it with you.",
   },
   checking: {
     title: "Checking access…",
-    body: "The workspace list says this is shared with you. Waiting for the workspace to confirm it; this usually takes a few seconds.",
+    body: "The VM list says this is shared with you. Waiting for the VM to confirm it; this usually takes a few seconds.",
   },
   pending: {
-    title: "This workspace has not been shared with you yet",
-    body: "The workspace list says it is shared with you, but the workspace itself has not confirmed it. It opens here as soon as it does; if it does not, ask an organization admin to share it again.",
+    title: "This VM has not been shared with you yet",
+    body: "The VM list says it is shared with you, but the VM itself has not confirmed it. It opens here as soon as it does; if it does not, ask an organization admin to share it again.",
   },
   deleted: {
-    title: "This cloud workspace was deleted",
+    title: "This cloud VM was deleted",
     body: "Its machine, files and saved conversations are gone, and any previews that were open ended with it.",
   },
 };
@@ -378,7 +378,7 @@ export function LeaseBar({
       >
         <StickyNote className="size-3" /> Notes{noteCount ? ` (${noteCount})` : ""}
         {unreadNotes > 0 && !notesOpen && (
-          <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-3xs font-medium leading-none text-accent-foreground" data-testid="cloud-notes-unread" aria-hidden>
+          <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-xs font-medium leading-none text-accent-foreground" data-testid="cloud-notes-unread" aria-hidden>
             {unreadNotes > 9 ? "9+" : unreadNotes}
           </span>
         )}
@@ -453,7 +453,7 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
         {tabNotes?.loaded && !tabNotes.notes.length && !loadError && <li className="text-muted-foreground">No notes on this tab yet.</li>}
         {tabNotes?.notes.map((note) => (
           <li key={note.id} className="flex flex-col gap-0.5" data-testid="cloud-note">
-            <span className="text-2xs text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               <span className="text-foreground">{note.authorId === collab.you?.userId ? "You" : nameOf(note.authorId)}</span> ·{" "}
               {new Date(note.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </span>

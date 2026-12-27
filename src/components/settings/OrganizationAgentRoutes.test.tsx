@@ -111,7 +111,7 @@ describe("your model access in Settings (PRO-18)", () => {
     await show();
     expect(api.cloudAgentRoutes).toHaveBeenCalledWith("org-2");
     expect(screen.getByText("Your model access in Acme Robotics")).toBeTruthy();
-    expect(screen.getByTestId("agent-routes").textContent).toMatch(/a\s+credential helper also runs for everyone who drives a workspace you share/);
+    expect(screen.getByTestId("agent-routes").textContent).toMatch(/a\s+credential helper also runs for everyone who drives a VM you share/);
     expect(screen.getByTestId("agent-routes").textContent).not.toMatch(/never .* run on it/);
     expect(within(row("claude")).getByTestId("agent-route-status").textContent).toBe("Organization login, managed by TerminalX.");
     expect(within(row("cursor")).getByTestId("agent-route-status").textContent).toMatch(/supports no custom endpoint or credential helper/);
@@ -150,7 +150,7 @@ describe("your model access in Settings (PRO-18)", () => {
       saveUnchecked: false,
     });
     expect(screen.getByTestId("agent-route-notice").textContent).toBe("Reached from this computer with the credential. It lists gw-opus, gw-sonnet.");
-    expect(within(row("claude")).getByTestId("agent-route-status").textContent).toBe("Saved · not checked from a workspace yet");
+    expect(within(row("claude")).getByTestId("agent-route-status").textContent).toBe("Saved · not checked from a VM yet");
     expect(screen.queryByTestId("agent-route-edit")).toBeNull();
   });
 

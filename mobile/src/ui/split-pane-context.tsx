@@ -115,7 +115,7 @@ const styles = StyleSheet.create({
   placeholderCard: {
     width: "100%",
     maxWidth: 400,
-    borderRadius: 20,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 28,
     paddingVertical: 32,
@@ -132,13 +132,13 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   placeholderTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: "600",
     letterSpacing: -0.3,
     textAlign: "center",
   },
   placeholderDetail: {
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
     textAlign: "center",
   },

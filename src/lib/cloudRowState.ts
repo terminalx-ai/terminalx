@@ -1,3 +1,4 @@
+import { midSentence } from "./midSentence";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceListItem } from "@/lib/api";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
@@ -68,11 +69,11 @@ export function deriveCloudActivity(item: CloudWorkspaceListItem, input: Activit
   }
   // 3
   if (isOpen(operation) && operation?.action === "suspend") return idle("Stopping", "changing");
-  if (isOpen(operation) && operation?.action === "resume") return idle("Resuming", "changing");
+  if (isOpen(operation) && operation?.action === "resume") return idle("Waking", "changing");
   // 4
   if (state === "provisioning" || (launch && !settled(phase))) {
     const label = PHASES.find((p) => p.id === phase)?.label ?? phase;
-    return idle(`Starting: ${label.replace(/…$/, "").toLowerCase()}`, "changing");
+    return idle(`Starting: ${midSentence(label.replace(/…$/, ""))}`, "changing");
   }
   // 5
   if (state === "suspended") return idle("Stopped", "stopped", !!input.fromCache);

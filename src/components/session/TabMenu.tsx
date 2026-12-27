@@ -354,7 +354,7 @@ async function copyTabLink(session: SessionEntry, tab: TabEntry) {
       const item = findCloudWorkspace(getCloudCatalog(), cloud.orgId, cloud.workspaceId);
       const orgSlug = item ? getAccount().status.organizations?.find((org) => org.id === item.workspace.orgId)?.slug : undefined;
       const url = item ? cloudSessionWebUrl(item.workspace, orgSlug, { session: cloud.sessionId, tab: tab.id }) : null;
-      if (!url) throw new Error("Refresh this workspace to get its link.");
+      if (!url) throw new Error("Refresh this VM to get its link.");
       await copyText(url);
     } else {
       await copyText(await tabLinkFor(session.id, tab.id));

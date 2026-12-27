@@ -30,15 +30,15 @@ export const PROVEN_BY_LIVE_CHECK = { emptyFirstMessageStartsAgent: false, stopA
 
 /** What the phone says while starting one. PRO-548's wording table first, as the owner approved it on 2026-11-24. */
 export const START_WORDS = {
-  gone: "Not sent: this agent tab is no longer in the workspace.",
+  gone: "Not sent: this agent tab is no longer in the VM.",
   goneButton: "New conversation",
-  goneOther: "Ask the workspace's creator or an organization owner or admin to start a new one.",
+  goneOther: "Ask the VM's creator or an organization owner or admin to start a new one.",
   emptyTitle: "No conversation yet",
   emptyManager: "Start one with an agent.",
   emptyButton: "Start a conversation",
-  emptyOther: "Only this workspace's creator or an organization owner or admin can start one.",
-  old: "This workspace needs a newer runtime before a phone can start a conversation. Stop it and start it again.",
-  refused: "Only this workspace's creator or an organization owner or admin can do that.",
+  emptyOther: "Only this VM's creator or an organization owner or admin can start one.",
+  old: "This VM needs a newer runtime before a phone can start a conversation. Stop it and start it again.",
+  refused: "Only this VM's creator or an organization owner or admin can do that.",
   // Board 25.10's own, approved with it.
   newConversation: "New conversation",
   addTab: "Add agent tab",
@@ -50,17 +50,17 @@ export const START_WORDS = {
   tryAgain: "Try again",
   placeholder: "What should the agent work on?",
   noMessage: "With no first message, the agent starts and waits for one.",
-  reading: "Reading the agents in this workspace…",
-  unread: "The agents in this workspace could not be read.",
-  waking: "Starting the workspace. The choices appear when it is running.",
+  reading: "Reading the agents in this VM…",
+  unread: "The agents in this VM could not be read.",
+  waking: "Waking the VM. The choices appear when it is running.",
   noAnswer: "No answer came back. Try again: nothing is started twice.",
-  offline: "Not connected to this workspace.",
+  offline: "Not connected to this VM.",
   other: "That did not work. Try again in a moment.",
-  notSignedIn: "Not signed in in this workspace",
-  notInstalled: "Not installed in this workspace",
+  notSignedIn: "Not signed in in this VM",
+  notInstalled: "Not installed in this VM",
   signedIn: "Signed in",
-  agentsSubtitle: "In this workspace",
-  startAsk: "Start this workspace?",
+  agentsSubtitle: "In this VM",
+  startAsk: "Wake this VM?",
   startAskText: "It is stopped. A new conversation starts it, and it is billed to the organization while it runs.",
   // PRO-547's open question 7, for a conversation's first message: the session exists, its prompt may not have gone.
   promptNotSent: "The agent started, but the first message may not have reached it.",
@@ -141,11 +141,11 @@ function modeFor(agent: StartAgent, wanted: PhoneMode): PhoneMode {
  * The sheet as it opens: the settings of the tab the person is on, else the
  * first agent that can be picked, its default model and that model's default
  * effort, and Ask every time. Never the runtime's `defaultMode`, which is
- * Bypass permissions for every agent.
+ * Full access for every agent.
  */
 export function initialStartChoices(agents: readonly StartAgent[], from?: TabSettings | null): StartChoices {
   // The tab the person is on (25.10), where its agent can be picked here: its model and effort where offered, its
-  // mode where it is one a phone may choose (Bypass permissions becomes Ask every time).
+  // mode where it is one a phone may choose (Full access becomes Ask every time).
   const own = from ? agents.find((candidate) => candidate.id === from.agent && !candidate.blocked) : null;
   if (own && from) {
     const base = agentChoices(own, phoneMode(from.mode));

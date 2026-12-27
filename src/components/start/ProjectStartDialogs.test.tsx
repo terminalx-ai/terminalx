@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -59,7 +59,7 @@ function progress(stage: string, percent: number | null, id = clone!.id) {
   act(() => handler({ payload: { id, stage, percent } }));
 }
 
-function open(kind: "github" | "quick") {
+function open(kind: "local" | "github" | "quick") {
   render(<ProjectStartDialogHost />);
   act(() => openProjectStart(kind));
 }
@@ -115,10 +115,10 @@ describe("Open GitHub project", () => {
     expect(screen.getByLabelText("Private")).toBeTruthy();
     expect(cloneButton().disabled).toBe(true);
 
-    fireEvent.change(screen.getByLabelText("Search your repositories"), { target: { value: "factory" } });
+    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "factory" } });
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["acme/widgets"]);
 
-    fireEvent.change(screen.getByLabelText("Search your repositories"), { target: { value: "nothing-like-it" } });
+    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "nothing-like-it" } });
     expect(screen.queryAllByRole("option")).toEqual([]);
     expect(screen.getByText(/No repository matches/)).toBeTruthy();
   });
@@ -191,11 +191,11 @@ describe("Open GitHub project", () => {
     await act(async () => clone!.resolve({ path: "/home/me/Projects/widgets", existing: true }));
     await screen.findByTestId("start-already-cloned");
 
-    expect((screen.getByLabelText("Or paste a repository URL or owner/name") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Choose folder…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Repository") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Change folder" }) as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect((screen.getByLabelText("Or paste a repository URL or owner/name") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Repository") as HTMLInputElement).disabled).toBe(false);
   });
 
   it.each([
@@ -232,34 +232,37 @@ describe("Open GitHub project", () => {
     await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/home/me/Projects/widgets", null));
   });
 
-  it("clones a pasted URL or owner/name, which wins over a picked repository", async () => {
+  it("clones a pasted address, which takes back a picked repository", async () => {
     open("github");
     fireEvent.click(await screen.findByRole("option", { name: /acme\/gadgets/ }));
-    const field = screen.getByLabelText("Or paste a repository URL or owner/name");
+    const field = screen.getByLabelText("Repository");
 
     fireEvent.change(field, { target: { value: " git@gitlab.com:group/tool.git " } });
     expect(screen.getByTestId("start-destination").textContent).toBe("/home/me/Projects/tool");
-    expect(screen.getByRole("option", { name: /acme\/gadgets/ }).getAttribute("aria-selected")).toBe("false");
+    expect(screen.getAllByRole("option").map((option) => [option.textContent, option.getAttribute("aria-selected")])).toEqual([["Clone git@gitlab.com:group/tool.git", "true"]]);
     fireEvent.keyDown(field, { key: "Enter" });
 
     await waitFor(() => expect(clone).not.toBeNull());
     expect(clone!.source).toBe("git@gitlab.com:group/tool.git");
   });
 
-  it("takes an address pasted into the search box when nothing listed matches it", async () => {
+  it("offers an address as it stands also while it narrows the list to other repositories", async () => {
     open("github");
-    const search = await screen.findByLabelText("Search your repositories");
+    const search = await screen.findByLabelText("Repository");
 
     // A word that matches nothing is only a search.
     fireEvent.change(search, { target: { value: "nothing-like-it" } });
     expect(cloneButton().disabled).toBe(true);
 
     fireEvent.change(search, { target: { value: "https://github.com/else/tool.git" } });
-    expect(screen.getByText(/Not in your list/)).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Clone https://github.com/else/tool.git" })).toBeTruthy();
     expect(screen.getByTestId("start-destination").textContent).toBe("/home/me/Projects/tool");
+    // Part of a listed name, and a repository of its own.
+    fireEvent.change(search, { target: { value: "acme/widget" } });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Clone acme/widget", "acme/widgets"]);
     fireEvent.keyDown(search, { key: "Enter" });
 
-    await waitFor(() => expect(clone?.source).toBe("https://github.com/else/tool.git"));
+    await waitFor(() => expect(clone?.source).toBe("acme/widget"));
   });
 
   it.each([
@@ -272,10 +275,10 @@ describe("Open GitHub project", () => {
     const note = await screen.findByTestId("start-gh-unavailable");
     expect(note.getAttribute("data-gh")).toBe(status);
     expect(note.textContent).toMatch(title);
-    expect(note.textContent).toContain("Git credentials already on this computer");
+    expect(note.textContent).toContain("Git sign-in already on this computer");
     expect(screen.queryByRole("listbox")).toBeNull();
 
-    fireEvent.change(screen.getByLabelText("Or paste a repository URL or owner/name"), { target: { value: "acme/widgets" } });
+    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "acme/widgets" } });
     await waitFor(() => expect(cloneButton().disabled).toBe(false));
     fireEvent.click(cloneButton());
     await waitFor(() => expect(clone?.source).toBe("acme/widgets"));
@@ -300,7 +303,7 @@ describe("Open GitHub project", () => {
     fireEvent.click(await screen.findByRole("option", { name: /acme\/widgets/ }));
     expect(screen.getByTestId("start-destination").textContent).toBe("/work/widgets");
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change folder" }));
     await waitFor(() => expect(screen.getByTestId("start-destination").textContent).toBe("/elsewhere/widgets"));
     expect(openDialog).toHaveBeenCalledWith(expect.objectContaining({ directory: true, defaultPath: "/work" }));
 
@@ -322,26 +325,23 @@ describe("Create a project (Quick start)", () => {
   it("shows the fields, the three built-in templates, the git note and the session checkbox", async () => {
     open("quick");
     await ready();
-    expect(screen.getByRole("heading", { name: "Create a project" })).toBeTruthy();
-    expect(screen.getByText("A new folder with its own git repository, ready for a first session.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Add a project" })).toBeTruthy();
+    expect(screen.getByText("A new folder with its own Git repository, ready for a first session.")).toBeTruthy();
     expect(screen.getByTestId("start-destination").textContent).toBe("/home/me/Projects/my-project");
-    expect(screen.getByTestId("start-parent").textContent).toBe("/home/me/Projects");
-    expect(screen.getByRole("button", { name: "Change…" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change folder" })).toBeTruthy();
 
-    const radios = screen.getAllByRole("radio");
+    const radios = within(screen.getByRole("radiogroup", { name: "Template" })).getAllByRole("radio");
     expect(radios.map((radio) => radio.getAttribute("data-template"))).toEqual(["empty", "vite-react", "agent-starter"]);
     // Empty is chosen until the reader picks another.
     expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
     expect(templateCard("Empty").textContent).toContain("A README, a .gitignore and nothing else");
     expect(templateCard("Vite + React").textContent).toContain("TypeScript, Tailwind and Vitest");
     expect(templateCard("Agent starter").textContent).toContain("CLAUDE.md, AGENTS.md, setup and test scripts");
-    expect(templateCard("Agent starter").textContent).toContain("NEW");
 
-    expect(screen.getByRole("note").textContent).toBe("Creates a git repository on main with a first commit. No GitHub remote yet: TerminalX offers to create a private one the first time you push.");
+    expect(screen.getByRole("note").textContent).toBe("It starts on main with a first commit. The first time you push, TerminalX offers to make a private GitHub repository for it.");
     expect(sessionBox().checked).toBe(true);
     expect(sessionBox().className).toContain("appearance-none");
-    expect(screen.getByRole("button", { name: "Add your own templates in Settings › Projects" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Cancel/ }).textContent).toContain("esc");
+    expect(screen.getByRole("button", { name: "Add your own templates in Settings" })).toBeTruthy();
   });
 
   it("creates the project from the chosen template and opens a new session in it", async () => {
@@ -399,13 +399,13 @@ describe("Create a project (Quick start)", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("project_create", { parent: "/home/me/Projects", name: "my-project", template: "user:1" }));
   });
 
-  it("opens Settings › Projects from the link and closes the dialog", async () => {
+  it("opens Settings → Projects from the link and closes the dialog", async () => {
     const { onTemplateSettingsRequest } = await import("@/lib/projectStart");
     const opened = vi.fn();
     const stop = onTemplateSettingsRequest(opened);
     open("quick");
     await ready();
-    fireEvent.click(screen.getByRole("button", { name: "Add your own templates in Settings › Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add your own templates in Settings" }));
     expect(opened).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("start-quick-dialog")).toBeNull();
     stop();
@@ -417,9 +417,9 @@ describe("Create a project (Quick start)", () => {
     await ready();
 
     // Until a name is typed, the suggestion follows the folder.
-    fireEvent.click(screen.getByRole("button", { name: "Change…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change folder" }));
     await waitFor(() => expect(nameField().value).toBe("my-project-2"));
-    expect(screen.getByTestId("start-parent").textContent).toBe("/elsewhere");
+    expect(screen.getByTestId("start-destination").textContent).toBe("/elsewhere/my-project-2");
 
     fireEvent.change(nameField(), { target: { value: "first-idea" } });
     expect(screen.getByTestId("start-destination").textContent).toBe("/elsewhere/first-idea");
@@ -448,6 +448,25 @@ describe("Create a project (Quick start)", () => {
     fireEvent.change(nameField(), { target: { value: "second-idea" } });
     fireEvent.click(createButton());
     await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/home/me/Projects/second-idea", null));
+  });
+
+  it("turns to another way in without closing: a folder that is here is added by its path", async () => {
+    open("quick");
+    await ready();
+    fireEvent.click(screen.getByRole("radio", { name: "Open a folder" }));
+    fireEvent.change(await screen.findByLabelText("Folder"), { target: { value: " /code/shop " } });
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(sessions.addProject).toHaveBeenCalledWith("/code/shop"));
+    await waitFor(() => expect(screen.queryByTestId("start-local-dialog")).toBeNull());
+  });
+
+  it("stays open when the folder picker is left without a choice", async () => {
+    openDialog.mockResolvedValue(null);
+    open("local");
+    fireEvent.click(await screen.findByRole("button", { name: "Choose…" }));
+    await waitFor(() => expect(openDialog).toHaveBeenCalled());
+    expect(screen.getByTestId("start-local-dialog")).toBeTruthy();
+    expect(sessions.addProject).not.toHaveBeenCalled();
   });
 
   it("reports a bad name", async () => {

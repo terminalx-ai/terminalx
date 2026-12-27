@@ -23,19 +23,19 @@ const openMenu = () => {
   return screen.getByRole("menu");
 };
 
+const copyFromMenu = () => fireEvent.click(within(screen.queryByRole("menu") ?? openMenu()).getByRole("menuitem", { name: "Copy file contents" }));
+const loaded = (container: HTMLElement) => waitFor(() => expect(container.querySelector(".cm-content")).not.toBeNull());
+
 it("hides whitespace highlights without changing the displayed or copied new text", async () => {
   const { container } = render(<FileDiff {...props} />);
-  await screen.findByRole("button", { name: "Copy file contents" });
-  // The header and the editor are not drawn in the same step: the button is
-  // there once the file is read, the editor once its effect has run.
   await waitFor(() => expect(container.querySelector(".cm-changedLine")).not.toBeNull());
   fireEvent.click(within(openMenu()).getByRole("menuitemcheckbox", { name: "Hide whitespace changes" }));
   expect(container.querySelector(".cm-changedLine")).toBeNull();
   expect(container.querySelector(".cm-content")?.textContent).toContain("const x=1;");
-  fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
+  copyFromMenu();
   await screen.findByText("Copied file");
   expect(copyText).toHaveBeenCalledWith("const x=1;\n");
-  fireEvent.click(screen.getByRole("radio", { name: "Split" }));
+  fireEvent.click(within(openMenu()).getByRole("menuitemradio", { name: "Side by side" }));
   expect(container.querySelectorAll(".cm-content")).toHaveLength(2);
   expect(container.querySelector(".cm-changedLine")).toBeNull();
 });
@@ -43,8 +43,7 @@ it("hides whitespace highlights without changing the displayed or copied new tex
 it("wraps lines from View options for this file and the next, dropping this file's own override", async () => {
   setPrefs({ diffWrapFiles: { [JSON.stringify(["local:/repo", "file.ts"])]: false } });
   const { container, rerender } = render(<FileDiff {...props} />);
-  await screen.findByRole("button", { name: "Copy file contents" });
-  await waitFor(() => expect(container.querySelector(".cm-content")).not.toBeNull());
+  await loaded(container);
   expect(container.querySelector(".cm-lineWrapping")).toBeNull();
   const wrap = within(openMenu()).getByRole("menuitemcheckbox", { name: "Wrap lines" });
   expect(wrap.getAttribute("aria-checked")).toBe("false");
@@ -53,8 +52,7 @@ it("wraps lines from View options for this file and the next, dropping this file
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Wrap lines" }));
   expect(container.querySelector(".cm-lineWrapping")).toBeNull();
   rerender(<FileDiff {...props} path="other.ts" />);
-  await screen.findByRole("button", { name: "Copy file contents" });
-  await waitFor(() => expect(container.querySelector(".cm-content")).not.toBeNull());
+  await loaded(container);
   expect(container.querySelector(".cm-lineWrapping")).toBeNull();
 });
 
@@ -73,7 +71,7 @@ it.each(["png", "pdf"])("reads both binary revisions of a renamed %s, never as t
   expect(source.mediaContentAt).toHaveBeenCalledWith(`old.${ext}`, "base");
   expect(source.mediaContentAt).toHaveBeenCalledWith(`new.${ext}`, "head");
   expect(source.fileContentsAt).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "Copy file contents" })).toBeNull();
+  expect(within(openMenu()).queryByRole("menuitem", { name: "Copy file contents" })).toBeNull();
   unmount();
   if (ext === "png") expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
 });
@@ -92,17 +90,17 @@ it("offers rendered and raw SVG and releases object URLs", async () => {
 it("drops late old-file reads and reports a failed read with retry", async () => {
   let resolve!: (value: { before: string; after: string }) => void;
   vi.mocked(source.fileContentsAt).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
-  const { rerender } = render(<FileDiff {...props} />);
+  const { rerender, container } = render(<FileDiff {...props} />);
   vi.mocked(source.fileContentsAt).mockRejectedValueOnce(new Error("unavailable"));
   rerender(<FileDiff {...props} path="second.ts" />);
   await screen.findByRole("alert");
   await act(async () => resolve({ before: "stale", after: "stale" }));
-  expect(screen.queryByRole("button", { name: "Copy file contents" })).toBeNull();
+  expect(container.querySelector(".cm-content")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByRole("button", { name: "Copy file contents" });
+  await loaded(container);
   expect(screen.queryByText("stale")).toBeNull();
   vi.mocked(copyText).mockRejectedValueOnce(new Error("clipboard denied"));
-  fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
+  copyFromMenu();
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Could not copy"));
 });
 
@@ -117,9 +115,9 @@ it("shows a file over the preview limit as a calm empty state, never red text or
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(state.querySelector(".text-destructive")).toBeNull();
   expect(screen.getByText("2.4 MB")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Copy file contents" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open file" }));
   expect(onOpenFile).toHaveBeenCalledTimes(1);
+  expect(within(openMenu()).queryByRole("menuitem", { name: "Copy file contents" })).toBeNull();
 });
 
 it.each(["png", "svg"])("reports an unavailable historical %s object without claiming the file was absent, and retries after it is fetched", async (extension) => {
@@ -145,8 +143,8 @@ it.each(["png", "svg"])("reports an unavailable historical %s object without cla
 it.each(["file.ts", "image.png"])("keeps Discard in the %s diff's View options alongside its viewer", async (path) => {
   vi.mocked(source.mediaContentAt!).mockResolvedValue({ data: btoa("image"), mime: "image/png" });
   const onDiscard = vi.fn();
-  render(<FileDiff {...props} path={path} onDiscard={onDiscard} />);
-  if (path.endsWith(".ts")) await screen.findByRole("button", { name: "Copy file contents" });
+  const { container } = render(<FileDiff {...props} path={path} onDiscard={onDiscard} />);
+  if (path.endsWith(".ts")) await loaded(container);
   else await screen.findByRole("region", { name: "After" });
   fireEvent.click(within(openMenu()).getByRole("menuitem", { name: `Discard changes to ${path}` }));
   expect(onDiscard).toHaveBeenCalledTimes(1);

@@ -55,13 +55,13 @@ describe("NotificationsSettingsTab mobile push settings", () => {
     );
 
     const masterSwitch = screen.getByRole("switch", {
-      name: "Send push notifications to mobile",
+      name: "Notifications on your phone",
     });
     const finishedSwitch = screen.getByRole("switch", {
-      name: "Mobile push: Agent finishes its turn",
+      name: "On your phone: An agent finishes its turn",
     });
     const usageLimitSwitch = screen.getByRole("switch", {
-      name: "Mobile push: Agent reaches a usage limit",
+      name: "On your phone: An agent reaches its usage limit",
     });
 
     expect(masterSwitch.getAttribute("aria-checked")).toBe("true");

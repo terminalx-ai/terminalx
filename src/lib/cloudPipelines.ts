@@ -245,7 +245,7 @@ export function resetCloudPipelines() {
 }
 
 function targetOf(pipeline: IssuePipeline): CloudTarget {
-  if (!pipeline.place) throw new Error(`${(pipeline.issue?.identifier ?? pipeline.branch)} is not carried by a cloud workspace.`);
+  if (!pipeline.place) throw new Error(`${(pipeline.issue?.identifier ?? pipeline.branch)} is not carried by a cloud VM.`);
   return { orgId: pipeline.place.orgId, workspaceId: pipeline.place.workspaceId };
 }
 
@@ -264,8 +264,8 @@ export async function setCloudPipelineResolveConflicts(pipeline: IssuePipeline, 
 }
 
 export async function actOnCloudPipeline(pipeline: IssuePipeline, action: Exclude<PipelineAction, "merge">): Promise<void> {
-  if (action === "leaveTrial") throw new Error("A cloud workspace never merges by itself, so its runs are not in Trial.");
-  if (action === "restartResolve") throw new Error("Restarting a resolver is not supported by cloud workspaces yet.");
+  if (action === "leaveTrial") throw new Error("A cloud VM never merges by itself, so its runs are not in Trial.");
+  if (action === "restartResolve") throw new Error("Restarting a resolver is not supported by cloud VMs yet.");
   const target = targetOf(pipeline);
   const lease = await wakeCloudConnection(target);
   try {

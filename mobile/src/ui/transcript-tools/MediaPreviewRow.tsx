@@ -21,7 +21,8 @@ import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-tra
 import { attachmentLinkPath, type AttachmentMediaKind } from "@mobile/data/media-path";
 import { Markdown } from "../Markdown";
 import { MediaLinkContext } from "../mediaLink";
-import { useTheme, type Palette } from "@mobile/ui/theme";
+import { Button } from "../primitives";
+import { useTheme } from "@mobile/ui/theme";
 
 export interface MediaPreviewRowProps {
   paths: readonly string[];
@@ -69,29 +70,29 @@ function isMarkdownDocument(mediaType: string, ext: string): boolean {
   return mime === "text/markdown" || ext === "md" || ext === "markdown";
 }
 
-function documentKindStyle(ext: string, mediaType: string, palette: Palette) {
+// The kind of a file is a word: colour only says how something is doing.
+function documentKindStyle(ext: string, mediaType: string) {
   const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (mime === "application/pdf" || ext === "pdf") {
-    return { label: "PDF", color: palette.danger, icon: FileText, description: "PDF document" };
+    return { label: "PDF", icon: FileText, description: "PDF document" };
   }
   if (mime === "text/markdown" || ext === "md" || ext === "markdown") {
-    return { label: "MD", color: palette.info, icon: FileText, description: "Markdown document" };
+    return { label: "MD", icon: FileText, description: "Markdown document" };
   }
   if (mime === "text/html" || ext === "html" || ext === "htm") {
-    return { label: "HTML", color: palette.accent, icon: FileCode2, description: "HTML document" };
+    return { label: "HTML", icon: FileCode2, description: "HTML document" };
   }
   if (mime === "application/json" || ext === "json") {
-    return { label: "JSON", color: palette.accent, icon: FileCode2, description: "JSON file" };
+    return { label: "JSON", icon: FileCode2, description: "JSON file" };
   }
   if (mime === "image/svg+xml" || ext === "svg") {
-    return { label: "SVG", color: palette.accent, icon: FileCode2, description: "SVG graphic" };
+    return { label: "SVG", icon: FileCode2, description: "SVG graphic" };
   }
   if (mime === "text/csv" || ext === "csv" || ext === "xlsx") {
-    return { label: ext ? ext.toUpperCase().slice(0, 5) : "CSV", color: palette.success, icon: FileSpreadsheet, description: "Spreadsheet" };
+    return { label: ext ? ext.toUpperCase().slice(0, 5) : "CSV", icon: FileSpreadsheet, description: "Spreadsheet" };
   }
   return {
     label: ext ? ext.toUpperCase().slice(0, 5) : "DOC",
-    color: palette.muted,
     icon: FileText,
     description: "Document",
   };
@@ -172,6 +173,7 @@ async function shareDocumentEntry(uri: string, fileName: string, textContent: st
 /** One viewer per conversation so a virtualized row can scroll away without closing it. */
 export function MediaPreviewProvider({ children, loader }: { children: ReactNode; loader: MediaPreviewLoader }) {
   const insets = useSafeAreaInsets();
+  const { palette } = useTheme();
   const [path, setPath] = useState<string | null>(null);
   const { load, supported } = loader;
   useEffect(() => {
@@ -181,18 +183,21 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   const close = () => setPath(null);
   const displayName = entry?.status === "loaded" ? fileBaseName(entry.path) : path ? fileBaseName(path) : "";
 
+  // A document is read on the page's own ground, in the person's colours; a picture or a film is looked at on black.
+  const reading = entry?.status === "loaded" && classifyMediaEntry(entry.path, entry.mediaType) === "document";
+  const ink = reading ? palette.ink : "#ffffff";
   return <MediaLinkContext.Provider value={supported ? setPath : null}>
     {children}
     {path && entry ? (
       <Modal visible animationType="fade" onRequestClose={close}>
-        <View style={[styles.lightbox, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16 }]}>
+        <View style={[styles.lightbox, { backgroundColor: reading ? palette.page : "#000000", paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16 }]}>
           <View style={styles.lightboxBar}>
             <View style={styles.flex}>
-              <Text numberOfLines={1} style={styles.lightboxTitle}>{displayName}</Text>
-              {entry.status === "loaded" && <Text style={styles.lightboxMeta}>{formatBytes(entry.sizeBytes)}</Text>}
+              <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.lightboxTitle, { color: ink }]}>{displayName}</Text>
+              {entry.status === "loaded" && <Text style={[styles.lightboxMeta, reading ? { color: palette.muted } : null]}>{formatBytes(entry.sizeBytes)}</Text>}
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close media preview" hitSlop={10} onPress={close} style={styles.closeBtn}>
-              <X size={20} color="#ffffff" />
+            <Pressable accessibilityRole="button" accessibilityLabel="Close media preview" hitSlop={10} onPress={close} style={({ pressed }) => [styles.closeBtn, reading ? { backgroundColor: palette.raised } : null, pressed ? { opacity: 0.6 } : null]}>
+              <X size={20} color={ink} />
             </Pressable>
           </View>
           <View style={styles.content}>
@@ -208,7 +213,7 @@ function DocumentLightboxView({ entry }: { entry: Extract<MediaPreviewEntry, { s
   const { palette } = useTheme();
   const fileName = fileBaseName(entry.path);
   const ext = fileExtension(fileName);
-  const meta = documentKindStyle(ext, entry.mediaType, palette);
+  const meta = documentKindStyle(ext, entry.mediaType);
   const Icon = meta.icon;
   const textBased = isTextDocument(entry.mediaType, ext);
   const markdown = isMarkdownDocument(entry.mediaType, ext);
@@ -265,36 +270,34 @@ function DocumentLightboxView({ entry }: { entry: Extract<MediaPreviewEntry, { s
   };
 
   if (loadingText) {
-    return <ActivityIndicator color="white" accessibilityLabel="Loading document preview" />;
+    return <ActivityIndicator color={palette.muted} accessibilityLabel="Loading document preview" />;
   }
 
   if (textBased && formattedText !== null) {
     return (
-      <View testID="document-lightbox-preview" style={[styles.docSheet, { backgroundColor: palette.page, borderColor: palette.border }]}>
-        <View style={[styles.docSheetBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
-          <View style={[styles.docKindPill, { backgroundColor: `${meta.color}22` }]}>
-            <Icon size={13} color={meta.color} />
-            <Text style={[styles.docKindPillText, { color: meta.color }]}>{meta.label}</Text>
+      <View testID="document-lightbox-preview" style={styles.docSheet}>
+        <View style={[styles.docSheetBar, { borderBottomColor: palette.border }]}>
+          <View style={styles.docKind}>
+            <Icon size={14} color={palette.muted} />
+            <Text style={[styles.docKindText, { color: palette.muted }]}>{meta.label}</Text>
           </View>
           <View style={styles.docActions}>
-            <Pressable
-              accessibilityRole="button"
+            <Button
+              kind="secondary"
+              size="small"
+              label={copied ? "Copied" : "Copy"}
               accessibilityLabel={copied ? "Copied text" : "Copy text"}
+              icon={(color) => copied ? <Check size={14} color={palette.success} /> : <Copy size={14} color={color} />}
               onPress={onCopy}
-              style={[styles.docActionBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
-            >
-              {copied ? <Check size={14} color={palette.success} /> : <Copy size={14} color={palette.ink} />}
-              <Text style={[styles.docActionLabel, { color: palette.ink }]}>{copied ? "Copied" : "Copy"}</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            />
+            <Button
+              kind="secondary"
+              size="small"
+              label="Share"
               accessibilityLabel={`Share ${fileName}`}
+              icon={(color) => <Share2 size={14} color={color} />}
               onPress={onShare}
-              style={[styles.docActionBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
-            >
-              <Share2 size={14} color={palette.ink} />
-              <Text style={[styles.docActionLabel, { color: palette.ink }]}>Share</Text>
-            </Pressable>
+            />
           </View>
         </View>
         <ScrollView style={styles.flex} contentContainerStyle={styles.docScrollContent}>
@@ -309,24 +312,20 @@ function DocumentLightboxView({ entry }: { entry: Extract<MediaPreviewEntry, { s
   }
 
   return (
-    <View testID="document-lightbox-summary" style={[styles.docSummaryCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-      <View style={[styles.docSummaryIcon, { backgroundColor: `${meta.color}20` }]}>
-        <Icon size={34} color={meta.color} />
-      </View>
+    <View testID="document-lightbox-summary" style={styles.docSummaryCard}>
+      <Icon size={34} color={palette.muted} />
       <Text numberOfLines={2} style={[styles.docSummaryTitle, { color: palette.ink }]}>{fileName}</Text>
       <Text style={[styles.docSummaryMeta, { color: palette.muted }]}>
         {`${meta.description} · ${formatBytes(entry.sizeBytes)}`}
       </Text>
-      <Pressable
+      <Button
         testID="document-share-button"
-        accessibilityRole="button"
+        label="Share document"
         accessibilityLabel={`Share ${fileName}`}
+        icon={(color) => <Share2 size={16} color={color} />}
         onPress={onShare}
-        style={[styles.sharePrimaryBtn, { backgroundColor: palette.accent }]}
-      >
-        <Share2 size={16} color={palette.accentInk} />
-        <Text style={[styles.sharePrimaryLabel, { color: palette.accentInk }]}>Share document</Text>
-      </Pressable>
+        style={styles.shareDocument}
+      />
     </View>
   );
 }
@@ -336,7 +335,7 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
   if ("message" in entry) {
     return <>
       <Text style={styles.lightboxTitle}>{entry.message}</Text>
-      {entry.status === "error" && <Pressable accessibilityRole="button" onPress={retry}>
+      {entry.status === "error" && <Pressable accessibilityRole="button" onPress={retry} style={styles.retry}>
         <Text style={styles.lightboxTitle}>Retry</Text>
       </Pressable>}
     </>;
@@ -392,7 +391,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
                   accessibilityRole="button"
                   accessibilityLabel={`Play video ${fileName} (${sizeLabel})`}
                   onPress={() => preview?.(path)}
-                  style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+                  style={({ pressed }) => [styles.card, pressed ? styles.pressed : null, { backgroundColor: palette.card, borderColor: palette.border }]}
                 >
                   <View style={[styles.thumb, styles.videoThumb, { backgroundColor: palette.terminal }]}>
                     <Suspense fallback={null}>
@@ -403,12 +402,9 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
                         <Play color="#ffffff" fill="#ffffff" size={18} />
                       </View>
                     </View>
-                    <View pointerEvents="none" style={styles.videoCornerBadge}>
-                      <Text style={styles.videoCornerText}>{badge}</Text>
-                    </View>
                   </View>
                   <View style={styles.cardFoot}>
-                    <Film size={12} color={palette.accent} />
+                    <Text style={[styles.extText, { color: palette.muted }]}>{badge}</Text>
                     <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
                   </View>
                   <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
@@ -417,7 +413,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
             }
 
             if (kind === "document") {
-              const docMeta = documentKindStyle(ext, entry.mediaType, palette);
+              const docMeta = documentKindStyle(ext, entry.mediaType);
               const DocIcon = docMeta.icon;
               return (
                 <Pressable
@@ -426,18 +422,13 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
                   accessibilityRole="button"
                   accessibilityLabel={`Preview document ${fileName} (${sizeLabel})`}
                   onPress={() => preview?.(path)}
-                  style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+                  style={({ pressed }) => [styles.card, pressed ? styles.pressed : null, { backgroundColor: palette.card, borderColor: palette.border }]}
                 >
-                  <View style={[styles.thumb, styles.docThumb, { backgroundColor: `${docMeta.color}16`, borderColor: `${docMeta.color}33` }]}>
-                    <DocIcon size={28} color={docMeta.color} />
-                    <View style={[styles.docCornerBadge, { backgroundColor: `${docMeta.color}26` }]}>
-                      <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
-                    </View>
+                  <View style={[styles.thumb, styles.docThumb, { backgroundColor: palette.raised }]}>
+                    <DocIcon size={28} color={palette.muted} />
                   </View>
                   <View style={styles.cardFoot}>
-                    <View style={[styles.extBadge, { backgroundColor: `${docMeta.color}20` }]}>
-                      <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
-                    </View>
+                    <Text style={[styles.extText, { color: palette.muted }]}>{docMeta.label}</Text>
                     <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
                   </View>
                   <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
@@ -452,13 +443,11 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
                 accessibilityRole="button"
                 accessibilityLabel={`Preview ${fileName} (${sizeLabel})`}
                 onPress={() => preview?.(path)}
-                style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+                style={({ pressed }) => [styles.card, pressed ? styles.pressed : null, { backgroundColor: palette.card, borderColor: palette.border }]}
               >
                 <Image source={{ uri: entry.uri }} resizeMode="cover" accessibilityLabel={fileName} style={[styles.thumb, { backgroundColor: palette.raised }]} />
                 <View style={styles.cardFoot}>
-                  <View style={[styles.extBadge, { backgroundColor: palette.raised }]}>
-                    <Text style={[styles.extText, { color: palette.accent }]}>{badge}</Text>
-                  </View>
+                  <Text style={[styles.extText, { color: palette.muted }]}>{badge}</Text>
                   <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
                 </View>
                 <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
@@ -471,12 +460,12 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
               <View
                 key={raw}
                 testID={`media-oversized-${fileName}`}
-                style={[styles.card, styles.fallbackCard, { backgroundColor: palette.card, borderColor: `${palette.warning}55` }]}
+                style={[styles.card, styles.fallbackCard, { backgroundColor: palette.card, borderColor: palette.border }]}
               >
                 <AlertTriangle size={20} color={palette.warning} />
                 <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
-                <Text numberOfLines={3} style={[styles.fallbackMsg, { color: palette.warning }]}>
-                  {entry.message || "Too large for mobile preview. View on your computer."}
+                <Text numberOfLines={3} style={[styles.fallbackMsg, { color: palette.muted }]}>
+                  {entry.message || "Too large to show on the phone. Open it on your computer."}
                 </Text>
               </View>
             );
@@ -540,7 +529,8 @@ function formatBytes(bytes: number): string {
 const styles = StyleSheet.create({
   wrap: { paddingVertical: 4 },
   row: { gap: 10 },
-  card: { width: 160, borderRadius: 13, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", padding: 7, gap: 5 },
+  card: { width: 160, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", padding: 7, gap: 5 },
+  pressed: { opacity: 0.7 },
   thumb: { width: "100%", height: 100, borderRadius: 8, overflow: "hidden" },
   videoThumb: { position: "relative", alignItems: "center", justifyContent: "center" },
   playOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.18)" },
@@ -555,46 +545,31 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingLeft: 2,
   },
-  videoCornerBadge: {
-    position: "absolute",
-    top: 6,
-    right: 6,
-    borderRadius: 5,
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    backgroundColor: "rgba(0,0,0,0.68)",
-  },
-  videoCornerText: { color: "#ffffff", fontSize: 9.5, fontWeight: "700", letterSpacing: 0.3 },
-  docThumb: { position: "relative", alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth },
-  docCornerBadge: { position: "absolute", top: 6, right: 6, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 2 },
+  docThumb: { position: "relative", alignItems: "center", justifyContent: "center" },
   cardFoot: { flexDirection: "row", alignItems: "center", gap: 5 },
-  extBadge: { borderRadius: 5, paddingHorizontal: 5, paddingVertical: 1 },
-  extText: { fontSize: 10, fontWeight: "700" },
+  extText: { fontSize: 12, fontWeight: "600" },
   fileName: { flex: 1, fontSize: 12, fontWeight: "600" },
-  sizeText: { fontSize: 11 },
+  sizeText: { fontSize: 12 },
   fallbackCard: { minHeight: 122, justifyContent: "center", alignItems: "flex-start", padding: 10, gap: 6 },
-  fallbackMsg: { fontSize: 11, lineHeight: 15 },
+  fallbackMsg: { fontSize: 12, lineHeight: 16 },
   content: { flex: 1, justifyContent: "center", alignItems: "center", gap: 20 },
-  lightbox: { flex: 1, backgroundColor: "#080808", paddingHorizontal: 16, gap: 12 },
+  lightbox: { flex: 1, paddingHorizontal: 16, gap: 12 },
   lightboxBar: { flexDirection: "row", alignItems: "center", gap: 12 },
   lightboxTitle: { color: "#ffffff", fontSize: 15, fontWeight: "600" },
   lightboxMeta: { color: "rgba(255,255,255,0.65)", fontSize: 12 },
   closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(255,255,255,0.16)", alignItems: "center", justifyContent: "center" },
+  retry: { minHeight: 44, paddingHorizontal: 20, borderRadius: 12, justifyContent: "center", backgroundColor: "rgba(255,255,255,0.16)" },
   lightboxImage: { flex: 1, width: "100%" },
-  docSheet: { flex: 1, width: "100%", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  docSheetBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 9, borderBottomWidth: StyleSheet.hairlineWidth },
-  docKindPill: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 3 },
-  docKindPillText: { fontSize: 11, fontWeight: "700" },
+  docSheet: { flex: 1, width: "100%" },
+  docSheetBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 9, borderBottomWidth: StyleSheet.hairlineWidth },
+  docKind: { flexDirection: "row", alignItems: "center", gap: 6 },
+  docKindText: { fontSize: 13, fontWeight: "500" },
   docActions: { flexDirection: "row", alignItems: "center", gap: 8 },
-  docActionBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 6 },
-  docActionLabel: { fontSize: 12, fontWeight: "600" },
-  docScrollContent: { padding: 14 },
-  docSource: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12.5, lineHeight: 19 },
-  docSummaryCard: { width: "100%", maxWidth: 340, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 22, alignItems: "center", gap: 10 },
-  docSummaryIcon: { width: 68, height: 68, borderRadius: 18, alignItems: "center", justifyContent: "center", marginBottom: 4 },
-  docSummaryTitle: { fontSize: 16, fontWeight: "700", textAlign: "center" },
+  docScrollContent: { paddingVertical: 16 },
+  docSource: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13, lineHeight: 19 },
+  docSummaryCard: { width: "100%", maxWidth: 340, padding: 22, alignItems: "center", gap: 10 },
+  docSummaryTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
+  shareDocument: { marginTop: 6 },
   docSummaryMeta: { fontSize: 13, textAlign: "center" },
-  sharePrimaryBtn: { flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 11, paddingHorizontal: 16, paddingVertical: 11, marginTop: 6 },
-  sharePrimaryLabel: { fontSize: 14, fontWeight: "600" },
   flex: { flex: 1 },
 });

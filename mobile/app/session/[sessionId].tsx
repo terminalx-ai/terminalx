@@ -1,12 +1,12 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from "react";
 import { Alert, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowUp, ArrowUpRight, AudioLines, Bookmark, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, Mic, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
+import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, Mic, MoreHorizontal, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
@@ -63,8 +63,9 @@ import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
 import { agentConversations } from "@mobile/data/session-navigation";
-import { rowName } from "@mobile/data/session-list";
+import { rowName, visibleSessionTabs } from "@mobile/data/session-list";
 import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome";
+import { MenuSheet, type MenuGroup, type MenuItem } from "@mobile/ui/page";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
 import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
@@ -89,6 +90,7 @@ import {
   RenameTabSheet,
   ReopenTabSheet,
   SessionTabStrip,
+  sessionTabTarget,
   TabLongPressMenu,
   type SessionTabTarget,
 } from "@mobile/ui/lifecycle/TabLifecycleSheets";
@@ -267,6 +269,8 @@ export function SessionDetailView({
   const [shellMenuTabId, setShellMenuTabId] = useState<string | null>(null);
   const [notifying, setNotifying] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const chatTools = useRef<ChatTools | null>(null);
+  const [menuFor, setMenuFor] = useState<ChatTools | null>(null);
   const [runActionsOpen, setRunActionsOpen] = useState(false);
   const [previewsOpen, setPreviewsOpen] = useState(false);
   const [pipelineDrawerOpen, setPipelineDrawerOpen] = useState(false);
@@ -437,16 +441,56 @@ export function SessionDetailView({
   };
 
   const useEnhancedStrip = hasSessionLifecycle || hasShellTerminals;
-  const showEnhancedStrip = Boolean(
-    summary
-    && (summary.tabs.length > 1 || canAdd || lifecycle.canMutate || (summary.closedTabs?.length ?? 0) > 0 || shellTerminals.tabs.length > 0 || shellTerminals.canManage),
-  );
+  // One chat and no terminal is no choice to show: the strip is there once there is something to switch between.
+  const showEnhancedStrip = Boolean(summary && (visibleSessionTabs(summary, tabId).length > 1 || shellTerminals.tabs.length > 0));
+  const addTab = lifecycle.canMutate ? () => { lifecycle.clearError(); setAddingAgentTab(true); } : canAdd ? () => setAdding(true) : undefined;
+  const closedTabCount = summary?.closedTabs?.length ?? 0;
+  const openTabTarget = summary ? sessionTabTarget(summary, tabId) : null;
+  const icon = (Mark: typeof Search): MenuItem["icon"] => (color) => <Mark size={19} color={color} strokeWidth={1.8} />;
+  // What the open chat offers is known to its pane: it is asked as the menu opens.
+  const openMenu = () => setMenuFor(chatTools.current ?? NO_CHAT_TOOLS);
+  const chatOpen = !activeShellTab && !terminal ? menuFor : null;
+  const menuGroups: MenuGroup[] = [
+    {
+      id: "chat",
+      title: "This chat",
+      items: [
+        chatOpen?.find && { id: "find", label: "Find in chat", icon: icon(Search), onPress: chatOpen.find },
+        chatOpen?.turns && { id: "turns", label: "Jump to a turn", value: chatOpen.turnCount ? String(chatOpen.turnCount) : undefined, icon: icon(ListOrdered), onPress: chatOpen.turns },
+        chatOpen?.side && { id: "side", label: "Ask a side question", detail: "Answered apart from the chat. The agent does not see it.", icon: icon(MessageCircleQuestion), onPress: chatOpen.side },
+        chatOpen?.fork && { id: "fork", label: "Fork conversation", disabled: !linked, icon: icon(GitBranch), onPress: chatOpen.fork },
+        lifecycle.canMutate && openTabTarget && !activeShellTab && { id: "rename-tab", label: "Rename tab", disabled: !linked, icon: icon(Pencil), onPress: () => { lifecycle.clearError(); setRenamingTab(openTabTarget); } },
+        chatOpen?.reset && { id: "reset", label: "Reset chat", destructive: true, disabled: !linked, icon: icon(RotateCcw), onPress: chatOpen.reset },
+      ],
+    },
+    {
+      id: "session",
+      title: "This session",
+      items: [
+        hasArtifacts && { id: "artifacts", label: "Artifacts", icon: icon(FileText), onPress: () => router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId, tabId, title: named } }) },
+        hasPreviewsSnapshots && { id: "previews", label: "Previews and snapshots", icon: icon(AppWindow), onPress: () => setPreviewsOpen(true) },
+        hasHostAdmin && { id: "actions", label: "Run actions and setup", icon: icon(Play), onPress: () => setRunActionsOpen(true) },
+        !activeShellTab && terminalOffered && { id: "terminal", label: terminal ? "Chat" : "Terminal", detail: terminal ? undefined : "This agent's own terminal", icon: icon(terminal ? MessageCircleQuestion : SquareTerminal), onPress: () => setView(terminal ? "chat" : "terminal") },
+        { id: "notifications", label: "Notifications for this session", value: override === "mute" ? "Muted" : undefined, icon: icon(override === "mute" ? BellOff : Bell), onPress: () => setNotifying(true) },
+      ],
+    },
+    {
+      id: "add",
+      title: "Add",
+      items: [
+        addTab && { id: "add-tab", label: "New chat in this branch", disabled: !linked, icon: icon(Plus), onPress: addTab },
+        shellTerminals.canManage && { id: "add-shell", label: "New shell terminal", disabled: !linked, icon: icon(SquareTerminal), onPress: () => { void handleSpawnShell(); } },
+        lifecycle.canMutate && closedTabCount > 0 && { id: "reopen", label: "Reopen closed tab", value: String(closedTabCount), disabled: !linked, icon: icon(RotateCcw), onPress: () => { lifecycle.clearError(); setReopenOpen(true); } },
+      ],
+    },
+  ];
   const currentTabHarness = summary?.tabs.find((t) => t.id === tabId)?.harness ?? "claude";
 
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
     {embedded ? null : <Stack.Screen options={{ title: label, headerShown: false }} />}
     {!embedded && propBotId && propItem && Number.isSafeInteger(Number(propItem)) ? <BotQuestionOver botId={propBotId} number={Number(propItem)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
-    {hideHeader ? null : <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />}
+    {hideHeader ? null : <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminal ? "terminal" : undefined} onView={setView} onChanges={() => setChangesOpen(true)} onMenu={openMenu} />}
+    <MenuSheet testID="session-menu-sheet" visible={menuFor !== null} title={named} groups={menuGroups} onClose={() => setMenuFor(null)} />
     {hasSwarmOrchestration ? (
       <SessionSwarmRunPills
         api={app.api}
@@ -508,7 +552,7 @@ export function SessionDetailView({
         />
       </>
     ) : null}
-    {hideHeader && (terminalOffered || workspaceClient || hasArtifacts || hasHostAdmin || hasPreviewsSnapshots) ? (
+    {hideHeader ? (
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -537,16 +581,10 @@ export function SessionDetailView({
                 setActiveShellTabId(null);
                 setView("chat");
               }}
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 4,
-                borderRadius: 999,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: !terminal ? palette.ink : palette.border,
-                backgroundColor: !terminal ? palette.selected : palette.card,
-              }}
+              hitSlop={6}
+              style={[styles.embeddedPick, { backgroundColor: !terminal ? palette.selected : palette.raised }]}
             >
-              <Text style={{ fontSize: 12, fontWeight: !terminal ? "600" : "500", color: !terminal ? palette.ink : palette.muted }}>Chat</Text>
+              <Text style={[styles.embeddedText, { color: !terminal ? palette.ink : palette.muted }]}>Chat</Text>
             </Pressable>
             <Pressable
               testID="embedded-mode-terminal"
@@ -556,16 +594,10 @@ export function SessionDetailView({
                 setActiveShellTabId(null);
                 setView("terminal");
               }}
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 4,
-                borderRadius: 999,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: terminal ? palette.ink : palette.border,
-                backgroundColor: terminal ? palette.selected : palette.card,
-              }}
+              hitSlop={6}
+              style={[styles.embeddedPick, { backgroundColor: terminal ? palette.selected : palette.raised }]}
             >
-              <Text style={{ fontSize: 12, fontWeight: terminal ? "600" : "500", color: terminal ? palette.ink : palette.muted }}>Terminal</Text>
+              <Text style={[styles.embeddedText, { color: terminal ? palette.ink : palette.muted }]}>Terminal</Text>
             </Pressable>
           </>
         ) : null}
@@ -575,71 +607,22 @@ export function SessionDetailView({
             accessibilityRole="button"
             accessibilityLabel="Changes and files"
             onPress={() => setChangesOpen(true)}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 999,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
+            hitSlop={6}
+            style={({ pressed }) => [styles.embeddedPick, { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] }]}
           >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Changes</Text>
+            <Text style={[styles.embeddedText, { color: palette.ink }]}>Changes</Text>
           </Pressable>
         ) : null}
-        {hasArtifacts ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Artifacts"
-            onPress={() => {
-              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId, tabId, title: named } });
-            }}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 999,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Artifacts</Text>
-          </Pressable>
-        ) : null}
-        {hasHostAdmin ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Run actions and setup"
-            onPress={() => setRunActionsOpen(true)}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 999,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Actions</Text>
-          </Pressable>
-        ) : null}
-        {hasPreviewsSnapshots ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Previews and snapshots"
-            onPress={() => setPreviewsOpen(true)}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 999,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Previews</Text>
-          </Pressable>
-        ) : null}
+        <Pressable
+          testID="embedded-session-menu"
+          accessibilityRole="button"
+          accessibilityLabel="Session menu"
+          hitSlop={8}
+          onPress={openMenu}
+          style={({ pressed }) => [styles.embeddedMenu, { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] }]}
+        >
+          <MoreHorizontal size={16} color={palette.ink} strokeWidth={1.9} />
+        </Pressable>
       </ScrollView>
     ) : null}
     <SessionChangesModal
@@ -655,63 +638,6 @@ export function SessionDetailView({
       activeTabId={tabId}
       onClose={() => setChangesOpen(false)}
     />
-    {!hideHeader && (hasArtifacts || hasHostAdmin || hasPreviewsSnapshots) ? (
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 2 }}>
-        {hasArtifacts ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Artifacts"
-            onPress={() => {
-              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId, tabId, title: named } });
-            }}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Artifacts</Text>
-          </Pressable>
-        ) : null}
-        {hasHostAdmin ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Run actions and setup"
-            onPress={() => setRunActionsOpen(true)}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Actions</Text>
-          </Pressable>
-        ) : null}
-        {hasPreviewsSnapshots ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Previews and snapshots"
-            onPress={() => setPreviewsOpen(true)}
-            style={({ pressed }) => ({
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: palette.border,
-              backgroundColor: pressed ? palette.raised : palette.card,
-            })}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Previews</Text>
-          </Pressable>
-        ) : null}
-      </View>
-    ) : null}
     {hasHostAdmin ? (
       <RunActionsSetupSheet
         visible={runActionsOpen}
@@ -749,17 +675,14 @@ export function SessionDetailView({
           onSelectShellTab={(shellId) => setActiveShellTabId(shellId)}
           onLongPressTab={(target) => { lifecycle.clearError(); setTabMenuTarget(target); }}
           onLongPressShellTab={(shell) => { shellTerminals.clearError(); setShellMenuTabId(shell.tabId); }}
-          onAddTab={lifecycle.canMutate ? () => { lifecycle.clearError(); setAddingAgentTab(true); } : canAdd ? () => setAdding(true) : undefined}
+          onAddTab={addTab}
           onCloseTab={canClose ? close : undefined}
-          onOpenReopen={() => { lifecycle.clearError(); setReopenOpen(true); }}
-          onSpawnShell={() => { void handleSpawnShell(); }}
           canMutateLifecycle={lifecycle.canMutate}
-          canManageShells={shellTerminals.canManage}
           actionsDisabled={!linked}
         />
       ) : null
     ) : (
-      summary && (summary.tabs.length > 1 || canAdd) ? <ChatTabs key={JSON.stringify([hostId, sessionId])} session={summary} selectedTabId={tabId} onSelect={select} onAdd={canAdd ? () => setAdding(true) : undefined} onClose={canClose ? close : undefined} actionsDisabled={!linked} /> : null
+      summary && summary.tabs.length > 1 ? <ChatTabs key={JSON.stringify([hostId, sessionId])} session={summary} selectedTabId={tabId} onSelect={select} onAdd={canAdd ? () => setAdding(true) : undefined} onClose={canClose ? close : undefined} actionsDisabled={!linked} /> : null
     )}
     <NewChatSheet visible={adding} sessionId={sessionId} tabId={tabId} onClose={() => setAdding(false)} onStarted={(next) => { setAdding(false); select(next); }} />
     {hasSessionLifecycle ? (
@@ -865,6 +788,7 @@ export function SessionDetailView({
         hasSwarmOrchestration={hasSwarmOrchestration}
         hasVoiceDuplex={hasVoiceDuplex}
         onSelectTab={select}
+        tools={chatTools}
       />
     ) : (
       <TerminalPane
@@ -888,7 +812,7 @@ export function SessionDetailView({
 /** A round button in the composer, on a quiet disc as the best chat apps draw theirs. */
 /** A bare icon in the composer's row, as the boards draw it, with a full-size place to tap. */
 function IconButton({ label, icon, disabled, onPress }: { label: string; icon: React.ReactNode; disabled?: boolean; onPress(): void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} disabled={disabled} hitSlop={8} onPress={onPress} style={({ pressed }) => [styles.icon, { opacity: disabled ? 0.4 : pressed ? 0.6 : 1 }]}>{icon}</Pressable>;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} disabled={disabled} hitSlop={8} onPress={onPress} style={({ pressed }) => [styles.icon, { opacity: disabled ? 0.4 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>{icon}</Pressable>;
 }
 
 
@@ -935,10 +859,21 @@ function findRowKeyForSearchHit(items: readonly ConversationItem[], hit: Transcr
   return null;
 }
 
+/** What an open chat offers the session's menu; null where the computer does not offer it. */
+interface ChatTools {
+  find: (() => void) | null;
+  turns: (() => void) | null;
+  turnCount: number;
+  side: (() => void) | null;
+  fork: (() => void) | null;
+  reset: (() => void) | null;
+}
+const NO_CHAT_TOOLS: ChatTools = { find: null, turns: null, turnCount: 0, side: null, fork: null, reset: null };
+
 const MAX_JUMP_BACKFILL_PAGES = 15;
 const MESSAGE_JUMP_HIGHLIGHT_MS = 3200;
 
-function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab }: {
+function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab, tools }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -957,6 +892,8 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   hasSwarmOrchestration: boolean;
   hasVoiceDuplex: boolean;
   onSelectTab?: (next: string) => void;
+  /** Where the session's menu finds what this chat offers. */
+  tools?: RefObject<ChatTools | null>;
 }) {
   const app = useApp();
   const words = useHostWords();
@@ -1140,7 +1077,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 
-  // PRO-631 Transcript Tools (ChatFind, Prompt Map, Side Question, Checkpoints/Reset/Fork, Media Preview).
+  // PRO-631 Transcript Tools (ChatFind, Prompt map, Side question, Checkpoints/Reset/Fork, Media Preview).
   const chatFind = useChatFind(events);
   const checkpoints = useTurnCheckpoints(hasTranscriptTools ? app.api : null, sessionId, tabId, {
     deviceScope,
@@ -1436,7 +1373,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
       ) : item.kind === "swarm" ? (
         hasSwarmOrchestration ? <Pressable accessibilityRole="link" hitSlop={8}
           onPress={() => router.push({ pathname: "/swarm/[sessionId]", params: { sessionId, swarmId: item.swarmId, hostId } })}>
-          <Text style={{ color: palette.accent }}>Open Swarm</Text>
+          <Text style={{ color: palette.accent }}>Open the team</Text>
         </Pressable> : null
       ) : (
         <NoteCard
@@ -1511,72 +1448,23 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     : loadError ? undefined
     : loading ? <EmptyState title="Loading transcript" detail={`Reading the latest turns from ${machine}.`} />
       : hasMore ? <EmptyState title="Earlier turns available" detail="Load earlier to see the context for these updates." />
-        : <EmptyState title="No transcript yet" detail="This tab has not published any turns." />;
+        : <EmptyState title="Nothing here yet" detail="Say what to do below, and the agent starts on it." />;
 
   // The bar is drawn in this screen, so the view starts where the screen does: no offset.
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
   const latestTurnSeq = promptMap.entries.length > 0 ? promptMap.entries[promptMap.entries.length - 1].seq : null;
 
-  return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? (
-    <View testID="transcript-tools-bar" style={[styles.toolsStrip, { borderBottomColor: palette.border }]}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.toolsStripContent}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Find in chat"
-          accessibilityState={{ selected: chatFind.open }}
-          onPress={() => chatFind.setOpen(!chatFind.open)}
-          style={[styles.toolPill, { backgroundColor: chatFind.open ? palette.selected : palette.card, borderColor: chatFind.open ? palette.accent : palette.border }]}
-        >
-          <Search size={13} color={chatFind.open ? palette.accent : palette.muted} />
-          <Text style={[styles.toolPillText, { color: palette.ink }]}>Find</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open prompt map"
-          onPress={() => setPromptMapOpen(true)}
-          style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border }]}
-        >
-          <ListOrdered size={13} color={palette.muted} />
-          <Text style={[styles.toolPillText, { color: palette.ink }]}>
-            {promptMap.count > 0 ? `Turns (${promptMap.count})` : "Prompt Map"}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Ask side question"
-          onPress={() => setSideQuestionOpen(true)}
-          style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border }]}
-        >
-          <MessageCircleQuestion size={13} color={palette.accent} />
-          <Text style={[styles.toolPillText, { color: palette.ink }]}>Side Question</Text>
-        </Pressable>
-        {checkpoints.canMutate ? (
-          <>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Fork conversation"
-              disabled={!connected}
-              onPress={() => setForkTargetSeq({ open: true, seq: null })}
-              style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border, opacity: connected ? 1 : 0.45 }]}
-            >
-              <GitBranch size={13} color={palette.muted} />
-              <Text style={[styles.toolPillText, { color: palette.ink }]}>Fork</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Reset chat"
-              disabled={!connected}
-              onPress={() => setResetTargetSeq({ open: true, seq: latestTurnSeq })}
-              style={[styles.toolPill, { backgroundColor: palette.card, borderColor: palette.border, opacity: connected ? 1 : 0.45 }]}
-            >
-              <RotateCcw size={13} color={palette.muted} />
-              <Text style={[styles.toolPillText, { color: palette.ink }]}>Reset</Text>
-            </Pressable>
-          </>
-        ) : null}
-      </ScrollView>
-    </View>
-  ) : null}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
+  const canFork = hasTranscriptTools && checkpoints.canMutate;
+  useImperativeHandle(tools, () => ({
+    find: hasTranscriptTools ? () => chatFind.setOpen(true) : null,
+    turns: hasTranscriptTools ? () => setPromptMapOpen(true) : null,
+    turnCount: promptMap.count,
+    side: hasTranscriptTools ? () => setSideQuestionOpen(true) : null,
+    fork: canFork ? () => setForkTargetSeq({ open: true, seq: null }) : null,
+    reset: canFork ? () => setResetTargetSeq({ open: true, seq: latestTurnSeq }) : null,
+  }), [canFork, chatFind, hasTranscriptTools, latestTurnSeq, promptMap.count]);
+
+  return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
   : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
@@ -2075,7 +1963,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       await addPicked(result.assets.map((asset, index) => ({
         id: `camera:${asset.assetId ?? asset.uri}:${Date.now()}:${index}`,
         uri: asset.uri,
-        name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Camera Photo ${index + 1}.jpg`,
+        name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Camera photo ${index + 1}.jpg`,
         mimeType: asset.base64 ? "image/jpeg" : asset.mimeType,
         size: null,
         base64: asset.base64,
@@ -2192,19 +2080,19 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const chooseAttachment = () => {
     // A note takes no attachments: offered only while there are none.
     const choices = [
-      "Photo Library",
-      ...(canTakePhoto ? ["Take Photo"] : []),
-      "Choose File",
-      ...(pasteFromMenu() ? ["Paste Image"] : []),
-      ...(hasComposerExtras ? ["Prompt Snippets"] : []),
+      "Photo library",
+      ...(canTakePhoto ? ["Take photo"] : []),
+      "Choose file",
+      ...(pasteFromMenu() ? ["Paste image"] : []),
+      ...(hasComposerExtras ? ["Prompt snippets"] : []),
       ...(attachments.length ? [] : ["Worktree note"]),
     ];
     showChoices("Add attachment", choices, (choice) => {
-      if (choice === "Photo Library") void pickPhotos();
-      else if (choice === "Take Photo") void takePhoto();
-      else if (choice === "Choose File") void pickAttachments();
-      else if (choice === "Paste Image") void pasteClipboardImage();
-      else if (choice === "Prompt Snippets") setSnippetsOpen(true);
+      if (choice === "Photo library") void pickPhotos();
+      else if (choice === "Take photo") void takePhoto();
+      else if (choice === "Choose file") void pickAttachments();
+      else if (choice === "Paste image") void pasteClipboardImage();
+      else if (choice === "Prompt snippets") setSnippetsOpen(true);
       else if (choice === "Worktree note") { setSendToAgent(false); setSendFailure(null); }
     });
   };
@@ -2346,7 +2234,6 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           {action}
         </View> : <View style={styles.toolbar}>
           {sendToAgent ? <IconButton label="Add attachment" icon={<Plus size={20} color={palette.ink} strokeWidth={2} />} disabled={!available || sending || isViewer} onPress={chooseAttachment} /> : null}
-          {hasComposerExtras && sendToAgent ? <IconButton label="Prompt snippets" icon={<Bookmark size={18} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => setSnippetsOpen(true)} /> : null}
           <ChipStrip last={autoPrView && ((named) => <AutoPrChip view={autoPrView} named={named} dimmed={!connected} onPress={openAutoPr} />)}>
             {controls ? <>
               {/* The model and its effort in one line, the model bold; each opens its own picker. */}
@@ -2354,21 +2241,22 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
                 <Pressable accessibilityRole="button" accessibilityLabel={controls.settings.model.label} disabled={controls.settings.model.disabled} hitSlop={CHIP_SLOP.model} onPress={controls.settings.model.open}><Text numberOfLines={1} style={[styles.modelText, { color: palette.ink }]}>{controls.settings.model.label}</Text></Pressable>
                 {controls.settings.effort ? <Pressable accessibilityRole="button" accessibilityLabel={controls.settings.effort.label} disabled={controls.settings.effort.disabled} hitSlop={CHIP_SLOP.effort} onPress={controls.settings.effort.open}><Text numberOfLines={1} style={[styles.effortText, { color: palette.muted }]}>{controls.settings.effort.label}</Text></Pressable> : null}
               </View>
-              {controls.settings.fastMode ? (
+              {/* Off, fast mode is a choice in the model sheet; on, it is said here, where a tap turns it off. */}
+              {controls.settings.fastMode?.enabled ? (
                 <Pressable
                   accessibilityRole="switch"
-                  accessibilityLabel={controls.settings.fastMode.enabled ? "Fast mode on" : "Fast mode off"}
+                  accessibilityLabel="Fast mode on"
                   accessibilityState={{ checked: controls.settings.fastMode.enabled, disabled: controls.settings.fastMode.disabled }}
                   disabled={controls.settings.fastMode.disabled}
                   hitSlop={8}
                   onPress={controls.settings.fastMode.toggle}
-                  style={[styles.fastChip, dimmed, { borderColor: controls.settings.fastMode.enabled ? palette.accent : palette.border, backgroundColor: controls.settings.fastMode.enabled ? `${palette.accent}20` : "transparent" }]}
+                  style={[styles.fastChip, dimmed, { borderColor: controls.settings.fastMode.enabled ? palette.accent : palette.border, backgroundColor: controls.settings.fastMode.enabled ? palette.selected : "transparent" }]}
                 >
                   <Zap size={12} color={controls.settings.fastMode.enabled ? palette.accent : palette.muted} />
                   <Text style={[styles.fastChipText, { color: controls.settings.fastMode.enabled ? palette.accent : palette.muted }]}>Fast</Text>
                 </Pressable>
               ) : null}
-              {/* The permission mode as a mark alone, named for assistive technology; Bypass by its own shape, not a colour. */}
+              {/* The permission mode as a mark alone, named for assistive technology; Full access by its own shape, not a colour. */}
               <Pressable accessibilityRole="button" accessibilityLabel={`Permission mode: ${controls.settings.mode.label}`} disabled={controls.settings.mode.disabled} hitSlop={autoPrView ? CHIP_SLOP.modeBesideAutoPr : CHIP_SLOP.mode} onPress={controls.settings.mode.open} style={dimmed}>
                 {controls.settings.mode.bypass ? <ShieldAlert size={18} color={palette.muted} /> : <Shield size={18} color={palette.muted} />}
               </Pressable>
@@ -2379,7 +2267,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
             <Pressable
               testID="composer-voice-mode-button"
               accessibilityRole="button"
-              accessibilityLabel={duplexVoice.snapshot.active ? "Voice Mode active" : "Start Voice Mode"}
+              accessibilityLabel={duplexVoice.snapshot.active ? "Voice mode active" : "Start voice mode"}
               accessibilityState={{ selected: duplexVoice.snapshot.active, disabled: !available || !connected || sending || isViewer }}
               disabled={!available || !connected || sending || isViewer}
               hitSlop={6}
@@ -2582,7 +2470,7 @@ function TerminalPane({
   });
   const viewportResize = useTerminalViewportResize({
     initialMode: isStandaloneShell ? "fit-phone" : "desktop-width",
-    glyph: { fontSize: 11 },
+    glyph: { fontSize: 12 },
     hostSize,
     canResize: Boolean(canResize && connected && !opening && !problem && onResizePty),
     onResize: async (size) => {
@@ -2779,7 +2667,7 @@ function TerminalPane({
         <NativeSurface
           ref={nativeViewRef}
           terminalKey={stateKey}
-          fontSize={11}
+          fontSize={12}
           fontFamily={Platform.select({ ios: "Menlo", default: "monospace" })}
           readOnly={!interactive}
           autoFocus={false}
@@ -2827,7 +2715,7 @@ function TerminalPane({
               {mode === "direct" ? <KeyboardIcon size={19} color={palette.muted} /> : <TextCursorInput size={19} color={palette.ink} />}
             </Pressable>
           </Glass>
-          <Pressable accessibilityRole="button" accessibilityLabel={sendsText ? "Send terminal input" : "Enter"} disabled={!interactive} onPress={enter} style={({ pressed }) => [styles.terminalEnter, { backgroundColor: palette.ink, opacity: !interactive ? 0.35 : pressed ? 0.8 : 1 }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel={sendsText ? "Send terminal input" : "Enter"} disabled={!interactive} onPress={enter} style={({ pressed }) => [styles.terminalEnter, { backgroundColor: palette.ink, opacity: !interactive ? 0.35 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
             {sendsText ? <ArrowUp size={22} color={palette.page} strokeWidth={2.6} /> : <CornerDownLeft size={22} color={palette.page} strokeWidth={2.4} />}
           </Pressable>
         </View>
@@ -2858,7 +2746,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   center: { flex: 1, justifyContent: "center" },
   turn: { gap: 11 },
-  promptBubble: { alignSelf: "flex-end", maxWidth: "88%", borderRadius: 17, borderBottomRightRadius: 5, paddingHorizontal: 14, paddingVertical: 11 },
+  promptBubble: { alignSelf: "flex-end", maxWidth: "88%", borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 14, paddingVertical: 11 },
   work: { gap: 10, paddingHorizontal: 3 },
   body: { fontSize: 15, lineHeight: 22 },
   reasoning: { fontSize: 13, fontStyle: "italic", lineHeight: 19 },
@@ -2866,33 +2754,32 @@ const styles = StyleSheet.create({
   toolText: { flex: 1, fontSize: 13 },
   note: { padding: 13, gap: 6 },
   noteHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  noteAuthor: { fontSize: 12, fontWeight: "700" },
+  noteAuthor: { fontSize: 12, fontWeight: "600" },
   notePromoteButton: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
   notePromoteText: { fontSize: 12, fontWeight: "600" },
   notesStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
-  notesPill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  notesPill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
   notesPillText: { fontSize: 12, fontWeight: "600" },
   notesInlineError: { flex: 1, fontSize: 12 },
-  toolsStrip: { borderBottomWidth: StyleSheet.hairlineWidth },
-  toolsStripContent: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 12, paddingVertical: 7 },
-  toolPill: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
-  toolPillText: { fontSize: 12, fontWeight: "600" },
-  fastChip: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 2 },
+  embeddedPick: { minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderRadius: 10 },
+  embeddedText: { fontSize: 13, fontWeight: "600" },
+  embeddedMenu: { width: 36, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  fastChip: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 2 },
   fastChipText: { fontSize: 12, fontWeight: "600" },
   permission: { padding: 15, gap: 7, marginTop: 10 },
-  permissionLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
+  permissionLabel: { fontSize: 12, fontWeight: "600" },
   permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   permissionAction: { minHeight: 40, flexGrow: 1 },
   permissionHint: { fontSize: 12, lineHeight: 17 },
-  cardTitle: { fontSize: 16, fontWeight: "700" },
-  monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 11, lineHeight: 16 },
+  cardTitle: { fontSize: 16, fontWeight: "600" },
+  monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   composer: { paddingHorizontal: 12, paddingTop: 10, gap: 8 },
   dock: { position: "absolute", left: 0, right: 0, bottom: 0 },
-  inputGlass: { borderRadius: 22, borderCurve: "continuous", paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, gap: 12 },
+  inputGlass: { borderRadius: 18, borderCurve: "continuous", paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, gap: 12 },
   icon: { minWidth: 28, height: 32, alignItems: "center", justifyContent: "center" },
   model: { flexDirection: "row", alignItems: "center", gap: 5 },
-  modelText: { fontSize: 14, fontWeight: "600" },
-  effortText: { fontSize: 14 },
+  modelText: { fontSize: 15, fontWeight: "600" },
+  effortText: { fontSize: 15 },
   noteBanner: { flexDirection: "row", alignItems: "center", gap: 7 },
   noteBannerText: { flex: 1, fontSize: 13 },
   toolbar: { flexDirection: "row", alignItems: "center", gap: 12 },
@@ -2901,30 +2788,30 @@ const styles = StyleSheet.create({
   feedbackCard: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   resend: { minHeight: 44, paddingHorizontal: 12 },
   notice: { padding: 15, gap: 8 },
-  noticeTitle: { fontSize: 15, fontWeight: "700" },
+  noticeTitle: { fontSize: 15, fontWeight: "600" },
   noticeDetail: { fontSize: 13, lineHeight: 19 },
   // As the design's banner: one row, an icon, the words, and the one action.
   noticeLine: { flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12, marginHorizontal: 12, marginTop: 8 },
-  noticeText: { flex: 1, fontSize: 14, lineHeight: 19 },
+  noticeText: { flex: 1, fontSize: 15, lineHeight: 20 },
   noticeAction: { minHeight: 44, paddingHorizontal: 12 },
   dimmed: { opacity: 0.45 },
   attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 6 },
   attachment: { width: 58, height: 58 },
   attachmentImage: { width: 58, height: 58, borderRadius: 12 },
   fileAttachment: { alignItems: "center", justifyContent: "center", padding: 5, gap: 2 },
-  fileAttachmentName: { width: 48, fontSize: 8, textAlign: "center" },
+  fileAttachmentName: { width: 48, fontSize: 12, textAlign: "center" },
   removeAttachment: { position: "absolute", right: -4, top: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: "#252525dd", alignItems: "center", justifyContent: "center" },
   attachmentError: { fontSize: 13, lineHeight: 18 },
   disabled: { opacity: 0.4 },
   composeInput: { minHeight: 22, maxHeight: 150, padding: 0, fontSize: 16, lineHeight: 21 },
   voiceToggleBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  voiceLivePill: { minHeight: 32, paddingHorizontal: 10, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 5 },
-  voiceLiveText: { fontSize: 12, fontWeight: "700" },
+  voiceLivePill: { minHeight: 32, paddingHorizontal: 10, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 5 },
+  voiceLiveText: { fontSize: 12, fontWeight: "600" },
   send: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   detail: { fontSize: 12, marginTop: 2 },
   terminalOutput: { paddingHorizontal: 11, paddingVertical: 13 },
-  terminalText: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 11, lineHeight: 16 },
-  terminalStatus: { position: "absolute", top: 10, right: 12, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26, borderRadius: 13, paddingHorizontal: 10, paddingVertical: 4, borderWidth: StyleSheet.hairlineWidth },
+  terminalText: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
+  terminalStatus: { position: "absolute", top: 10, right: 12, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4, borderWidth: StyleSheet.hairlineWidth },
   terminalStatusText: { fontSize: 12, fontWeight: "500" },
   terminalProblem: { position: "absolute", left: 16, right: 16, top: 48 },
   terminalRefusal: { fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 6 },
@@ -2933,7 +2820,7 @@ const styles = StyleSheet.create({
   terminalKey: { minWidth: 44, minHeight: 44, borderRadius: 10, alignItems: "center", justifyContent: "center", paddingHorizontal: 10, paddingVertical: 8 },
   terminalKeyText: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 14 },
   terminalInputBar: { flexDirection: "row", alignItems: "flex-end", gap: 8, paddingHorizontal: 10, paddingTop: 8 },
-  terminalInputGlass: { flex: 1, flexDirection: "row", alignItems: "flex-end", gap: 4, minHeight: 52, borderRadius: 26, paddingLeft: 6, paddingRight: 5, paddingVertical: 5 },
+  terminalInputGlass: { flex: 1, flexDirection: "row", alignItems: "flex-end", gap: 4, minHeight: 52, borderRadius: 18, paddingLeft: 6, paddingRight: 5, paddingVertical: 5 },
   terminalMode: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center" },
   terminalEnter: { width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center" },
   terminalInput: { flex: 1, minHeight: 42, maxHeight: 110, paddingHorizontal: 10, paddingTop: 11, paddingBottom: 9, fontSize: 15, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },

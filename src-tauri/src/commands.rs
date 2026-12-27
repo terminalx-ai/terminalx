@@ -5050,7 +5050,7 @@ pub async fn git_add_remote(window: tauri::WebviewWindow, cwd: String, url: Stri
     tauri::async_runtime::spawn_blocking(move || git::add_remote(Path::new(&cwd), &url).map_err(err)).await.map_err(err)?
 }
 
-/// The GitLab CLI's sign-in, for Settings → Integrations while
+/// The GitLab CLI's sign-in, for Settings → Connections while
 /// Settings → Experimental → GitLab is on.
 #[tauri::command]
 pub async fn glab_connection_status() -> CmdResult<crate::github::ConnectionStatus> {
@@ -5812,8 +5812,8 @@ pub async fn cloud_control_set_setting(app: tauri::AppHandle, enabled: bool) -> 
     if enabled && !crate::cloud_control::enabled() {
         let answer = cloud_control_question(
             app,
-            "Let agents in local sessions control cloud workspaces?".to_string(),
-            "Agents in local sessions will be able to list your organizations' cloud workspaces, read conversations, send messages, launch sessions, and resume or create workspaces within your permissions. This authorizes billed compute without another confirmation. Agents can stop and resume workspaces without asking again. Stopping still requires the caller to acknowledge that running agent turns end.".to_string(),
+            "Let agents in local sessions control cloud VMs?".to_string(),
+            "Agents in local sessions will be able to list your organizations' cloud VMs, read conversations, send messages, launch sessions, and wake or create VMs within your permissions. This authorizes billed compute without another confirmation. Agents can stop and wake VMs without asking again. Stopping still requires the caller to acknowledge that running agent turns end.".to_string(),
             "Turn on".to_string(),
         )
         .await;
@@ -5857,7 +5857,7 @@ pub async fn team_artifacts_publish_set_setting(app: tauri::AppHandle, enabled: 
 #[tauri::command]
 pub async fn cloud_control_confirm(app: tauri::AppHandle, what: String, ok_label: String) -> String {
     let message = format!("A terminalx command (run by you or by an agent in a local session) asks to {what}");
-    cloud_control_question(app, "Cloud workspace request".to_string(), message, ok_label).await.wire()
+    cloud_control_question(app, "Cloud VM request".to_string(), message, ok_label).await.wire()
 }
 
 /// One native question, one at a time.
@@ -9361,7 +9361,7 @@ pub async fn acp_registry_list(
 // ---------------------------------------------------------------- bots (PRO-466)
 
 // The runtime owns the bots' store and announces each change (`bots_changed`).
-// With Settings → Experimental → Bots off it refuses every one of these.
+// With Settings → Bots off it refuses every one of these.
 
 async fn bots_call<T: serde::de::DeserializeOwned + Send + 'static>(state: State<'_, AppState>, operation: &'static str, params: serde_json::Value) -> CmdResult<T> {
     // Through the window's own path: what gives a bot more carries its proof (PRO-468).
@@ -9745,7 +9745,7 @@ pub async fn bot_quiet_hours(state: State<'_, AppState>, id: String, quiet_hours
 
 // ---------------------------------------------------------------- orchestration runs (PRO-274)
 
-/// Settings → Orchestrator: the app-wide values and each project's own.
+/// Settings → Runs: the app-wide values and each project's own.
 #[tauri::command]
 pub async fn orchestrator_settings() -> CmdResult<crate::store::settings::OrchestratorSettings> {
     tauri::async_runtime::spawn_blocking(|| store::settings::load().orchestrator)

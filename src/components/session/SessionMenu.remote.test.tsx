@@ -54,7 +54,7 @@ describe("the menu of a session kept elsewhere", () => {
     const cloud = names();
     cleanup();
     show(MACHINE);
-    expect(cloud).toEqual(["rename-session", "link-issue", "share", "archive"]);
+    expect(cloud).toEqual(["rename-session", "link-issue", "share", "branch", "archive"]);
     expect(names()).toEqual(cloud.filter((row) => row !== "share"));
   });
 
@@ -103,6 +103,6 @@ describe("the menu of a session kept elsewhere", () => {
 
   it("offers no change to somebody who may only take part, or while the machine is away", () => {
     show(MACHINE, { manage: false, backend: { readOnlyReason: "Mac mini is not connected.", logSessionId: "s" } });
-    expect(names()).toEqual([]);
+    expect(names()).toEqual(["branch"]);
   });
 });

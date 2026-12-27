@@ -121,7 +121,7 @@ export function BotInspectorSheet({
         <Pressable
           testID="bot-inspector-backdrop"
           accessibilityRole="button"
-          accessibilityLabel="Close Inspector"
+          accessibilityLabel="Close"
           onPress={onClose}
           style={[styles.fill, styles.backdrop]}
         />
@@ -139,7 +139,7 @@ export function BotInspectorSheet({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Close Inspector"
+            accessibilityLabel="Close"
             onPress={onClose}
             style={styles.handleWrap}
           >
@@ -150,7 +150,7 @@ export function BotInspectorSheet({
             <BotAvatar bot={bot} size={32} dot={statusDot} />
             <View style={styles.headerText}>
               <Text numberOfLines={1} style={[styles.headerTitle, { color: palette.ink }]}>
-                {`Inspector · ${bot.name}`}
+                {bot.name}
               </Text>
               <Text numberOfLines={1} style={[styles.headerSub, { color: palette.muted }]}>
                 {[
@@ -161,10 +161,10 @@ export function BotInspectorSheet({
                   .join(" · ")}
               </Text>
             </View>
-            <Pressable
+            <Pressable hitSlop={5}
               testID="bot-inspector-close"
               accessibilityRole="button"
-              accessibilityLabel="Close Inspector"
+              accessibilityLabel="Close"
               onPress={onClose}
               style={[styles.closeBtn, { backgroundColor: palette.raised }]}
             >
@@ -190,7 +190,7 @@ export function BotInspectorSheet({
                 },
                 {
                   key: "setup",
-                  label: "Setup",
+                  label: "Settings",
                   testID: "inspector-tab-setup",
                 },
               ]}
@@ -275,7 +275,7 @@ export function BotInspectorSheet({
                       value={setupSection}
                       onChange={onSetupSectionChange}
                       options={[
-                        { key: "settings", label: "Settings", testID: "setup-section-settings" },
+                        { key: "settings", label: "General", testID: "setup-section-settings" },
                         { key: "role", label: "Role", testID: "setup-section-role" },
                         { key: "memory", label: "Memory", testID: "setup-section-memory" },
                       ]}
@@ -283,14 +283,6 @@ export function BotInspectorSheet({
 
                     {setupSection === "settings" ? (
                       <View style={styles.sectionStack}>
-                        <BotHandoffsPanel
-                          handoffs={manage.handoffs}
-                          botsById={botsById}
-                          canDrive={manage.canDrive}
-                          connected={connected}
-                          mutating={manage.mutating}
-                          onHandoffAction={manage.handoffAction}
-                        />
                         <BotSettingsPanel
                           bot={bot}
                           spend={manage.spend}
@@ -334,7 +326,7 @@ export function BotInspectorSheet({
                           }
                           saving={manage.mutating}
                           conflict={manage.roleConflict}
-                          saveLabel="Save Role"
+                          saveLabel="Save role"
                           versions={manage.memory?.role.versions}
                           readOnlyNotice={
                             !manage.canDrive ? BOTS_MANAGE_FORBIDDEN_MESSAGE : undefined
@@ -353,14 +345,14 @@ export function BotInspectorSheet({
                         {fleet.brief ? (
                           <BotMarkdownEditor
                             testIDPrefix="brief"
-                            title="Shared Team Brief · Every bot reads"
+                            title="Shared team brief · Every bot reads"
                             fileLabel="TEAM_BRIEF.md"
                             metaText={`${fleet.brief.lines} lines`}
                             value={fleet.brief.text}
                             editable={fleet.canDrive && connected && !fleet.brief.unreadable}
                             saving={fleet.mutating}
                             conflict={fleet.briefConflict}
-                            saveLabel="Save Team Brief"
+                            saveLabel="Save team brief"
                             footerNote={
                               fleet.brief.outside
                                 ? "Edited outside TerminalX — bots read it as informational."
@@ -390,7 +382,7 @@ export function BotInspectorSheet({
                           editable={manage.canDrive && connected && !manage.memory?.memory.off}
                           saving={manage.mutating}
                           conflict={manage.memoryConflict}
-                          saveLabel="Save Memory"
+                          saveLabel="Save memory"
                           footerNote={
                             manage.memory
                               ? `Saved · ${manage.memory.secrets.length} secret${manage.memory.secrets.length === 1 ? "" : "s"} flagged`
@@ -500,7 +492,7 @@ export function BotInspectorSheet({
                         {manage.canDrive && !manage.memory?.memory.off ? (
                           <Card style={styles.quickNoteCard}>
                             <Text style={[styles.quickNoteLabel, { color: palette.muted }]}>
-                              QUICK ADD MEMORY NOTE
+                              Quick add memory note
                             </Text>
                             <View style={styles.quickNoteRow}>
                               <TextInput
@@ -734,8 +726,8 @@ const styles = StyleSheet.create({
   backdrop: { backgroundColor: "#00000080" },
   sheet: {
     height: "88%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -757,7 +749,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerText: { flex: 1, gap: 1 },
-  headerTitle: { fontSize: 16, fontWeight: "700" },
+  headerTitle: { fontSize: 16, fontWeight: "600" },
   headerSub: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   closeBtn: {
     width: 34,
@@ -807,12 +799,12 @@ const styles = StyleSheet.create({
   placeChip: {
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   placeChipText: { fontSize: 12 },
   quickNoteCard: { padding: 14, gap: 8 },
-  quickNoteLabel: { fontSize: 11, fontWeight: "600", letterSpacing: 0.7 },
+  quickNoteLabel: { fontSize: 12, fontWeight: "600" },
   quickNoteRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   quickNoteInput: {
     flex: 1,
@@ -820,6 +812,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
-    fontSize: 14,
+    fontSize: 15,
   },
 });

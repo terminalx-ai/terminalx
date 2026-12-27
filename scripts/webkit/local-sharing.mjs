@@ -6,7 +6,7 @@ import { launch, open, openConversation, report, serve } from "./harness.mjs";
 
 async function openShare(page) {
   await page.getByRole("button", { name: "Session actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Share session…", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Share…", exact: true }).click();
 }
 
 const server = await serve();
@@ -74,7 +74,7 @@ try {
         header: dialog.querySelector("h2")?.textContent,
         people: [...dialog.querySelectorAll('[data-testid="share-person"]')].map((row) => row.textContent),
         footer: dialog.querySelector("footer")?.textContent,
-        button: document.querySelector('[aria-label="Share session…"]').textContent,
+        button: document.querySelector('[aria-label="Share…"]').textContent,
         checked: document.querySelector('[role=radiogroup][aria-label="Link expires"] [aria-checked=true]')?.textContent,
         overlaps,
       };

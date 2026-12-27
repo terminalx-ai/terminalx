@@ -52,7 +52,7 @@ export const CloudWorkspaceRow = memo(function CloudWorkspaceRow({ item, title, 
   const where = [provider, repository, branch].filter(Boolean).join(" · ");
   const when = workspace.lastActivityAt ? agoTime(workspace.lastActivityAt) : "";
   // What is said aloud also names the role (a manager's is assumed) and who else it is shared with.
-  const facts = [cloud ? "cloud workspace" : null, status.words, role === "Manager" ? null : role, workspace.sharedWith ? `Shared with ${workspace.sharedWith}` : null, provider].filter(Boolean);
+  const facts = [cloud ? "cloud VM" : null, status.words, role === "Manager" ? null : role, workspace.sharedWith ? `Shared with ${workspace.sharedWith}` : null, provider].filter(Boolean);
   // As the Sessions list colours its words (22.06): blue work, amber waits, red trouble, green running, grey rest.
   const tone = status.mark === "working" || status.mark === "changing" ? palette.info : status.mark === "needs" ? palette.warning : status.mark === "attention" ? palette.danger : status.mark === "running" ? palette.success : palette.muted;
   return <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${facts.join(", ")}`} {...rowActionProps(title, actions)} onPress={onPress} style={({ pressed }) => [styles.row, styles.cardRow, { backgroundColor: pressed ? palette.raised : palette.card, borderColor: palette.border }, first ? styles.cardTop : { borderTopColor: palette.border, borderTopWidth: StyleSheet.hairlineWidth }, last && styles.cardBottom, style]}>
@@ -72,8 +72,8 @@ export const CloudWorkspaceRow = memo(function CloudWorkspaceRow({ item, title, 
 const styles = StyleSheet.create({
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", gap: 12, alignItems: "flex-start" },
   cardRow: { borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth },
-  cardTop: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
-  cardBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 16, borderBottomRightRadius: 16 },
+  cardTop: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 14, borderTopRightRadius: 14 },
+  cardBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 14, borderBottomRightRadius: 14 },
   trailing: { height: 21, flexDirection: "row", alignItems: "center", gap: 6 },
   mark: { width: 18, height: 21, alignItems: "center", justifyContent: "center" },
   body: { flex: 1, minWidth: 0 },

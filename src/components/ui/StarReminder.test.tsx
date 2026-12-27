@@ -212,7 +212,7 @@ describe("where the card floats", () => {
     const card = document.querySelector<HTMLElement>("[data-star-reminder]")!;
     expect(card.className).not.toContain("border-r");
     expect(card.className).not.toContain("border-t ");
-    for (const token of ["bg-popover", "shadow-elevated", "rounded-panel", "border-hairline"]) expect(card.className).toContain(token);
+    for (const token of ["bg-popover", "tx-elevated", "rounded-xl"]) expect(card.className).toContain(token);
     expect(dock().className).toContain("z-(--z-notice)");
     expect(dock().className).toContain("w-80");
     expect(dock().className).toContain("max-w-[calc(100%-2*var(--card-gap,8px))]");

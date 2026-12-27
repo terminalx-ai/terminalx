@@ -5,8 +5,8 @@ import { relativeTime } from "@/lib/time";
 import { openTeamArtifact, slugify, useTeamArtifacts, type TeamArtifact } from "@/lib/teamArtifacts";
 import { ArtifactIcon, Face, PublishDialog, usePeopleNames, useTeamOrg } from "./shared";
 
-const section = "px-1 pb-2 text-2xs font-medium uppercase tracking-wider text-faint";
-const card = "overflow-hidden rounded-xl border border-hairline bg-card shadow-surface";
+const section = "px-1 pb-2 text-xs font-medium text-faint";
+const card = "overflow-hidden rounded-xl border border-hairline bg-card";
 
 /** "2h ago", "yesterday", "4 days ago", then a date: the panel's own wording (13.17). */
 export function publishedAgo(iso: string, now = Date.now()): string {
@@ -76,7 +76,7 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
             {artifacts === null && loading ? "Loading…" : artifacts === null && error ? "Team artifacts could not be reached." : "Nothing published yet."}
           </div>
         )}
-        {artifacts !== null && error && <p className="px-1 pt-1.5 text-2xs text-faint" role="status">Could not refresh. Showing what was there.</p>}
+        {artifacts !== null && error && <p className="px-1 pt-1.5 text-xs text-faint" role="status">Could not refresh. Showing what was there.</p>}
 
         {templates.length > 0 && (
           <>
@@ -87,14 +87,14 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
                   className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", template.id === selectedId && "bg-selected")}>
                   <ArtifactIcon artifact={template} />
                   <span className="min-w-0 flex-1 truncate text-xs text-foreground">{template.title}</span>
-                  <span className="shrink-0 font-mono text-2xs text-faint">@{template.slug}</span>
+                  <span className="shrink-0 font-mono text-xs text-faint">@{template.slug}</span>
                 </button>
               ))}
             </div>
           </>
         )}
 
-        <p className="mt-4 px-1 font-mono text-2xs leading-5 text-faint" data-testid="team-artifacts-cli">
+        <p className="mt-4 px-1 font-mono text-xs leading-5 text-faint" data-testid="team-artifacts-cli">
           $ terminalx artifact publish standup.md --org {slugify(org.name)}
         </p>
       </div>

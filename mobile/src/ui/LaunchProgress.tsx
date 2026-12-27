@@ -22,7 +22,7 @@ export const LAUNCH_POLL_MS = 3_000;
 /** How long "running" is shown before the workspace opens by itself. */
 export const OPEN_AFTER_MS = 1_200;
 
-const LEAVE = "You can leave this page. The launch carries on, and the workspace shows in the Cloud tab.";
+const LEAVE = "You can leave this page. The launch carries on, and the VM shows in the Cloud tab.";
 const NO_CANCEL = "It can no longer be canceled. Once it is running you can stop or delete it.";
 
 /**
@@ -229,11 +229,11 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
       {phase === "launching" || phase === "canceling"
         ? <Button testID="cancel-launch" label="Cancel launch" kind="secondary" disabled={!progress?.cancelable || offline || asking !== null} accessibilityState={{ disabled: !progress?.cancelable || offline || asking !== null, busy: asking === "cancel" || phase === "canceling" }} onPress={cancel} />
         // The workspace runs while its agent starts: it can be opened already.
-        : phase === "starting" ? <Button testID="open-workspace" label="Open workspace" kind="secondary" onPress={() => onOpen(null)} />
-        : phase === "running" ? <Button testID="open-workspace" label="Open workspace" onPress={() => onOpen(tabId)} />
+        : phase === "starting" ? <Button testID="open-workspace" label="Open VM" kind="secondary" onPress={() => onOpen(null)} />
+        : phase === "running" ? <Button testID="open-workspace" label="Open VM" onPress={() => onOpen(tabId)} />
         : phase === "task-failed" || phase === "task-unsure" ? <>
           {toLogins ? <Button testID="agent-logins" label="Agent logins" onPress={onAgentLogins} /> : null}
-          <Button testID="open-workspace" label="Open workspace" kind={toLogins ? "secondary" : "primary"} onPress={() => onOpen(tabId)} />
+          <Button testID="open-workspace" label="Open VM" kind={toLogins ? "secondary" : "primary"} onPress={() => onOpen(tabId)} />
         </>
         : phase === "canceled" ? <>
           <Button testID="launch-again" label="Launch again" onPress={onLaunchAgain} />
@@ -242,7 +242,7 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
         : <>
           {recovery === "retry-setup" ? <Button testID="retry-setup" label={asking === "retry" ? "Retrying…" : "Retry setup"} disabled={asking !== null} onPress={retrySetup} /> : null}
           {recovery === "fix-key" ? <Button testID="fix-key" label="Fix the provider key" onPress={onFixKey} /> : null}
-          {recovery !== "ask-admin" && workspace ? <Button testID="delete-workspace" label="Delete workspace…" kind="danger" disabled={asking !== null} onPress={() => onDelete(workspace.id)} /> : null}
+          {recovery !== "ask-admin" && workspace ? <Button testID="delete-workspace" label="Delete VM…" kind="danger" disabled={asking !== null} onPress={() => onDelete(workspace.id)} /> : null}
           {recovery === "delete" || recovery === "ask-admin" ? <Button label="Back to Cloud" kind="secondary" onPress={onBack} /> : null}
         </>}
     </View>

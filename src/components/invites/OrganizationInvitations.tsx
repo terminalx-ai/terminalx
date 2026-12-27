@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, CreditCard } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
-import { cn } from "@/lib/cn";
+import { Rows, Section, StateWord } from "@/components/ui/page";
 import { acceptInvite, declineInvite, fetchWelcome, inviteErrorMessage, openInvite, useInvites, type InviteWelcome, type MyInvite } from "@/lib/myInvites";
 import { InviteOrgMark, possessive, welcomeLines } from "./InviteWelcome";
 
@@ -43,17 +40,13 @@ export function OrganizationInvitations() {
   const { enabled, invites, deferred } = useInvites();
   if (!enabled || !invites.length) return null;
   return (
-    <section aria-labelledby="organization-invitations-title" className="pb-6">
-      <h2 id="organization-invitations-title" className="text-sm font-semibold">
-        Invitations
-      </h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">An invitation stays here until you answer it or it expires.</p>
-      <ul className="mt-3 overflow-hidden rounded-lg border border-hairline bg-card">
+    <Section title="Invitations" data-testid="organization-invitations" note="An invitation stays here until you answer it or it expires.">
+      <Rows label="Invitations">
         {invites.map((invite) => (
           <InvitationRow key={invite.id} invite={invite} deferred={deferred.includes(invite.id)} />
         ))}
-      </ul>
-    </section>
+      </Rows>
+    </Section>
   );
 }
 
@@ -96,22 +89,20 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
   if (expired) {
     const first = inviter?.split(/\s+/)[0];
     return (
-      <li className="flex items-center gap-3.5 border-t border-hairline px-4 py-3 first:border-t-0" aria-label={`${name}, expired invitation`}>
-        <span className="opacity-60">
-          <InviteOrgMark name={name} size="sm" />
-        </span>
-        <div className="min-w-0 flex-1 text-muted-foreground">
-          <div className="flex min-w-0 items-center gap-2 text-xs">
-            <span className="min-w-0 truncate" title={name}>{name}</span>
-            <Chip className="text-muted-foreground">Expired</Chip>
+      <li className="tx-row flex items-center gap-3 rounded-lg px-3 py-2.5" aria-label={`${name}, expired invitation`}>
+        <span className="opacity-60"><InviteOrgMark name={name} size="sm" /></span>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2.5 text-sm">
+            <span className="min-w-0 truncate text-muted-foreground" title={name}>{name}</span>
+            <StateWord tone="neutral">Expired</StateWord>
           </div>
-          <div className="mt-0.5 text-xs text-faint">
+          <div className="text-xs text-muted-foreground">
             {inviter ? `${inviter} invited you` : "You were invited"}
             {invite.createdAt ? ` on ${dayMonth(invite.createdAt)}` : ""}. {first ? `Ask ${first} for a new invitation.` : "Ask an admin for a new invitation."}
           </div>
           {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
         </div>
-        <Button size="sm" variant="outline" className="text-muted-foreground" disabled={busy !== null} onClick={() => void run("decline")}>
+        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void run("decline")}>
           {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
           Remove
         </Button>
@@ -120,53 +111,31 @@ function InvitationRow({ invite, deferred }: { invite: MyInvite; deferred: boole
   }
 
   return (
-    <li className="border-t border-hairline px-4 py-3.5 first:border-t-0" aria-label={`${name} invitation`}>
-      <div className="flex items-start gap-3.5">
-        <InviteOrgMark name={name} size="sm" />
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-medium">
-            <span className="min-w-0 truncate" title={name}>{name}</span>
-            {seatCovered && <Chip className="font-normal text-muted-foreground">Teams</Chip>}
-            {deferred && <Chip className="border-warning/30 bg-warning/10 font-normal text-warning">You chose Decide later</Chip>}
-          </div>
-          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-            {inviter && <Avatar name={inviter} size="sm" decorative />}
-            {inviter ? `${inviter} invited you as ${role}` : `You were invited as ${role}`}
-            {invite.createdAt ? ` · ${ago(invite.createdAt)}` : ""}
-          </div>
+    <li className="tx-row flex flex-wrap items-start gap-x-3 gap-y-3 rounded-lg px-3 py-3" aria-label={`${name} invitation`}>
+      <InviteOrgMark name={name} size="sm" />
+      <div className="min-w-0 flex-1 basis-64">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 text-sm font-medium">
+          <span className="min-w-0 truncate" title={name}>{name}</span>
+          {deferred && <StateWord tone="attention" className="font-normal">You chose Decide later</StateWord>}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run("decline")}>
-            {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
-            Decline
-          </Button>
-          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => openInvite(invite.id)}>
-            Review
-          </Button>
-          <Button size="sm" disabled={busy !== null} onClick={() => void run("accept")}>
-            {busy === "accept" && <ProcessingMark size="icon" tone="current" decorative />}
-            Accept and join
-          </Button>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          {inviter ? `${inviter} invited you as ${role}` : `You were invited as ${role}`}
+          {invite.createdAt ? ` · ${ago(invite.createdAt)}` : ""} · Expires on {dayMonth(invite.expiresAt)}
+        </p>
+        {welcome && <p className="mt-1.5 text-xs text-foreground">{readinessSummary(welcome)}</p>}
+        {seatCovered && <p className="mt-0.5 text-xs text-muted-foreground">Your seat is covered by {possessive(name)} Teams plan.</p>}
+        {error && <p role="alert" className="mt-1.5 text-xs text-destructive">{error}</p>}
       </div>
-      <div className="mt-2.5 grid gap-1.5 pl-[42px] text-xs text-muted-foreground">
-        {welcome && (
-          <div className="flex items-center gap-2">
-            <CheckCircle2 aria-hidden className={cn("size-3.5 shrink-0", "text-add")} />
-            {readinessSummary(welcome)}
-          </div>
-        )}
-        {seatCovered && (
-          <div className="flex items-center gap-2">
-            <CreditCard aria-hidden className="size-3.5 shrink-0" />
-            Your seat is covered by {possessive(name)} Teams plan.
-          </div>
-        )}
-        <div className="flex items-center gap-2">
-          <Clock aria-hidden className="size-3.5 shrink-0" />
-          Expires on {dayMonth(invite.expiresAt)}.
-        </div>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void run("decline")}>
+          {busy === "decline" && <ProcessingMark size="icon" tone="current" decorative />}
+          Decline
+        </Button>
+        <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => openInvite(invite.id)}>Review</Button>
+        <Button size="sm" disabled={busy !== null} onClick={() => void run("accept")}>
+          {busy === "accept" && <ProcessingMark size="icon" tone="current" decorative />}
+          Accept and join
+        </Button>
       </div>
     </li>
   );

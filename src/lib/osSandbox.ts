@@ -127,7 +127,7 @@ export const BUILTIN_SECURITY_PROFILES: readonly SecurityProfile[] = [
   },
   {
     id: PRESET_WORKSPACE_NETWORK,
-    name: "Workspace + Network",
+    name: "Workspace + network",
     description:
       "Confines writes to the workspace, temp, and tool cache directories while allowing system/toolchain reads and network access.",
     builtin: true,
@@ -143,7 +143,7 @@ export const BUILTIN_SECURITY_PROFILES: readonly SecurityProfile[] = [
   },
   {
     id: PRESET_WORKSPACE_STRICT,
-    name: "Workspace Strict (Offline)",
+    name: "Workspace strict (offline)",
     description:
       "Confines writes to the workspace and scoped temp directory, denies all network access, blocks git push, and blocks reads of sensitive home credentials.",
     builtin: true,
@@ -232,9 +232,9 @@ function slugifyScopeSegment(rawPath: string): string {
 function customDisplayNameForPreset(presetId: BuiltinPresetId): string {
   switch (presetId) {
     case PRESET_WORKSPACE_STRICT:
-      return "Workspace Strict (Custom)";
+      return "Workspace strict (custom)";
     case PRESET_WORKSPACE_NETWORK:
-      return "Workspace + Network (Custom)";
+      return "Workspace + network (custom)";
     case PRESET_UNRESTRICTED:
       return "Custom Profile";
   }
@@ -625,8 +625,8 @@ export function profileRequiresOsSandbox(profile: SecurityProfile): boolean {
 
 /** Compact label shown in the session header `Sandbox: <name>` pill. */
 export function compactSandboxLabel(profile: SecurityProfile): string {
-  if (profile.id === PRESET_WORKSPACE_STRICT) return "Workspace Strict";
-  if (profile.id === PRESET_WORKSPACE_NETWORK) return "Workspace + Network";
+  if (profile.id === PRESET_WORKSPACE_STRICT) return "Workspace strict";
+  if (profile.id === PRESET_WORKSPACE_NETWORK) return "Workspace + network";
   if (profile.id === PRESET_UNRESTRICTED) return "Unrestricted";
   return profile.name.trim() || profile.id;
 }
@@ -640,7 +640,7 @@ export function formatSandboxBackendHeadline(status: OsSandboxStatus): string {
     const label = status.supportsSeccomp ? "Linux bwrap + seccomp" : "Linux bwrap";
     return status.available ? `${label} · Ready` : `${label} · Unavailable`;
   }
-  return `OS Sandbox (${status.platform}) · Unavailable`;
+  return `OS sandbox (${status.platform}) · Unavailable`;
 }
 
 export type SessionSandboxPillState =

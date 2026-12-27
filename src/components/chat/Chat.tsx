@@ -1,3 +1,4 @@
+import { StateWord } from "@/components/ui/page";
 import type { ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
@@ -1024,7 +1025,7 @@ export const Chat = memo(function Chat({
               Loading earlier messages…
             </div>
           ) : olderLoadError ? (
-            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground">
+            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground">
               <span className="flex min-w-0 items-center gap-1.5">
                 <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span className="truncate">Couldn't load earlier messages. Try again.</span>
@@ -1133,14 +1134,16 @@ export const Chat = memo(function Chat({
           {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-working text-xs">
+            <div className="mb-3.5 text-xs text-muted-foreground">
               <span className="text-shimmer">{COMPACTING_LINE}</span>
             </div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-waiting text-xs">
-              Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
-              {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
+            <div className="mb-3.5">
+              <StateWord tone="attention" live>
+                Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
+                {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
+              </StateWord>
             </div>
           )}
           {transcript.pendingAsks.map((ask) => {
@@ -1247,7 +1250,7 @@ export const Chat = memo(function Chat({
             data-latest-state={latestState}
             // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it.
             className={cn(
-              "gap-1.5 rounded-full border bg-popover px-3 shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground",
+              "gap-1.5 rounded-[6px] border bg-popover px-3 shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground",
               atBottom ? "pointer-events-none" : "pointer-events-auto",
               latestState === "pending"
                 ? "border-warning/45 text-foreground"
@@ -1275,7 +1278,7 @@ export const Chat = memo(function Chat({
             {unreadCount > 0 && (
               <span
                 data-testid="latest-unread-count"
-                className="rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs font-medium tabular-nums text-foreground"
+                className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-2xs font-medium tabular-nums text-foreground"
               >
                 {unreadCount} new
               </span>
@@ -1341,7 +1344,7 @@ function ExpiredDecisionNotice({ note }: { note: string }) {
     <p
       role="status"
       data-testid="expired-decision-note"
-      className="mt-1.5 flex items-center gap-1.5 rounded-control border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+      className="mt-1.5 flex items-center gap-1.5 rounded-control border border-warning/30 px-3 py-2 text-xs text-foreground"
     >
       <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
       <span>{note}</span>
@@ -1378,7 +1381,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
       <p className="max-w-80 text-xs text-faint">
-        {remote ? "Reconnecting to the cloud workspace and loading history…" : "This can take a while after the app or PC closed unexpectedly."}
+        {remote ? "Reconnecting to the cloud VM and loading history…" : "This can take a while after the app or PC closed unexpectedly."}
       </p>
       {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
     </div>
@@ -1407,7 +1410,7 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
 /** Compact history-load error shown when the chat is already active or has turns on screen. */
 function InlineHistoryLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
-    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="chat-load-error-inline">
+    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground" data-testid="chat-load-error-inline">
       <span aria-hidden className="flex shrink-0 text-warning"><TriangleAlert className="size-3.5" /></span>
       <div className="min-w-0 flex-1">
         <span>Couldn't load earlier messages.</span>

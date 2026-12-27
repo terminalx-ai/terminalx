@@ -52,8 +52,8 @@ function AppGlyph({ app }: { app: ExternalApp }) {
           ? AppWindow
           : Code;
   return (
-    <span aria-hidden className="grid size-4 shrink-0 place-items-center rounded-[3px] bg-veil-strong text-muted-foreground">
-      <Icon className="size-3" />
+    <span aria-hidden className="grid size-4 shrink-0 place-items-center text-muted-foreground">
+      <Icon className="size-3.5" />
     </span>
   );
 }
@@ -163,12 +163,10 @@ export function OpenInSplitButton({
               <AppGlyph app={app} />
               <span className="min-w-0 flex-1 truncate">{app.name}</span>
               {isDefault && (
-                <span className="shrink-0 rounded bg-veil-strong px-1 py-0.5 text-2xs text-faint">
-                  default {bindingText("mod+o")}
-                </span>
+                <span className="shrink-0 text-xs text-faint">Default · {bindingText("mod+o")}</span>
               )}
               {index < 9 && (
-                <span aria-hidden className="shrink-0 pl-1 font-mono text-2xs text-faint">
+                <span aria-hidden className="shrink-0 w-3 text-end font-mono text-xs text-faint">
                   {index + 1}
                 </span>
               )}
@@ -177,7 +175,7 @@ export function OpenInSplitButton({
         })
       ) : (
         <DropdownMenuItem disabled className="text-xs text-faint">
-          No supported editors detected
+          No editors or terminals found
         </DropdownMenuItem>
       )}
       <DropdownMenuSeparator />
@@ -188,7 +186,7 @@ export function OpenInSplitButton({
       <DropdownMenuItem onSelect={handleCopyPath} data-testid="open-in-copy-path" className="gap-2">
         <Copy className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex-1">Copy path</span>
-        <span aria-hidden className="shrink-0 font-sans text-2xs text-faint">
+        <span aria-hidden className="shrink-0 font-sans text-xs text-faint">
           {bindingText("mod+alt+c")}
         </span>
       </DropdownMenuItem>
@@ -202,11 +200,8 @@ export function OpenInSplitButton({
         className="gap-2"
       >
         <RefreshCw className="size-3.5 shrink-0 text-muted-foreground" />
-        <span>Choose apps…</span>
+        <span>Look for apps again</span>
       </DropdownMenuItem>
-      <div className="border-t border-hairline px-2.5 py-1.5 text-2xs text-faint">
-        Most recently used first · {bindingText("mod+shift+o")} opens this menu
-      </div>
     </DropdownMenuContent>
   );
 
@@ -234,15 +229,14 @@ export function OpenInSplitButton({
   const isHeader = variant === "header";
   const partClass = isHeader
     ? "inline-flex h-full shrink-0 items-center whitespace-nowrap text-xs text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-    : "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-xs text-foreground outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
+    : "inline-flex h-7 shrink-0 items-center whitespace-nowrap text-xs font-medium text-foreground outline-none hover:bg-(--control-hover) aria-expanded:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
 
   return (
     <div
       data-testid="open-in-split-button"
       className={cn(
-        "flex shrink-0 items-stretch overflow-hidden",
-        isHeader ? "border-r border-hairline" : "rounded-md hairline",
-        open && "bg-veil-raised",
+        "flex w-fit shrink-0 items-stretch overflow-hidden",
+        isHeader ? "border-r border-hairline" : "tx-control rounded-[9px]",
         className,
       )}
     >
@@ -312,7 +306,7 @@ export function OpenInContextSubmenu({
               <AppGlyph app={app} />
               <span className="min-w-0 flex-1 truncate">{app.name}</span>
               {defaultApp?.id === app.id && (
-                <span className="shrink-0 text-2xs text-faint">default</span>
+                <span className="shrink-0 text-xs text-faint">Default</span>
               )}
             </ContextMenuItem>
           ))

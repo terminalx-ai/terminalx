@@ -47,7 +47,7 @@ export function PrStackCard({
         <Layers className="size-3.5 shrink-0 text-accent" aria-hidden />
         <span className="font-medium text-foreground">{heading}</span>
         {stack.source === "graphite" && (
-          <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">Graphite</span>
+          <span className="rounded bg-veil-raised px-1.5 py-0.5 text-xs text-muted-foreground">Graphite</span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {onStackChanges && current && (
@@ -132,7 +132,7 @@ export function PrStackCard({
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-2xs text-faint">
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-faint">
                   {item.isCurrent && <span className="text-foreground">This PR · base <span className="font-mono">{item.base}</span></span>}
                   {!item.isCurrent && <span>base <span className="font-mono">{item.base}</span></span>}
                   {item.state === "MERGED" && <span className="text-merged">Merged</span>}

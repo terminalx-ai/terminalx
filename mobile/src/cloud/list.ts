@@ -26,5 +26,5 @@ export function cloudSections(organizations: readonly CatalogOrganization[]): { 
 
 /** The folded row's words: "5 organizations with no workspaces". */
 export function emptyOrganizationsLabel(count: number): string {
-  return `${count} ${count === 1 ? "organization" : "organizations"} with no workspaces`;
+  return `${count} ${count === 1 ? "organization" : "organizations"} with no VMs`;
 }

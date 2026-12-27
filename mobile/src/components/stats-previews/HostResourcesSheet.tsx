@@ -280,10 +280,9 @@ export function HostResourcesSheet({
     }
   }, [processes, filter]);
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
+  const warningSoft = "transparent";
+  const infoSoft = "transparent";
 
   const hostSummary = useMemo(() => {
     if (!resources) return hostName;
@@ -334,7 +333,6 @@ export function HostResourcesSheet({
                 testID="host-resources-scope-badge"
                 style={[
                   styles.pill,
-                  { backgroundColor: canDrive ? accentSoft : palette.raised },
                 ]}
               >
                 <Text
@@ -343,7 +341,7 @@ export function HostResourcesSheet({
                     { color: canDrive ? palette.accent : palette.muted },
                   ]}
                 >
-                  {canDrive ? "Driver" : "View only"}
+                  {canDrive ? "Can control" : "View only"}
                 </Text>
               </View>
             </View>
@@ -355,7 +353,7 @@ export function HostResourcesSheet({
             </Text>
           </View>
           <View style={styles.headerActions}>
-            <Pressable
+            <Pressable hitSlop={4}
               testID="host-resources-refresh"
               accessibilityRole="button"
               accessibilityLabel="Refresh host resources"
@@ -374,14 +372,14 @@ export function HostResourcesSheet({
                 <RefreshCw size={16} color={palette.ink} />
               )}
             </Pressable>
-            <Pressable
+            <Pressable hitSlop={4}
               testID="host-resources-close"
               accessibilityRole="button"
               accessibilityLabel="Close host resources"
               onPress={onClose}
               style={({ pressed }) => [
                 styles.iconBtn,
-                { backgroundColor: palette.raised, opacity: pressed ? 0.7 : 1 },
+                { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <X size={18} color={palette.ink} />
@@ -414,7 +412,7 @@ export function HostResourcesSheet({
                   const selected = filter === chip.id;
                   const isOrphanHighlight = chip.id === "orphaned" && counts.orphaned > 0;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={5}
                       key={chip.id}
                       testID={`host-resources-filter-${chip.id}`}
                       accessibilityRole="button"
@@ -429,7 +427,7 @@ export function HostResourcesSheet({
                               ? warningSoft
                               : palette.raised,
                           borderColor: selected ? palette.accent : palette.border,
-                          opacity: pressed ? 0.75 : 1,
+                          transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}
                     >
@@ -593,7 +591,7 @@ export function HostResourcesSheet({
                           </View>
 
                           {canStop ? (
-                            <Pressable
+                            <Pressable hitSlop={5}
                               testID={`host-process-action-${proc.processId}`}
                               accessibilityRole="button"
                               accessibilityLabel={`${actionWord} ${safeLabel}`}
@@ -694,7 +692,7 @@ export function HostResourcesSheet({
                   <View style={styles.appHeader}>
                     <HardDrive size={14} color={palette.muted} />
                     <Text style={[styles.appHeaderText, { color: palette.muted }]}>
-                      TERMINALX HOST FOOTPRINT
+                      TerminalX on this machine
                     </Text>
                   </View>
                   <View style={styles.appGrid}>
@@ -736,7 +734,7 @@ const styles = StyleSheet.create({
   },
   headerCopy: { flex: 1, minWidth: 0, gap: 4 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  title: { fontSize: 22, fontWeight: "700", letterSpacing: -0.3 },
+  title: { fontSize: 20, fontWeight: "600", letterSpacing: -0.3 },
   subtitle: { fontSize: 13, lineHeight: 18 },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   iconBtn: {
@@ -752,7 +750,7 @@ const styles = StyleSheet.create({
     minHeight: 34,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
@@ -783,13 +781,13 @@ const styles = StyleSheet.create({
   processTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   processMeta: { fontSize: 12, lineHeight: 17 },
   processMetrics: { fontSize: 12, fontWeight: "600" },
-  pill: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 2 },
-  pillText: { fontSize: 11, fontWeight: "600" },
+  pill: {  },
+  pillText: { fontSize: 12, fontWeight: "600" },
   stopBtn: {
     minHeight: 34,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -806,7 +804,7 @@ const styles = StyleSheet.create({
   confirmActions: { flexDirection: "row", gap: 8 },
   appCard: { padding: 14, gap: 10 },
   appHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
-  appHeaderText: { fontSize: 11, fontWeight: "600", letterSpacing: 0.6 },
+  appHeaderText: { fontSize: 12, fontWeight: "600" },
   appGrid: { flexDirection: "row", gap: 12 },
   appStat: { flex: 1, gap: 3 },
   appStatLabel: { fontSize: 12 },

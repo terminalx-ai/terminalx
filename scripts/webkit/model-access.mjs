@@ -7,7 +7,7 @@
 import { launch, open, report, serve } from "./harness.mjs";
 
 const at = Date.UTC(2026, 9, 22);
-const field = (key, kind, required, label, extra = {}) => ({ key, kind, required, label, help: `How ${label.toLowerCase()} is used by the agent's CLI in the workspace.`, ...extra });
+const field = (key, kind, required, label, extra = {}) => ({ key, kind, required, label, help: `How ${label.toLowerCase()} is used by the agent's CLI in the VM.`, ...extra });
 const templates = [
   {
     id: "claude-gateway",
@@ -31,7 +31,7 @@ const templates = [
     provider: "claude",
     mode: "user-managed",
     label: "Credential helper (user managed)",
-    description: "Claude Code runs a command in the workspace that prints the credential (apiKeyHelper). TerminalX never sees it.",
+    description: "Claude Code runs a command in the VM that prints the credential (apiKeyHelper). TerminalX never sees it.",
     fields: [field("helperPath", "path", true, "Credential helper"), field("baseUrl", "url", false, "Base URL"), field("model", "model", false, "Model")],
     credential: null,
     capabilities: { modelList: "anthropic", defaultBaseUrl: "https://api.anthropic.com", modelPicker: true },
@@ -43,7 +43,7 @@ const templates = [
     provider: "codex",
     mode: "user-managed",
     label: "Model provider with a credential helper (user managed)",
-    description: "Codex runs a command in the workspace that prints the token for your provider. TerminalX never sees it.",
+    description: "Codex runs a command in the VM that prints the token for your provider. TerminalX never sees it.",
     fields: [field("baseUrl", "url", true, "Base URL"), field("model", "model", true, "Model"), field("helperPath", "path", true, "Credential helper")],
     credential: null,
     capabilities: { modelList: "openai", modelPicker: false },

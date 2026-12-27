@@ -35,7 +35,7 @@ import { SwarmBeeIcon } from "./SwarmBeeIcon";
 type Props = AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps & { context?: ChatLinkContext; file?: boolean };
 const EXTERNAL_CONTEXT: ChatLinkContext = { sessionId: "", cwd: "" };
 
-const BROWSER_NAMES = { system: "System Browser", terminalx: "TerminalX Browser" };
+const BROWSER_NAMES = { system: "System browser", terminalx: "TerminalX browser" };
 const FILE_ICONS: Record<CitedFileKind, typeof File> = { spreadsheet: FileSpreadsheet, presentation: Presentation, pdf: FilePdf, image: FileImage, document: FileText, file: File };
 
 function message(error: unknown): string {
@@ -235,7 +235,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               <ContextMenuItem onSelect={() => run(() => openChatLinkInBrowser(destination, context, primaryBrowser))}>Open in {BROWSER_NAMES[primaryBrowser]}</ContextMenuItem>
               {prefs.linkActions && hasWorkspace && <ContextMenuItem onSelect={() => run(() => openChatLinkInBrowser(destination, context, alternateBrowser))}>Open in {BROWSER_NAMES[alternateBrowser]}</ContextMenuItem>}
             </> : destination.kind === "swarm" ? (
-              <ContextMenuItem onSelect={() => run(() => openChatLink(destination, context))}>Open Swarm panel</ContextMenuItem>
+              <ContextMenuItem onSelect={() => run(() => openChatLink(destination, context))}>Open the team</ContextMenuItem>
             ) : destination.kind === "application" ? (
               <ContextMenuItem onSelect={() => run(() => openChatLink(destination, context))}>Open with default application</ContextMenuItem>
             ) : destination.kind === "local" ? inspecting === identity ? (
@@ -246,7 +246,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               ) : <>
                 {hasSession && chatLinkCanOpenInternally(info) && (
                   <ContextMenuItem onSelect={() => run(() => openChatLinkInternally(destination, context, info))}>
-                    Open in Right Sidebar
+                    Open in right panel
                   </ContextMenuItem>
                 )}
                 {!isBlockedExternalPath(info.path) && (

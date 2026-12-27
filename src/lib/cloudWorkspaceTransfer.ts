@@ -112,7 +112,7 @@ export async function readCloudTransfer(
   onProgress?: (progress: TransferProgress) => void,
 ) {
   function checkScope() {
-    if (!current()) throw Error("The cloud account or workspace connection changed.");
+    if (!current()) throw Error("The cloud account or VM connection changed.");
   }
   checkScope();
   const manifest = await client.call<TransferManifest>("transfer.open", { ...scope, requestId: crypto.randomUUID() });

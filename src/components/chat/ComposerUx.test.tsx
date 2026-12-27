@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
-vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children, label }: { children: React.ReactElement<Record<string, unknown>>; label?: string }) => cloneElement(children, label ? { "data-tooltip": label } : {}) }));
+vi.mock("@/components/ui/tooltip", () => ({ Kbd: ({ children }: { children: React.ReactNode }) => <kbd>{children}</kbd>, WithTooltip: ({ children, label }: { children: React.ReactElement<Record<string, unknown>>; label?: string }) => cloneElement(children, label ? { "data-tooltip": label } : {}) }));
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: ({ disabled }: { disabled?: boolean }) => <button aria-label="Dictate" disabled={disabled} />,
@@ -203,6 +203,7 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
     mouseClick(trigger);
     expect(await screen.findByTestId("composer-option-link-issue")).toBeTruthy();
     expect(screen.getByTestId("composer-option-plan-mode")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     expect(screen.getByTestId("composer-option-add-snippet")).toBeTruthy();
     expect(screen.getByTestId("composer-overflow-mention")).toBeTruthy();
     expect(screen.getByTestId("composer-overflow-attach")).toBeTruthy();
@@ -223,6 +224,7 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
 
     // Add snippet opens the snippet picker
     mouseClick(trigger);
+    fireEvent.click(await screen.findByTestId("composer-plus-more"));
     fireEvent.click(await screen.findByTestId("composer-option-add-snippet"));
     expect(await screen.findByTestId("snippet-picker-dialog")).toBeTruthy();
   });
@@ -255,6 +257,7 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
     expect(container.querySelector('input[type="file"]')).toBeTruthy();
 
     mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-plus-more"));
     fireEvent.click(await screen.findByTestId("composer-overflow-ai-editor"));
     expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
     // The + menu closing must not hand focus back to its button: focus outside the AI Editor would dismiss it.
@@ -351,6 +354,7 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     const trigger = screen.getByTestId("composer-options-menu");
     mouseClick(trigger);
     await act(async () => {
+      fireEvent.click(await screen.findByTestId("composer-plus-more"));
       fireEvent.click(await screen.findByTestId("composer-option-voice-mode"));
     });
     expect(screen.getByTestId("voice-mode-bar")).toBeTruthy();
@@ -378,6 +382,7 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
 
     mouseClick(screen.getByTestId("composer-options-menu"));
     await act(async () => {
+      fireEvent.click(await screen.findByTestId("composer-plus-more"));
       fireEvent.click(await screen.findByTestId("composer-option-voice-mode"));
     });
     expect(screen.getByTestId("voice-mode-bar")).toBeTruthy();
@@ -387,7 +392,7 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
   });
 
-  it("tucks TurnTrackPill inside the + popover menu instead of crowding the primary composer toolbar", async () => {
+  it("says the follow-up mode once, as a chip in the bar", async () => {
     const { container } = render(<Composer {...baseProps} busy followUps="now" />);
 
     const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
@@ -397,9 +402,10 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     // No noisy follow-up shortcut caption line underneath the rounded composer card.
     expect(screen.queryByTestId("follow-up-hint")).toBeNull();
 
+    // The bar says it in one chip, so the + menu does not say it again.
+    expect(within(toolbar).getByTestId("turn-track-chip")).toBeTruthy();
     mouseClick(screen.getByTestId("composer-options-menu"));
-    const bar = await screen.findByTestId("turn-track-bar");
-    expect(within(bar).getByTestId("turn-track-pill")).toBeTruthy();
+    expect(screen.queryByTestId("turn-track-bar")).toBeNull();
   });
 
   it("keeps the follow-up mode visible in the composer row while busy, and changes it from there", async () => {
@@ -407,12 +413,12 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     const { container, rerender } = render(<Composer {...baseProps} busy followUps="hold" onTurnTrackChange={onTurnTrackChange} />);
     const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
     const chip = within(toolbar).getByTestId("turn-track-chip");
-    expect(chip.getAttribute("aria-label")).toBe("Follow-up mode: Queue");
+    expect(chip.getAttribute("aria-label")).toBe("Follow-up mode: Send after this turn");
 
     mouseClick(chip);
     fireEvent.click(await screen.findByTestId("turn-track-chip-interrupt"));
     expect(onTurnTrackChange).toHaveBeenLastCalledWith("interrupt");
-    expect(within(toolbar).getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Send now");
+    expect(within(toolbar).getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Send right away");
 
     // Idle, a follow-up mode means nothing, so it is not shown.
     rerender(<Composer {...baseProps} busy={false} followUps="hold" onTurnTrackChange={onTurnTrackChange} />);
@@ -444,8 +450,8 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     rerender(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: "bypassPermissions" }} />);
     const bypassChip = within(toolbar).getByTestId("permission-mode");
     expect(bypassChip.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(bypassChip).getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
-    expect(bypassChip.getAttribute("aria-label")).toBe("Permission mode: Bypass permissions");
+    expect(within(bypassChip).getByTestId("permission-mode-label").textContent).toBe("Full access");
+    expect(bypassChip.getAttribute("aria-label")).toBe("Permission mode: Full access");
   });
 
   it("routes Queue, Steer, and Interrupt seamlessly via onSendWithTrack and allows consecutive queued messages", async () => {
@@ -471,8 +477,8 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     const box = screen.getByRole("textbox");
 
     // Open + popover, select Queue in TurnTrackPill, and send two consecutive queued follow-ups.
-    mouseClick(screen.getByTestId("composer-options-menu"));
-    fireEvent.click(await screen.findByTestId("turn-track-queue"));
+    mouseClick(screen.getByTestId("turn-track-chip"));
+    fireEvent.click(await screen.findByTestId("turn-track-chip-queue"));
     fireEvent.change(box, { target: { value: "First queued follow-up" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -486,16 +492,16 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(onSendWithTrack).toHaveBeenNthCalledWith(2, "queue", "Second queued follow-up", [], undefined);
 
     // Switch to Steer and Interrupt inside the + popover and confirm each routes cleanly.
-    if (!screen.queryByTestId("turn-track-steer")) mouseClick(screen.getByTestId("composer-options-menu"));
-    fireEvent.click(await screen.findByTestId("turn-track-steer"));
+    if (!screen.queryByTestId("turn-track-steer")) mouseClick(screen.getByTestId("turn-track-chip"));
+    fireEvent.click(await screen.findByTestId("turn-track-chip-steer"));
     fireEvent.change(box, { target: { value: "Steer live" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
     expect(onSendWithTrack).toHaveBeenNthCalledWith(3, "steer", "Steer live", [], undefined);
 
-    if (!screen.queryByTestId("turn-track-interrupt")) mouseClick(screen.getByTestId("composer-options-menu"));
-    fireEvent.click(await screen.findByTestId("turn-track-interrupt"));
+    if (!screen.queryByTestId("turn-track-interrupt")) mouseClick(screen.getByTestId("turn-track-chip"));
+    fireEvent.click(await screen.findByTestId("turn-track-chip-interrupt"));
     fireEvent.change(box, { target: { value: "Interrupt now" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -536,8 +542,8 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(onSendWithTrack).not.toHaveBeenCalled();
 
     // Explicitly clicking Queue inside the + popover routes through onSendWithTrack("queue", ...).
-    mouseClick(screen.getByTestId("composer-options-menu"));
-    fireEvent.click(await screen.findByTestId("turn-track-queue"));
+    mouseClick(screen.getByTestId("turn-track-chip"));
+    fireEvent.click(await screen.findByTestId("turn-track-chip-queue"));
     fireEvent.change(box, { target: { value: "Explicitly queued" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -792,6 +798,7 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
     // + popover includes Microphone picker right alongside Dictate / Voice mode, and selecting a device works.
     mouseClick(screen.getByTestId("composer-options-menu"));
     const plusPopover = await screen.findByTestId("composer-plus-popover");
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     const micRow = within(plusPopover).getByTestId("composer-option-microphone");
     const micTrigger = within(micRow).getByRole("button", { name: /^Transcription audio input:/ });
     mouseClick(micTrigger);
@@ -807,9 +814,10 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
     });
     fireEvent.keyDown(plusPopover, { key: "Escape" });
 
-    // Model picker merges Quick Slots into the unified Favourites section (P7).
+    // Favourites hold the quick slots (P7); with none starred the section is not there.
     mouseClick(screen.getByTestId("model-picker"));
-    expect(await screen.findByTestId("model-picker-favourites")).toBeTruthy();
+    expect(await screen.findByTestId("model-picker-search")).toBeTruthy();
+    expect(screen.queryByTestId("model-picker-favourites")).toBeNull();
     expect(screen.queryByTestId("model-picker-loadouts")).toBeNull();
   });
 
@@ -840,22 +848,21 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
       />,
     );
 
-    // Open main Model picker: no All providers expander; empty Favourites hint is shown.
+    // Open main Model picker: no All providers expander, and no Favourites until there is one.
     mouseClick(screen.getByTestId("model-picker"));
-    const favSection = await screen.findByTestId("model-picker-favourites");
-    expect(within(favSection).getByText("Star a model to pin it here")).toBeTruthy();
+    const searchInput = await screen.findByTestId("model-picker-search");
+    expect(screen.queryByTestId("model-picker-favourites")).toBeNull();
     expect(screen.queryByTestId("model-picker-all-providers-toggle")).toBeNull();
 
     // Search for a cross-provider model and star it -> appears in Favourites when search clears.
-    const searchInput = await screen.findByTestId("model-picker-search");
     fireEvent.change(searchInput, { target: { value: "opus" } });
     fireEvent.click(await screen.findByTestId("favorite-toggle-claude-claude-opus-5-5"));
     fireEvent.change(searchInput, { target: { value: "" } });
     expect(within(screen.getByTestId("model-picker-favourites")).getByTestId("model-picker-favorite-claude-claude-opus-5-5")).toBeTruthy();
 
-    // Unstarring from Favourites restores the empty hint cleanly.
+    // Unstarring the last one takes the section away again.
     fireEvent.click(screen.getByTestId("model-picker-favorite-unstar-claude-claude-opus-5-5"));
-    expect(within(screen.getByTestId("model-picker-favourites")).getByText("Star a model to pin it here")).toBeTruthy();
+    expect(screen.queryByTestId("model-picker-favourites")).toBeNull();
 
     // Search for Gemini 4 Neon, star it, clear search, and click it from Favourites -> applies cross-provider switch.
     fireEvent.change(searchInput, { target: { value: "neon" } });
@@ -887,28 +894,21 @@ describe("hidden composer tools within reach", () => {
     return <Composer tab={baseTab} narrow={narrow} aiEditor={aiEditor} history={["deploy the api", "fix the parser"]} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
   }
 
-  it("shows a visible AI Editor button at wide widths, disabled with a reason while the draft is empty", async () => {
+  it("opens the AI Editor from the + menu, off with a reason while the draft is empty", async () => {
     const { unmount } = render(<ToolsComposer />);
-    const button = screen.getByTestId("ai-editor");
-    // Still focusable and hoverable, so its reason can be read; pressing it opens nothing.
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(button.getAttribute("data-tooltip")).toBe("Type something to edit");
-    fireEvent.click(button);
-    expect(screen.queryByTestId("ai-editor-panel")).toBeNull();
+    expect(screen.queryByTestId("ai-editor")).toBeNull();
+    const openRow = async () => {
+      mouseClick(screen.getByTestId("composer-options-menu"));
+      fireEvent.click(await screen.findByTestId("composer-plus-more"));
+      return screen.getByTestId("composer-overflow-ai-editor") as HTMLButtonElement;
+    };
+    const row = await openRow();
+    expect(row.disabled).toBe(true);
+    expect(row.title).toBe("Type something to edit");
     unmount();
     render(<ToolsComposer initial="fix teh draft" />);
-    const live = screen.getByTestId("ai-editor");
-    expect(live.getAttribute("aria-disabled")).toBeNull();
-    fireEvent.click(live);
+    fireEvent.click(await openRow());
     expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
-  });
-
-  it("keeps the AI Editor button visible but disabled without a backend at wide widths", () => {
-    render(<ToolsComposer aiEditor={null} />);
-    const button = screen.getByTestId("ai-editor");
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(button);
-    expect(screen.queryByTestId("ai-editor-panel")).toBeNull();
   });
 
   it("toggles Spell check while typing (formerly Autocorrect) from the + menu", async () => {
@@ -918,6 +918,7 @@ describe("hidden composer tools within reach", () => {
       // Off turns the system's correction off on the field; on leaves the system's defaults.
       expect(screen.getByRole("textbox").getAttribute("autocorrect")).toBe("off");
       mouseClick(screen.getByTestId("composer-options-menu"));
+      fireEvent.click(await screen.findByTestId("composer-plus-more"));
       fireEvent.click(await screen.findByTestId("composer-option-autocorrect"));
       expect(screen.getByRole("textbox").getAttribute("autocorrect")).toBeNull();
     } finally {
@@ -928,6 +929,7 @@ describe("hidden composer tools within reach", () => {
   it("opens history search from the + menu", async () => {
     render(<ToolsComposer />);
     mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-plus-more"));
     fireEvent.click(await screen.findByTestId("composer-option-search-history"));
     expect(await screen.findByRole("combobox", { name: "Search messages" })).toBeTruthy();
   });
@@ -935,6 +937,7 @@ describe("hidden composer tools within reach", () => {
   it("offers Create snippet… when there are none, opening the snippet editor", async () => {
     render(<ToolsComposer />);
     mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-plus-more"));
     fireEvent.click(await screen.findByTestId("composer-option-create-snippet"));
     expect(await screen.findByRole("dialog", { name: "New snippet" })).toBeTruthy();
   });

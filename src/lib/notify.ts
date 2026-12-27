@@ -419,29 +419,35 @@ export async function notifyMention(actorName: string, workspaceName: string, au
  * tell: on desktop it always answers "granted". The app's own command reads
  * the system setting; until it answers "denied" nothing is said.
  */
-let blocked = false;
-async function notificationsBlocked(): Promise<boolean> {
+let missing: "denied" | "ask" | null = null;
+async function notificationsMissing(): Promise<"denied" | "ask" | null> {
   try {
-    blocked = (await invoke<string>("notification_permission")) === "denied";
+    const answer = await invoke<string>("notification_permission");
+    missing = answer === "denied" || answer === "ask" ? answer : null;
   } catch {
-    blocked = false;
+    missing = null;
   }
-  return blocked;
+  return missing;
 }
 
-/** A session needs the reader: if macOS blocks the banner, the card says so and names it. Main window, macOS only. */
+/**
+ * A session needs the reader: if macOS blocks the banner, the card says so and names it. If macOS has not been asked
+ * yet, it asks now, for the first banner, and the card says why. Main window, macOS only.
+ */
 function noteNeedsReader(sessionId: string, sessionTitle: string) {
   if (!desktopNotificationsEnabled() || !isMac || appWindow() !== "main" || notificationsOffHidden()) return;
-  void notificationsBlocked().then((off) => {
-    if (off && !notificationsOffHidden()) showNotificationsOff({ sessionId, sessionTitle });
+  void notificationsMissing().then((why) => {
+    if (why && !notificationsOffHidden()) showNotificationsOff({ sessionId, sessionTitle, ...(why === "ask" ? { asking: true } : {}) });
   });
 }
 
 /** Back in the app, perhaps from System Settings: allowed now, the card goes. */
 function recheckNotifications() {
-  if (!blocked || appWindow() !== "main") return;
-  void notificationsBlocked().then((off) => {
-    if (!off) clearNotificationsOff();
+  if (!missing || appWindow() !== "main") return;
+  const before = missing;
+  void notificationsMissing().then((why) => {
+    // Asked and refused is an answer too: the card does not go on about it.
+    if (!why || (before === "ask" && why === "denied")) clearNotificationsOff();
   });
 }
 

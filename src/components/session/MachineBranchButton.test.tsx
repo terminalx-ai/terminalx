@@ -13,6 +13,7 @@ import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn().mockResolvedValue(undefined) }));
+const { MergePath } = await import("@/components/changes/MergePath");
 const { MACHINE_STATUS_EVERY_MS, MachineBranchButton, MachineDiffSize, useMachineBranch } = await import("./MachineBranchButton");
 
 const HEAD = "1".repeat(40);
@@ -59,7 +60,7 @@ function makeSource(): GitSource {
 
 const fileSource = { watch: (listener: (paths: string[] | null) => void) => { watchers.push(listener); return () => {}; } } as unknown as FileSource;
 
-function Harness({ tabs, source, baseRef = null, workspace }: { tabs: TabEntry[]; source?: GitSource; baseRef?: string | null; workspace?: RemovableWorkspace }) {
+function Harness({ tabs, source, baseRef = null, workspace, inChanges = false }: { tabs: TabEntry[]; source?: GitSource; baseRef?: string | null; workspace?: RemovableWorkspace; inChanges?: boolean }) {
   const session = { id: "machine:m1:p1:s1", cwd: "/work/app", projectPath: "", title: "Add read markers to the catalog feed", tabs } as unknown as SessionEntry;
   const branch = useMachineBranch({
     session, machineName: "Mac mini", backend: { send } as unknown as SessionBackend, gitSource: source, fileSource,
@@ -69,7 +70,8 @@ function Harness({ tabs, source, baseRef = null, workspace }: { tabs: TabEntry[]
     <span data-testid="current-branch">{branch.currentBranch}</span>
     <span data-testid="pr-count">{branch.prCount}</span>
     <MachineDiffSize branch={branch} />
-    <MachineBranchButton branch={branch} workspace={workspace} />
+    <MachineBranchButton branch={branch} workspace={workspace} keysOnly={inChanges} />
+    {inChanges && <MergePath sessionId={session.id} />}
   </div>;
 }
 
@@ -108,6 +110,29 @@ describe("machine session header Git step (PRO-404, 21.08)", () => {
 
     view.rerender(<TooltipProvider><Harness tabs={idle} /></TooltipProvider>);
     expect(screen.queryByRole("button", { name: "Git actions" })).toBeNull();
+  });
+
+  it("says the step and offers it in Changes where the header has no button", async () => {
+    status = { ...status, dirty: true };
+    const view = renderView(<TooltipProvider><Harness tabs={idle} source={makeSource()} inChanges /></TooltipProvider>);
+    expect((await screen.findByTestId("merge-path-title")).textContent).toBe("Changes not committed yet");
+    expect(screen.queryByTestId("machine-branch-button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Commit and push" }));
+    // The same question the header's button asks, before anything runs on the machine.
+    const dialog = await screen.findByRole("dialog");
+    expect(git.commitForPush).not.toHaveBeenCalled();
+    fireEvent.change(within(dialog).getByLabelText("Commit message"), { target: { value: "Add markers" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await waitFor(() => expect(git.push).toHaveBeenCalledWith("feature", MOVED));
+    view.unmount();
+    const { container } = renderView(<MergePath sessionId="machine:m1:p1:s1" />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("names the machine as the place commits wait, not this computer", async () => {
+    status = { ...status, upstream: "origin/feature", ahead: 2 };
+    renderView(<TooltipProvider><Harness tabs={idle} source={makeSource()} inChanges /></TooltipProvider>);
+    expect((await screen.findByTestId("merge-path")).textContent).toContain("They are only on Mac mini.");
   });
 
   it("compares against the selected base and opens a PR for an already pushed branch", async () => {

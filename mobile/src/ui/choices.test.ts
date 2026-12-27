@@ -24,14 +24,14 @@ describe("a chooser on the phone", () => {
   it("the + button opens a chooser on Android instead of the iOS sheet", () => {
     native.os = "android";
     const choose = vi.fn();
-    showChoices("Add attachment", ["Photo Library", "Choose File", "Worktree note"], choose);
+    showChoices("Add attachment", ["Photo library", "Choose file", "Worktree note"], choose);
     expect(native.sheet).not.toHaveBeenCalled();
     const [title, , buttons, options] = native.alert.mock.calls[0]!;
     expect(title).toBe("Add attachment");
-    expect(buttons.map((button: { text: string }) => button.text)).toEqual(["Photo Library", "Choose File", "Worktree note"]);
+    expect(buttons.map((button: { text: string }) => button.text)).toEqual(["Photo library", "Choose file", "Worktree note"]);
     expect(options).toEqual({ cancelable: true });
     buttons[1].onPress();
-    expect(choose).toHaveBeenCalledWith("Choose File");
+    expect(choose).toHaveBeenCalledWith("Choose file");
   });
 
   it("lists more than three choices in the app's own sheet on Android, dropping none", () => {
@@ -39,27 +39,27 @@ describe("a chooser on the phone", () => {
     const shown = vi.fn();
     const remove = setRowActionSheet(shown);
     const choose = vi.fn();
-    showChoices("Add attachment", ["Photo Library", "Choose File", "Worktree note", "Paste Image"], choose);
+    showChoices("Add attachment", ["Photo library", "Choose file", "Worktree note", "Paste image"], choose);
     remove();
     expect(native.alert).not.toHaveBeenCalled();
     const [{ title, actions }] = shown.mock.calls[0]!;
     expect(title).toBe("Add attachment");
-    expect(actions.map((action: { label: string }) => action.label)).toEqual(["Photo Library", "Choose File", "Worktree note", "Paste Image"]);
+    expect(actions.map((action: { label: string }) => action.label)).toEqual(["Photo library", "Choose file", "Worktree note", "Paste image"]);
     actions[3].run();
-    expect(choose).toHaveBeenCalledWith("Paste Image");
+    expect(choose).toHaveBeenCalledWith("Paste image");
   });
 
   it("keeps the iOS sheet, with Cancel last and picking nothing", () => {
     native.os = "ios";
     const choose = vi.fn();
-    showChoices("Add attachment", ["Photo Library", "Choose File"], choose);
+    showChoices("Add attachment", ["Photo library", "Choose file"], choose);
     expect(native.alert).not.toHaveBeenCalled();
     const [options, picked] = native.sheet.mock.calls[0]!;
-    expect(options).toEqual({ options: ["Photo Library", "Choose File", "Cancel"], cancelButtonIndex: 2 });
+    expect(options).toEqual({ options: ["Photo library", "Choose file", "Cancel"], cancelButtonIndex: 2 });
     picked(2);
     expect(choose).not.toHaveBeenCalled();
     picked(0);
-    expect(choose).toHaveBeenCalledWith("Photo Library");
+    expect(choose).toHaveBeenCalledWith("Photo library");
   });
 });
 

@@ -98,7 +98,7 @@ for (const [width, height] of [[960, 600], [1280, 760]]) {
     "the card is inside the window": card.inWindow,
     "it is above the composer": card.aboveComposer,
     "its title names the agent's usage limit": card.title,
-    "its body names whose login it is and the organization": card.body.startsWith("Ada Lovelace’s login is out of Claude Code usage until ") && card.body.includes("the Claude Code login Local E2E set for cloud workspaces"),
+    "its body names whose login it is and the organization": card.body.startsWith("Ada Lovelace’s login is out of Claude Code usage until ") && card.body.includes("the Claude Code login Local E2E set for cloud VMs"),
     "the countdown's Snooze and Cancel stand first": card.controls[0] === "Snooze 15m" && card.controls[1] === "Cancel",
     "Switch to Codex and Copy request lead its actions": card.controls[2]?.startsWith("Switch to Codex") && card.controls[3] === "Copy request",
     "its usual recovery stays": card.controls.includes("Stop session") && card.controls.includes("Continue in new session"),
@@ -119,7 +119,7 @@ for (const [width, height] of [[960, 600], [1280, 760]]) {
     return { ...measure(root), text: root.textContent.slice(0, 400) };
   }, measure.toString());
   failed += report(`${name}, Switch's dialog`, {
-    "Switch opens the handoff to Codex": opened.text.startsWith("This sessionNew sessionHand off to Codex") && opened.text.includes("Opens a new Codex chat in this session on the workspace"),
+    "Switch opens the handoff to Codex": opened.text.startsWith("Hand off to Codex") && opened.text.includes("in a new chat in this session on the workspace") && opened.text.includes("This chat stays as it is."),
     "the dialog is inside the window": opened.inWindow,
     "no two of its controls overlap": opened.overlapping.length === 0,
     "every control is inside the dialog": opened.outside.length === 0,

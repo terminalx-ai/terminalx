@@ -5,7 +5,7 @@ import { cn } from "@/lib/cn";
 import { moveRepositoryEntry, validatePreviewUrl, type RepositoryPreviewUrl } from "@/lib/repositoryActions";
 import { RepositoryFieldError, useRepositoryMutation } from "./repositoryEditor";
 
-const fieldClass = "h-8 min-w-0 rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50 aria-invalid:border-destructive/60";
+const fieldClass = "tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 text-sm outline-none disabled:opacity-50 aria-invalid:text-destructive";
 
 /**
  * Design 11.02: each preview URL is a name and a URL field side by side, with ↑ ↓ × beside them. A row is saved when
@@ -53,7 +53,7 @@ export function RepositoryPreviewUrlsSettings({ urls, onChange }: {
   return (
     <section aria-labelledby={`${id}-title`}>
       <h4 id={`${id}-title`} className="text-sm font-medium text-foreground">Preview URLs</h4>
-      <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Use $PORT or $PORT_1 for the first workspace port, $PORT_2 for the second, and so on.</p>
+      <p className="mt-0.5 text-xs text-muted-foreground">Use $PORT or $PORT_1 for the first workspace port, $PORT_2 for the second, and so on.</p>
       <ol aria-label="Saved preview URLs" className="mt-2.5 grid gap-2">
         {rows.map(({ entry, saved }, index) => {
           const errors = shown.has(entry.id) ? validatePreviewUrl(entry, urls) : { name: undefined, url: undefined };

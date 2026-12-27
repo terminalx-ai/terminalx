@@ -1,7 +1,7 @@
 import { useSettingsFile } from "@/lib/settingsFile";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
-import { Segmented } from "@/components/ui/controls";
+import { SettingsSelect } from "./SettingsCard";
 import { IDLE_STOP_MINUTES, agentSettings, errorMessage } from "@/lib/api";
 
 /** "Never", "30 min", "1 hour", "4 hours", "1 day". */
@@ -46,23 +46,19 @@ export function AgentIdleSettings() {
   };
 
   return (
-    <div
-      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_[data-setting-id]>div]:border-b-0 [&_[data-setting-id]>div]:py-3.5"
-      data-testid="agent-idle-settings"
-    >
+    <div data-testid="agent-idle-settings">
       <RegisteredSetting setting="agents.idleStop"
-        stacked
         control={
-          <Segmented
+          <SettingsSelect
             aria-label="Stop idle agents after"
             disabled={minutes === null}
             value={String(minutes ?? 60)}
-            onChange={(value) => void change(Number(value))}
-            options={IDLE_STOP_MINUTES.map((value) => ({ value: String(value), label: idleLimitLabel(value) }))}
-          />
+            onChange={(event) => void change(Number(event.target.value))}>
+            {IDLE_STOP_MINUTES.map((value) => <option key={value} value={value}>{idleLimitLabel(value)}</option>)}
+          </SettingsSelect>
         }
       />
-      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

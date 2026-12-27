@@ -75,22 +75,22 @@ export function InlineCommentBubble({
       <View style={styles.topRow}>
         <View style={styles.metaRow}>
           <Text style={[styles.author, { color: palette.ink }]}>{formatAuthorLabel(comment)}</Text>
-          <View style={[styles.pill, { backgroundColor: palette.raised }]}>
+          <View style={[styles.pill]}>
             <Text style={[styles.pillText, { color: palette.muted }]}>
               {lineLabel} · {comment.side}
             </Text>
           </View>
           {comment.sent ? (
-            <View style={[styles.pill, { backgroundColor: tint(palette.success, "22") }]}>
+            <View style={[styles.pill]}>
               <Text style={[styles.pillText, { color: palette.success }]}>Sent</Text>
             </View>
           ) : (
-            <View style={[styles.pill, { backgroundColor: tint(palette.accent, "22") }]}>
+            <View style={[styles.pill]}>
               <Text style={[styles.pillText, { color: palette.accent }]}>Pending</Text>
             </View>
           )}
           {comment.outdated ? (
-            <View style={[styles.pill, { backgroundColor: tint(palette.warning, "22") }]}>
+            <View style={[styles.pill]}>
               <Text style={[styles.pillText, { color: palette.warning }]}>Outdated</Text>
             </View>
           ) : null}
@@ -99,7 +99,7 @@ export function InlineCommentBubble({
         {canDrive && !editing ? (
           <View style={styles.iconActions}>
             {onUpdate ? (
-              <Pressable
+              <Pressable hitSlop={9}
                 accessibilityRole="button"
                 accessibilityLabel={`Edit comment ${comment.id}`}
                 disabled={busy}
@@ -113,7 +113,7 @@ export function InlineCommentBubble({
               </Pressable>
             ) : null}
             {onDelete ? (
-              <Pressable
+              <Pressable hitSlop={9}
                 accessibilityRole="button"
                 accessibilityLabel={`Delete comment ${comment.id}`}
                 disabled={busy}
@@ -196,26 +196,26 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 5,
   },
-  author: { fontSize: 12, fontWeight: "700" },
-  pill: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999 },
-  pillText: { fontSize: 10, fontWeight: "600", fontFamily: MONO_FONT },
+  author: { fontSize: 12, fontWeight: "600" },
+  pill: {  },
+  pillText: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
   iconActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   iconBtn: {
     width: 26,
     height: 26,
-    borderRadius: 7,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
   },
-  noteText: { fontSize: 12.5, lineHeight: 18 },
+  noteText: { fontSize: 13, lineHeight: 18 },
   editWrap: { gap: 7 },
   input: {
     minHeight: 54,
     paddingHorizontal: 9,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
-    fontSize: 12.5,
+    fontSize: 13,
     textAlignVertical: "top",
   },
   editActions: { flexDirection: "row", justifyContent: "flex-end", gap: 7 },

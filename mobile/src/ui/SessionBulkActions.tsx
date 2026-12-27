@@ -12,6 +12,8 @@ export function SessionBulkActions({ selection, count, hostName }: {
 }) {
   const { palette } = useTheme();
   const flow = selection.deleteFlow;
+  // Selecting begins in the list's menu; with nothing selected and nothing to report, nothing is drawn.
+  if (!selection.selecting && !selection.report && !flow) return null;
   return <View style={styles.container}>
     {selection.selecting ? <>
       <View style={styles.actions}>
@@ -28,7 +30,7 @@ export function SessionBulkActions({ selection, count, hostName }: {
           disabled={selection.busy || !selection.selected.length} onPress={selection.startDelete} />
       </View>
       <Text style={{ color: palette.muted }}>Review each deletion separately. Project workspaces are kept. Quick chat scratch files are deleted.</Text>
-    </> : <Button testID="select-sessions" label="Select sessions" size="small" kind="secondary" disabled={!count} onPress={selection.begin} />}
+    </> : null}
     {selection.report ? <Text testID="bulk-session-result" accessibilityLiveRegion="polite" style={{ color: palette.ink }}>{selection.report}</Text> : null}
     <GuardedDeleteModal
       key={flow?.row.session.id ?? "none"}

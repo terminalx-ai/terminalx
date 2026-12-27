@@ -197,15 +197,14 @@ describe("PlanCard header and actions", () => {
 });
 
 describe("PlanCard chips", () => {
-  it("draws the plan status pill without an outline", () => {
+  it("names what the card is in words, not in a filled pill", () => {
     const ask: PendingAsk = { requestId: "p", toolUseId: "t", seq: 1, kind: "permission", toolName: "ExitPlanMode", input: { plan: "# Plan\n\n- Step" },
       options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] };
     render(<PlanCard ask={ask} onAnswer={vi.fn()} />);
-    const pills = [...document.querySelectorAll(".tx-status-pill")];
-    expect(pills.length).toBeGreaterThan(0);
-    for (const pill of pills) expect(pill.classList.contains("tx-pill-flat")).toBe(true);
+    expect(screen.getByText("Proposed plan")).toBeTruthy();
+    expect(document.querySelector(".tx-status-pill")).toBeNull();
     cleanup();
     render(<PlanCard ask={{ ...ask, input: { plan: "" } }} onAnswer={vi.fn()} />);
-    for (const pill of document.querySelectorAll(".tx-status-pill")) expect(pill.classList.contains("tx-pill-flat")).toBe(true);
+    expect(document.querySelector(".tx-status-pill")).toBeNull();
   });
 });

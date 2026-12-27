@@ -31,7 +31,7 @@ export function describeWorkspace(item: CloudWorkspaceListItem, now = Date.now()
   if (deletion(item) === "running") return "Deleting…";
   if (archiving(item)) return archivingText(item);
   if (isOpen(operation) && operation?.action === "suspend") return "Stopping…";
-  if (isOpen(operation) && operation?.action === "resume") return "Resuming…";
+  if (isOpen(operation) && operation?.action === "resume") return "Waking…";
   const phase = phaseOf(item);
   const attention = resolveCloudAttention(item, { agentRan });
   if (attention) return `${state === "ready" && launch ? "The agent did not start" : "Needs attention"}: ${attention.message}`;

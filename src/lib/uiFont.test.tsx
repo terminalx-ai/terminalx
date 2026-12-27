@@ -23,7 +23,7 @@ describe("Appearance › Interface font", () => {
     localStorage.setItem("raccoon.uiFont", "comic-sans");
     const { followUiFont, getUiFont } = await import("./uiFont");
     followUiFont();
-    expect(getUiFont()).toBe("inter");
+    expect(getUiFont()).toBe("schibsted");
     expect(fontSans()).toBe("");
   });
 
@@ -33,7 +33,7 @@ describe("Appearance › Interface font", () => {
     followUiFont();
     const { AppearanceTab } = await import("@/components/settings/SettingsSections");
     render(<AppearanceTab />);
-    const select = screen.getByLabelText("Interface font") as HTMLSelectElement;
+    const select = screen.getByLabelText("App font") as HTMLSelectElement;
     expect(select.value).toBe("system");
 
     fireEvent.change(select, { target: { value: "geist" } });
@@ -41,8 +41,8 @@ describe("Appearance › Interface font", () => {
     expect(fontSans()).toContain('"Geist Variable"');
 
     // A change made elsewhere (another window, or code) shows in the dropdown.
-    act(() => setUiFont("inter"));
-    expect(select.value).toBe("inter");
+    act(() => setUiFont("schibsted"));
+    expect(select.value).toBe("schibsted");
     expect(fontSans()).toBe("");
     // A cold import of the whole Settings module takes longer than the default limit.
   }, 60_000);

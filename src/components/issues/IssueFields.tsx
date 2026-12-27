@@ -416,7 +416,7 @@ export function LabelChooser({
         {rows.loose.map(option)}
         {rows.grouped.map(({ group, labels: inGroup }) => (
           <div key={group} role="group" aria-label={group}>
-            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
+            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-2xs font-medium text-faint">
               <LabelDot color={groups.get(group)?.color} />
               {group}
             </div>
@@ -478,7 +478,7 @@ export function IssueLabels({
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="issue-labels">
       {labels.map((label) => (
-        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
+        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-[8px] bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
           <LabelDot color={label.color} />
           <span className="truncate">{label.name}</span>
         </span>

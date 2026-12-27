@@ -1,16 +1,10 @@
 import { useMemo, useState } from "react";
-import {
-  Archive,
-  ArrowLeft,
-  ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
-  Crown,
-  GitBranch,
-  Plus,
-  X,
-} from "@/icons";
-import { cn } from "@/lib/cn";
+import { X } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
+import { Facts, NeedsYou, Notice, Page, PageHeader, Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
+import { OnyxSelect } from "@/components/ui/select";
+import { WithTooltip } from "@/components/ui/tooltip";
 import {
   addWorkstreamManager,
   archiveFinishedWorkstreamThreads,
@@ -25,534 +19,189 @@ import {
   type WorkstreamRowViewModel,
   type WorkstreamState,
 } from "./portfolioData";
-
-export interface WorkstreamDetailViewProps {
-  workstream: WorkstreamRowViewModel;
-  allSessions: UnifiedPortfolioSession[];
-  onBack: () => void;
-  onRefresh: () => void;
-}
+import { progressWords, WorkstreamStateWord } from "./PortfolioOverview";
 
 type MilestoneFilter = "all" | WorkstreamMilestoneStatus;
+const MILESTONE: Record<WorkstreamMilestoneStatus, { label: string; tone: Tone }> = {
+  in_progress: { label: "In progress", tone: "working" },
+  blocked: { label: "Blocked", tone: "failed" },
+  not_started: { label: "Not started", tone: "neutral" },
+  done: { label: "Done", tone: "done" },
+};
+/** What is stuck and what is at hand come before what is over. */
+const ORDER: WorkstreamMilestoneStatus[] = ["blocked", "in_progress", "not_started", "done"];
 
-const MILESTONE_FILTERS: { id: MilestoneFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "in_progress", label: "In progress" },
-  { id: "done", label: "Done" },
-  { id: "blocked", label: "Blocked" },
-  { id: "not_started", label: "Not started" },
-];
+const STATES: { value: WorkstreamState; label: string }[] = [{ value: "active", label: "Active" }, { value: "paused", label: "Paused" }, { value: "queued", label: "Queued" }, { value: "completed", label: "Done" }];
+const SESSION: Record<UnifiedPortfolioSession["status"], { label: string; tone: Tone }> = {
+  running: { label: "Running", tone: "working" },
+  needs_attention: { label: "Needs you", tone: "attention" },
+  idle: { label: "Idle", tone: "neutral" },
+  done: { label: "Done", tone: "done" },
+};
+/** How many sessions stand on the page before one asks for the rest, and from how many milestones on they can be narrowed. */
+const SHOWN = 6;
+const WORTH_FILTERING = 5;
 
-const WORKSTREAM_STATES: { value: WorkstreamState; label: string }[] = [
-  { value: "active", label: "Active" },
-  { value: "paused", label: "Paused" },
-  { value: "queued", label: "Queued" },
-  { value: "completed", label: "Completed" },
-];
+/** One workstream: who waits for me, how far is it, what runs in it, and only then how it is led. */
+export function WorkstreamDetailView({ workstream, allSessions, onBack, onRefresh }: { workstream: WorkstreamRowViewModel; allSessions: UnifiedPortfolioSession[]; onBack: () => void; onRefresh: () => void }) {
+  const [filter, setFilter] = useState<MilestoneFilter>("all");
+  const [allThreads, setAllThreads] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-export function WorkstreamDetailView({
-  workstream,
-  allSessions,
-  onBack,
-  onRefresh,
-}: WorkstreamDetailViewProps) {
-  const [milestoneFilter, setMilestoneFilter] = useState<MilestoneFilter>("all");
-  const [threadsExpanded, setThreadsExpanded] = useState(false);
-  const [assigningManager, setAssigningManager] = useState(false);
-  const [archiving, setArchiving] = useState(false);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const milestones = useMemo(() => workstream.milestones
+    .filter((milestone) => filter === "all" || milestone.status === filter)
+    .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status)), [workstream.milestones, filter]);
+  const count = (status: WorkstreamMilestoneStatus) => workstream.milestones.filter((milestone) => milestone.status === status).length;
+  const managerIds = useMemo(() => new Set(workstream.managers.map((manager) => manager.sessionId)), [workstream.managers]);
+  const candidates = useMemo(() => {
+    const free = (session: UnifiedPortfolioSession) => session.hostKind === "local" && !session.archived && !managerIds.has(session.id);
+    const here = workstream.threads.filter(free);
+    return here.length > 0 ? here : allSessions.filter(free).slice(0, 20);
+  }, [workstream.threads, allSessions, managerIds]);
+  // Who leads it stands under "Led by", and is not listed a second time.
+  const threads = useMemo(() => workstream.threads.filter((thread) => !thread.archived), [workstream.threads]);
+  const waiting = threads.filter((thread) => thread.needsAttention);
+  const quiet = threads.filter((thread) => !thread.needsAttention && !managerIds.has(thread.id));
+  const finished = threads.filter((thread) => thread.hostKind === "local" && !managerIds.has(thread.id) && thread.status === "done" && !thread.needsAttention).map((thread) => thread.id);
 
-  const milestoneCounts = useMemo(() => {
-    const counts: Record<MilestoneFilter, number> = {
-      all: workstream.milestones.length,
-      in_progress: 0,
-      done: 0,
-      blocked: 0,
-      not_started: 0,
-    };
-    for (const m of workstream.milestones) {
-      counts[m.status] += 1;
-    }
-    return counts;
-  }, [workstream.milestones]);
-
-  const visibleMilestones = useMemo(() => {
-    if (milestoneFilter === "all") return workstream.milestones;
-    return workstream.milestones.filter((m) => m.status === milestoneFilter);
-  }, [workstream.milestones, milestoneFilter]);
-
-  const managerIdSet = useMemo(
-    () => new Set(workstream.managers.map((m) => m.sessionId)),
-    [workstream.managers],
-  );
-
-  const candidateManagers = useMemo(() => {
-    const inSection = workstream.threads.filter((t) => t.hostKind === "local" && !t.archived && !managerIdSet.has(t.id));
-    if (inSection.length > 0) return inSection;
-    return allSessions.filter((s) => s.hostKind === "local" && !s.archived && !managerIdSet.has(s.id)).slice(0, 20);
-  }, [workstream.threads, allSessions, managerIdSet]);
-
-  const openThreads = useMemo(
-    () => workstream.threads.filter((t) => !t.archived),
-    [workstream.threads],
-  );
-
-  const archivableFinishedIds = useMemo(
-    () =>
-      openThreads
-        .filter((t) => t.hostKind === "local" && !managerIdSet.has(t.id) && t.status === "done" && !t.needsAttention)
-        .map((t) => t.id),
-    [openThreads, managerIdSet],
-  );
-
-  const handleAssignManager = async (sessionId: string) => {
-    if (!sessionId) return;
-    setBusyAction("manager");
+  const act = async (id: string, work: () => Promise<void>) => {
+    setBusy(id);
+    setError(null);
     try {
-      await addWorkstreamManager(workstream.id, sessionId);
-      setAssigningManager(false);
+      await work();
       onRefresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
-  const handleRemoveManager = async (sessionId: string) => {
-    setBusyAction("manager");
-    try {
-      await removeWorkstreamManager(workstream.id, sessionId);
-      onRefresh();
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleStateChange = async (nextState: WorkstreamState) => {
-    setBusyAction("state");
-    try {
-      await updateWorkstreamState(workstream.id, nextState);
-      onRefresh();
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleArchiveFinished = async () => {
-    if (archivableFinishedIds.length === 0) return;
-    setArchiving(true);
-    try {
-      await archiveFinishedWorkstreamThreads(archivableFinishedIds);
-      onRefresh();
-    } finally {
-      setArchiving(false);
-    }
-  };
-
-  const primaryManager = workstream.managers[0] ?? null;
-
+  const manager = workstream.managers[0];
+  const progress = progressWords(workstream);
+  const done = workstream.totalMilestones > 0 ? Math.round((workstream.doneMilestones / workstream.totalMilestones) * 100) : 0;
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="portfolio-workstream-detail">
-      {/* Header */}
-      <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-6">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back to Workstreams"
-          className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+    <div className="contents" data-testid="portfolio-workstream-detail">
+      <Page>
+        <PageHeader
+          back={{ label: "Portfolio", onBack }}
+          title={workstream.name}
+          accessory={<WorkstreamStateWord row={workstream} testId="detail-attention-pill" />}
+          lead={workstream.goal || "No goal written yet. A manager writes it down, with the milestones that lead there."}
+          actions={<>
+            <OnyxSelect aria-label="Workstream state" variant="compact" value={workstream.configuredState} disabled={busy === "state"} onValueChange={(next) => void act("state", () => updateWorkstreamState(workstream.id, next as WorkstreamState))} options={STATES} />
+            {manager
+              ? <Button variant="accent" title={manager.title} onClick={() => openPortfolioThread(manager.sessionId)}>Open its manager</Button>
+              : <Button variant="secondary" onClick={() => setChoosing(true)}>Choose a manager</Button>}
+          </>}
+        />
+        {error && <Notice tone="failed" onDismiss={() => setError(null)}><span className="text-foreground">{error}</span></Notice>}
+
+        <NeedsYou items={waiting.map((thread) => ({
+          id: thread.id,
+          title: thread.title,
+          note: `${thread.hostLabel} · ${formatRelativeTime(thread.modified)}`,
+          onOpen: () => openPortfolioThread(thread.id),
+        }))} />
+
+        <Section
+          title="Until it is done"
+          note={workstream.reportUpdatedAt ? `Written ${formatRelativeTime(workstream.reportUpdatedAt)}${workstream.reportUpdatedByLabel ? ` by ${workstream.reportUpdatedByLabel}` : ""}` : undefined}
+          actions={workstream.milestones.length >= WORTH_FILTERING && (
+            <Segmented<MilestoneFilter>
+              aria-label="Filter milestones"
+              value={filter}
+              onChange={setFilter}
+              options={[{ value: "all", label: "All" }, ...ORDER.filter((status) => count(status) > 0).map((status) => ({ value: status, label: `${MILESTONE[status].label} ${count(status)}` }))]}
+            />
+          )}
         >
-          <ArrowLeft className="size-4" />
-        </button>
-
-        <h1 className="m-0 truncate text-base font-semibold tracking-tight text-foreground">{workstream.name}</h1>
-
-        <span className="rounded-full border border-border bg-veil-raised px-2 py-0.5 font-mono text-3xs font-semibold text-foreground">
-          P{workstream.rank}
-        </span>
-
-        {workstream.runningCount > 0 ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-pill-success-border bg-pill-success-bg px-2.5 py-0.5 text-2xs text-pill-success-fg">
-            <span className="size-1.5 rounded-full bg-add" aria-hidden />
-            <span>{workstream.runningCount} running</span>
-          </span>
-        ) : (
-          <span className="rounded-full border border-border bg-veil-raised px-2.5 py-0.5 text-2xs text-muted-foreground">
-            {workstream.effectiveState}
-          </span>
-        )}
-
-        {workstream.needsAttentionCount > 0 && (
-          <span
-            data-testid="detail-attention-pill"
-            className="inline-flex items-center gap-1.5 rounded-full border border-pill-waiting-border bg-pill-waiting-bg px-2.5 py-0.5 text-2xs font-medium text-pill-waiting-fg"
-          >
-            <span className="size-1.5 rounded-full bg-warning" aria-hidden />
-            <span>{workstream.needsAttentionCount} needs you</span>
-          </span>
-        )}
-
-        {workstream.totalMilestones > 0 && (
-          <span className="rounded-full border border-border bg-veil-raised px-2.5 py-0.5 font-mono text-2xs text-secondary-foreground">
-            {workstream.doneMilestones}/{workstream.totalMilestones}
-            {workstream.estHoursLeft != null ? ` · ${formatDurationHours(workstream.estHoursLeft)} left` : ""}
-          </span>
-        )}
-
-        <span className="hidden rounded-full border border-border bg-veil-raised px-2.5 py-0.5 font-mono text-2xs text-muted-foreground xl:inline-block">
-          {formatAgentHours(workstream.agentHoursTotal)} wk · {workstream.agentHoursToday.toFixed(1)} today
-        </span>
-
-        <div className="ml-auto flex shrink-0 items-center gap-2.5">
-          {workstream.reportUpdatedAt && (
-            <span className="text-2xs text-faint">Updated {formatRelativeTime(workstream.reportUpdatedAt)}</span>
+          <p className="mt-1 max-w-[70ch] text-sm text-foreground">{workstream.finishLine || "Nobody has written down what done means here yet."}</p>
+          {progress && (
+            <div className="mt-3 max-w-md">
+              <p className="text-xs text-muted-foreground">{progress}</p>
+              {workstream.totalMilestones > 0 && <div aria-hidden className="mt-1.5 h-1 overflow-hidden rounded-full bg-(--control)"><div className="h-full rounded-full bg-foreground" style={{ width: `${done}%` }} /></div>}
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              if (primaryManager) openPortfolioThread(primaryManager.sessionId);
-              else setAssigningManager(true);
-            }}
-            title={primaryManager ? `Jump to ${primaryManager.title}` : "Assign a manager thread"}
-            aria-label={primaryManager ? "Jump to manager" : "Assign manager"}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-95"
-          >
-            <span>Jump to manager</span>
-            <ArrowUpRight className="size-3.5" />
-          </button>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-7 py-5">
-        {/* Goal + Manager Threads */}
-        <div className="grid grid-cols-1 gap-6 border-b border-hairline pb-4 lg:grid-cols-[1.6fr_1fr]">
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-3xs font-semibold uppercase tracking-wider text-faint">Goal</span>
-              <label className="inline-flex items-center gap-1.5 text-2xs text-faint">
-                <span>State</span>
-                <select
-                  aria-label="Workstream state"
-                  disabled={busyAction === "state"}
-                  value={workstream.configuredState}
-                  onChange={(e) => void handleStateChange(e.target.value as WorkstreamState)}
-                  className="rounded border border-border bg-card px-1.5 py-0.5 text-2xs text-secondary-foreground outline-none"
-                >
-                  {WORKSTREAM_STATES.map((st) => (
-                    <option key={st.value} value={st.value}>
-                      {st.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <p className="m-0 text-sm leading-relaxed text-foreground">
-              {workstream.goal || "No structured goal published for this workstream yet."}
-            </p>
-            <div className="mt-1.5 text-2xs text-faint">
-              Priority basis: {workstream.priorityBasis || "standing order"}
-              {workstream.quotaShareTarget != null
-                ? ` · quota target ${Math.round(workstream.quotaShareTarget * (workstream.quotaShareTarget <= 1 ? 100 : 1))}% of weekly pool`
-                : ""}
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-3xs font-semibold uppercase tracking-wider text-faint">Manager threads</span>
-              <button
-                type="button"
-                onClick={() => setAssigningManager((v) => !v)}
-                className="inline-flex items-center gap-0.5 text-2xs text-info hover:underline"
-              >
-                <Plus className="size-3" />
-                <span>Assign</span>
-              </button>
-            </div>
-
-            {assigningManager && (
-              <div className="mb-2 rounded-lg border border-border bg-card p-2">
-                {candidateManagers.length === 0 ? (
-                  <div className="text-2xs text-faint">No unassigned open sessions available.</div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <select
-                      aria-label="Choose manager thread"
-                      defaultValue=""
-                      onChange={(e) => void handleAssignManager(e.target.value)}
-                      className="h-7 flex-1 rounded border border-border bg-well px-2 text-xs text-foreground outline-none"
-                    >
-                      <option value="" disabled>
-                        Select a session…
-                      </option>
-                      {candidateManagers.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.title} ({s.hostLabel})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => setAssigningManager(false)}
-                      aria-label="Cancel manager assignment"
-                      className="rounded p-1 text-faint hover:text-foreground"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1.5">
-              {workstream.managers.length === 0 ? (
-                <div className="rounded-lg border border-hairline bg-card/60 px-3 py-2 text-xs text-faint">
-                  No manager thread assigned yet.
-                </div>
-              ) : (
-                workstream.managers.map((mgr) => (
-                  <div
-                    key={mgr.sessionId}
-                    className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground"
-                  >
-                    <Crown className="size-3.5 shrink-0 text-warning" aria-hidden />
-                    <button
-                      type="button"
-                      onClick={() => openPortfolioThread(mgr.sessionId)}
-                      className="min-w-0 flex-1 truncate text-left font-medium hover:underline"
-                    >
-                      {mgr.title}
-                    </button>
-                    <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-add">
-                      <span
-                        className={cn("size-1.5 rounded-full", mgr.running ? "bg-add" : "bg-faint")}
-                        aria-hidden
-                      />
-                      <span>{mgr.hostLabel}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => openPortfolioThread(mgr.sessionId)}
-                      aria-label={`Open ${mgr.title}`}
-                      className="rounded p-0.5 text-faint hover:text-foreground"
-                    >
-                      <ArrowUpRight className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRemoveManager(mgr.sessionId)}
-                      aria-label={`Remove ${mgr.title} as manager`}
-                      className="rounded p-0.5 text-faint hover:text-destructive"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Finish Line & Estimate + Milestones */}
-        <section aria-labelledby="finish-line-heading">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="finish-line-heading"
-              className="m-0 text-3xs font-semibold uppercase tracking-wider text-faint"
-            >
-              Finish line and estimate
-            </h2>
-            <div role="group" aria-label="Filter milestones" className="flex flex-wrap items-center gap-1 text-2xs">
-              {MILESTONE_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  aria-pressed={milestoneFilter === f.id}
-                  onClick={() => setMilestoneFilter(f.id)}
-                  className={cn(
-                    "rounded-full px-2.5 py-0.5 transition-colors",
-                    milestoneFilter === f.id
-                      ? "bg-selected font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                  )}
-                >
-                  {f.label} {milestoneCounts[f.id]}
-                </button>
+          {milestones.length > 0 && (
+            <Rows label="Milestones" className="mt-3">
+              {milestones.map((milestone) => (
+                <Row
+                  key={milestone.id}
+                  data-testid={`milestone-row-${milestone.id}`}
+                  title={<span className={milestone.status === "done" ? "font-normal text-muted-foreground" : undefined} title={milestone.title}>{milestone.title}</span>}
+                  note={milestone.basis && <span title={milestone.basis}>{milestone.basis}</span>}
+                  state={<StateWord tone={MILESTONE[milestone.status].tone}>{MILESTONE[milestone.status].label}</StateWord>}
+                  meta={milestone.status === "done" ? formatRelativeTime(milestone.updatedAt) : milestone.estHoursLeft != null ? `${formatDurationHours(milestone.estHoursLeft)} left` : undefined}
+                />
               ))}
-            </div>
-          </div>
+            </Rows>
+          )}
+        </Section>
 
-          <p className="m-0 text-xs leading-relaxed text-secondary-foreground">
-            <strong className="text-foreground">Finish line:</strong>{" "}
-            {workstream.finishLine || "No finish line published yet."}
-          </p>
-          <p className="mb-3 mt-1.5 text-xs text-muted-foreground">
-            <strong className="text-foreground">
-              {workstream.doneMilestones} of {workstream.totalMilestones} milestones done
-              {workstream.estHoursLeft != null ? ` · about ${formatDurationHours(workstream.estHoursLeft)} to finish` : ""}
-            </strong>
-            {workstream.unsizedMilestones > 0 ? ` (+${workstream.unsizedMilestones} unsized)` : ""}.
-            {workstream.reportUpdatedAt && (
-              <>
-                {" "}
-                Updated {formatRelativeTime(workstream.reportUpdatedAt)}
-                {workstream.reportUpdatedByLabel ? ` by ${workstream.reportUpdatedByLabel}` : ""}.
-              </>
-            )}
-          </p>
-
-          {/* Milestones Table */}
-          {visibleMilestones.length === 0 ? (
-            <div className="rounded-xl border border-hairline bg-card/60 px-4 py-6 text-center text-xs text-muted-foreground">
-              {workstream.milestones.length === 0
-                ? "No milestones published for this workstream yet."
-                : "No milestones match the selected status filter."}
-            </div>
-          ) : (
-            <div>
-              <div className="grid grid-cols-[minmax(0,2fr)_104px_82px_minmax(0,1.5fr)_84px] gap-3 border-b border-hairline pb-2 text-2xs font-medium text-faint">
-                <div>Milestone</div>
-                <div>Status</div>
-                <div>Est. left</div>
-                <div>Basis</div>
-                <div className="text-right">Updated</div>
-              </div>
-              <div className="divide-y divide-hairline text-xs">
-                {visibleMilestones.map((ms) => (
-                  <div
-                    key={ms.id}
-                    data-testid={`milestone-row-${ms.id}`}
-                    className="grid grid-cols-[minmax(0,2fr)_104px_82px_minmax(0,1.5fr)_84px] items-center gap-3 py-2.5"
-                  >
-                    <div className={cn(ms.status === "done" ? "text-secondary-foreground" : "font-medium text-foreground")}>
-                      {ms.title}
-                    </div>
-                    <div>
-                      {ms.status === "in_progress" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-pill-waiting-bg px-2 py-0.5 text-2xs text-pill-waiting-fg">
-                          <span className="size-1.5 rounded-full bg-warning" aria-hidden />
-                          <span>in progress</span>
-                        </span>
-                      ) : ms.status === "done" ? (
-                        <span className="text-xs text-add">done</span>
-                      ) : ms.status === "blocked" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-pill-error-bg px-2 py-0.5 text-2xs text-pill-error-fg">
-                          <span className="size-1.5 rounded-full bg-destructive" aria-hidden />
-                          <span>blocked</span>
-                        </span>
-                      ) : (
-                        <span className="text-xs text-faint">not started</span>
-                      )}
-                    </div>
-                    <div className="font-mono text-xs text-secondary-foreground">
-                      {ms.status === "done" ? "–" : formatDurationHours(ms.estHoursLeft)}
-                    </div>
-                    <div className="truncate text-muted-foreground" title={ms.basis ?? undefined}>
-                      {ms.basis || "–"}
-                    </div>
-                    <div className="text-right font-mono text-2xs text-faint">
-                      {formatRelativeTime(ms.updatedAt)}
-                    </div>
-                  </div>
+        {(quiet.length > 0 || waiting.length === 0) && (
+          <Section
+            title={waiting.length > 0 || managerIds.size > 0 ? "Other sessions" : "Sessions"}
+            count={quiet.length || undefined}
+            data-testid="workstream-threads-strip"
+            actions={finished.length > 0 && <Button variant="ghost" size="sm" busy={busy === "archive"} onClick={() => void act("archive", () => archiveFinishedWorkstreamThreads(finished))}>Archive {finished.length} finished</Button>}
+          >
+            {quiet.length === 0 ? <p className="text-sm text-muted-foreground">No other open sessions. Drag one onto the workstream in the sidebar to add it.</p> : (
+              <Rows label="Sessions">
+                {(allThreads || quiet.length <= SHOWN + 1 ? quiet : quiet.slice(0, SHOWN)).map((thread) => (
+                  <Row
+                    key={thread.id}
+                    title={thread.title}
+                    note={thread.hostLabel}
+                    onOpen={() => openPortfolioThread(thread.id)}
+                    state={<StateWord tone={SESSION[thread.status].tone} live={thread.status === "running"}>{SESSION[thread.status].label}</StateWord>}
+                    meta={formatRelativeTime(thread.modified)}
+                  />
                 ))}
-              </div>
-            </div>
-          )}
-        </section>
+              </Rows>
+            )}
+            {!allThreads && quiet.length > SHOWN + 1 && <Button variant="ghost" size="sm" className="mt-1" onClick={() => setAllThreads(true)}>Show {quiet.length - SHOWN} more</Button>}
+          </Section>
+        )}
 
-        {/* Bottom Collapsible Threads Strip */}
-        <section className="mt-auto rounded-xl border border-border bg-card" data-testid="workstream-threads-strip">
-          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-            <GitBranch className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <div className="min-w-0 flex-1 text-xs">
-              <strong className="text-foreground">
-                {workstream.openCount} open {workstream.openCount === 1 ? "thread" : "threads"} in this workstream
-              </strong>
-              <span className="ml-2 text-muted-foreground">
-                {workstream.runningCount} running
-                {workstream.hostBreakdown ? ` (${workstream.hostBreakdown})` : ""} · {workstream.idleCount} idle ·{" "}
-                {workstream.archivedCount} archived
-              </span>
-            </div>
-            <div className="ml-auto flex items-center gap-2">
-              <button
-                type="button"
-                disabled={archivableFinishedIds.length === 0 || archiving}
-                onClick={() => void handleArchiveFinished()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs text-secondary-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
-              >
-                <Archive className="size-3.5" />
-                <span>
-                  {archiving ? "Archiving…" : `Archive finished${archivableFinishedIds.length > 0 ? ` (${archivableFinishedIds.length})` : ""}`}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-expanded={threadsExpanded}
-                onClick={() => setThreadsExpanded((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg bg-veil-strong px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
-              >
-                {threadsExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                <span>{threadsExpanded ? "Hide threads" : "Inspect threads"}</span>
-              </button>
-            </div>
-          </div>
-
-          {threadsExpanded && (
-            <div className="border-t border-hairline px-4 py-2">
-              {openThreads.length === 0 ? (
-                <div className="py-3 text-center text-xs text-faint">No open threads assigned to this workstream.</div>
-              ) : (
-                <ul className="m-0 flex list-none flex-col divide-y divide-hairline p-0">
-                  {openThreads.map((thread) => (
-                    <li key={thread.id} className="flex items-center gap-2.5 py-2 text-xs">
-                      <span
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          thread.needsAttention
-                            ? "bg-warning"
-                            : thread.status === "running"
-                              ? "bg-add"
-                              : thread.status === "done"
-                                ? "bg-info"
-                                : "bg-faint",
-                        )}
-                        aria-hidden
-                      />
-                      {managerIdSet.has(thread.id) && (
-                        <Crown className="size-3.5 shrink-0 text-warning" aria-label="Manager thread" />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openPortfolioThread(thread.id)}
-                        className="min-w-0 flex-1 truncate text-left font-medium text-foreground hover:underline"
-                      >
-                        {thread.title}
-                      </button>
-                      {thread.needsAttention && (
-                        <span className="rounded-full border border-pill-waiting-border bg-pill-waiting-bg px-2 py-0.5 text-3xs font-medium text-pill-waiting-fg">
-                          Needs you
-                        </span>
-                      )}
-                      <span className="rounded-full border border-border bg-veil-raised px-2 py-0.5 text-3xs text-muted-foreground">
-                        {thread.hostLabel}
-                      </span>
-                      <span className="font-mono text-2xs text-faint">{formatRelativeTime(thread.modified)}</span>
-                      <button
-                        type="button"
-                        onClick={() => openPortfolioThread(thread.id)}
-                        aria-label={`Open ${thread.title}`}
-                        className="rounded p-1 text-faint hover:bg-surface-hover hover:text-foreground"
-                      >
-                        <ArrowUpRight className="size-3.5" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+        <Section title="Led by" actions={!choosing && workstream.managers.length > 0 && <Button variant="ghost" size="sm" onClick={() => setChoosing(true)}>Add a manager</Button>}>
+          {choosing && (
+            <div className="tx-unfold mb-3 flex flex-wrap items-center gap-2">
+              {candidates.length === 0 ? <span className="text-sm text-muted-foreground">There is no open session on this computer to choose.</span> : (
+                <OnyxSelect aria-label="Choose manager thread" value="" disabled={busy === "manager"} onValueChange={(id) => id && void act("manager", async () => { await addWorkstreamManager(workstream.id, id); setChoosing(false); })}
+                  options={[{ value: "", label: "Choose a session" }, ...candidates.map((session) => ({ value: session.id, label: session.title }))]} />
               )}
+              <Button variant="ghost" size="sm" onClick={() => setChoosing(false)}>Cancel</Button>
             </div>
           )}
-        </section>
-      </div>
+          {workstream.managers.length === 0 ? !choosing && <p className="text-sm text-muted-foreground">Nobody yet. A manager is a session that keeps the goal, the milestones and the other sessions in order.</p> : (
+            <Rows label="Managers">
+              {workstream.managers.map((entry) => (
+                <Row
+                  key={entry.sessionId}
+                  title={entry.title}
+                  note={entry.hostLabel}
+                  onOpen={() => openPortfolioThread(entry.sessionId)}
+                  state={entry.running ? <StateWord tone="working" live>Running</StateWord> : undefined}
+                  actions={<WithTooltip label="No longer a manager"><Button variant="ghost" size="icon-xs" disabled={busy === "manager"} aria-label={`Remove ${entry.title} as manager`} onClick={() => void act("manager", () => removeWorkstreamManager(workstream.id, entry.sessionId))}><X /></Button></WithTooltip>}
+                />
+              ))}
+            </Rows>
+          )}
+          <Facts
+            className="mt-4"
+            facts={[
+              { label: "Priority", value: `${workstream.rank}${workstream.priorityBasis ? `, ${workstream.priorityBasis}` : ""}` },
+              workstream.quotaShareTarget != null && { label: "Share of the limits", value: `${Math.round(workstream.quotaShareTarget * (workstream.quotaShareTarget <= 1 ? 100 : 1))}% of a week` },
+              workstream.agentHoursTotal > 0 && { label: "Agent time", value: `${formatAgentHours(workstream.agentHoursTotal)} this week, ${formatAgentHours(workstream.agentHoursToday)} today` },
+              workstream.shippedThisWeek > 0 && { label: "Finished", value: `${workstream.shippedThisWeek} this week` },
+              workstream.providerMix.length > 0 && { label: "Models", value: workstream.providerMix.map((share) => `${share.label} ${share.pct}%`).join(", ") },
+            ]}
+          />
+        </Section>
+      </Page>
     </div>
   );
 }

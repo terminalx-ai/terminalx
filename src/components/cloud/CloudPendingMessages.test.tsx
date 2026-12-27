@@ -150,7 +150,7 @@ describe("CloudPendingMessages (P0-8 & P2)", () => {
     // Newly sent waiting message renders as a normal user bubble (sending-message), NOT a dashed queued card.
     const sending = screen.getByTestId("sending-message");
     expect(sending.textContent).toContain("Ship the fix");
-    expect(sending.textContent).toContain("Resuming the workspace…");
+    expect(sending.textContent).toContain("Waking the VM…");
     expect(sending.textContent).not.toContain("Queued");
     expect(sending.querySelector(".prompt-bubble")).not.toBeNull();
 

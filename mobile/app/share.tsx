@@ -29,7 +29,6 @@ import { useApp } from "@mobile/state/AppProvider";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
-import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme } from "@mobile/ui/theme";
 
 type ShareTargetChoice =
@@ -173,8 +172,7 @@ export default function ShareTargetScreen() {
   }, [activeSessions, selectedKey]);
 
   const hostName = app.activeHost ? hostDisplayName(app.activeHost) : "This computer";
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
+  const accentSoft = palette.selected;
 
   const dismiss = () => {
     if (typeof router.canGoBack === "function" && router.canGoBack()) {
@@ -291,7 +289,7 @@ export default function ShareTargetScreen() {
                     <View
                       key={url}
                       testID="share-url-chip"
-                      style={[styles.chip, { backgroundColor: palette.raised }]}
+                      style={[styles.chip]}
                     >
                       <LinkIcon size={12} color={palette.info} />
                       <Text
@@ -303,7 +301,7 @@ export default function ShareTargetScreen() {
                     </View>
                   ))}
                   {intent.text ? (
-                    <View style={[styles.chip, { backgroundColor: palette.raised }]}>
+                    <View style={[styles.chip]}>
                       <FileText size={12} color={palette.muted} />
                       <Text style={[styles.chipText, { color: palette.muted }]}>
                         {intent.textTruncated ? "Snippet (trimmed)" : "Snippet"}
@@ -316,7 +314,7 @@ export default function ShareTargetScreen() {
                       <View
                         key={`${att.name}-${idx}`}
                         testID={`share-attachment-chip-${idx}`}
-                        style={[styles.chip, { backgroundColor: palette.raised }]}
+                        style={[styles.chip]}
                       >
                         {att.kind === "image" ? (
                           <ImageIcon size={12} color={palette.accent} />
@@ -337,7 +335,7 @@ export default function ShareTargetScreen() {
                 {intent.droppedCount > 0 ? (
                   <View
                     testID="share-dropped-notice"
-                    style={[styles.droppedPill, { backgroundColor: warningSoft }]}
+                    style={[styles.droppedPill]}
                   >
                     <Text style={[styles.droppedText, { color: palette.warning }]}>
                       {`${intent.droppedCount} unsupported or oversized ${intent.droppedCount === 1 ? "item was" : "items were"} skipped for safety.`}
@@ -492,24 +490,19 @@ const styles = StyleSheet.create({
   iconWrap: {
     width: 32,
     height: 32,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   payloadTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   payloadSub: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  chip: {
-    flexDirection: "row",
+  chip: { flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
-    maxWidth: "100%",
-  },
+    maxWidth: "100%" },
   chipText: { fontSize: 12, fontWeight: "500", flexShrink: 1 },
-  droppedPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  droppedPill: {  },
   droppedText: { fontSize: 12, fontWeight: "500" },
   targetRow: {
     minHeight: 56,

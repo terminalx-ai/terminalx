@@ -364,7 +364,7 @@ afterEach(() => {
 });
 
 describe("PRO-632 Cloud Composer Parity (32.01)", () => {
-  it("supports Photo Library, Take Photo (launchCameraAsync), Choose File, and Paste Image attachments and sends them live", async () => {
+  it("supports Photo library, Take photo (launchCameraAsync), Choose file, and Paste image attachments and sends them live", async () => {
     const { session } = makeWorld({ hasAttachments: true });
     mocks.launchImageLibraryAsync.mockResolvedValueOnce({
       canceled: false,
@@ -383,24 +383,24 @@ describe("PRO-632 Cloud Composer Parity (32.01)", () => {
     await page.press(page.byId("cloud-attach-button"));
     expect(page.byId("cloud-attachment-sources")).not.toBeNull();
 
-    // Photo Library
+    // Photo library
     await page.press(page.byId("cloud-attach-photos"));
     expect(mocks.launchImageLibraryAsync).toHaveBeenCalledTimes(1);
     expect(page.byId("cloud-attachments-preview")!.textContent).toContain("1 / 8 attached");
 
-    // Take Photo via launchCameraAsync
+    // Take photo via launchCameraAsync
     await page.press(page.byId("cloud-attach-button"));
     await page.press(page.byId("cloud-attach-camera"));
     expect(mocks.launchCameraAsync).toHaveBeenCalledTimes(1);
     expect(page.byId("cloud-attachments-preview")!.textContent).toContain("2 / 8 attached");
 
-    // Choose File
+    // Choose file
     await page.press(page.byId("cloud-attach-button"));
     await page.press(page.byId("cloud-attach-files"));
     expect(mocks.getDocumentAsync).toHaveBeenCalledTimes(1);
     expect(page.byId("cloud-attachments-preview")!.textContent).toContain("3 / 8 attached");
 
-    // Paste Image
+    // Paste image
     await page.press(page.byId("cloud-attach-button"));
     await page.press(page.byId("cloud-attach-paste"));
     expect(mocks.clipboardGetImage).toHaveBeenCalledTimes(1);
@@ -449,7 +449,7 @@ describe("PRO-632 Cloud Composer Parity (32.01)", () => {
     expect(mocks.catalog.start).not.toHaveBeenCalled();
   });
 
-  it("wires OS Speech-to-Text Dictation (useDictation + Waveform) with keep and cancel flows", async () => {
+  it("wires OS speech-to-Text Dictation (useDictation + Waveform) with keep and cancel flows", async () => {
     makeWorld();
     await page.show(<CloudWorkspaceScreen />);
 
@@ -482,7 +482,7 @@ describe("PRO-632 Cloud Composer Parity (32.01)", () => {
     expect((page.container.querySelector("input") as HTMLInputElement).value).toBe("Existing run tests");
   });
 
-  it("gates Model/Effort/Permission Mode controls on hasSessionControls + driver/manager and enforces non-Bypass policy", async () => {
+  it("gates Model/Effort/Permission mode controls on hasSessionControls + driver/manager and enforces non-Bypass policy", async () => {
     const { session } = makeWorld({ hasSessionControls: true, role: "manager" });
     await page.show(<CloudWorkspaceScreen />);
 
@@ -575,7 +575,7 @@ describe("PRO-632 Cloud Chat <-> Terminal & Wake Confirmation (32.02)", () => {
     await page.press(page.byId("cloud-stopped-terminal-button"));
     const sheet = page.byId("cloud-wake-sheet");
     expect(sheet).not.toBeNull();
-    expect(sheet!.textContent).toContain("Start this workspace?");
+    expect(sheet!.textContent).toContain("Wake this VM?");
     expect(sheet!.textContent).toContain("Acme Engineering");
     expect(page.byId("cloud-wake-hourly-rate")!.textContent).toContain("$0.180 / hr");
     expect(page.byId("cloud-wake-autostop")!.textContent).toContain("30 minutes");
@@ -606,10 +606,10 @@ describe("PRO-632 Workspace Settings, Snapshots & Archive/Unarchive (32.03)", ()
     const openSettings = vi.fn();
     const actions = workspaceActions({ catalog: mocks.catalog, item, openDelete, openSettings });
     expect(actions.map((a) => a.label)).toEqual([
-      "Workspace settings",
-      "Stop workspace",
-      "Archive workspace",
-      "Delete workspace…",
+      "VM settings",
+      "Stop VM",
+      "Archive VM",
+      "Delete VM…",
     ]);
 
     // Triggering Archive confirms via Alert before calling API
@@ -623,8 +623,8 @@ describe("PRO-632 Workspace Settings, Snapshots & Archive/Unarchive (32.03)", ()
     // Archived workspace offers Unarchive workspace instead of Archive
     const archivedItem = { ...item, workspace: { ...item.workspace, state: "archived" } };
     const archivedActions = workspaceActions({ catalog: mocks.catalog, item: archivedItem, openDelete, openSettings });
-    expect(archivedActions.map((a) => a.label)).toContain("Unarchive workspace");
-    expect(archivedActions.map((a) => a.label)).not.toContain("Archive workspace");
+    expect(archivedActions.map((a) => a.label)).toContain("Unarchive VM");
+    expect(archivedActions.map((a) => a.label)).not.toContain("Archive VM");
 
     // Non-managers get no actions
     const driverItem = { ...item, workspace: { ...item.workspace, you: { role: "driver" as const, canApprove: false } } };
@@ -635,7 +635,7 @@ describe("PRO-632 Workspace Settings, Snapshots & Archive/Unarchive (32.03)", ()
     api.updatesWorkspaceSettings.mockReturnValue(false);
     api.listsWorkspaceSnapshots.mockReturnValue(false);
     const legacyActions = workspaceActions({ catalog: mocks.catalog, item, openDelete, openSettings });
-    expect(legacyActions.map((a) => a.label)).toEqual(["Stop workspace", "Delete workspace…"]);
+    expect(legacyActions.map((a) => a.label)).toEqual(["Stop VM", "Delete VM…"]);
   });
 
   it("renders CloudWorkspaceSettingsSheet with idle timeout, machine size price impact preview, repos, snapshots, and archive confirmation", async () => {
@@ -713,7 +713,7 @@ describe("PRO-632 Workspace Settings, Snapshots & Archive/Unarchive (32.03)", ()
         workspace={workspace}
         organizationName="Acme Engineering"
         actionLabel="Open live terminal"
-        confirmLabel="Start workspace & open terminal"
+        confirmLabel="Wake VM & open terminal"
         onConfirm={vi.fn()}
         onClose={vi.fn()}
       />,
@@ -727,7 +727,7 @@ describe("PRO-632 Workspace Settings, Snapshots & Archive/Unarchive (32.03)", ()
         workspace={workspace}
         organizationName="Acme Engineering"
         actionLabel="Open live terminal"
-        confirmLabel="Start workspace & open terminal"
+        confirmLabel="Wake VM & open terminal"
         onConfirm={vi.fn()}
         onClose={vi.fn()}
       />,

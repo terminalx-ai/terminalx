@@ -120,7 +120,7 @@ vi.mock("@/components/bots/BotDuties", () => ({ BotDuties: ({ bot }: { bot: Bot 
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./BotSettings", () => ({ BotSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div> }));
 vi.mock("@/components/settings/BotDetailSettings", () => ({
-  BotDetailSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div>,
+  BotDetailSettings: ({ bot, part }: { bot: Bot; part?: string | null }) => <div data-testid="bot-settings" data-part={part ?? ""}>{bot.id}</div>,
 }));
 vi.mock("./BotMenu", () => ({ BotMenu: ({ bot }: { bot: Bot }) => <button type="button" data-testid="bot-menu">{bot.name}'s menu</button> }));
 vi.mock("./BotItemPage", () => ({
@@ -178,7 +178,8 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
-  it("renders single-row header with Home tab pill + hover card, BotHomeEmptyState, and 4-tab Right Sidebar (Home, Connectors, Chats, Files)", async () => {
+  it("has the bot's name, menu and new chat in one row, something to begin with in an empty chat, and a panel that repeats none of it", async () => {
+    mocks.sessions = { ...mocks.sessions, sessions: [{ ...home, tabs: [{ id: "home-t" }], activeTab: "home-t" } as SessionEntry, other, started] };
     view();
     const header = screen.getByTestId("bot-header");
     expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
@@ -186,31 +187,27 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(header.className).toContain("h-(--titlebar-h)");
     expect(header.className).not.toMatch(/\bh-(9|10|12)\b/);
     expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
-    expect(within(header).getByTestId("bot-header-session").textContent).toBe("Home");
+    // The home chat is the bot itself: only another chat is named beside it.
+    expect(within(header).queryByTestId("bot-header-session")).toBeNull();
+    expect(within(header).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
 
-    // Hovering the Home tab pill opens the bot info card.
-    fireEvent.mouseEnter(within(header).getByTestId("bot-home-tab-pill"));
-    const popover = screen.getByTestId("bot-home-tab-popover");
-    expect(popover.textContent).toContain("Home: the bot's main chat. Its memory, automations and requests from others land here.");
-    fireEvent.mouseLeave(within(header).getByTestId("bot-home-tab-pill"));
-    expect(screen.queryByTestId("bot-home-tab-popover")).toBeNull();
-
-    // Inner SessionView header is hidden so there is no stacked double header; empty state shows the welcome card.
-    const sessionView = screen.getByTestId("session-view");
-    expect(sessionView.dataset.hideHeader).toBe("true");
+    // Inner SessionView header is hidden so there is no stacked double header.
+    expect(screen.getByTestId("session-view").dataset.hideHeader).toBe("true");
     const emptyState = screen.getByTestId("bot-home-empty-state");
-    expect(emptyState.textContent).toContain("Atlas");
-    expect(emptyState.textContent).toContain("Your new bot · runs your Claude Code");
-    expect(emptyState.textContent).toContain("Create bot");
-    expect(emptyState.textContent).toContain("Start Claude Code");
-    expect(emptyState.textContent).toContain("First message");
+    expect(emptyState.textContent).toContain("Tell Atlas what you need");
+    expect(emptyState.textContent).toContain("CTO, running on Claude Code");
+    // A starter goes in the message box, to be changed or sent.
+    fireEvent.click(within(emptyState).getAllByTestId("bot-starter")[0]);
+    const { getDraft } = await import("@/lib/drafts");
+    expect(getDraft("home-t")).toBe("What can you do for me here?");
 
-    // 4-tab Right Sidebar + Bot identity header with BotMenu.
     const panel = screen.getByTestId("bot-inspector-panel");
-    expect(within(panel).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
-    const tabs = within(panel).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Home", "Connectors", "Chats", "Files"]);
-    expect(within(panel).getByTestId("inspector-no-items").textContent).toContain("No items yet");
+    expect(within(panel).queryByTestId("bot-menu")).toBeNull();
+    expect(within(panel).getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual(["Work", "Chats", "Apps", "Setup"]);
+    expect(within(panel).getByTestId("inspector-no-items").textContent).toContain("Nothing in hand");
+    act(() => within(panel).getByTestId("inspector-tab-home").focus());
+    fireEvent.keyDown(within(panel).getByTestId("inspector-tab-home"), { key: "ArrowRight" });
+    expect(within(panel).getByTestId("inspector-tab-chats").getAttribute("aria-selected")).toBe("true");
 
     fireEvent.click(within(header).getByTestId("bot-back-team"));
     expect(mocks.showBotsTeam).toHaveBeenCalled();
@@ -222,14 +219,14 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     fireEvent.click(screen.getByTestId("bot-inspector-toggle"));
     expect(screen.queryByTestId("bot-inspector-panel")).toBeNull();
 
-    // Legacy "setup" request maps cleanly to the Files tab.
+    // Legacy "setup" request maps cleanly to the Setup tab.
     act(() => openBotInspector("b1", "setup"));
     expect(await screen.findByTestId("bot-inspector-panel")).toBeTruthy();
     expect(screen.getByTestId("inspector-tab-files").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("inspector-setup")).toBeTruthy();
   });
 
-  it("shows collapsible top Needs you bar with 1-click recommended answer and Inspect opening BotItemPage", async () => {
+  it("asks what needs the person once, in the band over the chat, with the recommended answer and the item a press away", async () => {
     const askingItem: BotItem = {
       number: 14, title: "Move macOS CI", state: "needsYou", askedBy: "owner", addedBy: "b1",
       created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z", spentUsd: 1.25,
@@ -249,6 +246,9 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     // Top Needs you bar: 1-click recommended answer
     const bar = screen.getByTestId("bot-needs-you-bar");
     expect(bar.textContent).toContain("Approve runner migration?");
+    // The panel beside it lists the item as work, not the question again.
+    expect(within(screen.getByTestId("bot-inspector-panel")).queryByText("Approve runner migration?")).toBeNull();
+    expect(screen.getByTestId("inspector-item-row").textContent).toContain("needs you");
     fireEvent.click(within(bar).getByTestId("bot-needs-you-quick-answer"));
     await waitFor(() => expect(mocks.answerBotItem).toHaveBeenCalledWith("b1", 14, { answer: 1 }, "q14"));
 
@@ -299,7 +299,7 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(screen.getByTestId("session-view").dataset.noNewTab).toBe("true");
   });
 
-  it("shows Automations section on Home tab with inline switch, live Running badge, S-17 quarantine warning, Run, quiet hours, and Calendar link", async () => {
+  it("lists its duties with a switch and Run on each, says which runs now and which waits to be checked, and links to the calendar", async () => {
     const runningDuty: Automation = {
       id: "d1", name: "CI Watch", enabled: true, projectPath: "/bots/b1", harness: "claude", model: "", mode: "bypassPermissions",
       prompt: "Check CI", workspace: "newWorktree", reuseSession: false, archiveOnComplete: false, keepLatestRunVisible: false,
@@ -327,14 +327,14 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     const rows = screen.getAllByTestId("inspector-duty-row");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByTestId("inspector-duty-running").textContent).toContain("Running");
-    expect(within(rows[1]).getByTestId("inspector-duty-quarantined").textContent).toContain("Quarantined");
+    expect(within(rows[1]).getByTestId("inspector-duty-quarantined").textContent).toBe("Check its command first");
     expect((within(rows[1]).getByTestId("inspector-duty-run") as HTMLButtonElement).disabled).toBe(true);
 
     // Inline toggle & Run
     fireEvent.click(within(rows[0]).getByTestId("inspector-duty-switch"));
     await waitFor(() => expect(mocks.dutySwitch).toHaveBeenCalledWith("b1", "d1", false));
-    fireEvent.click(within(rows[0]).getByTestId("inspector-duty-run"));
-    await waitFor(() => expect(mocks.dutyRun).toHaveBeenCalledWith("b1", "d1"));
+    // One that runs already is not started again.
+    expect((within(rows[0]).getByTestId("inspector-duty-run") as HTMLButtonElement).disabled).toBe(true);
 
     // Quiet hours summary & Calendar button
     expect((await screen.findByTestId("inspector-quiet-hours")).textContent).toContain("22:00–07:00");
@@ -346,29 +346,50 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(await screen.findByTestId("bot-duties")).toBeTruthy();
   });
 
-  it("shows Files tab cards and opens Role/Memory, Team Brief, and Settings drawers", async () => {
+  it("runs a duty now from its row", async () => {
+    const duty = {
+      id: "d1", name: "CI Watch", enabled: true, projectPath: "/bots/b1", harness: "claude", model: "", mode: "bypassPermissions",
+      prompt: "Check CI", workspace: "newWorktree", reuseSession: false, archiveOnComplete: false, keepLatestRunVisible: false,
+      schedule: { kind: "cron", cron: "*/15 * * * *", weekdays: [], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" },
+      missedRunGraceMinutes: 30, nextRunAt: "2026-11-20T10:15:00Z", created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z",
+      bot: { id: "b1", reportsTo: "terminalx" },
+    } as Automation;
+    mocks.automations = { loaded: true, automations: [duty], runs: {}, loadingRuns: {}, issueStates: {} };
+    view();
+    fireEvent.click(screen.getByTestId("inspector-duty-run"));
+    await waitFor(() => expect(mocks.dutyRun).toHaveBeenCalledWith("b1", "d1"));
+  });
+
+  it("shows how it is set up, each line opening where it is read and changed", async () => {
     mocks.bots = { ...mocks.bots, unreadable: 2, bots: [{ ...atlas, access: "someday", runsOn: "cloud:w1" }] };
     view();
 
     fireEvent.click(screen.getByTestId("inspector-tab-files"));
     expect(await screen.findByText(/42 \/ 200 lines/)).toBeTruthy();
-    expect(screen.getByTestId("inspector-secret-hygiene").textContent).toContain("clean");
+    // Only a possible secret is worth a word about secrets.
+    expect(screen.queryByTestId("inspector-secret-hygiene")).toBeNull();
     expect(screen.getByTestId("inspector-setup-access").textContent).toContain("someday (read and report here)");
     expect(screen.getByTestId("inspector-setup-runs-on").textContent).toContain("cloud:w1");
 
-    fireEvent.click(screen.getByTestId("inspector-role-edit"));
+    fireEvent.click(screen.getByTestId("inspector-setup-role"));
     expect((await screen.findByTestId("bot-role-memory")).textContent).toBe("b1 of 1, 2 unreadable");
     fireEvent.click(screen.getByTestId("bot-drawer-close"));
 
     fireEvent.click(screen.getByTestId("inspector-open-settings"));
     expect((await screen.findByTestId("bot-settings")).textContent).toBe("b1");
+    expect(screen.getByTestId("bot-settings").dataset.part).toBe("");
+    fireEvent.click(screen.getByTestId("bot-drawer-close"));
+
+    fireEvent.click(screen.getByTestId("inspector-setup-runs-on"));
+    expect((await screen.findByTestId("bot-settings")).dataset.part).toBe("computer");
   });
 
-  it("shows channel source pill in header and lists mention chats with source on Chats tab", () => {
+  it("names the open chat and where it came from in the header, and lists mention chats with source on Chats tab", () => {
     const mentioned = session("mentioned", { bot: { id: "b1" }, title: "acme/app#7: Move CI", botChannel: { kind: "github", label: "acme/app#7", url: "https://github.com/acme/app/pull/7#c1" } });
     mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
     view("mentioned");
-    expect(screen.getByTestId("bot-header-source").textContent).toContain("GitHub");
+    expect(screen.getByTestId("bot-header-source").dataset.source).toBe("github");
+    expect(screen.getByTestId("bot-header-session").textContent).toBe("acme/app#7: Move CI");
     fireEvent.click(screen.getByTestId("inspector-tab-chats"));
     const chats = within(screen.getByRole("region", { name: "Chats with Atlas" }));
     const source = chats.getByTestId("bot-chat-source");

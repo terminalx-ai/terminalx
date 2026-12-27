@@ -76,10 +76,10 @@ export function GuardedDeleteModal({
 
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
+  const warningSoft = "transparent";
   const warningBorder = paletteTint(palette.warning, "54") ?? palette.border;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
-  const successSoft = paletteTint(palette.success, "24") ?? palette.raised;
+  const infoSoft = "transparent";
+  const successSoft = "transparent";
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
@@ -100,7 +100,7 @@ export function GuardedDeleteModal({
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             {/* Header with Warning Badge */}
             <View style={styles.header}>
-              <View style={[styles.iconBox, { backgroundColor: dangerSoft, borderColor: dangerBorder }]}>
+              <View style={[styles.iconBox, { borderColor: dangerBorder }]}>
                 <ShieldAlert size={22} color={palette.danger} />
               </View>
               <View style={styles.headerCopy}>
@@ -154,9 +154,9 @@ export function GuardedDeleteModal({
                 >
                   <View style={styles.safetyHeader}>
                     <Text style={[styles.safetyHeading, { color: palette.warning }]}>
-                      WORKTREE SAFETY CHECK
+                      Worktree safety check
                     </Text>
-                    <View style={[styles.warningCountPill, { backgroundColor: warningSoft }]}>
+                    <View style={[styles.warningCountPill]}>
                       <Text style={[styles.warningCountText, { color: palette.warning }]}>
                         {safety.warnings.length === 1 ? "1 warning" : `${safety.warnings.length} warnings`}
                       </Text>
@@ -186,7 +186,7 @@ export function GuardedDeleteModal({
                       </View>
                       <View style={styles.rowCopy}>
                         <View style={styles.prLine}>
-                          <Text style={[styles.rowTitle, { color: palette.ink }]}>Open Pull Request</Text>
+                          <Text style={[styles.rowTitle, { color: palette.ink }]}>Open pull request</Text>
                           <Pressable
                             testID="delete-open-pr-badge"
                             accessibilityRole="link"
@@ -281,11 +281,11 @@ export function GuardedDeleteModal({
                   styles.deleteButton,
                   {
                     backgroundColor: palette.danger,
-                    opacity: deleteDisabled ? 0.42 : pressed ? 0.78 : 1,
+                    opacity: deleteDisabled ? 0.42 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
-                <Trash2 size={17} color="#ffffff" />
+                <Trash2 size={17} color={palette.page} />
                 <Text style={styles.deleteButtonText}>{deleteLabel}</Text>
               </Pressable>
               {onSkip ? <Button label="Skip this session" kind="secondary" disabled={deleting || loadingPreflight} onPress={onSkip} /> : null}
@@ -315,7 +315,7 @@ const styles = StyleSheet.create({
   },
   card: {
     maxHeight: "88%",
-    borderRadius: 24,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -331,7 +331,7 @@ const styles = StyleSheet.create({
   iconBox: {
     width: 42,
     height: 42,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
@@ -348,14 +348,14 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   sessionName: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "500",
-    lineHeight: 19,
+    lineHeight: 20,
   },
   branch: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontFamily: MONO,
-    lineHeight: 17,
+    lineHeight: 18,
   },
   meta: {
     fontSize: 12,
@@ -366,14 +366,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     padding: 14,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
   },
   loadingText: {
-    fontSize: 14,
+    fontSize: 15,
   },
   safetyCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 10,
@@ -385,17 +385,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   safetyHeading: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.6,
   },
-  warningCountPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  warningCountPill: {  },
   warningCountText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -421,7 +416,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   rowTitle: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -438,10 +433,10 @@ const styles = StyleSheet.create({
   prBadge: {
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: 8,
   },
   prBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontFamily: MONO,
   },
@@ -463,7 +458,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
     padding: 14,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
   },
   confirmCopy: {
@@ -472,9 +467,9 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   confirmTitle: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
-    lineHeight: 19,
+    lineHeight: 20,
   },
   confirmDetail: {
     fontSize: 12,
@@ -490,7 +485,7 @@ const styles = StyleSheet.create({
   },
   deleteButton: {
     minHeight: 46,
-    borderRadius: 13,
+    borderRadius: 12,
     paddingHorizontal: 16,
     paddingVertical: 10,
     flexDirection: "row",
@@ -500,7 +495,7 @@ const styles = StyleSheet.create({
   },
   deleteButtonText: {
     color: "#ffffff",
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: "600",
   },
 });

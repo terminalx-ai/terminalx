@@ -40,7 +40,7 @@ describe("Notifications are off for TerminalX", () => {
     expect(card.querySelector("[data-notifications-off-icon]")!.getAttribute("class")).toContain("text-warning");
   });
 
-  it("opens the app's own page under System Settings › Notifications on macOS", async () => {
+  it("opens the app's own page under System Settings → Notifications on macOS", async () => {
     window.__TERMINALX_PLATFORM__ = "macos";
     render(<NotificationsOffCard />);
     raise();
@@ -54,11 +54,11 @@ describe("Notifications are off for TerminalX", () => {
     window.__TERMINALX_PLATFORM__ = "windows";
     render(<NotificationsOffCard />);
     raise();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Notification Settings" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open notification settings" })); });
     expect(mocks.openUrl).toHaveBeenCalledWith("ms-settings:notifications");
 
     mocks.openUrl.mockRejectedValueOnce(new Error("blocked"));
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Notification Settings" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open notification settings" })); });
     expect(screen.getByRole("status").textContent).toContain("Could not open Windows Settings");
   });
 
@@ -67,7 +67,7 @@ describe("Notifications are off for TerminalX", () => {
     render(<NotificationsOffCard />);
     raise();
     expect(screen.queryByRole("button", { name: /Open .*Settings/ })).toBeNull();
-    expect(screen.getByRole("alert").textContent).toContain("desktop environment’s Settings › Notifications");
+    expect(screen.getByRole("alert").textContent).toContain("desktop environment’s Settings → Notifications");
   });
 
   it("\"Not now\" hides it for the rest of the run", () => {
@@ -88,6 +88,15 @@ describe("Notifications are off for TerminalX", () => {
     expect(notificationsOffHidden()).toBe(false);
     raise("Another session");
     expect(screen.getByRole("alert").textContent).toContain("“Another session”");
+  });
+
+  it("says what notifications are for while the system asks, and leaves the answer to the system", () => {
+    window.__TERMINALX_PLATFORM__ = "macos";
+    render(<NotificationsOffCard />);
+    act(() => showNotificationsOff({ sessionId: "s1", sessionTitle: "Fix login", asking: true }));
+    expect(screen.getByRole("status").textContent).toContain("“Fix login” needs you. Allow notifications");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Settings/ })).toBeNull();
   });
 
   it("speaks of a session without a title", () => {
@@ -113,7 +122,7 @@ describe("NotificationSettingsStatusCard (PRO-607 Settings → Notifications)", 
     expect(alert.textContent).toContain("System notifications are off for TerminalX");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Open System Notification Settings" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open system notification settings" }));
     });
     expect(mocks.openUrl).toHaveBeenCalledWith(
       "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.terminalx.next",
@@ -137,16 +146,16 @@ describe("NotificationSettingsStatusCard (PRO-607 Settings → Notifications)", 
     mocks.invoke.mockResolvedValue(undefined);
     render(
       <NotificationSettingsStatusCard
-        status={{ permission: "granted", doNotDisturb: false, settingsDeepLinkSupported: true }}
+        status={{ permission: "denied", doNotDisturb: false, settingsDeepLinkSupported: true }}
       />,
     );
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Open System Notification Settings" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open system notification settings" }));
     });
     expect(mocks.invoke).toHaveBeenCalledWith("open_notification_settings");
   });
 
-  it("renders crisp status pills for denied, ask, DND, and granted notification states", () => {
+  it("says what stands in the way, and nothing once notifications are allowed", () => {
     window.__TERMINALX_PLATFORM__ = "macos";
     const { rerender } = render(
       <NotificationSettingsStatusCard
@@ -160,7 +169,9 @@ describe("NotificationSettingsStatusCard (PRO-607 Settings → Notifications)", 
         status={{ permission: "ask", doNotDisturb: false, settingsDeepLinkSupported: true }}
       />,
     );
-    expect(screen.getByRole("status").querySelector("[data-notification-status-pill]")?.textContent).toBe("Not set");
+    // Not asked yet is how everybody starts: no pill, only what will happen.
+    expect(screen.getByRole("status").querySelector("[data-notification-status-pill]")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("will ask you once");
 
     rerender(
       <NotificationSettingsStatusCard
@@ -174,6 +185,8 @@ describe("NotificationSettingsStatusCard (PRO-607 Settings → Notifications)", 
         status={{ permission: "granted", doNotDisturb: false, settingsDeepLinkSupported: true }}
       />,
     );
-    expect(screen.getByRole("status").querySelector("[data-notification-status-pill]")?.textContent).toBe("Allowed");
+    // Allowed is what the switch beside it already says.
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

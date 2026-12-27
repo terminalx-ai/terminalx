@@ -91,8 +91,8 @@ function ArtifactThumbnail({
           />
         ) : (
           <>
-            <Play className="size-6 text-accent" />
-            <span className="font-mono text-2xs uppercase">VIDEO</span>
+            <Play className="size-6" />
+            <span className="text-xs">Video</span>
           </>
         )}
       </div>
@@ -103,7 +103,7 @@ function ArtifactThumbnail({
     return (
       <div className="flex h-28 w-full flex-col items-center justify-center gap-1 border-b border-hairline bg-well text-muted-foreground">
         <FileText className="size-6 text-destructive/80" />
-        <span className="font-mono text-2xs uppercase">PDF</span>
+        <span className="font-mono text-xs">PDF</span>
       </div>
     );
   }
@@ -122,7 +122,7 @@ function ArtifactThumbnail({
   if ((artifact.kind === "markdown" || artifact.kind === "text") && content?.text) {
     return (
       <div className="h-28 w-full overflow-hidden border-b border-hairline bg-well p-2.5 text-left">
-        <pre className="line-clamp-6 whitespace-pre-wrap font-mono text-3xs leading-relaxed text-muted-foreground">
+        <pre className="line-clamp-6 whitespace-pre-wrap font-mono text-xs leading-relaxed text-muted-foreground">
           {content.text.slice(0, 400)}
         </pre>
       </div>
@@ -265,8 +265,8 @@ export function LocalArtifactsTab({
         <span>{uploading ? "Adding artifact…" : "Drop HTML, images or PDFs"}</span>
       </button>
 
-      {artifacts.length > 1 && (
-        <div className="mt-2.5 flex h-8 shrink-0 items-center gap-2 rounded-full border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
+      {(artifacts.length > 8 || query) && (
+        <div className="mt-2.5 flex h-8 shrink-0 items-center gap-2 rounded-[10px] border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
           <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
           <input
             type="text"
@@ -282,7 +282,7 @@ export function LocalArtifactsTab({
               type="button"
               aria-label="Clear artifact filter"
               onClick={() => setQuery("")}
-              className="grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-veil-strong hover:text-foreground"
+              className="grid size-4 shrink-0 place-items-center rounded-[10px] text-faint hover:bg-veil-strong hover:text-foreground"
             >
               <X aria-hidden className="size-3" />
             </button>
@@ -291,7 +291,7 @@ export function LocalArtifactsTab({
       )}
 
       {(dropError || error) && (
-        <p role="alert" className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-xs text-destructive">
           {dropError ?? error}
         </p>
       )}
@@ -305,7 +305,7 @@ export function LocalArtifactsTab({
           {[0, 1].map((slot) => (
             <div
               key={slot}
-              className="overflow-hidden rounded-xl border border-hairline bg-card shadow-surface"
+              className="overflow-hidden rounded-xl border border-hairline bg-card"
             >
               <div className="h-28 w-full animate-pulse border-b border-hairline bg-well" />
               <div className="space-y-1.5 p-2.5">
@@ -320,18 +320,13 @@ export function LocalArtifactsTab({
           className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
           data-testid="artifacts-empty"
         >
-          <span
-            aria-hidden
-            className="grid size-10 place-items-center rounded-xl border border-hairline bg-veil-raised text-muted-foreground"
-          >
-            <FileCode2 className="size-5" />
-          </span>
-          <p className="mt-3 text-xs font-medium text-foreground">Nothing published yet</p>
-          <p className="mt-1 max-w-64 text-xs leading-relaxed text-muted-foreground">
-            Pages an agent publishes for this session appear here with sandboxed previews.
+          <FileCode2 aria-hidden className="size-6 text-faint" />
+          <p className="mt-4 text-base font-medium text-foreground">Nothing published yet</p>
+          <p className="mt-1 max-w-[46ch] text-sm text-muted-foreground">
+            Pages, images and PDFs an agent publishes for this session appear here, ready to open. Ask it for one, or have it run:
           </p>
           <pre
-            className="mt-3 w-full max-w-64 overflow-x-auto rounded-lg border border-hairline bg-well px-3 py-2 text-left font-mono text-2xs leading-relaxed text-muted-foreground"
+            className="mt-3 max-w-full overflow-x-auto rounded-lg border border-hairline bg-well px-3 py-2 text-left font-mono text-xs leading-relaxed text-muted-foreground"
             data-testid="artifacts-publish-hint"
           >
             {PUBLISH_HINT}
@@ -358,7 +353,7 @@ export function LocalArtifactsTab({
               type="button"
               onClick={() => openCard(artifact)}
               data-testid={`artifact-card-${artifact.slug}`}
-              className="group flex flex-col overflow-hidden rounded-xl border border-hairline bg-card text-left shadow-surface outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              className="group flex flex-col overflow-hidden rounded-xl border border-hairline text-left outline-none transition-colors hover:bg-veil focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               <ArtifactThumbnail sessionId={sessionId} artifact={artifact} />
               <div className="flex flex-col gap-1 p-2.5">
@@ -367,13 +362,13 @@ export function LocalArtifactsTab({
                     {artifact.title}
                   </span>
                   <span
-                    className="shrink-0 rounded bg-veil-strong px-1.5 py-0.5 font-mono text-3xs text-muted-foreground tabular-nums"
+                    className="shrink-0 text-xs text-muted-foreground tabular-nums"
                     data-testid={`artifact-version-${artifact.slug}`}
                   >
                     v{artifact.latestVersion}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 text-2xs text-faint">
+                <div className="flex items-center gap-1.5 text-xs text-faint">
                   <span className="shrink-0">{formatArtifactTime(artifact.updatedAt)}</span>
                   {artifact.sourceTabTitle && (
                     <>

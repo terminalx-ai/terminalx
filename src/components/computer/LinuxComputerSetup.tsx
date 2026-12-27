@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
+import { StateWord } from "@/components/ui/page";
+import { InlineError } from "@/components/ui/SurfaceState";
 import { LinuxRuntimeInstaller } from "./LinuxRuntimeInstaller";
 import { LocalVmSetup } from "@/components/localVm/LocalVmSetup";
 import { reconcileLocalVmState, useLocalVmState } from "@/components/localVm/useLocalVmState";
@@ -36,20 +39,28 @@ export function LinuxComputerSetup({ target }: { target: Extract<ComputerTarget,
     setAttachment(result);
     return result;
   }
-  return <section aria-label="Linux runtime and account setup" className="space-y-3 rounded border border-border p-3">
-    <h4>Linux task setup</h4>
-    <p className="break-all">{target.runtime} · {target.id}</p>
-    <p>Desktop tools and task execution share exclusive ownership. Finish or resolve the current workflow before changing routes.</p>
-    <Button size="xs" variant="outline" disabled={busy} onClick={() => void run("Inspecting attachment", () => ownership())}>Inspect desktop ownership</Button>
-    {attachment ? <p role="status">{attachment.status === "unreserved" ? "No retained desktop reservation. Task and account readiness are checked separately." : attachment.status === "released" ? "Reservation released. The previous desktop action outcome remains unknown; no input was replayed." : attachment.detail}</p> : null}
-    {attachment?.status === "releaseAvailable" && attachment.markerDigest ? <div className="space-y-2">
-      <label className="flex gap-2"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />Retain the unknown action history and release this exact container reservation after a fresh exit check.</label>
-      <Button size="xs" disabled={busy || !confirmed} onClick={() => void run("Reconciling attachment", () => ownership(true))}>Reconcile confirmed container exit</Button>
-    </div> : null}
-    {environment ? <LocalVmSetup key={`${environment.id}:${environment.generation}`} environment={environment}
-      disabled={busy || state?.enabled !== true} hasActiveTasks={Object.values(state?.tasks ?? {}).some((task) => task.target.environmentId === environment.id && !taskFinished(task.status))}
-      run={run} /> : <p>{state ? matches.length > 1 ? "Several retained runtime bindings match this container. Resolve their identity before setup." : "No verified task runtime profile is enrolled for this exact container. A verified native Linux profile is required before installation. Desktop attachment remains available; task setup cannot be completed until a matching Linux artifact and dedicated guest account are prepared." : "Reading retained Linux runtime bindings…"}</p>}
-    {state && !environment && matches.length === 0 ? <LinuxRuntimeInstaller key={computerKey(container)} target={container} enabled={state.enabled === true} onEnrolled={reconcileLocalVmState} /> : null}
-    {failure || error ? <p role="alert">{failure || error}</p> : null}
+  const held = attachment?.status === "releaseAvailable" || attachment?.status === "fenced";
+  return <section aria-label="Linux setup" className="space-y-5 pt-3">
+    <div className="space-y-2">
+      <h4 className="text-sm font-medium text-foreground">Who is using it</h4>
+      <p className="break-all text-muted-foreground">{target.runtime} · <span className="font-mono">{target.id.slice(0, 12)}</span>. One agent at a time: its desktop, or a task. Let the current one finish before you change it.</p>
+      {attachment ? <div role="status" className="space-y-1">
+        <StateWord tone={held ? "attention" : "done"}>{held ? "Held" : attachment.status === "released" ? "Let go" : "Free"}</StateWord>
+        <p className="text-muted-foreground">{attachment.status === "unreserved" ? "Nothing holds this desktop. Tasks and accounts are checked on their own." : attachment.status === "released" ? "The desktop is free. Whether its last action went through is still unknown; nothing was sent again." : attachment.detail}</p>
+      </div> : null}
+      {attachment?.status === "releaseAvailable" && attachment.markerDigest ? <div className="space-y-2">
+        <Checkbox checked={confirmed} onChange={setConfirmed} label="Let go of this container" className="shrink items-start [&>span:first-child]:mt-0.5">Let go of this one container, once a new check shows it has stopped. The record of its last action is kept.</Checkbox>
+        <Button size="sm" variant="secondary" busy={busy && confirmed} disabled={busy || !confirmed} onClick={() => void run("Reconciling attachment", () => ownership(true))}>Let go of the desktop</Button>
+      </div> : null}
+      <Button size="sm" variant={attachment ? "ghost" : "secondary"} className={attachment ? "-ms-2.5" : undefined} disabled={busy} onClick={() => void run("Inspecting attachment", () => ownership())}>{attachment ? "Check again" : "Check who is using it"}</Button>
+    </div>
+    <div className="space-y-2">
+      <h4 className="text-sm font-medium text-foreground">Running tasks in it</h4>
+      {environment ? <LocalVmSetup key={`${environment.id}:${environment.generation}`} environment={environment}
+        disabled={busy || state?.enabled !== true} hasActiveTasks={Object.values(state?.tasks ?? {}).some((task) => task.target.environmentId === environment.id && !taskFinished(task.status))}
+        run={run} /> : <p className="text-muted-foreground">{state ? matches.length > 1 ? "Several saved setups match this container. Remove the ones you don’t use, then come back." : "This container is not set up for tasks yet. Its desktop can be used without it." : "Reading the saved setups…"}</p>}
+      {state && !environment && matches.length === 0 ? <LinuxRuntimeInstaller key={computerKey(container)} target={container} enabled={state.enabled === true} onEnrolled={reconcileLocalVmState} /> : null}
+    </div>
+    {failure || error ? <InlineError>{failure || error}</InlineError> : null}
   </section>;
 }

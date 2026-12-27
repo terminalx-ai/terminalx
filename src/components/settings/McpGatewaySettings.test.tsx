@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountStatus } from "@/lib/api";
 import {
@@ -211,12 +212,13 @@ describe("MCP Gateway client validation", () => {
 describe("McpGatewaySettings", () => {
   it("starts collapsed when disabled and expands smoothly when toggled on", async () => {
     const { container } = render(<McpGatewaySettings />);
-    const toggle = await screen.findByRole("switch", { name: "Enable Executor MCP Gateway" });
+    openFolds();
+    const toggle = await screen.findByRole("switch", { name: "Use an MCP gateway" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.getByText("Off", { selector: "section *" })).toBeTruthy();
     const details = container.querySelector("details") as HTMLDetailsElement;
     expect(details.open).toBe(false);
-    expect(screen.getByText("Configure…")).toBeTruthy();
+    expect(screen.getByText("Its settings")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
 
     fireEvent.click(toggle);
@@ -227,7 +229,7 @@ describe("McpGatewaySettings", () => {
       ]),
     );
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText("Enabled")).toBeTruthy();
+    expect(screen.getByText("On", { selector: "section *" })).toBeTruthy();
     expect(details.open).toBe(true);
     expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy();
   });
@@ -235,6 +237,7 @@ describe("McpGatewaySettings", () => {
   it("saves and clears OS Keychain tokens and keys placeholder off selected profile", async () => {
     currentView = makeView({ enabled: true, defaultProfile: "work" }, { hasDefaultToken: true, profileTokens: { work: false } });
     render(<McpGatewaySettings />);
+    openFolds();
     const tokenField = (await screen.findByLabelText("Gateway bearer token")) as HTMLInputElement;
     expect(tokenField.type).toBe("password");
     expect(tokenField.placeholder).toBe("Saved · paste to replace");
@@ -263,16 +266,17 @@ describe("McpGatewaySettings", () => {
       expect(calls).toContainEqual(["mcp_gateway_clear_token", { profile: "work" }]),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear default" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() =>
       expect(calls).toContainEqual(["mcp_gateway_clear_token", { profile: null }]),
     );
-    expect(screen.getByText(/Default token: Not set/)).toBeTruthy();
+    expect(screen.getByText("No token yet")).toBeTruthy();
   });
 
   it("validates reserved server names inline and tests gateway connectivity", async () => {
     currentView = makeView({ enabled: true });
     render(<McpGatewaySettings />);
+    openFolds();
     const serverInput = await screen.findByLabelText("Gateway server name");
     fireEvent.change(serverInput, { target: { value: "terminalx" } });
     expect(screen.getByText(/reserved by TerminalX/i)).toBeTruthy();
@@ -295,12 +299,13 @@ describe("McpGatewaySettings", () => {
   it("adds and removes per-project and per-account overrides", async () => {
     currentView = makeView({ enabled: true });
     render(<McpGatewaySettings />);
-    await screen.findByRole("switch", { name: "Enable Executor MCP Gateway" });
+    openFolds();
+    await screen.findByRole("switch", { name: "Use an MCP gateway" });
 
-    fireEvent.change(screen.getByLabelText("Project overrides Project path"), {
+    fireEvent.change(screen.getByLabelText("By project Project path"), {
       target: { value: "/Users/dev/my-repo" },
     });
-    fireEvent.change(screen.getByLabelText("Project overrides profile"), {
+    fireEvent.change(screen.getByLabelText("By project profile"), {
       target: { value: "repo-prof" },
     });
     const addButtons = screen.getAllByRole("button", { name: "Add" });
@@ -320,7 +325,7 @@ describe("McpGatewaySettings", () => {
     );
     expect(screen.getByText("/Users/dev/my-repo")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove project overrides for /Users/dev/my-repo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove /Users/dev/my-repo" }));
     await waitFor(() =>
       expect(calls).toContainEqual([
         "mcp_gateway_save_config",
@@ -334,13 +339,13 @@ describe("Shared Loopback MCP Gateway card", () => {
   it("shows live loopback address, upstream count, active sessions, OAuth PKCE badge, and pooled upstreams", async () => {
     loopbackResponse = makeLoopbackStatus();
     render(<McpGatewaySettings />);
+    openFolds();
 
-    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
+    const card = await screen.findByRole("region", { name: "Servers all sessions share" });
     expect(await within(card).findByText("127.0.0.1:48210")).toBeTruthy();
     expect(within(card).getByTestId("loopback-gateway-state").textContent).toBe("Running");
     expect(within(card).getByTestId("loopback-shared-upstreams-count").textContent).toBe("2");
     expect(within(card).getByTestId("loopback-active-sessions-count").textContent).toBe("6");
-    expect(within(card).getByText("Centralized OAuth PKCE")).toBeTruthy();
     expect(within(card).getByText("github-enterprise")).toBeTruthy();
     expect(within(card).getByText("postgres-readonly")).toBeTruthy();
     expect(within(card).getByText("Streamable HTTP")).toBeTruthy();
@@ -367,7 +372,8 @@ describe("Shared Loopback MCP Gateway card", () => {
     ];
 
     render(<McpGatewaySettings />);
-    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
+    openFolds();
+    const card = await screen.findByRole("region", { name: "Servers all sessions share" });
     expect(await within(card).findByText("deploy-audit-mcp")).toBeTruthy();
 
     fireEvent.click(within(card).getByRole("button", { name: "Review" }));
@@ -405,18 +411,20 @@ describe("Shared Loopback MCP Gateway card", () => {
     });
 
     render(<McpGatewaySettings />);
-    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
-    expect(await within(card).findByText("Standby")).toBeTruthy();
-    expect(within(card).getByText(/No shared upstream MCP servers are active yet/i)).toBeTruthy();
+    openFolds();
+    const card = await screen.findByRole("region", { name: "Servers all sessions share" });
+    expect(await within(card).findByText("Waiting for a session")).toBeTruthy();
+    expect(within(card).getByText(/None are running/)).toBeTruthy();
   });
 
   it("renders graceful unavailable state when loopback RPC fails outside Tauri", async () => {
     loopbackResponse = new Error("Tauri runtime unavailable");
 
     render(<McpGatewaySettings />);
-    const card = await screen.findByRole("region", { name: "Shared Loopback MCP Gateway" });
-    expect(await within(card).findByText("Unavailable")).toBeTruthy();
-    expect(within(card).getByText(/available in the TerminalX desktop runtime/i)).toBeTruthy();
+    openFolds();
+    const card = await screen.findByRole("region", { name: "Servers all sessions share" });
+    expect(await within(card).findByText("Not available")).toBeTruthy();
+    expect(within(card).getByText(/Only the TerminalX app on a computer can say/)).toBeTruthy();
   });
 });
 
@@ -424,7 +432,8 @@ describe("McpSettings ungating", () => {
   it("shows MCP Gateway when signed out while keeping org-shared MCP servers gated", async () => {
     accountState.status = { state: "signed-out" } as AccountStatus;
     render(<McpSettings />);
-    expect(await screen.findByRole("switch", { name: "Enable Executor MCP Gateway" })).toBeTruthy();
+    openFolds();
+    expect(await screen.findByRole("switch", { name: "Use an MCP gateway" })).toBeTruthy();
     expect(screen.queryByRole("table", { name: "Installed MCP servers" })).toBeNull();
     expect(calls.some(([cmd]) => cmd === "mcp_servers")).toBe(false);
   });

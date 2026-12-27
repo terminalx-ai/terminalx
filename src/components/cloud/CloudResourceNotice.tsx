@@ -1,6 +1,6 @@
 import { AlertTriangle } from "@/icons";
 import { memoryNoticeText, storageNotice, useCloudResources } from "@/lib/cloudResources";
-import { cn } from "@/lib/cn";
+import { Band } from "@/components/ui/Band";
 
 /**
  * Says when the machine under a connected cloud workspace is running out of
@@ -16,35 +16,8 @@ export function CloudResourceNotice({ workspaceKey, turn = false, manage = false
   if (!storage && !memory) return null;
   return (
     <>
-      {storage && (
-        <Notice testId="cloud-storage-notice" level={storage.level} alert={storage.level === "full"}>
-          {storage.text}
-        </Notice>
-      )}
-      {memory && (
-        <Notice testId="cloud-memory-notice" level="low" alert={false}>
-          {memory}
-        </Notice>
-      )}
+      {storage && <Band data-testid="cloud-storage-notice" data-level={storage.level} role={storage.level === "full" ? "alert" : "status"} icon={AlertTriangle} tone={storage.level === "full" ? "failed" : "attention"} title={storage.text} />}
+      {memory && <Band data-testid="cloud-memory-notice" data-level="low" icon={AlertTriangle} tone="attention" title={memory} />}
     </>
-  );
-}
-
-function Notice({ testId, level, alert, children }: { testId: string; level: "low" | "full"; alert: boolean; children: string }) {
-  return (
-    <div
-      className={cn(
-        "flex shrink-0 items-start gap-2 border-b px-4 py-1.5 text-xs",
-        level === "full"
-          ? "border-destructive/30 bg-destructive/10 text-destructive"
-          : "border-warning/30 bg-warning/10 text-foreground",
-      )}
-      role={alert ? "alert" : "status"}
-      data-testid={testId}
-      data-level={level}
-    >
-      <AlertTriangle aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", level === "low" && "text-warning")} />
-      <span className="min-w-0">{children}</span>
-    </div>
   );
 }

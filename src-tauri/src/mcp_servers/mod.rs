@@ -1,4 +1,4 @@
-//! Settings › MCP (PRO-239, designs 10.09–10.18): the MCP servers Claude Code
+//! Settings → MCP servers (PRO-239, designs 10.09–10.18): the MCP servers Claude Code
 //! and Codex on this Mac can call, kept by TerminalX and written into each
 //! agent's own file.
 //!
@@ -462,7 +462,7 @@ fn client_secret_account(key: &str) -> String {
 
 // ------------------------------------------------------------------ dependencies
 
-/// Settings › MCP's variables in the environment store (tests stand in a map).
+/// Settings → MCP servers's variables in the environment store (tests stand in a map).
 pub(crate) trait Vars: Send + Sync {
     fn replace(&self, set: &[(String, String)], remove: &BTreeSet<String>) -> Result<()>;
     fn values(&self) -> Result<BTreeMap<String, String>>;
@@ -510,9 +510,9 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 fn read_state(deps: &Deps) -> Result<State> {
     let path = deps.root.join(FILE);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("Settings › MCP's list could not be read."),
+        Ok(bytes) => serde_json::from_slice(&bytes).context("Settings → MCP servers's list could not be read."),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(error) => Err(error).context("Settings › MCP's list could not be read."),
+        Err(error) => Err(error).context("Settings → MCP servers's list could not be read."),
     }
 }
 
@@ -823,7 +823,7 @@ pub(crate) fn validate(input: &Input) -> Result<Target> {
     let target = parse_target(&input.target)?;
     ensure!(input.agents.claude_code || input.agents.codex, "Install it for Claude Code, Codex or both.");
     if matches!(target, Target::Command { .. }) {
-        ensure!(input.auth == Auth::None, "A local command takes no authentication; give it its keys in Settings › Environment.");
+        ensure!(input.auth == Auth::None, "A local command takes no authentication; give it its keys in Settings → Secrets and variables.");
         ensure!(input.organization.is_none(), "Only a URL server can be shared with an organization.");
     }
     if input.organization.is_some() && input.key.is_none() {

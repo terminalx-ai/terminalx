@@ -138,7 +138,7 @@ describe("the workspace's page", () => {
     await world({ state: "attention-required" }, { state: "failed", stage: "bootstrapping", cancelable: false, errorCode: "bootstrap_failed" });
     await show(<CloudWorkspaceScreen />);
     expect(byId("launch-head")!.textContent).toBe("The launch failed");
-    await act(async () => { button("Delete workspace…")!.click(); });
+    await act(async () => { button("Delete VM…")!.click(); });
     expect(mocks.router.push).toHaveBeenCalledWith({ pathname: "/cloud/delete", params: { orgId: "org-1", workspaceId: "ws-9" } });
   });
 
@@ -154,9 +154,9 @@ describe("the workspace's page", () => {
     await show(<CloudWorkspaceScreen />);
     expect(button("Sharing")).toBeDefined();
     expect(byId("workspace-state-line")!.textContent).toMatch(/ · Manager$/);
-    await act(async () => { button("Workspace actions")!.click(); });
+    await act(async () => { button("VM actions")!.click(); });
     const [sheet, choose] = mocks.sheet.mock.calls[0];
-    expect(sheet.options).toEqual(["Stop workspace", "Delete workspace…", "Cancel"]);
+    expect(sheet.options).toEqual(["Stop VM", "Delete VM…", "Cancel"]);
     expect(sheet.destructiveButtonIndex).toEqual([1]);
     await act(async () => { choose(1); });
     expect(mocks.router.push).toHaveBeenCalledWith({ pathname: "/cloud/delete", params: { orgId: "org-1", workspaceId: "ws-9" } });
@@ -165,13 +165,13 @@ describe("the workspace's page", () => {
   it("offers no such button to someone who does not manage the workspace", async () => {
     await world({ you: { role: "driver", canApprove: true, canManageShares: false } });
     await show(<CloudWorkspaceScreen />);
-    expect(button("Workspace actions")).toBeUndefined();
+    expect(button("VM actions")).toBeUndefined();
   });
 
   it("says the workspace is stopping where the composer was", async () => {
     await world({}, { type: "lifecycle", action: "suspend", state: "running", cancelable: false });
     await show(<CloudWorkspaceScreen />);
-    expect(byId("stop-bar")!.textContent).toBe("Stopping the workspace…Saving the workspace, then suspending the machine.Stopping…");
+    expect(byId("stop-bar")!.textContent).toBe("Stopping the VM…Saving the VM, then suspending the machine.Stopping…");
     expect(button("Stopping…")!.disabled).toBe(true);
     expect(container.querySelector("input")).toBeNull();
   });
@@ -183,7 +183,7 @@ describe("the workspace's page", () => {
     await act(async () => { button("Retry stop")!.click(); });
     await pass();
     expect(service.sent("POST", "/cloud-workspaces/ws-9/suspend")).toHaveLength(1);
-    expect(byId("stop-bar")!.textContent).toContain("Stopping the workspace…");
+    expect(byId("stop-bar")!.textContent).toContain("Stopping the VM…");
   });
 });
 
@@ -191,7 +191,7 @@ describe("the Cloud tab", () => {
   it("launches from + beside the title", async () => {
     await world({});
     await show(<CloudScreen />);
-    await act(async () => { button("New workspace")!.click(); });
+    await act(async () => { button("New VM")!.click(); });
     expect(mocks.router.push).toHaveBeenCalledWith("/cloud/new");
   });
 });

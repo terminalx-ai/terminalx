@@ -53,7 +53,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 vi.mock("@/lib/models", async (original) => ({
   ...(await original<typeof import("@/lib/models")>()),
-  PERMISSION_MODES: [{ id: "bypassPermissions", label: "Bypass permissions", hint: "" }],
+  PERMISSION_MODES: [{ id: "bypassPermissions", label: "Full access", hint: "" }],
   refreshModels: vi.fn(),
   useModels: (harness: string) => models.filter((m) => m.harness === harness),
 }));
@@ -207,7 +207,7 @@ describe("the Issues view for a cloud project", () => {
     try {
       await openIssue();
       expect(screen.getByRole("button", { name: "Start session" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Orchestrate" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Plan a run" })).toBeNull();
     } finally {
       resetExperimentalSettingsForTests();
     }
@@ -219,7 +219,7 @@ describe("the Issues view for a cloud project", () => {
     // No worktree switch and no merge switch: the issue gets a worktree, and a person merges.
     expect(screen.queryByRole("switch", { name: "Start issue in a new worktree" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Merge automatically when the review is addressed" })).toBeNull();
-    expect(screen.getByTestId("issue-start-row").textContent).toContain("433-carry-issue-sessions-on· cloud workspace");
+    expect(screen.getByTestId("issue-start-card").textContent).toContain("433-carry-issue-sessions-on, a new branch in one of the project's cloud VMs");
     expect(screen.getByTestId("issue-cloud-pipeline").textContent).toContain("you merge it here");
 
     fireEvent.click(screen.getByRole("button", { name: "Start session" }));
@@ -320,7 +320,7 @@ describe("the Issues view for a cloud project", () => {
     try {
       await openIssue();
       expect((screen.getByRole("button", { name: "Start session" }) as HTMLButtonElement).disabled).toBe(true);
-      expect(screen.getByText(/no longer selected for cloud workspaces/)).toBeTruthy();
+      expect(screen.getByText(/no longer selected for cloud VMs/)).toBeTruthy();
     } finally {
       (cloudProject as { selected: boolean }).selected = true;
     }
@@ -375,12 +375,15 @@ it("counts a successful cloud start before claims or lists arrive and opens it f
   expect(openCloudSession).toHaveBeenCalledWith("cloud:org-a:ws-1:s1", undefined);
   expect(cloudStart.startInWorkspace).toHaveBeenCalledTimes(1);
   const choose = async (label: string) => {
-    fireEvent.pointerDown(screen.getByRole("button", { name: /^Working: / }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Working on it: / }));
+    fireEvent.click(await screen.findByRole("radio", { name: label }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   };
-  await choose("Only mine");
+  await choose("Me");
   expect(await row()).toBeTruthy();
-  await choose("Hide issues someone is working on");
+  await choose("Nobody yet");
   await waitFor(() => expect(screen.queryByRole("button", { name: /#433.*Carry issue sessions on/ })).toBeNull());
 });
 

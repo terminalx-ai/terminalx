@@ -2,9 +2,9 @@
  * PRO-635: Worktree Files `+` Create Menu & File Row Action Sheet (Superdesign 35.03b).
  *
  * Supports:
- * - `"create"` mode: New File (`fs.write` with `expectedMtimeMs: null`) & New Folder (`fs.mkdir`)
+ * - `"create"` mode: New file (`fs.write` with `expectedMtimeMs: null`) & New folder (`fs.mkdir`)
  * - `"actions"` mode: Rename (`fs.rename`), Delete with confirmation (`fs.delete`),
- *   and Share / Export via React Native `Share` safely guarded for tests.
+ *   and Share / export via React Native `Share` safely guarded for tests.
  */
 import { useEffect, useState } from "react";
 import {
@@ -189,7 +189,7 @@ export function WorktreeFileActionsSheet({
         <View style={[styles.header, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
           <View style={styles.headerMeta}>
             <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>
-              {mode === "create" ? "Add to Worktree" : entry?.name}
+              {mode === "create" ? "Add to worktree" : entry?.name}
             </Text>
             <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
               {mode === "create"
@@ -199,7 +199,7 @@ export function WorktreeFileActionsSheet({
                 : entry?.path}
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close file actions"
             onPress={onClose}
@@ -225,9 +225,9 @@ export function WorktreeFileActionsSheet({
           {mode === "create" ? (
             <>
               <View style={[styles.segmentBar, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="tab"
-                  accessibilityLabel="New File"
+                  accessibilityLabel="New file"
                   accessibilityState={{ selected: createKind === "file" }}
                   onPress={() => setCreateKind("file")}
                   style={[
@@ -239,12 +239,12 @@ export function WorktreeFileActionsSheet({
                 >
                   <FilePlus size={14} color={createKind === "file" ? palette.accent : palette.muted} />
                   <Text style={[styles.segmentText, { color: createKind === "file" ? palette.ink : palette.muted }]}>
-                    New File
+                    New file
                   </Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="tab"
-                  accessibilityLabel="New Folder"
+                  accessibilityLabel="New folder"
                   accessibilityState={{ selected: createKind === "folder" }}
                   onPress={() => setCreateKind("folder")}
                   style={[
@@ -256,14 +256,14 @@ export function WorktreeFileActionsSheet({
                 >
                   <FolderPlus size={14} color={createKind === "folder" ? palette.accent : palette.muted} />
                   <Text style={[styles.segmentText, { color: createKind === "folder" ? palette.ink : palette.muted }]}>
-                    New Folder
+                    New folder
                   </Text>
                 </Pressable>
               </View>
 
               <View style={styles.field}>
                 <Text style={[styles.label, { color: palette.muted }]}>
-                  {createKind === "file" ? "FILE NAME OR RELATIVE PATH" : "FOLDER NAME OR RELATIVE PATH"}
+                  {createKind === "file" ? "File name or relative path" : "Folder name or relative path"}
                 </Text>
                 <TextInput
                   accessibilityLabel={createKind === "file" ? "New file path" : "New folder path"}
@@ -285,7 +285,7 @@ export function WorktreeFileActionsSheet({
 
               {createKind === "file" ? (
                 <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.muted }]}>INITIAL CONTENT (OPTIONAL)</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>Initial content (optional)</Text>
                   <TextInput
                     accessibilityLabel="New file content"
                     value={initialContent}
@@ -347,7 +347,7 @@ export function WorktreeFileActionsSheet({
                   >
                     <Share2 size={15} color={palette.info} />
                     <Text style={[styles.actionRowText, { color: palette.ink }]}>
-                      {sharing ? "Preparing share…" : "Share / Export"}
+                      {sharing ? "Preparing share…" : "Share / export"}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -355,7 +355,7 @@ export function WorktreeFileActionsSheet({
 
               {renameMode && mutations.canMutate ? (
                 <View style={[styles.renameCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                  <Text style={[styles.label, { color: palette.muted }]}>NEW PATH</Text>
+                  <Text style={[styles.label, { color: palette.muted }]}>New path</Text>
                   <TextInput
                     accessibilityLabel="Rename target path"
                     value={renameTarget}
@@ -368,7 +368,7 @@ export function WorktreeFileActionsSheet({
                     ]}
                   />
                   <View style={styles.inlineRow}>
-                    <Pressable
+                    <Pressable hitSlop={2}
                       accessibilityRole="button"
                       accessibilityLabel="Cancel rename"
                       onPress={() => setRenameMode(false)}
@@ -376,7 +376,7 @@ export function WorktreeFileActionsSheet({
                     >
                       <Text style={[styles.secondaryBtnText, { color: palette.ink }]}>Cancel</Text>
                     </Pressable>
-                    <Pressable
+                    <Pressable hitSlop={2}
                       accessibilityRole="button"
                       accessibilityLabel="Save rename"
                       disabled={mutations.busy}
@@ -405,7 +405,7 @@ export function WorktreeFileActionsSheet({
                       Removes this {entry.kind === "directory" ? "folder and its contents" : "file"} from the worktree immediately.
                     </Text>
                     <View style={styles.inlineRow}>
-                      <Pressable
+                      <Pressable hitSlop={2}
                         accessibilityRole="button"
                         accessibilityLabel="Cancel delete"
                         onPress={() => setConfirmDelete(false)}
@@ -413,14 +413,14 @@ export function WorktreeFileActionsSheet({
                       >
                         <Text style={[styles.secondaryBtnText, { color: palette.ink }]}>Cancel</Text>
                       </Pressable>
-                      <Pressable
+                      <Pressable hitSlop={2}
                         accessibilityRole="button"
                         accessibilityLabel={`Confirm delete ${entry.name}`}
                         disabled={mutations.busy}
                         onPress={() => void handleDelete()}
                         style={[styles.dangerBtn, { backgroundColor: palette.danger, opacity: mutations.busy ? 0.6 : 1 }]}
                       >
-                        <Trash2 size={14} color="#ffffff" />
+                        <Trash2 size={14} color={palette.page} />
                         <Text style={styles.dangerBtnText}>
                           {entry.kind === "directory" ? "Delete folder" : "Delete file"}
                         </Text>
@@ -467,8 +467,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerMeta: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15.5, fontWeight: "600", fontFamily: MONO_FONT },
-  subtitle: { fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 1 },
+  title: { fontSize: 15, fontWeight: "600", fontFamily: MONO_FONT },
+  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -480,7 +480,7 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   errorBox: { padding: 11, borderRadius: 12, borderWidth: 1 },
-  errorText: { fontSize: 12.5, fontWeight: "500" },
+  errorText: { fontSize: 13, fontWeight: "500" },
   segmentBar: {
     flexDirection: "row",
     gap: 6,
@@ -491,7 +491,7 @@ const styles = StyleSheet.create({
   segmentBtn: {
     flex: 1,
     minHeight: 38,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
     flexDirection: "row",
@@ -501,12 +501,12 @@ const styles = StyleSheet.create({
   },
   segmentText: { fontSize: 13, fontWeight: "600" },
   field: { gap: 6 },
-  label: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  label: { fontSize: 12, fontWeight: "600" },
   input: {
     minHeight: 42,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     fontFamily: MONO_FONT,
     fontSize: 13,
@@ -515,10 +515,10 @@ const styles = StyleSheet.create({
     minHeight: 110,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     fontFamily: MONO_FONT,
-    fontSize: 12.5,
+    fontSize: 13,
     textAlignVertical: "top",
   },
   primaryBtn: {
@@ -528,7 +528,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 16,
   },
-  primaryBtnText: { fontSize: 14, fontWeight: "600" },
+  primaryBtnText: { fontSize: 15, fontWeight: "600" },
   actionCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -541,7 +541,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 13,
   },
-  actionRowText: { fontSize: 14, fontWeight: "500" },
+  actionRowText: { fontSize: 15, fontWeight: "500" },
   renameCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -557,7 +557,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  secondaryBtnText: { fontSize: 13.5, fontWeight: "600" },
+  secondaryBtnText: { fontSize: 13, fontWeight: "600" },
   saveRenameBtn: {
     flex: 1,
     minHeight: 40,
@@ -571,8 +571,8 @@ const styles = StyleSheet.create({
     padding: 13,
     gap: 10,
   },
-  deleteTitle: { fontSize: 14, fontWeight: "700" },
-  deleteBody: { fontSize: 12.5, lineHeight: 18 },
+  deleteTitle: { fontSize: 15, fontWeight: "600" },
+  deleteBody: { fontSize: 13, lineHeight: 18 },
   dangerBtn: {
     flex: 1,
     minHeight: 40,
@@ -582,7 +582,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  dangerBtnText: { color: "#ffffff", fontSize: 13.5, fontWeight: "600" },
+  dangerBtnText: { color: "#ffffff", fontSize: 13, fontWeight: "600" },
   deleteTriggerBtn: {
     minHeight: 44,
     borderRadius: 12,
@@ -592,5 +592,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  deleteTriggerText: { fontSize: 14, fontWeight: "600" },
+  deleteTriggerText: { fontSize: 15, fontWeight: "600" },
 });

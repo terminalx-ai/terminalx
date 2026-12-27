@@ -22,10 +22,10 @@ describe("sections behind an Experimental switch", () => {
     } finally { noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: false }); }
   });
 
-  it("offers Settings → MCP for local/gateway users even when signed out", () => {
+  it("offers Settings → MCP servers for local/gateway users even when signed out", () => {
     expect(settingsSectionOffered("mcp")).toBe(true);
     expect(PALETTE_SECTIONS.some((section) => section.id === "mcp")).toBe(true);
-    expect(SETTINGS_SECTIONS.mcp).toMatchObject({ title: "MCP", entry: "mcp.gatewayEnabled" });
+    expect(SETTINGS_SECTIONS.mcp).toMatchObject({ title: "MCP servers", entry: "mcp.servers" });
   });
 });
 

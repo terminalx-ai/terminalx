@@ -256,7 +256,7 @@ export function ArtifactPreviewSurface({
             data-testid="artifact-empty-state"
             className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
           >
-            <div className="flex size-9 items-center justify-center rounded-xl border border-hairline bg-card shadow-surface">
+            <div className="flex size-9 items-center justify-center rounded-xl border border-hairline bg-card">
               <FileCode2 aria-hidden className="size-4 text-muted-foreground" />
             </div>
             <div className="space-y-0.5">
@@ -310,7 +310,7 @@ export function ArtifactPreviewSurface({
               >
                 <div
                   className={cn(
-                    "inline-flex items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-surface",
+                    "inline-flex items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs text-muted-foreground",
                   )}
                 >
                   {timedOut ? <FileCode2 aria-hidden className="size-3.5 text-accent" /> : <ProcessingMark decorative />}

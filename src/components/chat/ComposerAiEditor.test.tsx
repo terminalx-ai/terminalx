@@ -157,7 +157,7 @@ describe("ComposerAiEditor", () => {
   });
 
   it("shows a Retry button when checking fails", async () => {
-    setup(() => Promise.reject("Sign in to Claude Code to use the AI Editor."));
+    setup(() => Promise.reject("Sign in to Claude Code to use the AI editor."));
     fireEvent.click(screen.getByTestId("ai-editor-run"));
     expect(await screen.findByText(/Sign in to Claude Code/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();

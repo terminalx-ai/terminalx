@@ -70,20 +70,20 @@ describe("a run that a ticket started", () => {
 describe("why a run waits", () => {
   it("says it as well when the server has given no reason yet, and keeps to the server's own words when it has some", () => {
     expect(ticketWhy(run({ phase: "queued" }))).toBe("Not looked at yet, or GitHub has not answered. The server looks once a minute.");
-    expect(ticketWhy(run({ phase: "queued", note: "Its workspace is being made." }))).toBe("Its workspace is being made.");
+    expect(ticketWhy(run({ phase: "queued", note: "Its VM is being made." }))).toBe("Its VM is being made.");
     expect(ticketWhy(run({ phase: "starting" }))).toBeNull();
   });
 
   it("says it for every reason of the contract", () => {
     const why = (waitReason: string) => ticketWhy(run({ phase: "queued", waitReason }));
     expect(why("parallel")).toContain("free place");
-    expect(why("running-limit")).toContain("organization has as many workspaces running");
+    expect(why("running-limit")).toContain("organization has as many VMs running");
     expect(why("daily-cap")).toContain("number of tickets for 24 hours");
     expect(why("provisioning-paused")).toContain("paused for the organization");
     expect(why("paused")).toBe("The automation is paused.");
     expect(why("ticket-held")).toBe("Somebody else is working on this ticket.");
     expect(ticketWhy(run({ phase: "queued", waitReason: "ticket-held", note: "The last run's VM is being switched off." }))).toBe("The last run's VM is being switched off.");
-    expect(why("workspace-limit")).toContain("no room for another workspace");
+    expect(why("workspace-limit")).toContain("no room for another VM");
   });
 
   it("names the cap that is reached, which the server says in the note", () => {
@@ -158,7 +158,7 @@ describe("what can be done with a run", () => {
 });
 
 it("says why a run ended, in plain words where this build has no sentence", () => {
-  expect(ticketEndText("github-cli-missing")).toBe("Its workspace has no GitHub CLI that can open a pull request, so the agent was not started.");
+  expect(ticketEndText("github-cli-missing")).toBe("Its VM has no GitHub CLI that can open a pull request, so the agent was not started.");
   expect(ticketEndText("stopped-by-user")).toBe("A person stopped it.");
   expect(ticketEndText("moon-phase")).toBe("Moon phase.");
 });
@@ -204,8 +204,8 @@ describe("what a ticket's VM does not get", () => {
 
   it("says what to do about a repository it could not work with, by name where there is one", () => {
     expect(repositoryRefusal("cloud_ticket_repository_not_connected", "acme/tools")).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
-    expect(repositoryRefusal("cloud_ticket_repository_not_connected")).toContain("Connect every private repository of this workspace through");
-    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This workspace does not contain acme/docs, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.");
+    expect(repositoryRefusal("cloud_ticket_repository_not_connected")).toContain("Connect every private repository of this VM through");
+    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This VM does not contain acme/docs, so its VMs could not work on those tickets. Choose another repository, or a VM that has it.");
     expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace")).toContain("does not contain that repository,");
     expect(repositoryRefusal("cloud_workspace_repository_verification_unavailable")).toContain("Try again in a moment");
     expect(repositoryRefusal("cloud_ticket_held")).toBeNull();

@@ -16,6 +16,7 @@ import {
   Send,
   Settings,
   Users,
+  PanelsTopLeft,
 } from "@/icons";
 import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import {
@@ -42,7 +43,7 @@ import {
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { pausedStatus, usePauseHeld } from "@/lib/botPause";
 import { pauseBot, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
-import { openBotInspector, openNewBotModal } from "@/lib/botsPage";
+import { openBotInspector, openNewBotModal, showBotsTeam } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
 import { openRenameSession } from "@/lib/dialogs";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -133,13 +134,15 @@ export function BotSourceIcon({ source, className }: { source: BotSessionSource;
 /**
  * The sidebar's Bots section (SuperDesign 45.01 / 45.05): each bot renders as an expandable parent
  * group matching Projects' grammar, with its active sessions indented beneath a subtle tree line.
- * Hidden while Settings → Experimental → Bots is off.
+ * Hidden while Settings → Bots is off.
  */
 export function BotsSidebarSection() {
   const on = useExperimentalSettings()?.bots === true;
   const skipped = useBotsSidebarSkipped();
   const store = useBotStore();
   if (!on) return null;
+  // With no bots there is nothing to list: New session and ⌘K both offer one, so the section waits for the first.
+  if (store.loaded && !store.error && store.bots.length === 0 && store.unreadable === 0) return null;
   if (skipped && store.bots.length === 0) return null;
   return <BotsList />;
 }
@@ -174,12 +177,17 @@ function BotsList() {
           )}
         </>
       }
-      actions={
-        <WithTooltip label="New Bot">
+      actions={<>
+        <WithTooltip label="All bots">
+          <Button variant="ghost" size="icon-xs" aria-label="All bots" className="text-faint" onClick={() => showBotsTeam()} data-testid="bots-sidebar-open">
+            <PanelsTopLeft />
+          </Button>
+        </WithTooltip>
+        <WithTooltip label="New bot">
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label="New Bot"
+            aria-label="New bot"
             className="text-faint"
             onClick={() => openNewBotModal()}
             data-testid="bots-sidebar-hire"
@@ -187,7 +195,7 @@ function BotsList() {
             <Plus />
           </Button>
         </WithTooltip>
-      }
+      </>}
     >
       {store.loaded && !store.error && store.bots.length === 0 && store.unreadable === 0 && (
         <div
@@ -204,7 +212,7 @@ function BotsList() {
               className="h-7 flex-1 justify-start gap-1.5 rounded-lg border border-hairline bg-card/60 px-2.5 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-card"
             >
               <Plus className="size-3.5 shrink-0" />
-              <span>New Bot</span>
+              <span>New bot</span>
             </Button>
             <Button
               variant="ghost"
@@ -337,11 +345,11 @@ function BotGroup({ bot }: { bot: Bot }) {
                   >
                     {bot.name}
                   </span>
-                  <span className="min-w-0 truncate text-2xs text-faint">{bot.roleTitle}</span>
+                  <span className="min-w-0 truncate text-xs text-faint">{bot.roleTitle}</span>
                 </span>
                 <span
                   className={cn(
-                    showStatusLine ? "truncate text-2xs leading-tight" : "sr-only",
+                    showStatusLine ? "truncate text-xs leading-tight" : "sr-only",
                     bot.paused
                       ? "text-warning"
                       : doing?.state === "waiting"
@@ -370,7 +378,7 @@ function BotGroup({ bot }: { bot: Bot }) {
             ) : asking > 0 ? (
               <span
                 className={cn(
-                  "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/15 px-1.5 font-mono text-2xs font-medium tabular-nums text-warning",
+                  "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/15 px-1.5 font-mono text-xs font-medium tabular-nums text-warning",
                   yieldsToRowActions,
                 )}
                 title={`${asking} need${asking === 1 ? "s" : ""} you`}
@@ -535,14 +543,14 @@ function BotSessionRow({
               <span data-testid="bot-session-title" className="min-w-0 flex-1 truncate text-xs">
                 {title}
               </span>
-              <span data-testid="bot-session-time" className="shrink-0 font-mono text-2xs tabular-nums text-faint">
+              <span data-testid="bot-session-time" className="shrink-0 font-mono text-xs tabular-nums text-faint">
                 {age}
               </span>
             </span>
             <span
               data-testid="bot-session-source"
               data-source={source}
-              className="flex w-full min-w-0 items-center gap-1 pl-5 text-2xs text-faint"
+              className="flex w-full min-w-0 items-center gap-1 pl-5 text-xs text-faint"
             >
               <BotSourceIcon source={source} className="size-2.5 shrink-0" />
               <span className="min-w-0 truncate">{channelDetail}</span>

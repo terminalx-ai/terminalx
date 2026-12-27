@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PRO-239: Settings → MCP in the desktop's WebKit, light and dark, 1440 wide
+// PRO-239: Settings → MCP servers in the desktop's WebKit, light and dark, 1440 wide
 // (designs 10.09–10.18): the Installed table, a search with no match, the
 // Recommended grid with its import cards, the "found no servers" state, and
 // the Add MCP server dialog with Bearer and OAuth's Advanced client identity.
@@ -82,13 +82,11 @@ try {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       const settings = page.getByRole("main", { name: "Settings", exact: true });
       const nav = settings.getByRole("navigation", { name: "Settings sections" });
-      await nav.getByRole("button", { name: "Models", exact: true }).click();
-      await settings.getByRole("tab", { name: "Agents", exact: true }).waitFor();
+      await nav.getByRole("button", { name: "MCP servers", exact: true }).click();
       if (!ready) {
         // The page is always there since 125e6e06b, for this computer's gateways; the servers wait for a ready organization.
-        await settings.getByRole("tab", { name: "MCP", exact: true }).click();
-        await settings.getByRole("heading", { name: "Executor MCP Gateway", exact: true }).waitFor();
-        const text = await settings.locator("section[aria-labelledby]").innerText();
+        await settings.getByRole("button", { name: "MCP gateway", exact: true }).waitFor();
+        const text = await settings.locator('[data-search-page="mcp"]').innerText();
         failed += report(`${mode}, 1440px, ${name}`, {
           "MCP lists no server and offers none while no organization is ready": installed.every((server) => !text.includes(server.name)) && (await settings.getByRole("tab", { name: "Recommended" }).count()) === 0 && (await settings.getByRole("button", { name: "Add MCP server" }).count()) === 0,
           "no browser errors": errors.length === 0,
@@ -96,8 +94,7 @@ try {
         await page.close();
         continue;
       }
-      await settings.getByRole("tab", { name: "MCP", exact: true }).click();
-      await settings.getByRole("heading", { name: "MCP", exact: true }).waitFor();
+      await settings.getByRole("heading", { name: "MCP servers", exact: true, level: 2 }).waitFor();
       if (installed.length) await settings.getByText(installed[0].name, { exact: true }).waitFor();
       // A local command is checked only when asked: ask, as the design shows it checked.
       if (installed.some((s) => s.name === "postgres-dev") && !dialog && !tab) {

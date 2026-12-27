@@ -1,6 +1,9 @@
 import "@testing-library/dom";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/components/ui/tooltip", () => ({
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+}));
 vi.mock("@/icons", () =>
   new Proxy(
     {},
@@ -15,6 +18,7 @@ vi.mock("@/icons", () =>
     },
   ),
 );
+import { answerConfirm, pendingConfirm } from "@/lib/confirm";
 import type { SwarmBoardState } from "@/lib/swarmBoard";
 import { SwarmBoardView, type SwarmRunHistoryItem } from "./SwarmBoardView";
 
@@ -93,6 +97,12 @@ afterEach(() => {
 });
 
 describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
+  /** The raw data is behind the header's menu: few come for it. */
+  const openRaw = () => {
+    fireEvent.pointerDown(screen.getByTestId("swarm-more"), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByTestId("swarm-tab-raw"));
+  };
+
   it("serializes only the latest snapshot when the Raw inspector is visible", () => {
     const serialize = vi.fn((revision: number) => ({ revision }));
     const view = (revision: number) => (
@@ -104,7 +114,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     const { rerender } = render(view(1));
     rerender(view(2));
     expect(serialize).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("swarm-tab-raw"));
+    openRaw();
     expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"revision": 2');
     rerender(view(3));
     expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"revision": 3');
@@ -114,27 +124,21 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(serialize).not.toHaveBeenCalled();
   });
 
-  it("defaults to Overview tab with clean 2-line header, GOAL, Running, Threads, and The team cards", () => {
+  it("opens on what the team is doing: the work, every task under its goal, and who is in it", () => {
     const onSelectWorker = vi.fn();
     render(<SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} />);
 
-    // Default active tab is Overview, with all 5 underline tabs present
     expect(screen.getByTestId("swarm-tab-overview").getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByTestId("swarm-tab-board").textContent).toContain("3");
-    expect(screen.getByTestId("swarm-tab-members").textContent).toContain("3");
-    expect(screen.getByTestId("swarm-tab-graph")).toBeTruthy();
-    expect(screen.getByTestId("swarm-tab-raw")).toBeTruthy();
+    // Only messages not read yet are counted: the other numbers change nothing anyone does next.
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Overview", "Messages2", "Agents", "Map"]);
     expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Live");
 
     // Clean header has no bloated status counter pills
     expect(screen.queryByTestId("swarm-status-counts")).toBeNull();
 
-    // Overview cards: GOAL, Running, Progress, Threads, The team
-    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain("GOAL");
-    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain(
-      "Phase 3 Delivery Swarm",
-    );
-    expect(screen.getByTestId("swarm-overview-running").textContent).toContain("Running");
+    // The goal is the header, said once.
+    expect(screen.getAllByText("Phase 3 Delivery Swarm")).toHaveLength(1);
+    expect(screen.getByTestId("swarm-overview-running").textContent).toContain("Working");
     expect(screen.getByTestId("swarm-overview-progress")).toBeTruthy();
     expect(screen.getByTestId("swarm-overview-thread-t-dag").textContent).toContain("Task DAG");
     expect(screen.getByTestId("swarm-overview-thread-t-rpc").textContent).toContain(
@@ -142,7 +146,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     );
 
     // The team featured card defaults to Coordinator; clicking worker tile selects it
-    expect(screen.getByTestId("swarm-team-featured").textContent).toContain("Coordinator");
+    expect(screen.getByTestId("swarm-team-featured").textContent).toContain("Main agent");
     const orchTile = screen.getByTestId("swarm-worker-card-p3-orchestration");
     expect(screen.getByTestId("swarm-worker-pulse-p3-orchestration").getAttribute("data-status-pinwheel")).toBe("working");
     fireEvent.click(orchTile);
@@ -155,8 +159,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
   it("renders structured Overview facts (revision, goal, threads, tasks, progress, notes, and host telemetry)", () => {
     const { rerender } = render(<SwarmBoardView state={mockBoardState} />);
 
-    // Expanding progress summary without published overview shows honest empty-tasks note
-    fireEvent.click(within(screen.getByTestId("swarm-overview-progress")).getByRole("button"));
+    // Without a published overview it says that no tasks are listed yet.
     expect(screen.getByTestId("swarm-overview-empty")).toBeTruthy();
 
     const stateWithOverview: SwarmBoardState = {
@@ -212,10 +215,12 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     };
 
     rerender(<SwarmBoardView state={stateWithOverview} />);
-    expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #4");
-    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain(
-      "Ship the Swarm Board",
-    );
+    expect(screen.queryByTestId("swarm-overview-empty")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Ship the Swarm Board");
+    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain("Overview, Live Roster, and Hive graph wired to host telemetry");
+    // The revision is for whoever asks: in the tooltip of the time.
+    expect(screen.getByTestId("swarm-overview-updated").title).toContain("revision 4");
+    expect(screen.getByTestId("swarm-overview-progress").textContent).toContain("0 of 3 done");
     expect(screen.getByTestId("swarm-overview-thread-th-ui").textContent).toContain(
       "Frontend Delivery",
     );
@@ -229,9 +234,9 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     const unstatedTask = screen.getByTestId("swarm-overview-task-task-unstated");
     expect(unstatedTask.getAttribute("data-task-state")).toBe("unspecified");
 
-    expect(screen.getByTestId("swarm-host-stats").textContent).toContain("14 tools");
+    expect(screen.getByTestId("swarm-host-stats").textContent).toBe("14 tool calls so far, 2 failed, 1 error.");
     expect(screen.getByTestId("swarm-host-tool-failures").textContent).toContain("2 failed");
-    expect(screen.getByTestId("swarm-host-errors").textContent).toContain("1 err");
+    expect(screen.getByTestId("swarm-host-errors").textContent).toContain("1 error");
   });
 
   it("renders full-width Board feed with collapsible filter popover, search, member chips, and on-demand reply composer", () => {
@@ -310,7 +315,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("active-mention-filter").textContent).toContain("@p3-rpc");
   });
 
-  it("supports Members tab single-column roster with Add Worker, Switch Model, and Kill controls", () => {
+  it("adds an agent, changes one's model, and stops one only once the person confirms", async () => {
     const onAddWorker = vi.fn();
     const onSwitchWorkerModel = vi.fn();
     const onKillWorker = vi.fn();
@@ -353,9 +358,9 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     // "share" works in the same checkout; only "branch" makes its own worktree.
     const workspaceSelect = screen.getByTestId("swarm-add-worker-workspace") as HTMLSelectElement;
     expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
-      ["inherit", "coordinator's checkout"],
-      ["share", "same checkout"],
-      ["branch", "own branch worktree"],
+      ["inherit", "The main agent’s folder"],
+      ["share", "One shared folder"],
+      ["branch", "Its own branch"],
     ]);
     fireEvent.change(workspaceSelect, {
       target: { value: "branch" },
@@ -378,7 +383,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     // Click p3-orchestration row to reveal Switch Model + workspace metadata
     fireEvent.click(within(orchRow).getByRole("button"));
     expect(screen.getByTestId("swarm-worker-workspace-p3-orchestration").textContent).toContain(
-      "same checkout",
+      "One shared folder",
     );
     fireEvent.click(screen.getByTestId("swarm-switch-model-btn-p3-orchestration"));
     fireEvent.click(screen.getByTestId("swarm-switch-model-picker-p3-orchestration"));
@@ -399,6 +404,10 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     const rpcRow = screen.getByTestId("swarm-member-row-p3-rpc");
     fireEvent.click(within(rpcRow).getByRole("button"));
     fireEvent.click(screen.getByTestId("swarm-kill-worker-btn-p3-rpc"));
+    // Stopping an agent cannot be taken back, so it is asked first.
+    await waitFor(() => expect(pendingConfirm()?.request.title).toBe("Stop @p3-rpc?"));
+    expect(onKillWorker).not.toHaveBeenCalled();
+    await act(async () => answerConfirm(pendingConfirm()!.id, "action"));
     expect(onKillWorker).toHaveBeenCalledWith("p3-rpc");
   });
 
@@ -512,7 +521,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("dag-node-tk-2")).toBeTruthy();
 
     // Raw tab renders members.json, board.jsonl, view.json + Copy button
-    fireEvent.click(screen.getByTestId("swarm-tab-raw"));
+    openRaw();
     expect(screen.getByTestId("swarm-raw-panel")).toBeTruthy();
     expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"swarmId": "swarm-1"');
     expect(screen.getByTestId("swarm-raw-copy")).toBeTruthy();
@@ -544,7 +553,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.queryByTestId("swarm-open-tab-btn-p3-rpc")).toBeNull();
   });
 
-  it("never shows active overview tasks under Running or with a spinner when their owner is killed, stopped, or done", () => {
+  it("never shows active overview tasks under Working or with a spinner when their owner is killed, stopped, or done", () => {
     const exitedSwarmState: SwarmBoardState = {
       ...mockBoardState,
       workers: [
@@ -624,7 +633,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-overview-task-task-done").getAttribute("data-task-state")).toBe("done");
   });
 
-  it("lists blocked tasks in their own Blocked group, not under Running", () => {
+  it("lists blocked tasks in their own Held up group, not under Working", () => {
     const state: SwarmBoardState = {
       ...mockBoardState,
       overview: {
@@ -656,7 +665,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-overview-running-count").textContent).toBe("1");
 
     const blocked = screen.getByTestId("swarm-overview-blocked");
-    expect(blocked.textContent).toContain("Blocked");
+    expect(blocked.textContent).toContain("Held up");
     expect(blocked.textContent).toContain("Verify RPC contract");
     expect(blocked.textContent).toContain("Waiting for schema");
     expect(screen.getByTestId("swarm-overview-blocked-count").textContent).toBe("1");
@@ -718,7 +727,8 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
       "Pick a release date",
     );
     expect(screen.getByTestId("swarm-overview-blocked-count").textContent).toBe("1");
-    expect(screen.getByTestId("swarm-overview-blocked").innerHTML).toContain("destructive");
+    // Held up by another agent is no fault: neutral, and not the person's to answer.
+    expect(screen.getByTestId("swarm-overview-blocked").innerHTML).not.toContain("text-warning");
   });
 
   it("rolls a thread whose open work waits on the person up to Needs you, and blocked still wins", () => {
@@ -749,12 +759,12 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     );
     const calm = screen.getByTestId("swarm-overview-thread-th-proof");
     expect(calm.textContent).toContain("Needs you");
-    expect(calm.textContent).not.toContain("Blocked");
+    expect(calm.textContent).not.toContain("Held up");
     expect(calm.innerHTML).toContain("warning");
     expect(calm.innerHTML).not.toContain("destructive");
     unmount();
 
-    render(
+    const { rerender } = render(
       <SwarmBoardView
         state={overviewWith([
           { id: "t-shots", title: "Approve the screenshots", owners: ["p3-rpc"], state: "needs_you" },
@@ -764,8 +774,13 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
       />,
     );
     const blocked = screen.getByTestId("swarm-overview-thread-th-proof");
-    expect(blocked.textContent).toContain("Blocked");
-    expect(blocked.innerHTML).toContain("destructive");
+    expect(blocked.textContent).toContain("Held up");
+    // Held up by another agent is not a fault, and not the person's to answer.
+    expect(within(blocked).getByText("Held up").className).toContain("text-muted-foreground");
+
+    rerender(<SwarmBoardView state={overviewWith([{ id: "t-build", title: "Build the app", owners: ["p3-rpc"], state: "failed" }])} />);
+    const failed = screen.getByTestId("swarm-overview-thread-th-proof");
+    expect(within(failed).getByText("Failed").className).toContain("text-destructive");
   });
 
   const withOverview = (
@@ -806,7 +821,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-overview-task-t-wait").innerHTML).not.toContain("destructive");
     expect(screen.getByTestId("swarm-overview-task-t-wait").innerHTML).not.toContain("warning");
     expect(container.querySelector(".animate-spin")).toBeNull();
-    expect(glyphOf("swarm-live-indicator")).toBe("stopped");
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toBe("Not live");
   });
 
   it("shows Needs you only while a question or approval is really pending, and waiting for your go otherwise", () => {
@@ -816,7 +831,7 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     ];
     const { unmount } = render(<SwarmBoardView state={withOverview(tasks)} />);
     const thread = screen.getByTestId("swarm-overview-thread-th-proof");
-    expect(thread.textContent).toContain("waiting for your go");
+    expect(thread.textContent).toContain("Waiting for your go");
     expect(thread.textContent).not.toContain("Needs you");
     expect(thread.innerHTML).not.toContain("warning");
     expect(screen.queryByTestId("swarm-overview-needs-you")).toBeNull();
@@ -927,11 +942,11 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.click(screen.getByLabelText("Jump to start"));
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("0 of 2");
 
-    fireEvent.click(screen.getByLabelText("Next post"));
+    fireEvent.click(screen.getByLabelText("Next message"));
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("1 of 2 · #1");
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+0s)");
 
-    fireEvent.click(screen.getByLabelText("Next post"));
+    fireEvent.click(screen.getByLabelText("Next message"));
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("2 of 2 · #2");
     expect(screen.getByTestId("swarm-replay-telemetry").textContent).toContain("(+1m 06s)");
 
@@ -1022,8 +1037,11 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     render(<SwarmBoardView state={richWorkersState} initialTab="members" />);
     const coordRow = screen.getByTestId("swarm-member-row-coordinator");
     expect(coordRow.querySelector('[data-agent-id="claude"]')).toBeTruthy();
-    expect(screen.getByTestId("swarm-worker-effort-coordinator").textContent).toBe("Extra High");
-    expect(screen.getByTestId("swarm-worker-target-coordinator").textContent).toBe("Local");
+    expect(screen.getByTestId("swarm-worker-effort-coordinator").textContent).toBe("Extra high");
+    // On this computer is where agents run unless said, so only another place is named.
+    expect(screen.queryByTestId("swarm-worker-target-coordinator")).toBeNull();
+    fireEvent.click(within(coordRow).getByRole("button"));
+    expect(screen.getByTestId("swarm-member-actions-coordinator").textContent).toContain("On this computer");
 
     const autoRow = screen.getByTestId("swarm-member-row-auto-worker");
     expect(autoRow.querySelector('[data-agent-id="codex"]')).toBeTruthy();
@@ -1094,13 +1112,13 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
 
     const bar = screen.getByTestId("swarm-run-history-bar");
     expect(bar.className).toContain("min-w-0");
-    const group = within(bar).getByRole("group", { name: "Swarm run history" });
+    const group = within(bar).getByRole("group", { name: "Runs of this team" });
     expect(group.className).toContain("min-w-0");
     const runButtons = within(group).getAllByRole("button");
     expect(runButtons.map((b) => b.textContent)).toEqual([
-      "Task 3 (Live)",
-      "Task 2 (Superseded)",
-      "Task 1 (Superseded)",
+      "Run 3, live",
+      "Run 2, earlier",
+      "Run 1, earlier",
     ]);
     for (const btn of runButtons) {
       expect(btn.className).toContain("min-w-0");
@@ -1131,13 +1149,11 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     );
 
     expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("true");
-    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Read-only");
-    expect(
-      screen.getByTestId("swarm-live-indicator").querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel"),
-    ).toBe("stopped");
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Earlier run");
+    expect(screen.getByTestId("swarm-live-indicator").querySelector(".bg-success")).toBeNull();
 
     const jumpBtn = screen.getByTestId("swarm-jump-to-latest");
-    expect(jumpBtn.textContent).toContain("Jump to latest");
+    expect(jumpBtn.textContent).toContain("Go to the latest");
 
     // Read-only: Board tab disables compose & reply
     fireEvent.click(screen.getByTestId("swarm-tab-board"));

@@ -11,7 +11,7 @@
       "additionalProperties": false,
       "properties": {
         "claudeOutputStyle": {
-          "description": "Passed to new Claude Code chats via --settings outputStyle.",
+          "description": "Claude Code’s output style, for new chats.",
           "enum": [
             "default",
             "proactive",
@@ -22,7 +22,7 @@
           "type": "string"
         },
         "codexPersonality": {
-          "description": "Passed to new Codex chats via -c personality.",
+          "description": "Codex’s personality, for new chats.",
           "enum": [
             "pragmatic",
             "friendly",
@@ -67,12 +67,12 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Leave empty to use the one on your PATH. TerminalX checks it with --version.",
+          "description": "Which program TerminalX runs for this agent. Empty uses the one your terminal finds.",
           "type": "object"
         },
         "failover": {
           "additionalProperties": false,
-          "description": "When an agent reaches its usage limit (and no other account for that agent has room), automatically hand off the conversation to the next available agent in the same session and resume from the last checkpoint.",
+          "description": "At a usage limit, the chat goes on with the next agent that has room.",
           "properties": {
             "chain": {
               "items": {
@@ -120,7 +120,7 @@
           "type": "object"
         },
         "idleStopMinutes": {
-          "description": "An agent sitting at its prompt still holds its memory, its MCP servers and its language server. Once it has had nothing to do for this long it is stopped; its conversation stays, and your next message starts it again where it left off. An agent at work, waiting for your answer, or waiting on something it started (a background command, monitor or agent, a wakeup or scheduled job, a process it left running) keeps running, and so does one you started yourself in a terminal. An agent in an archived session, or one whose workspace was removed, is stopped after 10 idle minutes.",
+          "description": "Frees their memory. The chat stays, and your next message starts the agent where it left off.",
           "enum": [
             0,
             30,
@@ -133,25 +133,25 @@
           "type": "integer"
         },
         "keepAwake": {
-          "description": "Prevent idle sleep while an agent turn is running. Automatically releases if battery drops below 10%.",
+          "description": "No sleep while an agent is at work. Stops if the battery drops below 10%.",
           "type": "boolean"
         },
         "readOnlyCommands": {
-          "description": "Run common discovery commands without an approval card: ls, cat, rg, grep, pwd, and git status, diff and log. Every command in a chain or pipe must qualify. Redirects, shell expansions, unknown options and commands that can run helpers still ask. Turn this off to ask for every command. Commands you explicitly allow for a session keep that allowance in the approved directory until TerminalX restarts.",
+          "description": "In Ask mode, commands that only look (ls, cat, rg, grep, pwd, git status, diff and log) run at once.",
           "type": "boolean"
         }
       },
       "type": "object"
     },
     "branchPrefix": {
-      "description": "Default prefix placed in front of new workspace branches unless a repository overrides it.",
+      "description": "What new branches start with, unless a project sets its own.",
       "type": "string"
     },
     "conversations": {
       "additionalProperties": false,
       "properties": {
         "archiveIdleDays": {
-          "description": "A conversation nobody has written in for this long leaves the sidebar's list for its archive: View → Show archived lists it under its project, and the command palette still finds it. Nothing is deleted, and its next message brings it back. A conversation stays while it is pinned or open, while any of its tabs is working, waiting for you or holding a queued message, while its last reply is unread, while its worktree has uncommitted or unpushed work, and while its Autopilot pull request is open.",
+          "description": "Quiet chats leave the sidebar for the archive. Nothing is deleted, and a new message brings one back.",
           "enum": [
             0,
             1,
@@ -169,7 +169,7 @@
       "additionalProperties": false,
       "properties": {
         "recoveryIncidents": {
-          "description": "When a session warns that it needs attention, TerminalX notes on this Mac when the warning was raised, how long it was on screen, what you pressed and what became of the turn, so a false warning can be reported with evidence. Only labels, counts and times are kept: never a message, code, a command's output or a file path. Export it to attach to a report; sessions are named by codes that change with every export.",
+          "description": "Notes when a session said it needed attention and what came of it, so you can report a wrong one.",
           "type": "boolean"
         }
       },
@@ -389,82 +389,82 @@
       "additionalProperties": false,
       "properties": {
         "agentSessionToolsMcp": {
-          "description": "Add four tools to the built-in MCP tools for new tabs: start a session, send a prompt to another session, rename a session and archive sessions. A tab in plan, manual or accept-edits mode still cannot use them.",
+          "description": "Agents in new tabs can start a session, write to another one, and rename or archive sessions.",
           "type": "boolean"
         },
         "agentToolsMcp": {
-          "description": "Register TerminalX's built-in tools (workspace diff, terminal output, diff comments, progress, browser tab, user questions, and read-only lists of projects, sessions, worktrees and issues) over MCP for new Claude Code and Codex tabs.",
+          "description": "Agents in new Claude Code and Codex tabs can read a workspace’s changes and terminal, show progress and ask you questions.",
           "type": "boolean"
         },
         "antigravityClaudeGptLimits": {
-          "description": "Show Claude and GPT usage limits reported by Antigravity in the status bar, usage popover, and Antigravity settings. Off by default; Gemini limits stay visible.",
+          "description": "How much Claude and GPT you have left in Antigravity, in the status bar and beside the agent.",
           "type": "boolean"
         },
         "bots": {
-          "description": "AI employees with standing roles: each has a name, a role, its own memory and a home folder. Also turns on the terminalx bots commands.",
+          "description": "Teammates with a standing role: each has a name, its own memory and a home folder. Also turns on the terminalx bots commands.",
           "type": "boolean"
         },
         "computerUseOwnApp": {
-          "description": "Allow Computer Use to observe and operate TerminalX's own windows. On by default; turn off to block agents from reading, screenshotting, or clicking TerminalX's own windows.",
+          "description": "Agents that may use your apps may also see and use TerminalX itself.",
           "type": "boolean"
         },
         "cursor": {
-          "description": "Offer Cursor's agent in Settings → Agents and in the agent and model pickers. Install cursor-agent and sign in to it yourself; TerminalX does not install it. Tabs already on Cursor run either way.",
+          "description": "Cursor’s agent, beside Claude Code and Codex.",
           "type": "boolean"
         },
         "customAgents": {
-          "description": "Add agents that speak ACP in Settings → Agents: a name, the program, its arguments and its variables. Each runs with your permissions, so TerminalX asks you to approve it when you add or change it, and a changed one does not start until you approve it again.",
+          "description": "Add any agent that speaks ACP: a name, the program and its options.",
           "type": "boolean"
         },
         "experimentalChatTerminalHandoff": {
-          "description": "Show the Chat↔Terminal (--resume) handoff toggle on local and cloud agent tabs. Off by default; normal workspace shell terminals remain available side-by-side.",
+          "description": "Move one conversation between the chat and the agent’s own terminal view.",
           "type": "boolean"
         },
         "experimentalLegacyPtyAgent": {
-          "description": "Launch new Claude, Codex, and ACP chat tabs in the legacy PTY-first agent engine instead of structured stdio. Off by default.",
+          "description": "New chats run the way they did before: the agent’s terminal program, read by TerminalX.",
           "type": "boolean"
         },
         "gitlab": {
-          "description": "Show a GitLab project's merge requests in the side panel: TerminalX reads them, creates them and merges them through the GitLab CLI (glab), which you install and sign in to yourself. Off, such a project offers local merges only.",
+          "description": "Merge requests in the right panel, for projects on GitLab.",
           "type": "boolean"
         },
         "graphiteStacks": {
-          "description": "Detect gt stacks in the active local workspace and run gt stack sync. Cloud workspaces are unaffected. When off, TerminalX never runs gt.",
+          "description": "Shows a workspace’s Graphite stack and keeps it in sync.",
           "type": "boolean"
         },
         "jira": {
-          "description": "Manage Jira Cloud issues on the Issues page — create, edit, comment, transition status, and start sessions. Connect your site in Settings → Integrations.",
+          "description": "Read, write and start work from Jira Cloud issues, on the Issues page.",
           "type": "boolean"
         },
         "localVmTasks": {
-          "description": "Settings → Local VMs, picking the computer a tab’s agent uses, and Local VM task cards in a conversation.",
+          "description": "An agent can work in a virtual machine on this computer instead of on the computer itself.",
           "type": "boolean"
         },
         "matrixWorkingIndicator": {
-          "description": "An animated status grid for working sessions in the sidebar and Overview. Off under reduced motion.",
+          "description": "A small moving grid shows which sessions are working, in the sidebar and on Overview.",
           "type": "boolean"
         },
         "nativeCodex": {
-          "description": "New Codex sessions connect to Codex directly, so the chat shows when it compacts. Needs Codex 0.164.0 or newer; opening the terminal view moves a session to Codex’s own terminal.",
+          "description": "New Codex sessions connect to Codex directly, so the chat shows when it shortens its memory. Needs Codex 0.164.0 or newer.",
           "type": "boolean"
         },
         "opencode": {
-          "description": "Offer OpenCode in Settings → Agents, with its providers and models, and in the agent and model pickers. Tabs already on OpenCode run either way.",
+          "description": "Another agent to choose, with its own providers and models.",
           "type": "boolean"
         },
         "orchestratorRuns": {
           "type": "boolean"
         },
         "portfolio": {
-          "description": "Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Off by default.",
+          "description": "One page over all your projects, with the streams of work in each and how fast you use your plans.",
           "type": "boolean"
         },
         "sessionCost": {
-          "description": "Show each session's estimated cost in its header, with its tokens by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
+          "description": "What each session has cost so far, in its header.",
           "type": "boolean"
         },
         "worktreeFromRemoteMain": {
-          "description": "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
+          "description": "New workspaces start from the newest main on the remote, so they meet fewer merge conflicts.",
           "type": "boolean"
         }
       },
@@ -474,32 +474,32 @@
       "additionalProperties": false,
       "properties": {
         "allowCloud": {
-          "description": "Allow authorized external MCP clients to access Cloud workspaces. Off by default; also requires the mcp:cloud OAuth scope.",
+          "description": "Connected apps can also work in your cloud VMs.",
           "type": "boolean"
         },
         "allowPairedMachines": {
-          "description": "Allow authorized external MCP clients to operate paired remote machines. Off by default to prevent cross-machine lateral access; also requires the mcp:machines OAuth scope.",
+          "description": "Connected apps can also work on the machines paired with this one.",
           "type": "boolean"
         },
         "enabled": {
-          "description": "Run a local loopback Streamable HTTP + OAuth 2.1 MCP server (127.0.0.1) so ChatGPT, Grok, Groq API, Muse, Cursor, or Claude Desktop can connect. Off by default.",
+          "description": "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer. Each asks you first.",
           "type": "boolean"
         },
         "port": {
-          "description": "Loopback TCP port (127.0.0.1:<port>, 1024 to 65535, default 7742) for the External MCP server.",
+          "description": "From 1024 to 65535; 7742 unless you change it.",
           "maximum": 65535,
           "minimum": 1024,
           "type": "integer"
         },
         "publicUrl": {
-          "description": "Optional custom https:// public base URL (such as a Cloudflare Tunnel or Tailscale Funnel) advertised in OAuth 2.1 metadata for remote agents.",
+          "description": "Only for an app that runs elsewhere: the https:// address of your own tunnel.",
           "type": [
             "string",
             "null"
           ]
         },
         "readOnly": {
-          "description": "Restrict external MCP clients to read-only tools and resources (inspect projects, sessions, diffs, and terminals without modifying state). On by default.",
+          "description": "Connected apps can read projects, sessions, changes and terminals, and nothing more.",
           "type": "boolean"
         }
       },
@@ -515,11 +515,11 @@
       "additionalProperties": false,
       "properties": {
         "alwaysOnTop": {
-          "description": "The floating chat window stays above other apps’ windows. Off lets it go behind them like any other window; the pin in the window does the same.",
+          "description": "It stays above other apps’ windows. The pin in the window does the same.",
           "type": "boolean"
         },
         "retentionDays": {
-          "description": "A quick chat nobody has touched for this long is deleted with its scratch folder. Pinned and archived chats, and one with a terminal still running, are kept. You can always delete one by hand.",
+          "description": "A quick chat nobody has touched for this long is deleted with its files. Pinned, archived and running ones are kept.",
           "maximum": 3650,
           "minimum": 0,
           "type": "integer"
@@ -613,26 +613,26 @@
             },
             "type": "object"
           },
-          "description": "Per-account overrides for MCP Gateway enablement, profile name, and endpoint URL. Account overrides take precedence over project and global defaults.",
+          "description": "An agent account can use another profile or address, or none. This wins over the project.",
           "type": "object"
         },
         "defaultProfile": {
-          "description": "Optional default Executor profile name sent to the MCP Gateway and used to select a matching OS Keychain token.",
+          "description": "The gateway profile new chats use, and which saved token goes with it.",
           "type": [
             "string",
             "null"
           ]
         },
         "enabled": {
-          "description": "Opt in to injecting an external MCP gateway (such as executor.sh) alongside TerminalX's built-in MCP tools for new Claude Code, Codex, and ACP sessions. Off by default.",
+          "description": "Adds one more server, such as executor.sh, to every new chat. It brings its own tools.",
           "type": "boolean"
         },
         "endpointUrl": {
-          "description": "HTTP(S) endpoint URL for the MCP Gateway. Local mode allows loopback http:// or https://; self-hosted and cloud modes require https://. Never embed credentials in the URL.",
+          "description": "On this computer http:// is fine; anywhere else it must be https://. Leave passwords out of it.",
           "type": "string"
         },
         "mode": {
-          "description": "How the MCP Gateway is hosted: local (loopback http or https), self-hosted (https required), or cloud (https required).",
+          "description": "On this computer, on your own server, or in the cloud.",
           "enum": [
             "local",
             "self_hosted",
@@ -665,11 +665,11 @@
             },
             "type": "object"
           },
-          "description": "Per-project overrides for MCP Gateway enablement, profile name, and endpoint URL.",
+          "description": "A project can use another profile or address, or none.",
           "type": "object"
         },
         "serverName": {
-          "description": "MCP server alias exposed to agent harnesses (default executor). Reserved TerminalX names (terminalx, computer, guest_computer, cloud_browser*) cannot be used.",
+          "description": "executor, unless you change it. Names TerminalX uses itself cannot be taken.",
           "type": "string"
         }
       },
@@ -679,15 +679,15 @@
       "additionalProperties": false,
       "properties": {
         "deleteConversations": {
-          "description": "Whether to delete conversations when removing a merged workspace.",
+          "description": "Permanently, with their attachments. Off keeps them under the project.",
           "type": "boolean"
         },
         "enabled": {
-          "description": "For workspaces TerminalX created. Once a workspace's pull request is merged, its worktree and local branch are deleted, and its branch on the remote too while that still points at the merged commit. Nothing is forced: a workspace with uncommitted or unmerged work, ignored local files, a turn running or a terminal open stays, and its row says why.",
+          "description": "Its folder and branch go. One with work that is not merged stays, and its row says why.",
           "type": "boolean"
         },
         "graceMinutes": {
-          "description": "Counted from when the merge is first seen, and from the last thing done in the workspace's sessions if that is later. A notice offers to keep the workspace, and a removal can be undone while its commit is still in the repository.",
+          "description": "Counted from the merge, or from the last thing done there. You are told first, and can keep it.",
           "enum": [
             5,
             10,
@@ -708,14 +708,14 @@
     },
     "mobilePush": {
       "additionalProperties": false,
-      "description": "Send push notifications from this Mac to paired mobile devices when the phone is closed or in the background, and choose which kinds to send.",
+      "description": "Sent to your paired phones while the app there is closed. Each phone can ask for less.",
       "properties": {
         "approval": {
-          "description": "Send mobile push notifications when an agent or orchestrator run needs your approval.",
+          "description": "Send mobile push notifications when an agent or a run needs your approval.",
           "type": "boolean"
         },
         "enabled": {
-          "description": "Send push notifications from this Mac to paired mobile devices when the phone is closed or in the background, and choose which kinds to send.",
+          "description": "Sent to your paired phones while the app there is closed. Each phone can ask for less.",
           "type": "boolean"
         },
         "failed": {
@@ -746,7 +746,7 @@
       "type": "object"
     },
     "notifications": {
-      "description": "Show a desktop notification when an agent needs your attention or hits a problem while another app has focus.",
+      "description": "When an agent needs you, finishes or fails while you are in another app.",
       "type": "boolean"
     },
     "orchestrator": {
@@ -798,15 +798,15 @@
           "type": "string"
         },
         "leadTakesOver": {
-          "description": "The run's lead may finish a blocked piece in its own checkout without asking, also in a plan you approved. Leaving a piece out and widening its files stay yours. Off, it asks you.",
+          "description": "The run's main agent may finish a blocked piece in its own checkout without asking, also in a plan you approved. Leaving a piece out and widening its files stay yours. Off, it asks you.",
           "type": "boolean"
         },
         "leadWhenLadderEnds": {
-          "description": "The lead finishes it in its own checkout, with the last worker's report. Off, the piece waits for you.",
+          "description": "The main agent finishes it in its own checkout, with the last agent's report. Off, the piece waits for you.",
           "type": "boolean"
         },
         "pieceLimit": {
-          "description": "A larger plan is refused, and the lead is told the limit.",
+          "description": "A larger plan is refused, and the main agent is told the limit.",
           "maximum": 50,
           "minimum": 1,
           "type": "integer"
@@ -1000,15 +1000,15 @@
             },
             "type": "object"
           },
-          "description": "Override for this repository whether a run asks first, how many pieces it may have, the mode its workers run in, the model each kind of piece starts on, and its budget.",
+          "description": "Override for this repository whether a run asks first, how many pieces it may have, the permission mode of its agents, the model each kind of piece starts on, and its budget.",
           "type": "object"
         },
         "reaskVerifier": {
-          "description": "Up to 2 more times, in its own conversation. If there is still none, the lead reviews the diff itself. Off, the piece waits for you.",
+          "description": "Up to 2 more times, in its own conversation. If there is still none, the main agent reviews the diff itself. Off, the piece waits for you.",
           "type": "boolean"
         },
         "requireApproval": {
-          "description": "Show the plan and wait for Approve. Off, the workers start at once.",
+          "description": "Show the plan and wait for Approve. Off, the agents start at once.",
           "type": "boolean"
         },
         "resumeAfterReset": {
@@ -1028,7 +1028,7 @@
             },
             "type": "object"
           },
-          "description": "The model tier and effort each kind of piece starts on, for Claude Code workers and for Codex workers. A piece that falls short is retried on more effort, then on the next model up.",
+          "description": "The model tier and effort each kind of piece starts on, for Claude Code and for Codex. A piece that falls short is retried on more effort, then on the next model up.",
           "type": "object"
         },
         "stallMinutes": {
@@ -1038,14 +1038,14 @@
           "type": "integer"
         },
         "swarmCoordinatorAgent": {
-          "description": "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
+          "description": "Splits the task and checks the work. The one in the chat, unless you choose.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmCoordinatorEffort": {
-          "description": "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
+          "description": "Splits the task and checks the work. The one in the chat, unless you choose.",
           "enum": [
             "low",
             "medium",
@@ -1060,21 +1060,21 @@
           ]
         },
         "swarmCoordinatorModel": {
-          "description": "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
+          "description": "Splits the task and checks the work. The one in the chat, unless you choose.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmDefaultTarget": {
-          "description": "Where new swarm sessions and workers execute by default: Local, Auto (best available device), a paired machine, or a Cloud VM.",
+          "description": "This computer, the one with most room, a paired machine or a cloud VM.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmDefaultWorkers": {
-          "description": "Leave empty so the coordinator chooses how many workers to spawn per task (1 to 15).",
+          "description": "Empty lets the main agent choose, from 1 to 15.",
           "maximum": 15,
           "minimum": 1,
           "type": [
@@ -1083,27 +1083,27 @@
           ]
         },
         "swarmEnabledByDefault": {
-          "description": "Automatically start new chats and consecutive tasks in Swarm mode unless turned off per session.",
+          "description": "Off, you start one with /swarm when a task needs it.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "swarmMaxMembers": {
-          "description": "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
+          "description": "The main agent and the others together, from 2 to 16. Finished ones do not count.",
           "maximum": 16,
           "minimum": 2,
           "type": "integer"
         },
         "swarmWorkerAgent": {
-          "description": "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
+          "description": "The same as the main agent’s, unless you choose.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmWorkerEffort": {
-          "description": "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
+          "description": "The same as the main agent’s, unless you choose.",
           "enum": [
             "low",
             "medium",
@@ -1118,14 +1118,14 @@
           ]
         },
         "swarmWorkerModel": {
-          "description": "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
+          "description": "The same as the main agent’s, unless you choose.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmWorkspaceMode": {
-          "description": "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
+          "description": "In the main agent’s folder, or each on a branch of its own.",
           "enum": [
             "inherit",
             "share",
@@ -1172,7 +1172,7 @@
           "type": "integer"
         },
         "workersPerRun": {
-          "description": "The rest wait in a queue and start as workers finish.",
+          "description": "The rest wait in a queue and start as others finish.",
           "maximum": 50,
           "minimum": 1,
           "type": "integer"
@@ -1205,7 +1205,7 @@
       "additionalProperties": false,
       "properties": {
         "fixedMappings": {
-          "description": "Pin specific remote ports to fixed local ports on this computer every time they are forwarded.",
+          "description": "A port of a workspace that must always open on one port here.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1232,23 +1232,23 @@
           "type": "array"
         },
         "oneWorkspaceAtATime": {
-          "description": "Forwarding a cloud workspace’s ports stops forwarding for any other workspace after confirmation.",
+          "description": "Opening the ports of a cloud VM closes those of another, after asking.",
           "type": "boolean"
         },
         "rangeFrom": {
-          "description": "Inclusive local port range used when allocating ports or falling back from a busy port.",
+          "description": "Ports on this computer that may be used.",
           "maximum": 65535,
           "minimum": 1,
           "type": "integer"
         },
         "rangeTo": {
-          "description": "Inclusive local port range used when allocating ports or falling back from a busy port.",
+          "description": "Ports on this computer that may be used.",
           "maximum": 65535,
           "minimum": 1,
           "type": "integer"
         },
         "strategy": {
-          "description": "Try the same port as the remote and fall back to the local range when busy, or always allocate from the range.",
+          "description": "The same number as in the workspace when it is free, or always one from your range.",
           "enum": [
             "same",
             "range"
@@ -1262,7 +1262,6 @@
       "additionalProperties": false,
       "properties": {
         "agentSidebarControl": {
-          "description": "Allow agents to organize scoped sidebar workstreams and sections (scoped by default, or off).",
           "enum": [
             "scoped",
             "off"
@@ -1270,7 +1269,6 @@
           "type": "string"
         },
         "quotaReservePercent": {
-          "description": "Percentage of each provider quota window kept in reserve at reset when calculating hourly pace budgets (0 to 50%, default 5%).",
           "maximum": 50.0,
           "minimum": 0.0,
           "type": "number"
@@ -1282,7 +1280,7 @@
       "additionalProperties": false,
       "properties": {
         "accent": {
-          "description": "Buttons, focus rings and the working indicator.",
+          "description": "The main button, the focus ring and what is working.",
           "enum": [
             "default",
             "amber",
@@ -1296,11 +1294,11 @@
           "type": "string"
         },
         "aiEditor": {
-          "description": "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
+          "description": "Checks, rewrites or translates your draft when you ask, and shows each change to accept or refuse.",
           "type": "boolean"
         },
         "aiEditorModel": {
-          "description": "Writing model used when you check your text. Only providers whose CLI has a verified no-tools, one-shot mode are offered. Your draft is sent to that provider.",
+          "description": "Your draft is sent to this model’s provider.",
           "enum": [
             "claude:haiku",
             "claude:sonnet"
@@ -1308,21 +1306,21 @@
           "type": "string"
         },
         "allowSessionsToMergePrs": {
-          "description": "Let coding sessions run gh pr merge directly when asked. Turn off to enforce TerminalX's merge-gate policy in session prompts.",
+          "description": "An agent you ask may merge with gh. Off, it merges through TerminalX, after the review and checks.",
           "type": "boolean"
         },
         "animations": {
-          "description": "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
+          "description": "The raccoon that looks for food in an empty chat and runs along the composer while an agent works.",
           "type": "boolean"
         },
         "appZoom": {
-          "description": "Scales every window. Window controls stay where they are.",
+          "description": "Makes everything in every window bigger or smaller.",
           "maximum": 300,
           "minimum": 50,
           "type": "integer"
         },
         "autocorrect": {
-          "description": "Underlines misspelled words so you can right-click to fix them. On macOS this also turns on smart quotes, smart dashes and text replacements, which can change code such as --dry-run. Off by default.",
+          "description": "Underlines misspelled words. On macOS it also turns on smart quotes and dashes, which can change code such as --dry-run.",
           "type": "boolean"
         },
         "branchSessions": {
@@ -1333,7 +1331,7 @@
           "type": "string"
         },
         "codeFont": {
-          "description": "Monospace font for editors, diffs and code blocks.",
+          "description": "For files, changes and code in chats.",
           "enum": [
             "geist-mono",
             "ia-writer-mono",
@@ -1342,15 +1340,15 @@
           "type": "string"
         },
         "codeFontCustom": {
-          "description": "Monospace font for editors, diffs and code blocks.",
+          "description": "For files, changes and code in chats.",
           "type": "string"
         },
         "codeLigatures": {
-          "description": "Join character pairs such as => and != in editors and diffs. Needs a font with ligatures.",
+          "description": "Joins pairs such as => and != into one sign, if the code font can.",
           "type": "boolean"
         },
         "codeTheme": {
-          "description": "Syntax highlighting palette for editors, diffs and chat code blocks.",
+          "description": "Colours of code in files, changes and chats.",
           "enum": [
             "den",
             "catppuccin-mocha",
@@ -1365,7 +1363,7 @@
           "type": "string"
         },
         "colourVision": {
-          "description": "Remaps additions, removals, success and warning colours, including diffs.",
+          "description": "Swaps the green and red of changes and results for colours you can tell apart.",
           "enum": [
             "default",
             "red-green",
@@ -1374,6 +1372,7 @@
           "type": "string"
         },
         "completionSound": {
+          "description": "Played when an agent finishes a turn.",
           "enum": [
             "none",
             "soft-chime",
@@ -1388,7 +1387,7 @@
           "type": "string"
         },
         "contrast": {
-          "description": "Low softens text and borders in dark palettes. Strong sharpens them in every palette.",
+          "description": "Low softens text and borders in dark themes. Strong sharpens them in every theme.",
           "enum": [
             "default",
             "low",
@@ -1397,11 +1396,11 @@
           "type": "string"
         },
         "createPrInstructions": {
-          "description": "Extra instructions appended when the agent writes a pull request title and description.",
+          "description": "Added when an agent writes a pull request’s title and description.",
           "type": "string"
         },
         "englishVariant": {
-          "description": "Spelling the AI Editor uses, such as color (US) or colour (UK). Follows your system locale by default.",
+          "description": "Color (US) or colour (UK), when writing help corrects you.",
           "enum": [
             "system",
             "en-US",
@@ -1410,11 +1409,11 @@
           "type": "string"
         },
         "foldToolCalls": {
-          "description": "Once an agent has answered, the tool calls it made fold under one line; opened, they read in the order it made them. On by default. Off keeps every step in view.",
+          "description": "Once an agent has answered, the steps it took fold under one line. Off keeps every step in view.",
           "type": "boolean"
         },
         "fontScale": {
-          "description": "Scales the transcript and composer. Chrome stays the same size.",
+          "description": "The size of chats and the composer. App zoom makes everything bigger.",
           "enum": [
             "sm",
             "md",
@@ -1430,15 +1429,15 @@
           "type": "array"
         },
         "hideSycophanticOpener": {
-          "description": "Hide the stock “You’re absolutely right!” opener at the start of agent replies.",
+          "description": "Leaves out the “You’re absolutely right!” that some replies start with.",
           "type": "boolean"
         },
         "linkActions": {
-          "description": "Show both browser destinations in the link action menu.",
+          "description": "The menu of a link lists TerminalX’s browser and your own.",
           "type": "boolean"
         },
         "linkBrowser": {
-          "description": "Choose a browser for website links, or ask each time.",
+          "description": "Which browser a link in a chat opens in.",
           "enum": [
             "terminalx",
             "system",
@@ -1447,19 +1446,19 @@
           "type": "string"
         },
         "linkBrowserChosen": {
-          "description": "Choose a browser for website links, or ask each time.",
+          "description": "Which browser a link in a chat opens in.",
           "type": "boolean"
         },
         "longPasteAsAttachment": {
-          "description": "Text pasted over 5,000 characters becomes a session attachment with an @path mention instead of filling the composer.",
+          "description": "A paste of over 5,000 characters is attached as a file instead of filling the composer.",
           "type": "boolean"
         },
         "lowContrast": {
-          "description": "Low softens text and borders in dark palettes. Strong sharpens them in every palette.",
+          "description": "Low softens text and borders in dark themes. Strong sharpens them in every theme.",
           "type": "boolean"
         },
         "markdownStyle": {
-          "description": "How markdown file previews render. Chat transcripts stay in the default style.",
+          "description": "How a Markdown file reads in its preview. Chats keep their own style.",
           "enum": [
             "default",
             "tufte"
@@ -1480,11 +1479,11 @@
           "type": "string"
         },
         "nameBranchesFromFirstMessage": {
-          "description": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+          "description": "A small model names the branch after what you asked for, before it is pushed. Uses a little of your quota.",
           "type": "boolean"
         },
         "onboardingStatus": {
-          "description": "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults.",
+          "description": "The guide from the first start: an agent, a project, what it may do, and a first task.",
           "enum": [
             "pending",
             "completed",
@@ -1493,7 +1492,7 @@
           "type": "string"
         },
         "openPrIn": {
-          "description": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
+          "description": "Where a pull request opens when you open it outside TerminalX.",
           "enum": [
             "github",
             "linear",
@@ -1502,11 +1501,11 @@
           "type": "string"
         },
         "optionAsMeta": {
-          "description": "On a Mac, Option in a terminal works as Meta, for the shell's Option-B and Option-F. Off, Option types the characters your keyboard layout puts on it, such as @, [ or | on many European layouts.",
+          "description": "For the shell’s Option-B and Option-F. Off, Option types your keyboard’s own characters, such as @, [ or |.",
           "type": "boolean"
         },
         "organizationDisplay": {
-          "description": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a workspace.",
+          "description": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a VM.",
           "enum": [
             "all",
             "one"
@@ -1514,7 +1513,7 @@
           "type": "string"
         },
         "promptMap": {
-          "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
+          "description": "A mark for each of your messages down the right edge of a chat. Click one to go back to it.",
           "type": "boolean"
         },
         "readyToMergeNotifications": {
@@ -1522,30 +1521,30 @@
           "type": "boolean"
         },
         "renameSessionWithBranch": {
-          "description": "Also update an unpinned session title when its placeholder branch is automatically named.",
+          "description": "The session takes the name too, unless you named it yourself.",
           "type": "boolean"
         },
         "restartToUpdateWhenIdle": {
-          "description": "Install a downloaded update once no tab is working or holding a queued message.",
+          "description": "Restarts into a downloaded update once no agent is working and no message is waiting.",
           "type": "boolean"
         },
         "richComposer": {
-          "description": "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
+          "description": "Files, commands, skills and folders you mention become chips. Off, the composer is plain text.",
           "type": "boolean"
         },
         "secondOpinionButton": {
-          "description": "Show a Second opinion button under each finished turn to ask another agent to review it. Off by default. You can also ask for a second opinion from the turn’s … menu.",
+          "description": "Under each finished turn, a button that asks another agent to review it. It is always in the turn’s menu.",
           "type": "boolean"
         },
         "selectedOrganization": {
-          "description": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a workspace.",
+          "description": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a VM.",
           "type": [
             "string",
             "null"
           ]
         },
         "sendKey": {
-          "description": "Choose whether Enter or Command-Enter sends a message in every composer.",
+          "description": "Which key sends a message in every composer.",
           "enum": [
             "enter",
             "mod+enter"
@@ -1568,7 +1567,7 @@
           "type": "integer"
         },
         "showAutomergeButton": {
-          "description": "Show a GitHub Automerge toggle on open pull requests in the PR tab.",
+          "description": "On an open pull request, a switch that merges it once its checks pass.",
           "type": "boolean"
         },
         "sidebarLayout": {
@@ -1580,26 +1579,26 @@
           "type": "string"
         },
         "sidebarProviderIcons": {
-          "description": "Show overlapping provider brand icons on multi-provider sessions in the left sidebar.",
+          "description": "A session with several agents shows each one’s icon.",
           "type": "boolean"
         },
         "sounds": {
-          "description": "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
+          "description": "A short tone when an agent finishes or needs you.",
           "type": "boolean"
         },
         "syncFilesInNewCloudWorkspaces": {
-          "description": "Start syncing files to this computer when opening a local terminal or running a local task in a new cloud workspace. Gitignored files and secrets stay out.",
+          "description": "Files sync here when you open a local terminal or run a task in a new cloud VM. Ignored files and secrets stay out.",
           "type": "boolean"
         },
         "tabStrip": {
           "type": "boolean"
         },
         "terminalFont": {
-          "description": "Type the name exactly as installed, for example JetBrains Mono or FiraCode Nerd Font. Leave empty for Geist Mono.",
+          "description": "The name as installed, for example JetBrains Mono. Empty uses Geist Mono.",
           "type": "string"
         },
         "terminalFontSize": {
-          "description": "Font size inside every terminal tab, from 10 to 20 px.",
+          "description": "In every terminal tab.",
           "maximum": 20,
           "minimum": 10,
           "type": "integer"
@@ -1615,7 +1614,7 @@
           "type": "string"
         },
         "transcriptLayout": {
-          "description": "Wide puts your prompt as a full-width card. Chat right-aligns it like a message.",
+          "description": "Chat puts your messages on the right. Wide gives each one the full width.",
           "enum": [
             "wide",
             "chat"
@@ -1623,15 +1622,15 @@
           "type": "string"
         },
         "treatOptionalChecksAsBlocking": {
-          "description": "Hide Merge while any check has failed, including ones GitHub calls optional.",
+          "description": "No Merge button while any check has failed, even one GitHub calls optional.",
           "type": "boolean"
         },
         "turnChanges": {
-          "description": "Under each finished turn, the files the agent changed with the lines it added and removed. Click a file to open it.",
+          "description": "Under each finished turn, the files the agent changed. Click one to open it.",
           "type": "boolean"
         },
         "updateChannel": {
-          "description": "Beta gets builds earlier. Either way nothing installs without your say-so.",
+          "description": "Beta gets new versions earlier. Nothing installs without your say-so.",
           "enum": [
             "stable",
             "beta"
@@ -1639,11 +1638,11 @@
           "type": "string"
         },
         "useStackedPrs": {
-          "description": "Tell agents they may use gh stack to split work into stacked PRs.",
+          "description": "They may split work into pull requests that build on each other, with gh stack.",
           "type": "boolean"
         },
         "useWorktree": {
-          "description": "Each session gets its own git worktree so agents never step on each other. Off runs sessions in the project's own checkout.",
+          "description": "Each session works in its own git worktree, so agents never step on each other. Off, they work in the project’s own folder.",
           "type": "boolean"
         },
         "writeCommitMessagesWithAgent": {
@@ -1656,14 +1655,14 @@
       "type": "boolean"
     },
     "quitBehavior": {
-      "description": "Keep agents running in the background or stop them when quitting.",
+      "description": "Whether agents keep working in the background after you quit.",
       "type": [
         "string",
         "null"
       ]
     },
     "removeWorkspaceBehavior": {
-      "description": "The default in the remove dialog. Unpushed commits and open PRs still ask first.",
+      "description": "What happens to its branch. Unpushed commits and open pull requests still ask first.",
       "enum": [
         "ask",
         "keep",
@@ -1675,11 +1674,11 @@
       "additionalProperties": false,
       "properties": {
         "defaultProfile": {
-          "description": "Active security preset (Workspace Strict, Workspace + Network, or Unrestricted) applied to local agent turns and subagent shells.",
+          "description": "Only their project, their project and the internet, or everything you can reach.",
           "type": "string"
         },
         "enforcementOverride": {
-          "description": "Global enforcement override (Off, Warn, or Enforce) for OS sandbox confinement and policy checks.",
+          "description": "Off, warn when a limit is crossed, or stop it.",
           "enum": [
             "off",
             "warn",
@@ -1692,7 +1691,7 @@
           ]
         },
         "profiles": {
-          "description": "Writable paths, denied sensitive credential paths, network egress mode and domains, Git push guard, and MCP server allowlist.",
+          "description": "Folders agents may change or never open, which sites they may reach, git push, and which MCP servers they may use.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1788,7 +1787,7 @@
       "additionalProperties": false,
       "properties": {
         "percent": {
-          "description": "Meters can show what has been used or what remains; urgency always follows usage.",
+          "description": "What you have used, or what you have left.",
           "enum": [
             "used",
             "remaining"
@@ -1796,11 +1795,11 @@
           "type": "string"
         },
         "resources": {
-          "description": "Show the live agent count and the most recently sampled memory total.",
+          "description": "How many agents are running and how much memory they use.",
           "type": "boolean"
         },
         "usage": {
-          "description": "Show the tightest usage window and its reset countdown.",
+          "description": "How close you are to your tightest limit, and when it resets.",
           "type": "boolean"
         },
         "usageMode": {
@@ -1811,7 +1810,7 @@
           "type": "string"
         },
         "usageRefreshMinutes": {
-          "description": "How often usage is fetched again while the app is on screen. Off still refreshes when you return to the app or press Refresh.",
+          "description": "While the app is on screen. It is also refreshed when you come back to the app.",
           "enum": [
             0,
             1,
@@ -1822,7 +1821,7 @@
           "type": "integer"
         },
         "visible": {
-          "description": "Show app-wide agent usage and the resources used by live tabs along the bottom edge.",
+          "description": "The line along the bottom of the window.",
           "type": "boolean"
         }
       },
@@ -1832,7 +1831,7 @@
       "additionalProperties": false,
       "properties": {
         "scrollbackMb": {
-          "description": "Maximum output kept per terminal tab (1–64 MB, default 10 MB), with a total memory guard across panes.",
+          "description": "How much output each terminal tab keeps, from 1 to 64 MB.",
           "maximum": 64,
           "minimum": 1,
           "type": "integer"
@@ -1859,14 +1858,14 @@
       "additionalProperties": false,
       "properties": {
         "shareWithTeam": {
-          "description": "Teammates in an organization that connected a repository see which of its issues you have a session on: your name, the session’s title and branch, and whether an agent is working. Your other machines always see it, with this Mac’s name. Prompts, transcripts, paths and code never leave this Mac.",
+          "description": "Teammates see which issues you have a session on, and whether an agent is working.",
           "type": "boolean"
         }
       },
       "type": "object"
     },
     "worktreeDir": {
-      "description": "Where new workspaces go unless a project sets its own. Applies to new worktrees only.",
+      "description": "Unless a project sets its own. Workspaces that exist already stay where they are.",
       "type": "string"
     }
   },

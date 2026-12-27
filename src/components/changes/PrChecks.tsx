@@ -1,11 +1,13 @@
 import { fileName } from "@/lib/paths";
 import { type ReactNode, useEffect, useState } from "react";
-import { ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, CircleMinus, CircleX, ExternalLink, RefreshCw, RotateCcw, Wrench, X } from "@/icons";
+import { ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, CircleMinus, CircleX, ExternalLink, RefreshCw, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import type { CheckLog, PrCheck, PullRequest } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
 import { actionsRuns, checkBucket, checkCounts, checkLine, checkMinutes, checkStateLabel, checkSummary, checkTime, isFailingCheck, isRequiredCheck, minutesLabel, RUNNING_CHECKS, webUrl } from "@/lib/checks";
+import { useCheckCauses } from "@/lib/checkCause";
+import { fixChecksLabel } from "@/lib/branchStepView";
 import type { PipelineChecksView } from "@/lib/issuePipeline";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
@@ -13,6 +15,9 @@ import { Button } from "@/components/ui/button";
 import { AnsiLog, plainLog } from "./AnsiLog";
 import { addThreadsToChat, githubAuthorName, githubReviewLocation, refreshThreads, requestThreadJump, threadCounts, threadInitials, type ReviewThread, type ThreadView } from "@/lib/reviewThreads";
 import { WithTooltip } from "@/components/ui/tooltip";
+
+/** This few finished checks are simply listed: folding them would hide less than its own line takes. */
+const QUIET_SHOWN = 3;
 
 export const checkKey = (check: PrCheck, index: number) => `${check.name}\0${check.url ?? ""}\0${index}`;
 
@@ -33,7 +38,8 @@ function useNow(running: boolean): number {
  * 05.02/05.08/05.09): with a failure, a red band saying how many failed with
  * one Fix action, then a two-line row per check (its time, GitHub's line,
  * Logs and Re-run); with none, a CHECKS heading and a short row per check
- * with its time. Never folded away.
+ * with its time. Passed and skipped checks fold into their count once there
+ * are more than a few; a failed one says what failed, read from its log.
  *
  * `onOpenLog` opens a check's log in a centre tab and `viewing` names the
  * check whose log is open there; without it (a cloud workspace) the log opens
@@ -62,31 +68,45 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
   // GitHub re-runs only a finished run: a row waits for its own run, not every run on the PR.
   const runRunning = (runId: number) => pr.checks.some((c) => c.actions?.runId === runId && RUNNING_CHECKS.includes(c.state));
   const now = useNow(running);
+  const causes = useCheckCauses(source, pr.url, pr.checks, pr.state === "OPEN");
+  const [allShown, setAllShown] = useState(false);
   if (!pr.checks.length) return null;
   const counts = checkCounts(pr.checks);
   const canRerun = runs.length > 0 && source.canWrite && !!source.rerunCheck && !!source.checkAuthority;
   const canFix = !!onFix && failedRuns.length > 0 && source.canWrite;
   const extra = [counts.running && `${counts.running} running`, counts.skipped && `${counts.skipped} skipped`].filter(Boolean).join(" · ");
   const failing = counts.failed > 0;
+  // What failed or still runs is read first. The rest needs nothing from anyone, so more than a few of them fold into
+  // their count; the check whose log is open keeps its row.
+  const entries = pr.checks.map((c, index) => ({ c, index }));
+  const quiet = entries.filter(({ c, index }) => ["passed", "skipped"].includes(checkBucket(c.state)) && selected !== checkKey(c, index) && !(viewing && viewing === c.url));
+  const folds = quiet.length > QUIET_SHOWN || pr.state === "MERGED";
+  const loud = entries.filter((entry) => !quiet.includes(entry));
+  const rows = folds && !allShown ? loud : [...loud, ...quiet];
+  const quietLine = [counts.passed && `${counts.passed} passed`, counts.skipped && `${counts.skipped} skipped`].filter(Boolean).join(" · ");
+  const fold = <button type="button" aria-expanded={allShown} onClick={() => setAllShown(!allShown)} className="flex items-center gap-1 rounded-md px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+    {allShown ? "Hide" : "Show"}<ChevronRight aria-hidden className={cn("size-3 transition-transform", allShown && "rotate-90")} />
+  </button>;
   return <div className="flex min-w-0 flex-col" data-testid="pr-checks">
     {failing ? (
-      <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline bg-destructive/5 px-3 py-1.5" data-testid="checks-failed-band">
+      <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline px-3 py-2" data-testid="checks-failed-band">
         <span className="text-xs font-medium text-destructive">{counts.failed} of {counts.total} checks failed</span>
         {extra && <span className="text-xs text-faint">· {extra}</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {canRerun && <Button size="sm" variant="outline" disabled={disabled || !failedRuns.some((c) => !runRunning(c.actions!.runId))} onClick={() => onRerun(true)}><RotateCcw />Re-run failed</Button>}
-          {canFix && <Button size="sm" disabled={disabled || fixBusy} onClick={onFix} title="Send failed check logs to the active agent tab">{fixBusy ? <ProcessingMark size="icon" tone="current" decorative /> : <Wrench />}Fix errors</Button>}
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          {canRerun && <Button size="sm" variant="ghost" disabled={disabled || !failedRuns.some((c) => !runRunning(c.actions!.runId))} onClick={() => onRerun(true)}>Re-run failed</Button>}
+          {canFix && <Button size="sm" busy={fixBusy} disabled={disabled || fixBusy} onClick={onFix} title="Send failed check logs to the active agent tab">{fixChecksLabel(counts.failed)}</Button>}
         </span>
       </div>
     ) : showSummary && (
       <div className="flex min-h-9 items-center gap-2 px-3 pt-2" data-testid="checks-heading">
-        <h4 className="text-xs font-medium uppercase tracking-[.08em] text-faint">Checks</h4>
+        <h4 className="text-xs font-medium text-foreground">Checks</h4>
         <span className="min-w-0 truncate text-xs text-muted-foreground">{checkSummary(pr.checks)}</span>
-        {canRerun && <Button size="sm" variant="ghost" className="ml-auto" disabled={disabled || actionsRunning} onClick={() => onRerun(false)}>Re-run</Button>}
+        <span className="ms-auto" />{folds && fold}
+        {canRerun && <Button size="sm" variant="ghost" disabled={disabled || actionsRunning} onClick={() => onRerun(false)}>Re-run</Button>}
       </div>
     )}
     <ul className={cn("flex min-w-0 flex-col", failing ? "" : "pb-1")} aria-label="Checks">
-      {pr.checks.map((c, index) => {
+      {rows.map(({ c, index }) => {
         const key = checkKey(c, index);
         const required = isRequiredCheck(pr, c.name);
         const failed = isFailingCheck(c);
@@ -107,19 +127,21 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
           {!inCentre && logButton}
           {external}
         </li>;
-        return <li key={key} className={cn("group/check flex min-h-12 min-w-0 items-center gap-2.5 border-b border-hairline px-3 py-1.5", inCentre && "bg-veil-strong")} aria-label={`${c.name}: ${c.state}`}>
+        return <li key={key} className={cn("group/check flex min-h-12 min-w-0 items-center gap-2.5 border-b @max-[280px]:flex-wrap @max-[280px]:gap-y-1 border-hairline px-3 py-1.5", inCentre && "bg-veil-strong")} aria-label={`${c.name}: ${c.state}`}>
           <CheckIcon state={c.state} large />
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-w-0 flex-1 flex-col @max-[280px]:basis-32">
             <div className="flex min-w-0 items-center gap-1.5 text-xs"><CheckName check={c} />{required && <RequiredChip />}</div>
-            <div className="truncate text-xs text-faint" title={c.summary ?? undefined}>{checkLine(c, now)}</div>
+            <div className="truncate text-xs text-muted-foreground" title={c.summary ?? undefined}>{checkLine(c, now)}</div>
+            {failed && !inline && c.url && causes[c.url] && <div className="line-clamp-2 break-words text-xs text-foreground" data-testid="check-cause">{causes[c.url]}</div>}
           </div>
-          <span className="flex shrink-0 items-center gap-0.5">
+          <span className="flex shrink-0 items-center gap-0.5 @max-[280px]:ps-4">
             {inCentre ? <span className="text-xs text-accent">Viewing log</span> : logButton}
             {failed && canRerun && c.actions && c.url && onRerunCheck && <Button size="sm" variant="ghost" className="h-6 px-1.5" disabled={disabled || runRunning(c.actions.runId)} aria-label={`Re-run ${c.name}`} title="Re-run this check's failed jobs" onClick={() => onRerunCheck(c)}>Re-run</Button>}
             {external}
           </span>
         </li>;
       })}
+      {failing && folds && <li className="flex min-h-10 items-center gap-2 px-3 text-xs text-muted-foreground"><CircleCheck aria-hidden className="size-3.5 shrink-0 text-faint" /><span>{quietLine}</span><span className="ms-auto">{fold}</span></li>}
     </ul>
     {check?.actions && check.url && source.checkLog && <div className="px-3"><CheckLogView key={`${pr.url}:${selected}:${check.state}`} pr={pr} check={check} source={source} onClose={() => setSelected(null)} /></div>}
   </div>;
@@ -127,7 +149,7 @@ export function PrChecks({ pr, source, disabled, fixBusy, onRerun, onRerunCheck,
 
 /** Only a check the merge needs is marked; an optional one carries nothing. */
 function RequiredChip() {
-  return <span className="shrink-0 rounded border border-hairline px-1 text-xs leading-4 text-muted-foreground">required</span>;
+  return <span className="shrink-0 text-xs text-faint">required</span>;
 }
 
 /** A check's name: a link to its run when GitHub gave one. */
@@ -152,7 +174,7 @@ function CheckRow({ check, emphasis, className, children }: { check: PrCheck; em
     <CheckIcon state={check.state} />
     <span className="flex min-w-0 flex-1 items-baseline gap-2">
       {url ? <button type="button" onClick={() => void openExternalWebUrl(url)} className={cn(name, "hover:underline")} title={`${check.name}: ${check.state}`}>{check.name}</button> : <span className={name} title={`${check.name}: ${check.state}`}>{check.name}</span>}
-      {check.summary && <span className="min-w-0 truncate text-2xs text-faint" title={check.summary}>{check.summary}</span>}
+      {check.summary && <span className="min-w-0 truncate text-xs text-faint" title={check.summary}>{check.summary}</span>}
     </span>
     {children}
   </div>;
@@ -186,8 +208,8 @@ export function PipelineCheckList({ view, now }: { view: PipelineChecksView; now
   return <section aria-label="Required checks" data-testid="pipeline-checks" className="min-w-0 overflow-hidden rounded-lg bg-well">
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 pt-2.5">
       <span className="text-xs font-medium">Required checks</span>
-      <span className="font-mono text-2xs text-faint">{view.commit.slice(0, 7)}</span>
-      {clock && <span data-testid="pipeline-checks-clock" className="ml-auto text-2xs text-muted-foreground">{clock}</span>}
+      <span className="font-mono text-xs text-faint">{view.commit.slice(0, 7)}</span>
+      {clock && <span data-testid="pipeline-checks-clock" className="ml-auto text-xs text-muted-foreground">{clock}</span>}
     </div>
     <div role="progressbar" aria-label="Time waited" aria-valuemin={0} aria-valuemax={view.limitMinutes} aria-valuenow={Math.min(view.waitedMinutes ?? 0, view.limitMinutes)} className="mx-3 mb-2.5 mt-2 h-1 overflow-hidden rounded-full bg-veil-raised">
       <div className={cn("h-full rounded-full", failed ? "bg-destructive" : view.outcome === "stalled" ? "bg-warning" : "bg-info")} style={{ width: `${progress * 100}%` }} />
@@ -197,7 +219,7 @@ export function PipelineCheckList({ view, now }: { view: PipelineChecksView; now
       {view.required.map((check, index) => <li key={checkKey(check, index)}><TimedCheckRow check={check} now={now} /></li>)}
     </ul>
     {view.optional.length > 0 && <div className="border-t border-hairline">
-      <button type="button" aria-expanded={optionalOpen} onClick={() => setOptionalOpen((open) => !open)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-2xs text-muted-foreground hover:text-foreground">
+      <button type="button" aria-expanded={optionalOpen} onClick={() => setOptionalOpen((open) => !open)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs text-muted-foreground hover:text-foreground">
         <ChevronRight className={cn("size-3 shrink-0 transition-transform", optionalOpen && "rotate-90")} />
         Optional
         <span className="truncate text-faint">{checkSummary(view.optional)}</span>
@@ -268,7 +290,7 @@ export { webUrl };
 export function Deployments({ pr }: { pr: PullRequest }) {
   if (!pr.deployments?.length) return null;
   return <section aria-label="Deployments" className="mt-2 flex flex-col gap-1">
-    <h4 className="text-xs font-medium uppercase tracking-[.08em] text-faint">Deployments</h4>
+    <h4 className="text-xs font-medium text-faint">Deployments</h4>
     {pr.deployments.map((deployment, index) => {
       const url = webUrl(deployment.url);
       return <div key={`${deployment.name}:${index}`} className="flex min-w-0 items-center gap-2 text-xs">

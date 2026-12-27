@@ -65,15 +65,15 @@ export default function NewWorkspaceScreen() {
   }, [finding, orgIds, store]);
   const organization = organizations.find((entry) => entry.orgId === chosen) ?? (chosen === null && !finding ? organizations[0] : undefined) ?? null;
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
-    <Stack.Screen options={{ title: "New workspace", headerShown: false }} />
+    <Stack.Screen options={{ title: "New VM", headerShown: false }} />
     {catalog && organization
       ? <LaunchFlow key={organization.orgId} catalog={catalog} organization={organization} organizations={organizations} onOrganization={setChosen} again={params.orgId === organization.orgId ? params.from ?? null : null} repositoryGiven={params.orgId === organization.orgId ? params.repository ?? "" : ""} />
       : <>
-        <ScreenHeader title="New workspace" onBack={() => router.back()} />
+        <ScreenHeader title="New VM" onBack={() => router.back()} />
         {catalog
           ? finding ? <View testID="launch-finding"><EmptyState busy title="Reading your organizations…" detail="To open the one that can launch." /></View>
-          : <EmptyState title={snapshot.refreshedAt || snapshot.error ? "No organization to launch in" : "Reading your organizations…"} detail={snapshot.refreshedAt || snapshot.error ? "Cloud workspaces belong to an organization of your account." : "From your TerminalX account."} busy={!snapshot.refreshedAt && !snapshot.error} />
-          : <EmptyState title="Sign in to launch a workspace" detail="Cloud workspaces belong to your TerminalX account." />}
+          : <EmptyState title={snapshot.refreshedAt || snapshot.error ? "No organization to launch in" : "Reading your organizations…"} detail={snapshot.refreshedAt || snapshot.error ? "Cloud VMs belong to an organization of your account." : "From your TerminalX account."} busy={!snapshot.refreshedAt && !snapshot.error} />
+          : <EmptyState title="Sign in to launch a VM" detail="Cloud VMs belong to your TerminalX account." />}
       </>}
   </View>;
 }
@@ -230,7 +230,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
         // The logins are for owners and admins to read; a member launches without choosing any.
         const credentials = await api.credentials(orgId).catch((error: unknown) => { if (error instanceof CloudApiError && error.refusal === "admin-required") return null; throw error; });
         if (!current) return;
-        if (blocked) return setOffer({ status: "closed", kind: blocked, text: blocked === "paused" ? "New cloud workspaces are paused for this organization." : `${organization.name} has no provider to launch on yet.` });
+        if (blocked) return setOffer({ status: "closed", kind: blocked, text: blocked === "paused" ? "New cloud VMs are paused for this organization." : `${organization.name} has no provider to launch on yet.` });
         setOffer({ status: "open", providers: choices, credentials: credentials ?? [], loginsRead: credentials !== null });
         setDraft((held) => (held.providerId && choices.some((provider) => provider.id === held.providerId) ? held : { ...held, providerId: choices[0]!.id }));
       } catch (error) {
@@ -288,12 +288,12 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
   if (offer.status !== "open" || !setup) {
     const provider = offer.status === "open" ? offer.providers.find((entry) => entry.id === providerId) : null;
     return <>
-      {header("New workspace", () => router.back())}
+      {header("New VM", () => router.back())}
       {/* Whatever this organization lacks, another may have: it is picked here as on the form (PRO-557). */}
       {organizations.length > 1 ? <View style={styles.stateOrganization}><Card><PickRow label="Organization" value={organization.name} onPress={() => setSheet("organization")} first /></Card></View> : null}
       {offer.status === "closed" ? <View testID={`launch-${offer.kind}`}>
         <EmptyState
-          title={offer.kind === "not-connected" ? "Connect compute first" : offer.kind === "paused" ? "New workspaces are paused" : offer.kind === "unavailable" ? "Not available yet" : "Sizes and prices could not be read"}
+          title={offer.kind === "not-connected" ? "Connect compute first" : offer.kind === "paused" ? "New VMs are paused" : offer.kind === "unavailable" ? "Not available yet" : "Sizes and prices could not be read"}
           detail={offer.text}
           icon={(color) => offer.kind === "not-connected" ? <ServerOff size={34} color={color} strokeWidth={1.6} /> : offer.kind === "unreachable" ? <CloudOff size={34} color={color} strokeWidth={1.6} /> : <CirclePause size={34} color={color} strokeWidth={1.6} />} />
         <View style={styles.stateAction}>
@@ -409,7 +409,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
 
   // `subtitle`: a page about every workspace of the organization says so in place of its name (25.11's Choose repositories).
   const page = (title: string, onBack: () => void, body: ReactNode, foot: ReactNode, subtitle?: string, options?: { scroll?: boolean }) => <KeyboardAvoidingView style={styles.page} behavior={keyboardAvoidingBehavior()}>
-    <Stack.Screen options={{ title: "New workspace", headerShown: false, gestureEnabled: !blockLeave }} />
+    <Stack.Screen options={{ title: "New VM", headerShown: false, gestureEnabled: !blockLeave }} />
     {subtitle ? <ScreenHeader title={title} subtitle={subtitle} onBack={onBack} /> : header(title, onBack)}
     {options?.scroll === false ? <View style={styles.page}>{body}</View> : <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
       onContentSizeChange={() => { if (typing.current) scroller.current?.scrollToEnd({ animated: false }); }}>{body}</ScrollView>}
@@ -455,7 +455,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
       ? <Button testID="launch" label="Check again" disabled={busy !== null} onPress={() => void launch()} />
       : expired && !launching
       ? <Button testID="new-price" label={busy === "pricing" ? "Pricing…" : "Get a new price"} disabled={busy !== null} accessibilityState={{ disabled: busy !== null, busy: busy === "pricing" }} onPress={() => void price()} />
-      : <Button testID="launch" label={busy === "checking" ? "Checking whether it started…" : launching ? "Launching…" : "Launch workspace"} disabled={busy !== null || launched !== null} accessibilityState={{ disabled: busy !== null || launched !== null, busy: launching }} onPress={confirmSpend} />);
+      : <Button testID="launch" label={busy === "checking" ? "Checking whether it started…" : launching ? "Launching…" : "Launch VM"} disabled={busy !== null || launched !== null} accessibilityState={{ disabled: busy !== null || launched !== null, busy: launching }} onPress={confirmSpend} />);
   }
 
   const sheets: Record<Exclude<Sheet, null>, { title: string; subtitle?: string; help?: string; chosen: string | null; choices: Choice[]; choose(id: string): void }> = {
@@ -464,8 +464,8 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
     size: { title: "Size", subtitle: `${providerName} · ${setup.pricing === "provider-rate" ? "Prices come from the provider's live rates." : "Prices shown are estimates."}`, chosen: draft.sizeId, choices: setup.machineClasses.map((entry) => ({ id: entry.id, label: entry.label, ...(sizeNamesMachine(entry.label) ? {} : { detail: sizeDetail(entry) }), ...(hourly(entry.activeHourlyMicros) ? { value: hourly(entry.activeHourlyMicros)!, valueDetail: "per active hour" } : {}) })), choose: (id) => change({ sizeId: id }) },
     region: { title: "Region", subtitle: providerName, chosen: draft.locationId, choices: setup.locations.map((entry) => ({ id: entry.id, label: entry.label })), choose: (id) => change({ locationId: id }) },
     image: { title: "Image", subtitle: providerName, chosen: draft.sourceId, choices: setup.sources.map((entry) => ({ id: entry.id, label: entry.label, detail: entry.description })), choose: (id) => change({ sourceId: id }) },
-    idle: { title: "Stop when idle", chosen: String(draft.idleMinutes), help: "A stopped workspace starts again when you send it a message.", choices: idleChoices(setup).map((minutes) => ({ id: String(minutes), label: idleChoiceLabel(minutes) })), choose: (id) => change({ idleMinutes: Number(id) }) },
-    agent: { title: "Agent", subtitle: "The agents ticked for this workspace", chosen: agent?.id ?? null, choices: agents.map((entry) => ({ id: entry.id, label: entry.label, detail: entry.detail })), choose: (id) => { changeTask({ agent: id, model: null, effort: null }); setProblems(null); } },
+    idle: { title: "Stop when idle", chosen: String(draft.idleMinutes), help: "A stopped VM starts again when you send it a message.", choices: idleChoices(setup).map((minutes) => ({ id: String(minutes), label: idleChoiceLabel(minutes) })), choose: (id) => change({ idleMinutes: Number(id) }) },
+    agent: { title: "Agent", subtitle: "The agents ticked for this VM", chosen: agent?.id ?? null, choices: agents.map((entry) => ({ id: entry.id, label: entry.label, detail: entry.detail })), choose: (id) => { changeTask({ agent: id, model: null, effort: null }); setProblems(null); } },
     model: { title: "Model", subtitle: agent?.label, chosen: model?.id ?? null, choices: taskModelChoices(models), choose: (id) => changeTask({ model: id }) },
     effort: { title: "Effort", subtitle: model?.label, chosen: effort, choices: model ? taskEffortChoices(model) : [], choose: (id) => changeTask({ effort: id }) },
     mode: { title: "Permission mode", help: BYPASS_NOT_FROM_PHONE, chosen: draft.task.mode, choices: phoneModes().map((mode) => ({ id: mode.id, label: mode.label, detail: mode.hint })), choose: (id) => changeTask({ mode: phoneModes().find((mode) => mode.id === id)?.id ?? PHONE_DEFAULT_MODE }) },
@@ -474,7 +474,7 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
   const ready = !!draft.name.trim() && !!size && !!place && !!source && !tooLong;
 
   return <>
-    {page("New workspace", () => router.back(), <>
+    {page("New VM", () => router.back(), <>
       {problems ? <Notice testID="preflight-problems" tone="danger" title={problemsTitle(problems.items.length)} items={problems.items} /> : null}
       {formRefusal ? <Notice testID="form-refusal" tone="danger" text={formRefusal.text} action={formRefusal.fix === "compute" ? { label: "Connect compute", onPress: toCompute } : undefined} /> : null}
       <TextField testID="workspace-name" label="Name" value={draft.name} onChangeText={(name) => change({ name })} placeholder="What it is for" maxLength={NAME_MAX} autoFocus={!draft.name} disabled={busy !== null} returnKeyType="done" />

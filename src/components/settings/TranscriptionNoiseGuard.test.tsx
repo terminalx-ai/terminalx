@@ -48,7 +48,7 @@ it("offers explicit reinstall for invalid bytes even when an old installed flag 
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_download", { id: model.id }));
   await screen.findByRole("button", { name: "Delete speech detector" });
   expect(screen.getByRole("status").textContent).toBe("Detector file verified");
-  expect(screen.getByText(/does not confirm native loading or speech detection/)).toBeTruthy();
+  expect(screen.getByText(/Without it, or if it fails, everything you say is written as it was heard/)).toBeTruthy();
 });
 it("keeps verification errors distinct from missing files and retries without downloading", async () => {
   mocks.invoke.mockResolvedValue({ ...model, readiness: "error" });

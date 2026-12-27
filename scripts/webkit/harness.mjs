@@ -120,6 +120,12 @@ export async function launch(options) {
   return browser;
 }
 
+/** The first-run setup guide has had its turn, unless a check says where it stands: every other one is about the app behind it. */
+const GUIDE_SKIPPED = `{
+  const prefs = JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}");
+  if (!prefs.onboardingStatus) localStorage.setItem("raccoon.prefs", JSON.stringify({ ...prefs, onboardingStatus: "dismissed" }));
+}`;
+
 /**
  * A page of the app with `fixture` behind its Tauri bridge. `extra` is a
  * script run after the stub (to add answers or saved prefs), and
@@ -132,7 +138,7 @@ export async function open(browser, url, fixture, viewport, { extra = "", colorS
   if (process.env.WEBKIT_TIMEOUT_MS) page.setDefaultTimeout(Number(process.env.WEBKIT_TIMEOUT_MS));
   // `now`: the page's Date reads this one instant (timers still run), before the fixture's script asks it the time.
   if (now) await page.clock.setFixedTime(now);
-  await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify(fixture)};\n${stub}\n${extra}`);
+  await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify(fixture)};\n${stub}\n${extra}\n${GUIDE_SKIPPED}`);
   await page.goto(url, { waitUntil, timeout: navigationTimeout });
   return page;
 }
@@ -354,6 +360,14 @@ export async function openAgentTab(page, label) {
   await page.evaluate(() => { delete window.__PW_SETTLED__; });
 }
 
+/** Press the row with test id `row` of "Split pane" in the title bar's ⋮ menu: a layout, a split, or the way out of one. */
+export async function pressSplit(page, row) {
+  await page.getByTestId("session-menu-trigger").click();
+  await page.getByTestId("session-menu-split-pane").click();
+  await pressInSubmenu(page, page.getByTestId(row));
+  await page.getByTestId("session-menu").waitFor({ state: "detached" });
+}
+
 /**
  * Wait until the panel `locator` finds holds still: its entrance has ended, and its box and its buttons' have kept
  * their places for 200 ms. Call it before measuring a sheet or drawer that slides in. WebKit moves a running animation
@@ -472,4 +486,22 @@ export async function throughPanel(page, panel) {
       backdrop: getComputedStyle(node).backdropFilter || getComputedStyle(node).webkitBackdropFilter || "none",
     };
   }, png.toString("base64"));
+}
+
+/**
+ * Press an item of an open submenu as a hand does: over to it in steps. A pointer that jumps there has no direction, and
+ * the menu takes that for leaving.
+ */
+export async function pressInSubmenu(page, item) {
+  await item.waitFor();
+  const box = await item.boundingBox();
+  const opener = page.locator('[role="menuitem"][aria-haspopup="menu"][data-state="open"]').last();
+  // A narrow window lists the choices in the first menu, where there is no path to keep to.
+  if (!await opener.count()) return item.click();
+  const line = await opener.boundingBox();
+  // Straight across first, then down: on the way it is over no other line of the first menu.
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, line.y + line.height / 2, { steps: 10 });
+  await page.mouse.move(x, box.y + box.height / 2, { steps: 5 });
+  await item.click();
 }

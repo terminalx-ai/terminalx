@@ -150,7 +150,7 @@ describe("ProjectSearch", () => {
     // PRO-401: the same text is there once the toggles are off, so the message names what they hide.
     await waitFor(() => expect(screen.getByText(/^Match case and Whole word are on\./).textContent).toBe("Match case and Whole word are on. The code uses foo; try turning them off."));
     expect(screen.queryByRole("button", { name: /^Search for/ })).toBeNull();
-    expect(screen.getByText("Toggles stay on for the next search")).toBeTruthy();
+    expect(screen.getByText("Match case and Whole word stay on for the next search")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Turn off Match case and Whole word" }));
     await screen.findByText("src/a.ts");
     expect(invoke).toHaveBeenLastCalledWith("search_text", expect.objectContaining({ query: "archive_script", caseSensitive: false, wholeWord: false, regex: false }));

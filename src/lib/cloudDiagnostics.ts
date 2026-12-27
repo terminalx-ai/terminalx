@@ -108,14 +108,14 @@ const RETRY_HINTS: Record<string, string> = {
   none: "No action needed.",
   wait: "Still running — wait for it to finish.",
   "retry-operation": "Retry the operation.",
-  "retry-resume": "Retry resuming the workspace.",
-  "retry-delete": "Retry deleting the workspace.",
+  "retry-resume": "Retry waking the VM.",
+  "retry-delete": "Retry deleting the VM.",
   "retry-later": "The provider is busy or unavailable — retry later.",
   "fix-provider-credentials": "Validate or replace the provider key in Provider settings, then retry.",
   "reconcile-provider": "Check the provider console; the resource state needs reconciling.",
-  "connect-agent-credential": "Connect the agent credential for this workspace, then retry.",
+  "connect-agent-credential": "Connect the agent credential for this VM, then retry.",
   "update-app": "Update TerminalX, then retry.",
-  "resume-or-delete": "Resume the workspace or delete it.",
+  "resume-or-delete": "Wake the VM or delete it.",
   "recheck-readiness": "Reconnect after the runtime reports ready; the app retries on its own.",
   "fetch-new-ticket": "The app fetches a new ticket and reconnects on its own.",
   "reconnect-with-resume-credential": "The app reconnects with its resume credential on its own.",
@@ -124,7 +124,7 @@ const RETRY_HINTS: Record<string, string> = {
 const REASONS: Record<string, string> = {
   idle: "Stopped by TerminalX after sitting idle",
   "provider-stopped": "The provider stopped the compute on its own",
-  "attention-stopped": "Stopped by TerminalX while the workspace needed attention",
+  "attention-stopped": "Stopped by TerminalX while the VM needed attention",
 };
 
 /** Why TerminalX queued an operation itself, in words; empty for one a person asked for. */

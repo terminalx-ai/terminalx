@@ -114,6 +114,7 @@ try {
         const bounds = row.getBoundingClientRect();
         const boxes = [...row.querySelectorAll("button")].map((node) => node.getBoundingClientRect());
         return {
+          text: row.textContent,
           agentMenus: row.querySelectorAll('[data-testid="agent-menu"]').length,
           allControls: boxes.length,
           inside: boxes.every((box) => box.left >= bounds.left - 1 && box.right <= bounds.right + 1),
@@ -122,12 +123,11 @@ try {
         };
       });
       failed += report(`${mode}, ${provider}, ${width}px`, {
-        "the agent button, worktree switch, options and Start session fit": layout.agentMenus === 1 && layout.allControls === 4 && layout.inside && !layout.overlaps && !layout.scrolls,
+        "the agent button, the options with what they are set to, and Start session fit": layout.agentMenus === 1 && layout.allControls === 3 && layout.text.includes("New branch, merges when green") && layout.inside && !layout.overlaps && !layout.scrolls,
         "the model menu fits within the viewport": !!menu && menu.x >= 0 && menu.x + menu.width <= width,
       }, layout);
-      // The automation group lives behind the start row's options button, and
-      // must fit its popover: both label texts, switches and cleanup link.
-      await page.getByRole("button", { name: "Session options", exact: true }).click();
+      // The automation group unfolds under the start row, and must fit it: both label texts, switches and cleanup link.
+      await page.getByRole("button", { name: /^Session options/ }).click();
       const automation = page.getByRole("group", { name: "Session automation", exact: true });
       const startRow = await automation.evaluate((pane) => {
         const bounds = pane.getBoundingClientRect();
@@ -139,7 +139,7 @@ try {
           scrolls: pane.scrollWidth > pane.clientWidth,
           inViewport: bounds.left >= 0 && bounds.right <= window.innerWidth,
           switches: [...pane.querySelectorAll('[role="switch"]')].map((toggle) => [toggle.getAttribute("aria-label"), toggle.getAttribute("aria-checked")]),
-          cleanup: pane.textContent.includes("Delete the workspace after merge:"),
+          cleanup: pane.textContent.includes("Workspace kept after merge"),
         };
       });
       // An issue starts set to resolve conflicts and merge when green (#700).
@@ -149,7 +149,7 @@ try {
       }, startRow);
       // Turned off for this launch only; resolving conflicts stays on.
       await automation.getByRole("switch", { name: "Merge when green", exact: true }).click();
-      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Session options: New branch, opens a pull request", exact: true }).click();
       // The thread sits under the description, inside the same pane, without a sideways scroll.
       await page.getByText("Synthetic comment: keep Home and End working too.", { exact: true }).waitFor();
       const thread = await page.getByRole("region", { name: "Comments", exact: true }).evaluate((section) => {
@@ -232,8 +232,8 @@ try {
       // choice: they must not be drawn over its words in the narrow pane.
       const startRowAgain = await page.getByTestId("issue-start-row").evaluate((row) => {
         const bounds = row.getBoundingClientRect();
-        const label = row.querySelector("label").getBoundingClientRect();
-        const buttons = [...row.querySelectorAll("button:not([role=switch])")].map((button) => button.getBoundingClientRect());
+        const label = row.querySelector('[aria-label^="Session options"]').getBoundingClientRect();
+        const buttons = [...row.querySelectorAll('button:not([aria-label^="Session options"])')].map((button) => button.getBoundingClientRect());
         const crosses = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
         return {
           buttons: buttons.length,
@@ -244,7 +244,7 @@ try {
         };
       });
       failed += report(`${mode}, ${provider}, ${width}px`, {
-        "the agent button, Open session and Start session sit beside the worktree choice, not over it": startRowAgain.buttons === 3 && !startRowAgain.overLabel && !startRowAgain.overEachOther && startRowAgain.inside && !startRowAgain.scrolls,
+        "the agent button, Open session and Start session sit beside the options, not over them": startRowAgain.buttons === 3 && !startRowAgain.overLabel && !startRowAgain.overEachOther && startRowAgain.inside && !startRowAgain.scrolls,
       }, startRowAgain);
       if (shots) await page.screenshot({ path: join(shots, `issue-pipeline-top-${mode}-${provider}-${width}.png`) });
       await panel.getByRole("button", { name: /^Record/ }).click();
@@ -377,9 +377,14 @@ try {
         window.__PIPELINE__ = { ...window.__PIPELINE__, stage: "merge", state: "merged", reason: null, note: "TerminalX merged pull request #7 at abc1234 into main." };
         window.__PW_STUB__.emit("issue_pipeline", window.__PIPELINE__);
       });
+      // In a narrow window the list is behind the issue.
+      const back = page.getByRole("button", { name: "Back to issues", exact: true });
+      const narrow = await back.isVisible();
+      if (narrow) await back.click();
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       const unlisted = page.getByTestId("issues-unlisted");
       await unlisted.waitFor();
+      if (narrow) await unlisted.getByRole("button").first().click();
       await page.getByText("Closed", { exact: true }).waitFor();
       const unlistedLayout = await unlisted.evaluate((node) => {
         const column = node.parentElement.getBoundingClientRect();
@@ -456,7 +461,7 @@ try {
       await panel.waitFor();
       const startRow = await page.getByTestId("issue-start-row").evaluate((row) => {
         const bounds = row.getBoundingClientRect();
-        const where = row.querySelector('[title="A new worktree of a cloud workspace"]').getBoundingClientRect();
+        const where = [...row.querySelectorAll("span")].find((node) => node.textContent === "In a cloud VM").getBoundingClientRect();
         const buttons = [...row.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
         const crosses = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
         return {
@@ -485,8 +490,8 @@ try {
       if (shots) await page.screenshot({ path: join(shots, `issue-cloud-${mode}-${width}.png`) });
       failed += report(`cloud, ${mode}, ${width}px`, {
         "the cloud project is offered under its organization": offered === 1,
-        "the start row says the session goes to a new worktree of a cloud workspace, and its button sits beside that": /· cloud workspace/.test(startRow.text) && !startRow.worktreeSwitch && startRow.buttons >= 1 && !startRow.overWhere && startRow.inside && !startRow.scrolls,
-        "the cloud pipeline fits the pane, says its workspace is asleep and that a person merges": !cloudLayout.scrolls && cloudLayout.inside && !cloudLayout.overlaps && /asleep/.test(cloudLayout.asleep ?? "") && cloudLayout.personMerges,
+        "the start row says the session goes to a new worktree of a cloud VM, and its button sits beside that": /In a cloud VM/.test(startRow.text) && !startRow.worktreeSwitch && startRow.buttons >= 1 && !startRow.overWhere && startRow.inside && !startRow.scrolls,
+        "the cloud pipeline fits the pane, says its VM is asleep and that a person merges": !cloudLayout.scrolls && cloudLayout.inside && !cloudLayout.overlaps && /asleep/.test(cloudLayout.asleep ?? "") && cloudLayout.personMerges,
         "there is no switch to merge by itself, and Merge is offered": cloudLayout.switches === 0 && (await panel.getByRole("button", { name: "Merge", exact: true }).count()) === 1,
       }, { startRow, cloudLayout });
       await page.close();
@@ -526,20 +531,24 @@ try {
   await batch.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${LEGACY_SIDEBAR_SCRIPT}\n${stub}\n(${setupBatch})();`);
   await batch.goto(server.url);
   await batch.getByRole("button", { name: /^Issues/ }).click();
-  await batch.getByRole("textbox", { name: "Search issues", exact: true }).fill("batch");
+  await batch.getByRole("searchbox", { name: "Search issues", exact: true }).fill("batch");
   await batch.locator('[data-issue-row="linear:batch-28"]').waitFor();
   const chooseWorkFilter = async (name) => {
-    await batch.getByRole("button", { name: /^Working: / }).click();
-    await batch.getByRole("menuitem", { name, exact: true }).click();
+    await batch.getByRole("button", { name: /^Filter/ }).click();
+    await batch.getByRole("button", { name: /^Working on it: / }).click();
+    await batch.getByRole("dialog", { name: "Filter by who is working" }).getByRole("radio", { name, exact: true }).click();
+    await batch.getByRole("dialog", { name: "Filter issues" }).waitFor();
+    await batch.keyboard.press("Escape");
+    await batch.getByRole("dialog", { name: "Filter issues" }).waitFor({ state: "detached" });
   };
-  await chooseWorkFilter("Hide issues someone is working on");
+  await chooseWorkFilter("Nobody yet");
   for (const number of [28, 29, 30]) {
     const row = batch.locator(`[data-issue-row="linear:batch-${number}"]`);
     await row.click();
     await batch.getByText(`Batch description ${number}`, { exact: true }).waitFor();
     const before = await row.evaluate((node) => {
       let list = node.parentElement;
-      while (list && !list.classList.contains("overflow-y-auto")) list = list.parentElement;
+      while (list && !list.classList.contains("overflow-y-scroll")) list = list.parentElement;
       return { scroll: list.scrollTop, rows: [...list.querySelectorAll("[data-issue-row]")].map((row) => row.dataset.issueRow) };
     });
     assert.ok(before.scroll > 0);
@@ -547,10 +556,10 @@ try {
     await batch.getByRole("status").filter({ hasText: `BATCH-${number} Batch issue ${number}` }).waitFor();
     assert.equal(await batch.getByRole("status").filter({ hasText: "Session started" }).count(), number - 27);
     assert.equal(await row.getAttribute("aria-current"), "true");
-    assert.equal(await batch.getByRole("textbox", { name: "Search issues", exact: true }).inputValue(), "batch");
+    assert.equal(await batch.getByRole("searchbox", { name: "Search issues", exact: true }).inputValue(), "batch");
     assert.deepEqual(await row.evaluate((node) => {
       let list = node.parentElement;
-      while (list && !list.classList.contains("overflow-y-auto")) list = list.parentElement;
+      while (list && !list.classList.contains("overflow-y-scroll")) list = list.parentElement;
       return { scroll: list.scrollTop, rows: [...list.querySelectorAll("[data-issue-row]")].map((row) => row.dataset.issueRow) };
     }), before);
     await batch.getByRole("button", { name: "Open session", exact: true }).waitFor();
@@ -585,10 +594,10 @@ try {
   const latestNotice = batch.getByRole("status").filter({ hasText: "BATCH-30 Batch issue 30" });
   await latestNotice.waitFor();
   await latestNotice.getByRole("button", { name: "Dismiss", exact: true }).click();
-  await chooseWorkFilter("Hide issues someone is working on");
+  await chooseWorkFilter("Nobody yet");
   await batch.locator('[data-issue-row="linear:batch-30"]').waitFor({ state: "detached" });
-  await chooseWorkFilter("All issues");
-  await chooseWorkFilter("Hide issues someone is working on");
+  await chooseWorkFilter("Anyone or nobody");
+  await chooseWorkFilter("Nobody yet");
   assert.equal(await batch.locator('[data-issue-row="linear:batch-30"]').count(), 0);
   const latestCwd = await batch.evaluate(() => window.__BATCH_CREATED__.at(-1).cwd);
   await batch.getByRole("button", { name: "Open session", exact: true }).click();
@@ -618,6 +627,8 @@ try {
     await batch.locator('[data-issue-row="linear:batch-30"]').click();
     await batch.getByTestId("issue-pipeline").getByText("An older pipeline still exists.", { exact: true }).waitFor();
     if (pipelinesEnabled) {
+      const options = batch.getByRole("button", { name: /^Session options/ });
+      if (await options.getAttribute("aria-expanded") === "false") await options.click();
       const worktree = batch.getByRole("switch", { name: "Start issue in a new worktree", exact: true });
       if (await worktree.getAttribute("aria-checked") === "true") await worktree.click();
       assert.equal(await worktree.getAttribute("aria-checked"), "false");

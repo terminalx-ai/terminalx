@@ -263,7 +263,7 @@ describe("the cloud workspace view", () => {
     act(() => emit(connectedState()));
     const tab = await screen.findByTestId("cloud-terminal-tab");
     expect(tab.textContent).toContain("Terminal 1");
-    expect(tab.querySelector("button")!.getAttribute("title")).toBe("Terminal 1 runs in the cloud workspace Workspace ws-ready");
+    expect(tab.querySelector("button")!.getAttribute("title")).toBe("Terminal 1 runs in the cloud VM Workspace ws-ready");
   });
 
   it("opens the first shell once, then keeps the same terminal across reconnects and view switches", async () => {
@@ -338,7 +338,7 @@ describe("the cloud workspace view", () => {
     act(() => emit({ state: "reconnecting", attempt: 1, reason: "1006", retryInMs: 250 }));
     act(() => emit(connectedState()));
     const notice = await screen.findByTestId("cloud-terminal-notice");
-    expect(notice.textContent).toContain("workspace runtime restarted");
+    expect(notice.textContent).toContain("VM runtime restarted");
     expect(screen.getByTestId("cloud-terminal-tab").textContent).toContain("(ended)");
     expect(client.createPty).not.toHaveBeenCalled();
     act(() => typed.at(-1)!("rm -rf /\r"));
@@ -453,14 +453,14 @@ describe("the list's state line", () => {
 
   it("puts what is happening to the workspace ahead of the launch phase, in words", () => {
     expect(describeWorkspace(row("suspended", { launch: launch("authenticating-runtime") }))).toBe("Stopped");
-    expect(describeWorkspace(row("attention-required", { launch: launch("authenticating-runtime") }))).toBe("Needs attention: The workspace needs attention. Open it to inspect its runtime and provider state.");
-    expect(describeWorkspace(row("attention-required"))).toBe("Needs attention: The workspace needs attention. Open it to inspect its runtime and provider state.");
+    expect(describeWorkspace(row("attention-required", { launch: launch("authenticating-runtime") }))).toBe("Needs attention: The VM needs attention. Open it to inspect its runtime and provider state.");
+    expect(describeWorkspace(row("attention-required"))).toBe("Needs attention: The VM needs attention. Open it to inspect its runtime and provider state.");
     // PRO-52: a stopped Boat delete reads the same in the row's tooltip and the main view as on its own line, never a raw code.
     const stopped = (fields: object, provider = "box") => describeWorkspace(row("attention-required", { provider }, { id: "op", action: "delete", state: "failed", ...fields }));
     expect(stopped({ errorCode: "cloud_provider_state_conflict", detailCode: "box_deleted_sandbox_present" })).toBe(
       "Needs attention: Boat accepted the deletion but still reports the sandbox. Contact Boat support with the deletion operation id.",
     );
-    expect(stopped({ errorCode: "cloud_provider_permission_denied", providerErrorCode: "forbidden" })).toMatch(/^Needs attention: Boat refused to delete this workspace \(forbidden\).*sandbox\.read and sandbox\.delete.*then press Retry delete\.$/);
+    expect(stopped({ errorCode: "cloud_provider_permission_denied", providerErrorCode: "forbidden" })).toMatch(/^Needs attention: Boat refused to delete this VM \(forbidden\).*sandbox\.read and sandbox\.delete.*then press Retry delete\.$/);
     expect(stopped({ errorCode: "cloud_provider_permission_denied" }, "machine0")).toMatch(/refused this action, though its credential is still valid/);
     expect(stopped({ errorCode: "cloud_provider_state_conflict" })).not.toMatch(/cloud_provider_state_conflict|The action failed/);
     // A failed resume's state conflict has words too.
@@ -471,14 +471,14 @@ describe("the list's state line", () => {
     expect(describeWorkspace(row("ready", { launch: launch("authenticating-runtime") }, { id: "op", action: "archive", state: "running" }))).toBe("Archiving…");
     expect(describeWorkspace(row("ready", { launch: launch("authenticating-runtime") }, { id: "op", action: "delete", state: "running" }))).toBe("Deleting…");
     expect(describeWorkspace(row("provisioning", { launch: launch("authenticating-runtime") }, { id: "op", action: "suspend", state: "running" }))).toBe("Stopping…");
-    expect(describeWorkspace(row("provisioning", { launch: launch("authenticating-runtime") }, { id: "op", action: "resume", state: "queued" }))).toBe("Resuming…");
+    expect(describeWorkspace(row("provisioning", { launch: launch("authenticating-runtime") }, { id: "op", action: "resume", state: "queued" }))).toBe("Waking…");
     expect(describeWorkspace(row("ready"))).toBe("Ready");
     expect(describeWorkspace(row("provisioning"))).toBe("Allocating");
   });
 
   it("says why a first task did not start instead of a raw state or category", () => {
     const failed = row("ready", { launch: launch("failed", { state: "failed", category: "runtime-unsupported" }) });
-    expect(describeWorkspace(failed)).toMatch(/^The agent did not start: This workspace's runtime cannot start agents/);
+    expect(describeWorkspace(failed)).toMatch(/^The agent did not start: This VM's runtime cannot start agents/);
     expect(describeWorkspace(failed)).not.toMatch(/runtime-unsupported|attention-required/);
     // Once an agent has run in the workspace, the first task's failure is history (#499).
     expect(describeWorkspace(failed, Date.now(), true)).toBe("Ready");
@@ -544,7 +544,7 @@ describe("shared cloud workspaces (PRO-30)", () => {
     await openReady();
     act(() => emit(shared({ userId: "u-me", role: "none", canApprove: false }, { authority: "participate" })));
     const notice = await screen.findByTestId("cloud-not-shared");
-    expect(notice.textContent).toContain("This workspace has not been shared with you");
+    expect(notice.textContent).toContain("This VM has not been shared with you");
     expect(screen.queryByTestId("cloud-terminal")).toBeNull();
     expect(screen.queryByTestId("cloud-agents-stub")).toBeNull();
     // Nothing in collab/1 answers someone with no role.

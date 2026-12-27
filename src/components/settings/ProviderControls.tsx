@@ -168,15 +168,15 @@ export function ProviderControls({
       aria-pressed={!creationPaused}
       title={
         creationPaused
-          ? "Let people create new cloud workspaces on this provider again."
+          ? "Let people create new cloud VMs on this provider again."
           : platform
-            ? "Stop new cloud workspaces on this provider. Every workspace that exists stays as it is."
-            : "Stop new cloud workspaces on this provider. The key, and every workspace that exists, stay as they are."
+            ? "Stop new cloud VMs on this provider. Every VM that exists stays as it is."
+            : "Stop new cloud VMs on this provider. The key, and every VM that exists, stay as they are."
       }
       onClick={() =>
         void run(
           () => api.cloudProviderSetCreationEnabled(provider!.id, contextRevision, creationPaused),
-          creationPaused ? "New machines are allowed again." : "New machines are paused. Existing workspaces are not affected.",
+          creationPaused ? "New machines are allowed again." : "New machines are paused. Existing VMs are not affected.",
         )
       }
     >
@@ -237,7 +237,7 @@ export function ProviderControls({
               {disconnectPending &&
               connection?.state !== "not-connected"
                 ? archiving
-                  ? `Disconnect pending — workspaces are archived${connection?.retentionDeadline ? ` and deleted on ${new Date(connection.retentionDeadline).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}` : ""}; new provisioning blocked`
+                  ? `Disconnect pending — VMs are archived${connection?.retentionDeadline ? ` and deleted on ${new Date(connection.retentionDeadline).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}` : ""}; new provisioning blocked`
                   : "Disconnect pending — new provisioning blocked"
                 : setupComplete
                   ? platform
@@ -248,7 +248,7 @@ export function ProviderControls({
                     : "Compute setup incomplete — provider needs attention"}
             </p>
             {platform && (
-              <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs font-medium text-add" data-testid="provider-managed-badge">
+              <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs font-medium text-add" data-testid="provider-managed-badge">
                 Managed · No cloud account needed
               </span>
             )}
@@ -256,10 +256,10 @@ export function ProviderControls({
           <p className="text-muted-foreground" data-testid={platform ? "provider-platform" : undefined}>
             {platform
               ? setupComplete
-                ? `Next: create a cloud workspace. Choose its configuration and review the charges before launching. TerminalX provides ${providerName}, so there is no key to connect and it is ready to use.`
+                ? `Next: create a cloud VM. Choose its configuration and review the charges before launching. TerminalX provides ${providerName}, so there is no key to connect and it is ready to use.`
                 : `${providerName} isn't available to this organization right now. TerminalX provides it, so there is no key to replace here. Check again later, or contact TerminalX support.`
               : setupComplete
-                ? "Next: create a cloud workspace. Choose its configuration and review provider charges before launching. Connecting a key does not create a machine."
+                ? "Next: create a cloud VM. Choose its configuration and review provider charges before launching. Connecting a key does not create a machine."
                 : "Your organization remains usable without cloud compute. Finish setup here later; no machine is created by connecting a key."}
           </p>
           {creationPaused && (
@@ -267,8 +267,8 @@ export function ProviderControls({
               New machines are paused on {provider?.displayName ?? "this provider"}.{" "}
               <span className="font-normal text-muted-foreground">
                 {manage
-                  ? "Existing workspaces keep running and can be resumed; nobody can create a new one here until you allow it again."
-                  : "Existing workspaces keep running. An organization owner or administrator can allow new machines again."}
+                  ? "Existing VMs keep running and can be woken; nobody can create a new one here until you allow it again."
+                  : "Existing VMs keep running. An organization owner or administrator can allow new machines again."}
               </span>
             </p>
           )}
@@ -462,7 +462,7 @@ export function ProviderControls({
                       onChange={() => setDisposition("archive")}
                       disabled={busy}
                     />
-                    Archive workspaces — stop them and keep them for 30 days,
+                    Archive VMs — stop them and keep them for 30 days,
                     then delete them. Storage keeps billing until then, and
                     they cannot be unarchived while the disconnect is pending.
                   </label>

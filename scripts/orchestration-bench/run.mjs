@@ -90,7 +90,7 @@ Arrangements (tiers from ${ROUTING_FILE}):
 Costs are terminalx's estimates at API list prices. A run is stopped at the
 first reading at or over its cap, so it can go over by what one wait slice
 spends. A lead run waits for the person to approve its plan unless the
-project's Settings → Orchestrator turns approval off, and that wait counts in
+project's Settings → Runs turns approval off, and that wait counts in
 its wall time; --all refuses lead runs while approval is on, unless
 --wait-for-approval. Run it from an ordinary shell, not from inside a run's
 worker.`;
@@ -723,7 +723,7 @@ export async function main(argv, io) {
 
   if (approval?.required && options.all && !options.waitForApproval) {
     io.stderr.write(
-      "run: --all would leave every lead run waiting for a person to approve its plan. Turn approval off for this project in Settings → Orchestrator, or pass --wait-for-approval to approve each plan by hand.\n",
+      "run: --all would leave every lead run waiting for a person to approve its plan. Turn approval off for this project in Settings → Runs, or pass --wait-for-approval to approve each plan by hand.\n",
     );
     return 1;
   }

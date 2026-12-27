@@ -73,7 +73,7 @@ import { Button } from "@/components/ui/button";
 import { failureOf } from "@/components/chat/TurnBlock";
 import { TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
-import { ArrowLeftRight, History, MessageSquare, Play, X } from "@/icons";
+import { History, MessageSquare, Play, X } from "@/icons";
 import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -1044,7 +1044,7 @@ export function TabView({
     if (!cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId, tab: tab.id })) return undefined;
     return (turnKey: string) => {
       const url = cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId!, tab: tab.id, turn: turnKey });
-      if (!url) return Promise.reject(new Error("Refresh this workspace to get its link."));
+      if (!url) return Promise.reject(new Error("Refresh this VM to get its link."));
       return Promise.resolve(url);
     };
   }, [local, session.id, tab.id]);
@@ -2169,8 +2169,8 @@ export function TabView({
     : null;
   const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
   const cloudWorkspaceName = cloudParsed
-    ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud workspace")
-    : "Cloud workspace";
+    ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud VM")
+    : "Cloud VM";
   const canManageCloudWorkspace = Boolean(
     !local &&
     cloudParsed &&
@@ -2339,7 +2339,7 @@ export function TabView({
     setStopped(false);
     if (!local) {
       if (!request.text.trim()) {
-        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud workspace.");
+        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud VM.");
       }
       const out = await backend.send(tab.id, request.text, []);
       for (const ev of out.events) applyEvent(ev);
@@ -2859,7 +2859,7 @@ export function TabView({
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: (local && session.kind !== "quick") || (!local && (cloudParsed?.sessionId || parseMachineKey(session.id)?.sessionId) && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
-            autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} /> : undefined,
+            autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow, home) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} home={home} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local
               ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd))
@@ -2867,10 +2867,10 @@ export function TabView({
                 ? remoteAiEditor(remoteClient, backend.logSessionId, tab.id, tab.harness)
                 : null,
             aiEditorUnavailable: local
-              ? "Sign in to Claude Code to use the AI Editor"
+              ? "Sign in to Claude Code to use the AI editor"
               : remoteAiAssist
-                ? (backend.readOnlyReason ?? "Connect to this workspace to use the AI Editor")
-                : "Update this workspace's runtime to use the AI Editor",
+                ? (backend.readOnlyReason ?? "Connect to this workspace to use the AI editor")
+                : "Update this workspace's runtime to use the AI editor",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,
@@ -2985,26 +2985,11 @@ export function TabView({
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: canAppSlashCommands ? handleAppSlashCommand : undefined,
             availableAppCommands,
+            onContinueOnDevice: deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && !fencedForHandoff ? () => setDeviceHandoffOpen(true) : undefined,
             allowSwarm: local,
             mentionExtras,
           }}
         />
-        {deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && (
-          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center justify-end px-6 pb-2 @max-[520px]:px-3.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={fencedForHandoff}
-              onClick={() => setDeviceHandoffOpen(true)}
-              className="h-6 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-              data-testid="tab-continue-on-device"
-            >
-              <ArrowLeftRight className="size-3" aria-hidden />
-              Continue on another device…
-            </Button>
-          </div>
-        )}
         </>
         )
         }
@@ -3134,7 +3119,7 @@ export function TabView({
       </div>
     )}
     {viewRefusal && (
-      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border bg-pill-waiting-bg px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
         <span className="min-w-0 flex-1">{viewRefusal}</span>
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => clearTabViewError(tab.id)}>
           <X />

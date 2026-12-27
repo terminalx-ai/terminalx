@@ -14,7 +14,6 @@ import {
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   Code2,
@@ -24,7 +23,6 @@ import {
   FolderGit2,
   Image as ImageIcon,
   LayoutTemplate,
-  MessageSquare,
   Play,
   Search,
   ShieldCheck,
@@ -217,7 +215,6 @@ function ArtifactRowThumbnail({
   loader: MediaPreviewLoader;
   colors: ToneStyle;
 }) {
-  const { palette } = useTheme();
   const shouldLoad = Boolean(previewPath && loader.supported && (kind === "image" || kind === "video"));
 
   useEffect(() => {
@@ -250,8 +247,7 @@ function ArtifactRowThumbnail({
           <ActivityIndicator size="small" color={colors.fg} />
         ) : (
           <View style={styles.thumbFallback}>
-            <ImageIcon size={18} color={colors.fg} />
-            <Text style={[styles.thumbExt, { color: colors.fg }]}>{ext}</Text>
+            <ImageIcon size={20} color={colors.fg} />
           </View>
         )}
       </View>
@@ -279,9 +275,6 @@ function ArtifactRowThumbnail({
           ) : (
             <Play size={16} color="#ffffff" fill="#ffffff" />
           )}
-        </View>
-        <View style={[styles.videoExtBadge, { backgroundColor: "rgba(0,0,0,0.72)" }]}>
-          <Text style={styles.videoExtText}>{ext}</Text>
         </View>
       </View>
     );
@@ -312,9 +305,7 @@ function ArtifactRowThumbnail({
       ]}
     >
       {renderDocIcon()}
-      <View style={[styles.docExtPill, { backgroundColor: palette.card, borderColor: colors.border }]}>
-        <Text style={[styles.docExtText, { color: colors.fg }]}>{ext}</Text>
-      </View>
+      <Text numberOfLines={1} maxFontSizeMultiplier={1} style={[styles.thumbExt, { color: colors.fg }]}>{ext}</Text>
     </View>
   );
 }
@@ -804,8 +795,6 @@ function ArtifactsBrowserScreen() {
     undefined;
 
   const accentColors = hostAdminTone(palette, "accent");
-  const infoColors = hostAdminTone(palette, "info");
-  const neutralColors = hostAdminTone(palette, "neutral");
   const featuredTemplate = teamTemplates[0] ?? null;
   const totalLocalCount = artifacts.localArtifacts.length + artifacts.chatItems.length;
 
@@ -830,7 +819,7 @@ function ArtifactsBrowserScreen() {
   const categoryPills: { id: LocalCategoryFilter; label: string; count: number }[] = [
     { id: "all", label: "All", count: categoryCounts.all },
     { id: "media", label: "Media", count: categoryCounts.media },
-    { id: "docs", label: "Docs", count: categoryCounts.docs },
+    { id: "docs", label: "Documents", count: categoryCounts.docs },
     { id: "published", label: "Published", count: categoryCounts.published },
   ];
 
@@ -925,7 +914,7 @@ function ArtifactsBrowserScreen() {
               { backgroundColor: palette.raised, borderColor: palette.border },
             ]}
           >
-            <Pressable
+            <Pressable hitSlop={3}
               testID="artifacts-scope-local"
               accessibilityRole="tab"
               accessibilityState={{ selected: artifacts.scope === "local" }}
@@ -951,14 +940,14 @@ function ArtifactsBrowserScreen() {
               >
                 Local
               </Text>
-              <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+              <View>
                 <Text style={[styles.countText, { color: palette.muted }]}>
                   {totalLocalCount}
                 </Text>
               </View>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={3}
               testID="artifacts-scope-team"
               accessibilityRole="tab"
               accessibilityState={{ selected: artifacts.scope === "team" }}
@@ -984,7 +973,7 @@ function ArtifactsBrowserScreen() {
               >
                 Team
               </Text>
-              <View style={[styles.countPill, { backgroundColor: palette.selected }]}>
+              <View>
                 <Text style={[styles.countText, { color: palette.muted }]}>
                   {artifacts.teamArtifacts.length}
                 </Text>
@@ -1034,7 +1023,7 @@ function ArtifactsBrowserScreen() {
           {activePreview ? (
             <View style={styles.section}>
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>SELECTED PREVIEW</Text>
+                <Text style={[styles.sectionTitle, { color: palette.ink }]}>Preview</Text>
                 <Text style={[styles.sectionMeta, { color: palette.faint }]}>
                   {formatBytes(activePreview.sizeBytes)}
                 </Text>
@@ -1043,7 +1032,7 @@ function ArtifactsBrowserScreen() {
               {selectedChatItem && (selectedChatEntry.status === "error" || selectedChatEntry.status === "forbidden") ? (
                 <Notice
                   tone="warning"
-                  text={selectedChatEntry.message || "Could not load this file from the host."}
+                  text={selectedChatEntry.message || "Could not load this file from your computer."}
                 />
               ) : null}
 
@@ -1085,7 +1074,7 @@ function ArtifactsBrowserScreen() {
           {/* Local Tab: Category Filter Pills + Conversation Media/Docs + Published Artifacts */}
           {artifacts.scope === "local" && artifacts.supported !== false ? (
             <View style={styles.localSections}>
-              <ScrollView
+              {totalLocalCount > 0 ? <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.filterRow}
@@ -1096,54 +1085,28 @@ function ArtifactsBrowserScreen() {
                     <Pressable
                       key={pill.id}
                       testID={`artifacts-filter-${pill.id}`}
+                      hitSlop={5}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
                       onPress={() => setLocalFilter(pill.id)}
-                      style={[
+                      style={({ pressed }) => [
                         styles.filterPill,
-                        {
-                          backgroundColor: active ? accentColors.bg : palette.card,
-                          borderColor: active ? accentColors.border : palette.border,
-                        },
+                        { backgroundColor: active ? palette.selected : palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.filterPillLabel,
-                          { color: active ? accentColors.fg : palette.ink },
-                        ]}
-                      >
-                        {pill.label}
-                      </Text>
-                      <View
-                        style={[
-                          styles.filterCountPill,
-                          { backgroundColor: active ? palette.card : palette.raised },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.filterCountText,
-                            { color: active ? accentColors.fg : palette.muted },
-                          ]}
-                        >
-                          {pill.count}
-                        </Text>
-                      </View>
+                      <Text style={[styles.filterPillLabel, { color: active ? palette.ink : palette.muted }]}>{pill.label}</Text>
+                      {pill.count > 0 ? <Text style={[styles.filterCountText, { color: palette.muted }]}>{pill.count}</Text> : null}
                     </Pressable>
                   );
                 })}
-              </ScrollView>
+              </ScrollView> : null}
 
               {/* Conversation Media, Videos, Images & Documents */}
               {visibleChatItems.length > 0 ? (
                 <View style={styles.section} testID="artifacts-chat-items-section">
                   <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                      CONVERSATION MEDIA & FILES · {visibleChatItems.length}
-                    </Text>
-                    <Text style={[styles.sectionMeta, { color: palette.faint }]}>
-                      From you & agent
+                    <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                      Shared in chat
                     </Text>
                   </View>
 
@@ -1151,7 +1114,6 @@ function ArtifactsBrowserScreen() {
                     {visibleChatItems.map((item, index) => {
                       const meta = artifactKindMeta(item.kind);
                       const colors = hostAdminTone(palette, meta.tone);
-                      const senderColors = item.sender === "user" ? infoColors : neutralColors;
                       const selected = selectedChatItem?.id === item.id;
                       const ago = formatRelativeTimeAgo(item.createdAt);
 
@@ -1190,23 +1152,10 @@ function ArtifactsBrowserScreen() {
                                 <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
                                   {item.title || item.filename}
                                 </Text>
-                                <View
-                                  style={[
-                                    styles.senderBadge,
-                                    {
-                                      backgroundColor: senderColors.bg,
-                                      borderColor: senderColors.border,
-                                    },
-                                  ]}
-                                >
-                                  <Text style={[styles.senderBadgeText, { color: senderColors.fg }]}>
-                                    {item.sender === "user" ? "You" : "Agent"}
-                                  </Text>
-                                </View>
                               </View>
 
                               <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
-                                {meta.label}
+                                {item.sender === "user" ? "You" : "Agent"} · {meta.label}
                                 {item.sizeBytes != null ? ` · ${formatBytes(item.sizeBytes)}` : ""}
                                 {ago ? ` · ${ago}` : ""}
                               </Text>
@@ -1231,20 +1180,10 @@ function ArtifactsBrowserScreen() {
                                   label: item.filename,
                                 })
                               }
-                              style={({ pressed }) => [
-                                styles.rowJumpButton,
-                                {
-                                  backgroundColor: accentColors.bg,
-                                  borderColor: accentColors.border,
-                                  opacity: pressed ? 0.72 : 1,
-                                },
-                              ]}
+                              hitSlop={{ top: 6, bottom: 11, left: 12, right: 12 }}
+                              style={({ pressed }) => [styles.rowJumpButton, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
                             >
-                              <MessageSquare size={12} color={accentColors.fg} />
-                              <Text style={[styles.rowJumpText, { color: accentColors.fg }]}>
-                                Go to message
-                              </Text>
-                              <ArrowUpRight size={12} color={accentColors.fg} />
+                              <Text style={[styles.rowJumpText, { color: palette.link }]}>Go to message</Text>
                             </Pressable>
                           </View>
                         </View>
@@ -1258,10 +1197,9 @@ function ArtifactsBrowserScreen() {
               {visiblePublished.length > 0 ? (
                 <View style={styles.section} testID="artifacts-published-section">
                   <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                      SESSION LOCAL ARTIFACTS · {visiblePublished.length}
+                    <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                      Published
                     </Text>
-                    <Text style={[styles.sectionMeta, { color: palette.faint }]}>All versions</Text>
                   </View>
 
                   <Card>
@@ -1311,7 +1249,7 @@ function ArtifactsBrowserScreen() {
                                 <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
                                   {displayName}
                                 </Text>
-                                <View style={[styles.kindPill, { backgroundColor: colors.bg }]}>
+                                <View>
                                   <Text style={[styles.kindPillText, { color: colors.fg }]}>
                                     {meta.label}
                                   </Text>
@@ -1324,15 +1262,10 @@ function ArtifactsBrowserScreen() {
                               </Text>
 
                               {item.kind === "html" ? (
-                                <View
-                                  style={[
-                                    styles.cspChip,
-                                    { backgroundColor: palette.raised, borderColor: palette.border },
-                                  ]}
-                                >
+                                <View style={styles.cspChip}>
                                   <ShieldCheck size={12} color={palette.success} />
                                   <Text style={[styles.cspChipText, { color: palette.muted }]}>
-                                    CSP locked · No host privileges
+                                    Shown closed: it cannot reach your computer
                                   </Text>
                                 </View>
                               ) : null}
@@ -1354,20 +1287,10 @@ function ArtifactsBrowserScreen() {
                                     label: displayName,
                                   })
                                 }
-                                style={({ pressed }) => [
-                                  styles.rowJumpButton,
-                                  {
-                                    backgroundColor: accentColors.bg,
-                                    borderColor: accentColors.border,
-                                    opacity: pressed ? 0.72 : 1,
-                                  },
-                                ]}
+                                hitSlop={{ top: 6, bottom: 11, left: 12, right: 12 }}
+                                style={({ pressed }) => [styles.rowJumpButton, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
                               >
-                                <MessageSquare size={12} color={accentColors.fg} />
-                                <Text style={[styles.rowJumpText, { color: accentColors.fg }]}>
-                                  Go to message
-                                </Text>
-                                <ArrowUpRight size={12} color={accentColors.fg} />
+                                <Text style={[styles.rowJumpText, { color: palette.link }]}>Go to message</Text>
                               </Pressable>
                             </View>
                           ) : null}
@@ -1380,13 +1303,13 @@ function ArtifactsBrowserScreen() {
 
               {visiblePublished.length === 0 && visibleChatItems.length === 0 && !artifacts.loading ? (
                 <EmptyState
-                  title="No local artifacts"
+                  title={normalizedQuery || localFilter !== "all" ? "Nothing matches" : "Nothing made yet"}
                   detail={
                     normalizedQuery
                       ? "No artifacts match your filter."
                       : localFilter !== "all"
-                        ? "No items match this category filter yet."
-                        : "Photos, videos, documents, and published specs from this session appear here."
+                        ? "Choose All to see everything from this session."
+                        : "Pictures, videos and documents from this session’s chats show here, and what the agent publishes."
                   }
                 />
               ) : null}
@@ -1397,8 +1320,8 @@ function ArtifactsBrowserScreen() {
           {artifacts.scope === "team" && artifacts.supported !== false ? (
             <View style={styles.section}>
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                  TEAM ARTIFACTS · {filteredTeam.length}
+                <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                  Team artifacts · {filteredTeam.length}
                 </Text>
                 <Text style={[styles.sectionMeta, { color: palette.accent }]}>
                   {teamTemplates.length} {teamTemplates.length === 1 ? "template" : "templates"}
@@ -1410,7 +1333,7 @@ function ArtifactsBrowserScreen() {
                   tone="info"
                   text={
                     artifacts.teamReason ??
-                    "Team artifacts are unavailable for this host right now."
+                    "Team artifacts are not available on this computer right now."
                   }
                 />
               ) : filteredTeam.length === 0 && !artifacts.loading ? (
@@ -1468,7 +1391,7 @@ function ArtifactsBrowserScreen() {
                             <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
                               {item.title}
                             </Text>
-                            <View style={[styles.kindPill, { backgroundColor: colors.bg }]}>
+                            <View>
                               <Text style={[styles.kindPillText, { color: colors.fg }]}>
                                 {item.isTemplate ? `v${item.latestVersion} · Template` : meta.label}
                               </Text>
@@ -1481,15 +1404,10 @@ function ArtifactsBrowserScreen() {
                             {ago ? ` · ${ago}` : ""}
                           </Text>
                           {item.kind === "html" ? (
-                            <View
-                              style={[
-                                styles.cspChip,
-                                { backgroundColor: palette.raised, borderColor: palette.border },
-                              ]}
-                            >
+                            <View style={styles.cspChip}>
                               <ShieldCheck size={12} color={palette.success} />
                               <Text style={[styles.cspChipText, { color: palette.muted }]}>
-                                CSP locked · No host privileges
+                                Shown closed: it cannot reach your computer
                               </Text>
                             </View>
                           ) : null}
@@ -1508,7 +1426,7 @@ function ArtifactsBrowserScreen() {
           {featuredTemplate && artifacts.supported !== false ? (
             <View style={styles.section} testID="team-template-cta-section">
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>TEAM TEMPLATES</Text>
+                <Text style={[styles.sectionTitle, { color: palette.ink }]}>Team templates</Text>
                 <Text style={[styles.sectionMeta, { color: palette.accent }]}>
                   {teamTemplates.length} shared
                 </Text>
@@ -1534,7 +1452,7 @@ function ArtifactsBrowserScreen() {
                       <Text style={[styles.templateTitle, { color: palette.ink }]}>
                         {featuredTemplate.title}
                       </Text>
-                      <View style={[styles.kindPill, { backgroundColor: accentColors.bg }]}>
+                      <View>
                         <Text style={[styles.kindPillText, { color: accentColors.fg }]}>
                           v{featuredTemplate.latestVersion} · Team
                         </Text>
@@ -1552,7 +1470,7 @@ function ArtifactsBrowserScreen() {
                   label={
                     startingTemplateId === featuredTemplate.id
                       ? "Opening template…"
-                      : "Start session from Team Template"
+                      : "Start session from team template"
                   }
                   disabled={!canDrive || startingTemplateId !== null}
                   icon={(color) => <Sparkles size={16} color={color} />}
@@ -1583,20 +1501,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-  title: { fontSize: 18, fontWeight: "700", letterSpacing: -0.3 },
+  title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   subtitleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  subtitle: { fontSize: 12.5, flex: 1 },
+  subtitle: { fontSize: 13, flex: 1 },
   searchBar: {
     minHeight: 40,
     paddingHorizontal: 12,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
-  searchInput: { flex: 1, fontSize: 14, paddingVertical: 8 },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
   segmented: {
     padding: 4,
     borderRadius: 12,
@@ -1608,35 +1526,27 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 38,
     paddingHorizontal: 10,
-    borderRadius: 9,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  segmentLabel: { fontSize: 13.5, fontWeight: "600" },
-  countPill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
-  countText: { fontSize: 11.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  segmentLabel: { fontSize: 13, fontWeight: "600" },
+  countText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   content: { padding: 16, gap: 16 },
   localSections: { gap: 14 },
   filterRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 },
   filterPill: {
     minHeight: 34,
-    paddingLeft: 11,
-    paddingRight: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
   },
-  filterPillLabel: { fontSize: 12.5, fontWeight: "600" },
-  filterCountPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 999,
-  },
-  filterCountText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  filterPillLabel: { fontSize: 13, fontWeight: "600" },
+  filterCountText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
@@ -1644,7 +1554,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7 },
+  sectionTitle: { fontSize: 15, fontWeight: "600" },
   sectionMeta: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
   rowOuter: {
     paddingBottom: 2,
@@ -1664,16 +1574,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
-  rowJumpButton: {
-    minHeight: 30,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  rowJumpText: { fontSize: 11.5, fontWeight: "600" },
+  rowJumpButton: { minHeight: 28, justifyContent: "center" },
+  rowJumpText: { fontSize: 13, fontWeight: "500" },
   listRow: {
     paddingHorizontal: 14,
     paddingVertical: 13,
@@ -1684,17 +1586,17 @@ const styles = StyleSheet.create({
   thumbFrame: {
     width: 52,
     height: 52,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
   },
   thumbImage: { width: "100%", height: "100%" },
-  thumbFallback: { alignItems: "center", justifyContent: "center", gap: 2 },
-  thumbExt: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.3 },
+  thumbFallback: { alignItems: "center", justifyContent: "center" },
+  thumbExt: { fontSize: 12, lineHeight: 14, fontWeight: "600" },
   videoThumbFrame: {
-    backgroundColor: "#14161a",
+    backgroundColor: "#000000",
     position: "relative",
   },
   videoPlayCircle: {
@@ -1708,61 +1610,27 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingLeft: 2,
   },
-  videoExtBadge: {
-    position: "absolute",
-    right: 4,
-    bottom: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-    borderRadius: 4,
-  },
-  videoExtText: { color: "#ffffff", fontSize: 8.5, fontWeight: "700", letterSpacing: 0.3 },
   docThumbFrame: {
     gap: 3,
     paddingVertical: 5,
   },
-  docExtPill: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 4,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  docExtText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.4 },
   rowIconBox: {
     width: 42,
     height: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
   rowTitleLine: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  rowTitle: { fontSize: 14.5, fontWeight: "600", flexShrink: 1 },
-  rowSubtitle: { fontSize: 12.5, marginTop: 2, fontVariant: ["tabular-nums"] },
+  rowTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
+  rowSubtitle: { fontSize: 13, marginTop: 2, fontVariant: ["tabular-nums"] },
   rowSnippet: { fontSize: 12, marginTop: 2 },
-  senderBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 1.5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  senderBadgeText: { fontSize: 10.5, fontWeight: "600" },
-  kindPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  kindPillText: { fontSize: 11, fontWeight: "600" },
-  cspChip: {
-    alignSelf: "flex-start",
-    marginTop: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 7,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  cspChipText: { fontSize: 11, fontWeight: "500" },
+  kindPillText: { fontSize: 12, fontWeight: "600" },
+  cspChip: { alignSelf: "flex-start", marginTop: 6, flexDirection: "row", alignItems: "center", gap: 5 },
+  cspChipText: { fontSize: 12, fontWeight: "500" },
   templateCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     padding: 14,
     gap: 12,

@@ -33,7 +33,7 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
   const eligible = current && canRestartWorkspace(current);
   const [alreadyPending, setAlreadyPending] = useState(false);
   const unavailableReason = alreadyPending ? "A restart is already pending."
-    : eligible ? null : "Restart is unavailable while this workspace is busy or you lack permission.";
+    : eligible ? null : "Restart is unavailable while this VM is busy or you lack permission.";
   const submit = async () => {
     if (!confirmed || pending || alreadyPending || !available || owner !== detailsScope()) return;
     const latest = currentItem(getCloudCatalog());
@@ -44,7 +44,7 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
     try {
       await restartCloudWorkspace(latest);
       if (owner !== detailsScope()) return;
-      showError(name, undefined, { title: "Restarted workspace", tone: "success", key });
+      showError(name, undefined, { title: "Restarted VM", tone: "success", key });
       if (mounted.current) onClose();
     } catch (error) {
       if (owner !== detailsScope()) return;
@@ -55,11 +55,11 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
       const message = error instanceof Error ? error.message : lifecycleErrorMessage(errorCode(error));
       const terminal = error instanceof RestartOperationError;
       showError(name, message, {
-        title: "Couldn't restart workspace",
+        title: "Couldn't restart VM",
         tone: "error",
         key,
         actions: terminal ? [{
-          label: "Open workspace",
+          label: "Open VM",
           run: () => {
             if (owner === detailsScope()) selectCloudWorkspace(cloudWorkspaceKey(orgId, id));
           },
@@ -78,7 +78,7 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
     <DialogContent showClose={!pending && !alreadyPending}>
       <DialogHeader>
         <DialogTitle>Restart {name}?</DialogTitle>
-        <DialogDescription>The workspace keeps its disk, pinned setup and saved conversations. Running processes will be interrupted. A checkpoint can time out and unsaved in-memory work may be lost.</DialogDescription>
+        <DialogDescription>The VM keeps its disk, pinned setup and saved conversations. Running processes will be interrupted. A checkpoint can time out and unsaved in-memory work may be lost.</DialogDescription>
       </DialogHeader>
       <Checkbox
         checked={confirmed}
@@ -94,7 +94,7 @@ export function WorkspaceRestartDialog({ item, onClose }: { item: CloudWorkspace
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>{pending || alreadyPending ? "Close" : "Cancel"}</Button>
-        <Button disabled={!confirmed || pending || !!unavailableReason} onClick={() => void submit()}>{error ? "Try again" : "Restart workspace"}</Button>
+        <Button disabled={!confirmed || pending || !!unavailableReason} onClick={() => void submit()}>{error ? "Try again" : "Restart VM"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

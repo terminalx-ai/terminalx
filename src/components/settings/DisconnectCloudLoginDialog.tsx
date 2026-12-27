@@ -41,17 +41,17 @@ export function DisconnectCloudLoginDialog({ login, agent, organization, organiz
         </DialogHeader>
         <div className="space-y-3 text-sm">
           {shortFingerprint && <p className="text-muted-foreground">Key fingerprint <code>{shortFingerprint}…</code></p>}
-          {loading && <p role="status">Checking which running workspaces use this key…</p>}
-          {preview.kind === "unavailable" && <p role="alert">Couldn’t check which running workspaces use this key. You can still disconnect it.</p>}
+          {loading && <p role="status">Checking which running VMs use this key…</p>}
+          {preview.kind === "unavailable" && <p role="alert">Couldn’t check which running VMs use this key. You can still disconnect it.</p>}
           {impact && impact.count > 0 && (
             <div>
-              <p>{impact.count === 1 ? "1 running workspace uses this key." : `${impact.count}${impact.hasMore ? "+" : ""} running workspaces use this key.`}</p>
+              <p>{impact.count === 1 ? "1 running VM uses this key." : `${impact.count}${impact.hasMore ? "+" : ""} running VMs use this key.`}</p>
               <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-5">
                 {impact.workspaces.map(({ id, name }) => <li key={id} className="break-words">{name}</li>)}
               </ul>
             </div>
           )}
-          {impact?.hasHidden && <p>Other running workspaces you can’t view also use this key.</p>}
+          {impact?.hasHidden && <p>Other running VMs you can’t view also use this key.</p>}
           <p className="text-muted-foreground">Running tabs can keep using access already issued until it expires. This removes the cloud login. Any keys saved on this device stay in place.</p>
         </div>
         <DialogFooter>

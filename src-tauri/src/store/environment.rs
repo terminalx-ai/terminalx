@@ -49,7 +49,7 @@ pub struct Launch {
 
 impl Launch {
     pub(crate) fn require_available(&self) -> Result<()> {
-        ensure!(!self.stamp.unavailable, "{}", crate::platform_profile::localize("Environment overrides are unavailable. Open TerminalX Settings → Environment, restore access to the Keychain, then retry."));
+        ensure!(!self.stamp.unavailable, "{}", crate::platform_profile::localize("Environment overrides are unavailable. Open TerminalX Settings → Secrets and variables, restore access to the Keychain, then retry."));
         Ok(())
     }
 }
@@ -216,7 +216,7 @@ impl Store<'_> {
         }
         let bytes = self.secrets.get(SERVICE, &scope.revision)
             .map_err(|_| anyhow::anyhow!(crate::platform_profile::localize("Could not read environment values from the Keychain.")))?
-            .with_context(|| crate::platform_profile::localize("Environment values are missing from the Keychain. Save them again in Settings → Environment to use these overrides."))?;
+            .with_context(|| crate::platform_profile::localize("Environment values are missing from the Keychain. Save them again in Settings → Secrets and variables to use these overrides."))?;
         let values: Values = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!(crate::platform_profile::localize("Invalid environment values in the Keychain.")))?;
         ensure!(
@@ -777,7 +777,7 @@ fn prepare_launch(cwd: &str) -> bool { wait_ready(Some(cwd)) }
 fn prepare_launch(_cwd: &str) -> bool { true }
 
 fn check_unattended(ready: bool) -> Result<()> {
-    ensure!(ready, "{}", crate::platform_profile::localize("Environment overrides are unavailable. Open TerminalX Settings → Environment, unlock the Keychain if asked, then retry this run. No prompt was sent."));
+    ensure!(ready, "{}", crate::platform_profile::localize("Environment overrides are unavailable. Open TerminalX Settings → Secrets and variables, unlock the Keychain if asked, then retry this run. No prompt was sent."));
     Ok(())
 }
 
@@ -861,11 +861,11 @@ fn private_rows(project: Option<&str>) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// Settings › MCP (PRO-239): a variable named `TERMINALX_MCP_…` carries an
+/// Settings → MCP servers (PRO-239): a variable named `TERMINALX_MCP_…` carries an
 /// MCP server's token or header value to the agents and shells TerminalX
 /// starts, so the agents' own files name the variable and never hold the
 /// secret. They are Personal variables in the Keychain like any other, but
-/// only Settings › MCP writes them (the name is reserved, so nobody else can),
+/// only Settings → MCP servers writes them (the name is reserved, so nobody else can),
 /// and the Environment page does not list them.
 pub(crate) const MCP_PREFIX: &str = "TERMINALX_MCP_";
 
@@ -875,7 +875,7 @@ pub(crate) fn is_mcp_name(name: &str) -> bool {
     })
 }
 
-/// Set and remove Settings › MCP's variables in one Keychain write.
+/// Set and remove Settings → MCP servers's variables in one Keychain write.
 pub(crate) fn mcp_replace(set: &[(String, String)], remove: &BTreeSet<String>) -> Result<()> {
     ensure!(set.iter().map(|(name, _)| name).chain(remove).all(|name| is_mcp_name(name)), "Not an MCP variable.");
     if set.is_empty() && remove.is_empty() {
@@ -893,7 +893,7 @@ pub(crate) fn mcp_replace(set: &[(String, String)], remove: &BTreeSet<String>) -
     })
 }
 
-/// Settings › MCP's variables and their values.
+/// Settings → MCP servers's variables and their values.
 pub(crate) fn mcp_values() -> Result<Values> {
     let store = store()?;
     let index = store.index()?;

@@ -39,9 +39,9 @@ export function RunPlanCard({ bot, item }: { bot: Bot; item: BotItem }) {
   const run = (item.runViews ?? []).find((view) => view.id === item.question?.run);
   const merge = item.question?.purpose === "mergeRun";
   return (
-    <article className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-hairline bg-card" aria-label={`Run plan: ${run?.goal ?? item.title}`} data-testid="bot-run-plan" data-run={run?.id}>
-      <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline px-3 py-2">
-        {merge ? <GitMerge className="size-3.5 shrink-0 text-accent" /> : <Split className="size-3.5 shrink-0 text-accent" />}
+    <article className="flex min-w-0 flex-col overflow-hidden rounded-xl hairline" aria-label={`Run plan: ${run?.goal ?? item.title}`} data-testid="bot-run-plan" data-run={run?.id}>
+      <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-1">
+        {merge ? <GitMerge className="size-3.5 shrink-0 text-muted-foreground" /> : <Split className="size-3.5 shrink-0 text-muted-foreground" />}
         <span className="min-w-0 flex-1 basis-[12rem] truncate text-xs font-medium text-foreground" title={run?.goal}>
           {merge ? "Ready to merge" : "Run plan"} · {run?.goal ?? item.title}
         </span>
@@ -50,9 +50,9 @@ export function RunPlanCard({ bot, item }: { bot: Bot; item: BotItem }) {
       {run?.gone ? (
         <p className="px-3 py-2 text-xs text-faint">This run is no longer kept. Ask {bot.name} for a new plan.</p>
       ) : (
-        <ol className="flex flex-col divide-y divide-hairline">
+        <ol className="flex flex-col pb-2">
           {(run?.pieces ?? []).map((piece, index) => (
-            <li key={piece.id} className="flex min-w-0 items-center gap-3 px-3 py-1.5" data-testid="bot-run-plan-piece">
+            <li key={piece.id} className="flex min-w-0 items-center gap-3 px-4 py-1" data-testid="bot-run-plan-piece">
               <span className="w-4 shrink-0 text-right text-xs text-faint tabular-nums">{index + 1}</span>
               <span className="min-w-0 flex-1 truncate text-xs text-foreground" title={piece.title}>{piece.title}</span>
               <span className="shrink-0 text-xs text-faint">{workerLabel(piece.agent, harnesses)}</span>
@@ -70,7 +70,7 @@ export function RunPlanCard({ bot, item }: { bot: Bot; item: BotItem }) {
 /** A worker's session, as an item's links show it: "Codex worker · done · 18 min". */
 function trySubline(piece: BotRunPiece, attempt: BotRunTry, harnesses: { id: string; name: string }[] | undefined): string {
   const agent = (harnesses ?? []).find((harness) => harness.id === piece.agent)?.name ?? piece.agent;
-  const parts = [`${agent} worker`, attempt.outcome ?? (attempt.ended ? "ended" : piece.state)];
+  const parts = [`${agent} agent`, attempt.outcome ?? (attempt.ended ? "ended" : piece.state)];
   const started = attempt.started ? Date.parse(attempt.started) : NaN;
   const ended = attempt.ended ? Date.parse(attempt.ended) : NaN;
   if (!Number.isNaN(started) && !Number.isNaN(ended) && ended >= started) parts.push(`${Math.max(1, Math.round((ended - started) / 60_000))} min`);
@@ -131,19 +131,19 @@ export function HandoffRow({ handoff }: { handoff: WorkerHandoff }) {
   const reported = attempt.ended ? `${attempt.outcome ?? "ended"} at ${clock(attempt.ended)}` : null;
   const meta = [agent, attempt.branch ? `worktree ${attempt.branch}` : null, handoff.tryNumber > 1 ? `try ${handoff.tryNumber}` : null, reported].filter(Boolean).join(" · ");
   return (
-    <li className="flex min-w-0 gap-3 border-b border-hairline py-2 last:border-b-0" data-testid="bot-item-handoff-row">
-      <span className="w-12 shrink-0 pt-0.5 font-mono text-xs text-faint" title={handoff.at}>{clock(handoff.at)}</span>
+    <li className="flex min-w-0 gap-3 py-1.5" data-testid="bot-item-handoff-row">
+      <span className="w-16 shrink-0 pt-0.5 text-xs whitespace-nowrap text-faint tabular-nums" title={handoff.at}>{clock(handoff.at)}</span>
       <Split className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-foreground">
-          <span className="break-words">Handed {piece.title} to a worker</span>
+          <span className="break-words">Handed {piece.title} to an agent</span>
           {running && <Chip className="text-warning"><WorkingIndicator decorative className="size-3 text-current" /> running</Chip>}
           {attempt.costUsd != null && <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{usd(attempt.costUsd)}</span>}
         </p>
         <p className="mt-0.5 truncate text-xs text-muted-foreground" title={meta}>{meta}</p>
         {attempt.report && (
           <p className="mt-0.5 line-clamp-3 border-l-2 border-hairline-strong pl-2 text-xs break-words whitespace-pre-wrap text-muted-foreground" data-testid="bot-item-handoff-report">
-            <span className="rounded border border-hairline px-1.5 text-2xs text-faint">the worker's report · not an approval</span> {attempt.report}
+            <span className="rounded border border-hairline px-1.5 text-xs text-faint">the agent's report · not an approval</span> {attempt.report}
           </p>
         )}
       </div>
@@ -155,10 +155,10 @@ export function HandoffRow({ handoff }: { handoff: WorkerHandoff }) {
 export function CheckBackRow({ bot, checkBack }: { bot: Bot; checkBack: BotItemCheckBack | undefined }) {
   const when = checkBackText(checkBack);
   if (!when || !checkBack) return null;
-  const said = checkBack.at ? `${bot.name} checks back at ${when.replace(", or on a report", "")}${checkBack.onReport ? ", or sooner when a worker reports" : ""}` : `${bot.name} checks back when a worker reports`;
+  const said = checkBack.at ? `${bot.name} checks back at ${when.replace(", or on a report", "")}${checkBack.onReport ? ", or sooner when an agent reports" : ""}` : `${bot.name} checks back when an agent reports`;
   return (
     <li className="flex min-w-0 gap-3 py-2" data-testid="bot-item-check-back">
-      <span className="w-12 shrink-0 pt-0.5 font-mono text-xs text-faint">{checkBack.at ? clock(checkBack.at) : ""}</span>
+      <span className="w-16 shrink-0 pt-0.5 text-xs whitespace-nowrap text-faint tabular-nums">{checkBack.at ? clock(checkBack.at) : ""}</span>
       <Clock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <p className="text-xs text-foreground">{said}</p>
@@ -176,7 +176,7 @@ export function StartedRunRow({ goal, state, selected, onOpen }: { goal: string;
         <Split className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs text-foreground" title={goal}>Run · {goal}</span>
-          <span className={cn("block truncate text-xs", state === "plan waits for you" ? "text-accent" : "text-faint")}>{state}</span>
+          <span className={cn("block truncate text-xs", state === "plan waits for you" ? "text-muted-foreground" : "text-faint")}>{state}</span>
         </span>
       </button>
     </li>

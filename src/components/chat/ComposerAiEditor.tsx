@@ -301,13 +301,13 @@ export function ComposerAiEditor({
       ) : (
         // The tooltip goes around the trigger: inside it, the trigger's click would stop at the tooltip.
         // aria-disabled, not disabled: the button stays focusable and hoverable so its reason can be read.
-        <WithTooltip label={reason ?? "AI Editor: fix, restyle or translate"}>
+        <WithTooltip label={reason ?? "AI editor: fix, restyle or translate"}>
           <PopoverTrigger asChild>
             <Button
               variant="ghost"
               size="icon-sm"
-              className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
-              aria-label="AI Editor"
+              className="size-7 shrink-0 rounded-[9px] text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
+              aria-label="AI editor"
               aria-disabled={disabled || undefined}
               data-testid="ai-editor"
             >
@@ -317,7 +317,7 @@ export function ComposerAiEditor({
         </WithTooltip>
       )}
       <PopoverContent
-        label="AI Editor"
+        label="AI editor"
         side="top"
         align="end"
         className="w-[min(26rem,calc(100vw-2rem))]"
@@ -353,7 +353,7 @@ export function ComposerAiEditor({
                 title={option.hint}
                 onClick={() => { stop(); setStyle(option.value); setRun({ state: "idle" }); }}
                 className={cn(
-                  "rounded-full px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                  "rounded-[9px] px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                   style === option.value
                     ? "bg-accent text-accent-foreground"
                     : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground",

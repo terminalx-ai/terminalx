@@ -25,7 +25,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
-  ShieldCheck,
   Sparkles,
   Users,
   X,
@@ -400,14 +399,12 @@ export function IssueDetailView({
     .filter(Boolean)
     .join(" · ");
 
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
   const infoBorder = paletteTint(palette.info, "55") ?? palette.border;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
+  const warningSoft = "transparent";
   const warningBorder = paletteTint(palette.warning, "58") ?? palette.border;
   const successBorder = paletteTint(palette.success, "58") ?? palette.border;
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
-  const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
+  const accentSoft = palette.selected;
+  const accentBorder = palette.border;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
   const sTone = issue ? statusTone(issue.stateType, issue.state) : "muted";
@@ -419,8 +416,6 @@ export function IssueDetailView({
         : sTone === "warning"
           ? palette.warning
           : palette.muted;
-  const sBg = paletteTint(sColor, "24") ?? palette.raised;
-  const sBorder = paletteTint(sColor, "55") ?? palette.border;
 
   const priority = issue ? priorityMeta(issue.priorityName, issue.priority) : null;
   const pColor =
@@ -431,8 +426,6 @@ export function IssueDetailView({
         : priority?.tone === "info"
           ? palette.info
           : palette.muted;
-  const pBg = paletteTint(pColor, "24") ?? palette.raised;
-  const pBorder = paletteTint(pColor, "55") ?? palette.border;
 
   const otherClaim = collision?.byOthers[0] ?? null;
   const ownClaim = collision?.byYou[0] ?? null;
@@ -474,7 +467,7 @@ export function IssueDetailView({
             <Text style={[styles.headerId, { color: palette.ink }]} numberOfLines={1}>
               {issue?.identifier ?? issueId}
             </Text>
-            <View style={[styles.providerBadge, { backgroundColor: infoSoft }]}>
+            <View style={[styles.providerBadge]}>
               <Text style={[styles.providerBadgeText, { color: palette.info }]}>
                 {detail.readOnly ? `${providerLabel(provider)} · RO` : providerLabel(provider)}
               </Text>
@@ -550,13 +543,13 @@ export function IssueDetailView({
               </Text>
 
               <View style={styles.metaChips}>
-                <View style={[styles.metaChip, { backgroundColor: sBg, borderColor: sBorder }]}>
+                <View style={[styles.metaChip]}>
                   <View style={[styles.dot, { backgroundColor: sColor }]} />
                   <Text style={[styles.metaChipText, { color: sColor }]}>{issue.state}</Text>
                 </View>
 
                 {priority ? (
-                  <View style={[styles.metaChip, { backgroundColor: pBg, borderColor: pBorder }]}>
+                  <View style={[styles.metaChip]}>
                     <AlertCircle size={12} color={pColor} strokeWidth={2} />
                     <Text style={[styles.metaChipText, { color: pColor }]}>{priority.label}</Text>
                   </View>
@@ -567,7 +560,6 @@ export function IssueDetailView({
                     key={assignee.id || assignee.name}
                     style={[
                       styles.metaChip,
-                      { backgroundColor: palette.card, borderColor: palette.border },
                     ]}
                   >
                     <View style={[styles.miniAvatar, { backgroundColor: palette.selected }]}>
@@ -586,7 +578,6 @@ export function IssueDetailView({
                     key={lbl.id ?? lbl.name}
                     style={[
                       styles.metaChip,
-                      { backgroundColor: palette.raised, borderColor: palette.border },
                     ]}
                   >
                     <Text style={[styles.metaChipText, { color: palette.muted }]}>{lbl.name}</Text>
@@ -684,7 +675,7 @@ export function IssueDetailView({
                         : pipelineStateTone(matchedPipeline.state, matchedPipeline.stopped) === "warning"
                           ? warningBorder
                           : infoBorder,
-                    opacity: pressed ? 0.78 : 1,
+                    transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -694,7 +685,7 @@ export function IssueDetailView({
                     <Text style={[styles.pipelineCardTitle, { color: palette.ink }]}>
                       Autopilot
                     </Text>
-                    <View style={[styles.pipelineBadge, { backgroundColor: infoSoft }]}>
+                    <View style={[styles.pipelineBadge]}>
                       <Text style={[styles.pipelineBadgeText, { color: palette.info }]}>
                         {pipelineBadgeLabel(matchedPipeline.state, matchedPipeline.stopped)}
                       </Text>
@@ -716,7 +707,7 @@ export function IssueDetailView({
                 accessibilityRole="alert"
                 style={[
                   styles.banner,
-                  { backgroundColor: dangerSoft, borderColor: dangerBorder },
+                  { borderColor: dangerBorder },
                 ]}
               >
                 <Text style={[styles.bannerText, { color: palette.danger }]}>
@@ -725,14 +716,10 @@ export function IssueDetailView({
               </View>
             ) : null}
 
-            {/* Safe Markdown Description */}
+            {/* Description */}
             <Card style={styles.descriptionCard}>
               <View style={styles.descriptionHeader}>
-                <Text style={[styles.cardEyebrow, { color: palette.muted }]}>DESCRIPTION</Text>
-                <View style={styles.safeBadge}>
-                  <ShieldCheck size={12} color={palette.faint} strokeWidth={2} />
-                  <Text style={[styles.safeBadgeText, { color: palette.faint }]}>Safe Markdown</Text>
-                </View>
+                <Text style={[styles.cardEyebrow, { color: palette.muted }]}>Description</Text>
               </View>
 
               {issue.description?.trim() ? (
@@ -782,7 +769,7 @@ export function IssueDetailView({
                           borderTopWidth: StyleSheet.hairlineWidth,
                           borderTopColor: palette.border,
                         },
-                        { opacity: pressed ? 0.72 : 1 },
+                        { transform: [{ scale: pressed ? 0.97 : 1 }] },
                       ]}
                     >
                       <View style={[styles.linkedDot, { backgroundColor: palette.info }]} />
@@ -809,7 +796,7 @@ export function IssueDetailView({
                           borderTopWidth: StyleSheet.hairlineWidth,
                           borderTopColor: palette.border,
                         },
-                        { opacity: pressed ? 0.72 : 1 },
+                        { transform: [{ scale: pressed ? 0.97 : 1 }] },
                       ]}
                     >
                       <GitPullRequest size={16} color={palette.success} strokeWidth={2} />
@@ -830,7 +817,7 @@ export function IssueDetailView({
 
             {/* Comment Thread */}
             <View style={styles.sectionBlock}>
-              <SectionTitle>{`Comments · ${detail.comments.length}`}</SectionTitle>
+              <SectionTitle>{`Comments ${detail.comments.length}`}</SectionTitle>
               <Card>
                 {detail.comments.length === 0 ? (
                   <View style={styles.commentEmpty}>
@@ -978,7 +965,7 @@ export function IssueDetailView({
                       multiline
                       style={[styles.composerInput, { color: palette.ink }]}
                     />
-                    <Pressable
+                    <Pressable hitSlop={4}
                       accessibilityRole="button"
                       accessibilityLabel="Post comment"
                       testID="post-comment-button"
@@ -1053,7 +1040,7 @@ export function IssueDetailView({
                     styles.startCta,
                     {
                       backgroundColor: palette.accent,
-                      opacity: startingSession ? 0.5 : pressed ? 0.78 : 1,
+                      opacity: startingSession ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
@@ -1176,8 +1163,8 @@ function EditIssueSheet({
     if (options?.priorities?.length) return options.priorities;
     return issue.provider === "jira" ? PRIORITY_OPTIONS.filter((opt) => opt.value > 0) : PRIORITY_OPTIONS;
   }, [issue.provider, options?.priorities]);
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
+  const accentSoft = palette.selected;
+  const accentBorder = palette.border;
 
   if (!visible) return null;
 
@@ -1207,7 +1194,7 @@ function EditIssueSheet({
               <Text style={[styles.editTitle, { color: palette.ink }]}>
                 {`Edit ${issue.identifier}`}
               </Text>
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Close edit sheet"
                 onPress={onClose}
@@ -1219,7 +1206,7 @@ function EditIssueSheet({
 
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editBody}>
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>TITLE</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Title</Text>
                 <TextInput
                   accessibilityLabel="Issue title"
                   testID="edit-issue-title-input"
@@ -1235,7 +1222,7 @@ function EditIssueSheet({
               </View>
 
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>DESCRIPTION</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Description</Text>
                 <TextInput
                   accessibilityLabel="Issue description"
                   testID="edit-issue-description-input"
@@ -1252,7 +1239,7 @@ function EditIssueSheet({
               </View>
 
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>LABELS (COMMA-SEPARATED)</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Labels (comma-separated)</Text>
                 <TextInput
                   accessibilityLabel="Issue labels"
                   testID="edit-issue-labels-input"
@@ -1270,7 +1257,7 @@ function EditIssueSheet({
 
               {caps?.priority ? (
                 <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>PRIORITY</Text>
+                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>Priority</Text>
                   <View style={styles.priorityRow}>
                     {priorityChoices.map((opt) => {
                       const active = priority === opt.value;
@@ -1305,7 +1292,7 @@ function EditIssueSheet({
 
               {caps?.workflowStates && options && options.states.length > 0 ? (
                 <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>STATUS</Text>
+                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>Status</Text>
                   <View style={styles.priorityRow}>
                     {options.states.map((st) => {
                       const active = selectedStateId === st.id || (!selectedStateId && st.name === issue.state);
@@ -1341,7 +1328,7 @@ function EditIssueSheet({
 
               {options && options.members.length > 0 ? (
                 <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>ASSIGNEE</Text>
+                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>Assignee</Text>
                   <View style={styles.priorityRow}>
                     <Pressable
                       accessibilityRole="button"
@@ -1476,21 +1463,16 @@ const styles = StyleSheet.create({
   headerId: {
     fontFamily: MONO,
     fontSize: 15,
-    fontWeight: "700",
+    fontWeight: "600",
     flexShrink: 1,
   },
-  providerBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-    flexShrink: 0,
-  },
+  providerBadge: { flexShrink: 0 },
   providerBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   headerSub: {
-    fontSize: 12.5,
+    fontSize: 13,
     marginTop: 1,
   },
   content: {
@@ -1503,7 +1485,7 @@ const styles = StyleSheet.create({
   },
   issueTitle: {
     fontSize: 20,
-    fontWeight: "700",
+    fontWeight: "600",
     lineHeight: 26,
     letterSpacing: -0.4,
   },
@@ -1512,22 +1494,16 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 6,
   },
-  metaChip: {
-    flexDirection: "row",
+  metaChip: { flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 9,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+    gap: 6 },
   dot: {
     width: 7,
     height: 7,
     borderRadius: 3.5,
   },
   metaChipText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   miniAvatar: {
@@ -1538,8 +1514,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   miniAvatarText: {
-    fontSize: 9,
-    fontWeight: "700",
+    fontSize: 12,
+    fontWeight: "600",
   },
   banner: {
     flexDirection: "row",
@@ -1575,8 +1551,8 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   claimBannerSub: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   pipelineCard: {
     borderRadius: 14,
@@ -1598,20 +1574,16 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   pipelineCardTitle: {
-    fontSize: 14.5,
-    fontWeight: "700",
+    fontSize: 15,
+    fontWeight: "600",
   },
-  pipelineBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  pipelineBadge: {  },
   pipelineBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   pipelineCardSub: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontFamily: MONO,
   },
   descriptionCard: {
@@ -1625,21 +1597,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cardEyebrow: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.7,
-  },
-  safeBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  safeBadgeText: {
-    fontSize: 11,
-    fontWeight: "500",
   },
   emptyCopy: {
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
   issueUrlRow: {
@@ -1649,7 +1611,7 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
   issueUrlLink: {
-    fontSize: 12.5,
+    fontSize: 13,
     flexShrink: 1,
   },
   sectionBlock: {
@@ -1674,7 +1636,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   linkedTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   linkedSub: {
@@ -1699,11 +1661,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   commentAuthor: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   commentTime: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontVariant: ["tabular-nums"],
   },
   loadMoreRow: {
@@ -1711,7 +1673,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   loadMoreText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   composerRow: {
@@ -1726,7 +1688,7 @@ const styles = StyleSheet.create({
     maxHeight: 120,
     paddingHorizontal: 8,
     paddingVertical: 6,
-    fontSize: 14.5,
+    fontSize: 15,
   },
   sendButton: {
     width: 36,
@@ -1765,7 +1727,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   startCtaText: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   ctaPreviewRow: {
@@ -1778,10 +1740,10 @@ const styles = StyleSheet.create({
   ctaBranch: {
     flex: 1,
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
   },
   ctaAgent: {
-    fontSize: 11.5,
+    fontSize: 12,
     flexShrink: 0,
   },
   stateWrap: {
@@ -1799,8 +1761,8 @@ const styles = StyleSheet.create({
   },
   editSheet: {
     maxHeight: "88%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 18,
     paddingTop: 10,
@@ -1820,7 +1782,7 @@ const styles = StyleSheet.create({
   },
   editTitle: {
     fontSize: 17,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   closeIconBtn: {
     width: 32,
@@ -1837,9 +1799,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   fieldLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.6,
   },
   textInput: {
     minHeight: 42,
@@ -1867,11 +1828,11 @@ const styles = StyleSheet.create({
   priorityChip: {
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   priorityChipText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   stateToggleRow: {

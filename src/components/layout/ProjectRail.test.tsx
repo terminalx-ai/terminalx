@@ -83,7 +83,7 @@ it("defaults showBots to true for the sidebar section above Projects without dup
     />,
   );
   const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
 });
 
 const OVERVIEW = "Overview, 0 needs you, 0 working, 0 done, 0 not started";
@@ -128,12 +128,12 @@ it("keeps streamlined default destinations (New session, Overview, Cloud VMs, Au
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins"]);
+  expect(labels).toEqual(["New session", OVERVIEW, "Cloud VMs", "Automations", "Plugins", "Issues"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
-  expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
+  expect(screen.getByRole("button", { name: "New session" }).className).toContain("tx-control");
   expect(screen.queryByRole("button", { name: /^Portfolio/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /^Issues/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /^Issues/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Bots/ })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
@@ -181,7 +181,7 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(5);
+  expect(buttons).toHaveLength(6);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
@@ -194,11 +194,11 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[4]);
-  fireEvent.keyDown(buttons[4], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[5]);
+  fireEvent.keyDown(buttons[5], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[4]);
+  expect(document.activeElement).toBe(buttons[5]);
 });
 
 it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {
@@ -218,7 +218,7 @@ it("highlights active Automations and Plugins destinations cleanly with inset fo
   expect(automations.getAttribute("aria-pressed")).toBe("true");
   expect(automations.className).toContain("bg-selected");
   expect(automations.className).toContain("font-medium");
-  expect(automations.className).toContain("shadow-hairline");
+  expect(automations.className).toContain("bg-selected");
   expect(automations.className).toContain("focus-visible:ring-inset");
 
   sessionView = "skills";
@@ -290,8 +290,9 @@ it("opens Cloud VMs on click, highlights active when view === 'cloud', and rende
   expect(cloudButton.className).toContain("bg-selected");
   const pill = screen.getByTestId("cloud-vms-running-count");
   expect(pill.textContent).toBe("2");
-  expect(pill.className).toContain("bg-add/15");
-  expect(pill.className).toContain("text-add");
+  // A quiet number: no fill, and no color where nothing needs attention.
+  expect(pill.className).not.toContain("bg-");
+  expect(pill.className).toContain("text-muted-foreground");
 
   fireEvent.click(cloudButton);
   expect(openCloudVmsMock).toHaveBeenCalledOnce();
@@ -377,7 +378,7 @@ it("places Portfolio underneath Overview when experimental.portfolio is enabled,
   );
   const pill = screen.getByTestId("portfolio-nav-pill");
   expect(pill.textContent).toBe("4.1×");
-  expect(pill.className).toContain("bg-pill-error-bg");
+  expect(pill.className).toContain("text-destructive");
   fireEvent.click(screen.getByRole("button", { name: "Portfolio, Over budget (4.1×)" }));
   expect(onOpenPortfolio).toHaveBeenCalledOnce();
 });

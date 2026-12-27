@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { confirmDeleteSessions } from "@/lib/deleteSessionFlow";
-import { ROW_ATTRIBUTE, beginPickedAction, clearPicked, endPickedAction, getPickedSessions, hasPickedSession, isPickedActionCurrent, keepPicked, removePicked, selectPicked, startPicking, usePickedSessions, usePickingBusy, usePickingSessions } from "@/lib/rowSelection";
+import { ROW_ATTRIBUTE, beginPickedAction, clearPicked, endPickedAction, getPickedSessions, hasPickedSession, isPickedActionCurrent, keepPicked, removePicked, selectPicked, usePickedSessions, usePickingBusy, usePickingSessions } from "@/lib/rowSelection";
 import { archiveSessions } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 
@@ -26,7 +26,7 @@ function visibleIds(list: HTMLElement | null, sessions: SessionEntry[]): string[
 }
 
 /** Discoverable selection in both sidebar variants, with actions scoped to rows still shown. */
-export function SidebarBulkBar({ sessions, listRef, showLocal = true }: { sessions: SessionEntry[]; listRef: RefObject<HTMLElement | null>; showLocal?: boolean }) {
+export function SidebarBulkBar({ sessions, listRef }: { sessions: SessionEntry[]; listRef: RefObject<HTMLElement | null> }) {
   const picked = usePickedSessions();
   const picking = usePickingSessions();
   const busy = usePickingBusy();
@@ -61,11 +61,8 @@ export function SidebarBulkBar({ sessions, listRef, showLocal = true }: { sessio
     return () => window.removeEventListener("keydown", onKey);
   }, [picking]);
 
-  if (!picking) return (
-    <div className="shrink-0 px-2 py-1">
-      <Button variant="ghost" size="xs" className="text-xs" disabled={!showLocal || !sessions.some((session) => !session.bot?.home)} onClick={startPicking}>Select sessions</Button>
-    </div>
-  );
+  // Nothing until sessions are being picked: "Select sessions" is in the list's View menu, and ⌘-click starts it too.
+  if (!picking) return null;
   const pickedSet = new Set(picked);
   const chosen = sessions.filter((session) => pickedSet.has(session.id) && visibleSet.current.has(session.id) && !session.bot?.home);
   const open = chosen.filter((session) => !session.archived);

@@ -191,7 +191,7 @@ describe("a cloud workspace file in the editor", () => {
 
     // The workspace page closes: the source goes away, the text is kept.
     act(() => unregister());
-    expect(await screen.findByText(/Open the cloud workspace to read main.rs/)).toBeTruthy();
+    expect(await screen.findByText(/Open the cloud VM to read main.rs/)).toBeTruthy();
     unmount();
     expect(getEditors().editors[0]!.dirty).toBe(true);
 
@@ -234,8 +234,8 @@ describe("a cloud workspace file in the editor", () => {
 
     // Moved in Settings: the old key no longer saves, the new one does.
     act(() => setPrefs({ shortcuts: { "files.save": ["mod+alt+s"], "files.find": ["mod+shift+y"] } }));
-    expect(screen.getByRole("button", { name: "Save" }).textContent).toContain("Ctrl+Alt+S");
     type(container, "// more\n");
+    expect(screen.getByRole("button", { name: "Save" }).title).toContain("Ctrl+Alt+S");
     act(() => content.focus());
     fireEvent.keyDown(content, { key: "s", code: "KeyS", ctrlKey: true });
     fireEvent.keyDown(content, { key: "f", code: "KeyF", ctrlKey: true });
@@ -289,6 +289,6 @@ describe("a cloud workspace file in the editor", () => {
     const { container } = await mount();
     expect(screen.getByText("read-only")).toBeTruthy();
     expect(view(container).state.readOnly).toBe(true);
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 });

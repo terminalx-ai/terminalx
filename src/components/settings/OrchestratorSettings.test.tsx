@@ -121,23 +121,23 @@ const limit = (name: RegExp | string) => {
   return found;
 };
 
-describe("Settings → Orchestrator (PRO-274)", () => {
+describe("Settings → Runs (PRO-274)", () => {
   it("shows the three limits as stored and says what each does", async () => {
     render(<OrchestratorTab />);
     const ask = screen.getByRole("switch", { name: "Ask before a run starts" });
     await waitFor(() => expect(ask.hasAttribute("disabled")).toBe(false));
     expect(ask.getAttribute("aria-checked")).toBe("true");
     expect(limit("Pieces per run, at most").value).toBe("8");
-    expect((screen.getByRole("combobox", { name: "Workers run in" }) as HTMLSelectElement).value).toBe("bypassPermissions");
+    expect((screen.getByRole("combobox", { name: "Permission mode of agents" }) as HTMLSelectElement).value).toBe("bypassPermissions");
     const text = screen.getByTestId("orchestrator-settings").textContent ?? "";
-    for (const said of ["Show the plan and wait for Approve.", "A larger plan is refused, and the lead is told the limit.", "Push, merge and deploy stay blocked by deny rules in every mode."]) {
+    for (const said of ["Show the plan and wait for Approve.", "A larger plan is refused, and the main agent is told the limit.", "Push, merge and deploy stay blocked by deny rules in every mode."]) {
       expect(text).toContain(said);
     }
   });
 
   it("lets the lead take blocked pieces over unless turned off, for the whole app", async () => {
     render(<OrchestratorTab />);
-    const lead = screen.getByRole("switch", { name: "Let the lead take over blocked pieces" });
+    const lead = screen.getByRole("switch", { name: "Let the main agent take over blocked pieces" });
     await waitFor(() => expect(lead.hasAttribute("disabled")).toBe(false));
     expect(lead.getAttribute("aria-checked")).toBe("true");
     expect(screen.getByTestId("orchestrator-settings").textContent).toContain("Leaving a piece out and widening its files stay yours. Off, it asks you.");
@@ -156,7 +156,7 @@ describe("Settings → Orchestrator (PRO-274)", () => {
     fireEvent.change(limit("Pieces per run, at most"), { target: { value: "12" } });
     fireEvent.blur(limit("Pieces per run, at most"));
     await waitFor(() => expect(limit("Pieces per run, at most").value).toBe("12"));
-    fireEvent.change(screen.getByRole("combobox", { name: "Workers run in" }), { target: { value: "acceptEdits" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Permission mode of agents" }), { target: { value: "acceptEdits" } });
     await waitFor(() => expect(mocks.setSettings).toHaveBeenCalledTimes(3));
     expect(mocks.setSettings.mock.calls.map(([patch]) => patch)).toEqual([{ requireApproval: false }, { pieceLimit: 12 }, { workerMode: "acceptEdits" }]);
   });
@@ -197,7 +197,7 @@ describe("Settings → Orchestrator (PRO-274)", () => {
 
   it("has four switches for what a run decides on its own, all on, each saved for the whole app (#1004)", async () => {
     render(<OrchestratorTab />);
-    const names = ["Ask the reviewer again when it gives no verdict", "Accept a piece whose only failing check also fails on the base", "Hand a piece to the lead when no higher model is left", "Go on when the usage window resets"];
+    const names = ["Ask the reviewer again when it gives no verdict", "Accept a piece whose only failing check also fails on the base", "Hand a piece to the main agent when no higher model is left", "Go on when the usage window resets"];
     const card = within(screen.getByRole("group", { name: "Deciding on its own" }));
     const switches = names.map((name) => card.getByRole("switch", { name }));
     await waitFor(() => expect(switches[0].hasAttribute("disabled")).toBe(false));
@@ -246,7 +246,7 @@ describe("a repository's own orchestrator settings (PRO-274)", () => {
     // What it follows is shown where its own answer would be.
     expect(limit(/Pieces per run in terminalx/).value).toBe("");
     expect(limit(/Pieces per run in terminalx/).placeholder).toBe("10");
-    const mode = own.getByRole("combobox", { name: "Workers of terminalx run in" }) as HTMLSelectElement;
+    const mode = own.getByRole("combobox", { name: "Permission mode of agents in terminalx" }) as HTMLSelectElement;
     expect([mode.value, mode.options[0].textContent]).toEqual(["", "Default (Accept edits)"]);
 
     fireEvent.click(own.getByRole("radio", { name: "Off" }));
@@ -281,16 +281,16 @@ describe("a repository's own orchestrator settings (PRO-274)", () => {
   });
 });
 
-describe("Settings → Orchestrator, limits and budget (PRO-280)", () => {
+describe("Settings → Runs, limits and budget (PRO-280)", () => {
   it("shows the worker limits, the budget and the stall time as stored", async () => {
     render(<OrchestratorTab />);
-    await waitFor(() => expect(limit("Workers at once, per run").hasAttribute("disabled")).toBe(false));
-    expect(limit("Workers at once, per run").value).toBe("4");
-    expect(limit("Workers at once, whole app").value).toBe("8");
+    await waitFor(() => expect(limit("Agents at once, per run").hasAttribute("disabled")).toBe(false));
+    expect(limit("Agents at once, per run").value).toBe("4");
+    expect(limit("Agents at once, whole app").value).toBe("8");
     expect(limit("Budget per run, API key").value).toBe("15");
     expect(limit("Budget per run, subscription").value).toBe("25");
     expect(limit("Pause when a window passes").value).toBe("85");
-    expect(limit("Mark a worker stalled after").value).toBe("10");
+    expect(limit("Mark an agent stalled after").value).toBe("10");
     const text = screen.getByTestId("orchestrator-settings").textContent ?? "";
     for (const said of ["Budget and stalls", "Sessions you start by hand are not counted.", "A long build is not a stall."]) expect(text).toContain(said);
   });
@@ -309,12 +309,12 @@ describe("Settings → Orchestrator, limits and budget (PRO-280)", () => {
     fireEvent.blur(limit("Budget per run, API key"));
     await waitFor(() => expect(mocks.setSettings).toHaveBeenCalledWith({ budgetDollars: 7.5 }));
     mocks.setSettings.mockClear();
-    fireEvent.change(limit("Workers at once, per run"), { target: { value: "0" } });
-    fireEvent.blur(limit("Workers at once, per run"));
+    fireEvent.change(limit("Agents at once, per run"), { target: { value: "0" } });
+    fireEvent.blur(limit("Agents at once, per run"));
     fireEvent.change(limit("Pause when a window passes"), { target: { value: "120" } });
     fireEvent.blur(limit("Pause when a window passes"));
     expect(mocks.setSettings).not.toHaveBeenCalled();
-    expect(limit("Workers at once, per run").value).toBe("4");
+    expect(limit("Agents at once, per run").value).toBe("4");
   });
 
   it("lets a repository set its own budget, and follow the default again when emptied", async () => {
@@ -333,7 +333,7 @@ describe("Settings → Orchestrator, limits and budget (PRO-280)", () => {
   });
 });
 
-describe("Settings → Orchestrator in two cards, with tries and the effort ceiling (PRO-362)", () => {
+describe("Settings → Runs in two cards, with tries and the effort ceiling (PRO-362)", () => {
   const group = (name: string) => within(screen.getByRole("group", { name }));
   const rows = (name: string) => [...screen.getByRole("group", { name }).querySelectorAll<HTMLElement>("[data-setting-id]")].map((row) => row.dataset.settingId);
   const ceiling = () => screen.getByRole("combobox", { name: "Raise effort no higher than" }) as HTMLSelectElement;
@@ -481,12 +481,12 @@ const chosen = (select: HTMLSelectElement) => select.selectedOptions[0]?.textCon
 const tableRead = () => waitFor(() => expect(chosen(cell("Claude Code model for search"))).toBe("Haiku 5.5"));
 const patches = () => mocks.setSettings.mock.calls.map(([patch]) => patch as OrchestratorPatch);
 
-describe("the routing table in Settings → Orchestrator (PRO-275)", () => {
+describe("the routing table in Settings → Runs (PRO-275)", () => {
   it("shows the starting model and effort of every kind, a column per agent, as the built-in table has them", async () => {
     render(<OrchestratorTab />);
     await tableRead();
     const table = within(screen.getByRole("table", { name: "Routing table" }));
-    expect(table.getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Kind", "Used for", "Claude Code workers", "Codex workers"]);
+    expect(table.getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Kind", "Used for", "Claude Code agents", "Codex agents"]);
     const rows = table.getAllByRole("row").slice(1);
     expect(rows.map((row) => row.dataset.kind)).toEqual(["search", "logs", "scoped-code", "review", "code", "refactor", "research", "verify"]);
     const shown = (kind: string) => [chosen(cell(`Claude Code model for ${kind}`)), chosen(cell(`Claude Code effort for ${kind}`)), chosen(cell(`Codex model for ${kind}`)), chosen(cell(`Codex effort for ${kind}`))];
@@ -561,7 +561,7 @@ describe("the routing table in Settings → Orchestrator (PRO-275)", () => {
     await tableRead();
     expect(chosen(cell("Codex model for refactor"))).toBe("Astra (not installed)");
     const refactor = within(document.querySelector<HTMLElement>('[data-kind="refactor"]')!);
-    expect(refactor.getByRole("note").textContent).toBe("No top model installed: runs on the lead's model");
+    expect(refactor.getByRole("note").textContent).toBe("No top model installed: runs on the main agent's model");
     // Claude Code has one: nothing is said in its cell, or in a row whose tiers are installed.
     expect(refactor.getAllByRole("note")).toHaveLength(1);
     expect(within(document.querySelector<HTMLElement>('[data-kind="code"]')!).queryByRole("note")).toBeNull();
@@ -624,22 +624,22 @@ describe("a repository's own routing table (PRO-275)", () => {
 describe("Settings → Models → Swarm defaults (PRO-624)", () => {
   it("renders Swarm default settings with ModelSelectionDialog and structured target picker", async () => {
     render(<SwarmTab />);
-    const swarmCard = screen.getByRole("group", { name: "Swarm" });
+    const swarmCard = screen.getByRole("group", { name: "When you start one" });
     const coordTrigger = within(swarmCard).getByTestId("swarm-coordinator-model-picker") as HTMLButtonElement;
     const workerTrigger = within(swarmCard).getByTestId("swarm-worker-model-picker") as HTMLButtonElement;
-    const workspaceSelect = within(swarmCard).getByRole("combobox", { name: "Default worker workspace" }) as HTMLSelectElement;
+    const workspaceSelect = within(swarmCard).getByRole("combobox", { name: "Where agents change files" }) as HTMLSelectElement;
     const targetSelect = within(swarmCard).getByTestId("swarm-default-target-select") as HTMLSelectElement;
-    const maxMembers = limit("Max swarm members");
+    const maxMembers = limit("Agents at once");
 
     await waitFor(() => expect(coordTrigger.disabled).toBe(false));
-    expect(coordTrigger.textContent).toContain("Inherit active tab");
-    expect(workerTrigger.textContent).toContain("Inherit coordinator");
+    expect(coordTrigger.textContent).toContain("As in the chat");
+    expect(workerTrigger.textContent).toContain("As the main agent");
     expect(workspaceSelect.value).toBe("inherit");
     // "share" works in the same checkout; only "branch" makes a worktree, from origin/main.
     expect(Array.from(workspaceSelect.options, (o) => [o.value, o.textContent])).toEqual([
-      ["inherit", "Coordinator's checkout (inherit)"],
-      ["share", "Same checkout, no worktree (share)"],
-      ["branch", "Own worktree on a new branch from origin/main (branch)"],
+      ["inherit", "As the main agent"],
+      ["share", "All in the main agent’s folder"],
+      ["branch", "Each on a new branch of its own"],
     ]);
     expect(Array.from(targetSelect.options, (o) => o.value)).toEqual([
       "local",
@@ -696,7 +696,7 @@ describe("Settings → Models → Swarm defaults (PRO-624)", () => {
   it("renders per-project Swarm model pickers and execution target override in Projects", async () => {
     render(<RepositorySwarmSettings projectPath="/repo" />);
     const section = await screen.findByTestId("repository-swarm-settings");
-    const select = within(section).getByRole("combobox", { name: "Default swarm worker workspace in terminalx" }) as HTMLSelectElement;
+    const select = within(section).getByRole("combobox", { name: "Where agents change files in terminalx" }) as HTMLSelectElement;
     const coordTrigger = within(section).getByTestId("repo-swarm-coordinator-model-picker") as HTMLButtonElement;
     const workerTrigger = within(section).getByTestId("repo-swarm-worker-model-picker") as HTMLButtonElement;
     const targetSelect = within(section).getByTestId("repo-swarm-default-target-select") as HTMLSelectElement;

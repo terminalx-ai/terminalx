@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { ThisComputer, secretStoreShort } from "@/lib/platform";
-import { Eye, EyeOff, KeyRound, SquareTerminal } from "@/icons";
+import { Eye, EyeOff } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { Segmented, TextField } from "@/components/ui/controls";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { agentAccounts, type AgentAccount, type AgentAccountAgent, type AgentAccounts } from "@/lib/agentAccounts";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -43,32 +45,22 @@ export function AgentAccountAdd({ harness, agentName, onAdded, onClose }: {
     }
   };
 
-  return <div role="region" aria-label={`Add a ${agentName} account`} className="mt-2 rounded-lg border border-hairline p-3">
-    <div role="radiogroup" aria-label="Kind of account" className="flex gap-1.5">
-      <KindButton on={kind === "subscription"} disabled={signIn.busy} onSelect={() => { setKind("subscription"); setMessage(null); }}><SquareTerminal />{subscription.title}</KindButton>
-      <KindButton on={kind === "apiKey"} disabled={signIn.busy} onSelect={() => { setKind("apiKey"); setMessage(null); }}><KeyRound />API key</KindButton>
-    </div>
-    {kind === "subscription" ? <div className="mt-2.5">
-      <p className="text-xs text-muted-foreground">{subscription.how}</p>
-      {harness === "claude" && <p className="mt-1.5 text-xs text-faint">{CONSOLE_NOTE}</p>}
+  return <div role="region" aria-label={`Add a ${agentName} account`} className="mt-3 border-t border-hairline pt-3">
+    <Segmented aria-label="Kind of account" value={kind} disabled={signIn.busy} onChange={(next) => { setKind(next); setMessage(null); }}
+      options={[{ value: "subscription", label: subscription.title }, { value: "apiKey", label: "API key" }]} />
+    {kind === "subscription" ? <div className="mt-3">
+      <p className="max-w-[60ch] text-xs text-muted-foreground">{subscription.how}</p>
       {signIn.busy
         ? <SignInProgress started={signIn.started} agentName={agentName} onCancel={signIn.cancel} />
-        : <div className="mt-2.5 flex gap-1.5">
-          <Button size="sm" variant="outline" className="whitespace-nowrap" onClick={() => void start()}>Sign in</Button>
-          <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={onClose}>Cancel</Button>
+        : <div className="mt-3 flex gap-1.5">
+          <Button size="sm" variant="secondary" onClick={() => void start()}>Sign in</Button>
+          <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
         </div>}
+      {harness === "claude" && <p className="mt-3 max-w-[60ch] text-xs text-faint">{CONSOLE_NOTE}</p>}
     </div> : <KeyForm harness={harness} agentName={agentName} onAdded={(view) => onAdded(null, view)} onClose={onClose} />}
     {message && <p role={message.tone === "problem" ? "alert" : "status"} className={cn("mt-2 text-xs", message.tone === "problem" ? "text-destructive" : "text-add")}>{message.text}</p>}
     {harness === "claude" && <p className="mt-2 text-xs text-faint">{MCP_NOTE}</p>}
   </div>;
-}
-
-function KindButton({ on, disabled, onSelect, children }: { on: boolean; disabled: boolean; onSelect: () => void; children: ReactNode }) {
-  return <button type="button" role="radio" aria-checked={on} disabled={disabled} onClick={onSelect}
-    className={cn("inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default [&_svg]:size-3.5",
-      on ? "border-accent/60 bg-accent/5 text-foreground" : "border-hairline text-muted-foreground hover:bg-veil-card")}>
-    {children}
-  </button>;
 }
 
 /** Another API key, its own Keychain item: the key goes to the app once and never comes back. */
@@ -92,24 +84,23 @@ function KeyForm({ harness, agentName, onAdded, onClose }: { harness: AgentAccou
       setSaving(false);
     }
   };
-  return <div className="mt-2.5 grid gap-2">
-    <div className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 focus-within:ring-2 focus-within:ring-ring/40">
+  return <div className="mt-3 grid max-w-md gap-2">
+    <div className="tx-field flex h-9 min-w-0 items-center gap-1 rounded-[11px] ps-3 pe-1.5">
       <input aria-label={KEY_LABEL[harness]} type={shown ? "text" : "password"} value={key} autoComplete="off" spellCheck={false} placeholder={KEY_PLACEHOLDER[harness]}
         onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-        className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-faint" />
-      <button type="button" aria-label={shown ? "Hide the key" : "Show the key"} onClick={() => setShown(!shown)} className="text-faint hover:text-foreground">
-        {shown ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-      </button>
+        className="min-w-0 flex-1 bg-transparent font-mono text-sm outline-none placeholder:text-faint" />
+      <WithTooltip label={shown ? "Hide the key" : "Show the key"}>
+        <Button variant="ghost" size="icon-xs" aria-label={shown ? "Hide the key" : "Show the key"} onClick={() => setShown(!shown)}>{shown ? <EyeOff /> : <Eye />}</Button>
+      </WithTooltip>
     </div>
-    <input aria-label="Label (optional)" value={label} maxLength={60} placeholder="Label, such as Work key" onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-      className="h-8 min-w-0 rounded-md border border-hairline bg-card px-2.5 text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
-    <p className="text-xs text-faint">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
-    <div className="flex gap-1.5">
-      <Button size="sm" variant="outline" className="whitespace-nowrap" disabled={saving || !key.trim()} onClick={() => void save()}>
+    <TextField aria-label="Label (optional)" value={label} maxLength={60} placeholder="Label, such as Work key" onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }} />
+    <p className="text-xs text-muted-foreground">Kept in {secretStoreShort} as an account of its own. {agentName} gets it only in tabs started on this account.</p>
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    <div className="mt-1 flex gap-1.5">
+      <Button size="sm" variant="secondary" disabled={saving || !key.trim()} onClick={() => void save()}>
         {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Add key
       </Button>
-      <Button size="sm" variant="ghost" className="whitespace-nowrap" disabled={saving} onClick={onClose}>Cancel</Button>
+      <Button size="sm" variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
     </div>
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </div>;
 }

@@ -33,7 +33,7 @@ export function idleSuspendChoices(allowed: readonly number[]): number[] {
  */
 export function idleSuspendCapNote(cap: number | null | undefined, choices: readonly number[]): string | null {
   if (cap === null || cap === undefined || choices.includes(0)) return null;
-  return `Your organization stops idle workspaces after at most ${idleSuspendLabel(cap)}, so Never is not offered.`;
+  return `Your organization stops idle VMs after at most ${idleSuspendLabel(cap)}, so Never is not offered.`;
 }
 
 /**

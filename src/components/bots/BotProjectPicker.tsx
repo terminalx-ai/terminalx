@@ -118,7 +118,7 @@ export function BotProjectPicker({
             ) : (
               <>
                 <div className="border-b border-hairline p-2">
-                  <label className="flex h-8 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 text-xs focus-within:border-ring/50">
+                  <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-xs">
                     <Search className="size-3.5 shrink-0 text-faint" />
                     <input
                       ref={searchRef}
@@ -251,7 +251,7 @@ export function BotProjectPicker({
           data-new-bot-trigger
           onClick={() => onOpenChange(!open)}
           aria-expanded={open}
-          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-dashed border-hairline-strong px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-solid hover:border-foreground/40 hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-dashed border-hairline-strong px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-solid hover:border-foreground/40 hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
           data-testid="new-bot-link-project"
         >
           <Plus className="size-3.5" />

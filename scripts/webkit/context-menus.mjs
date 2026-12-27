@@ -87,11 +87,11 @@ try {
     await menu.waitFor();
     await assertMenuRightOfSidebar(rowTriggerBox, "conversation menu");
     const expected = await actions();
-    // The grouped 3-section menu: Rename / Pin / Mark Unread | Copy / Fork / Split / More | Archive / Delete.
+    // Three groups: what it is called, what can be done with it, what takes it away.
     assert.equal(expected[0].label, "Rename");
     assert(expected.some((item) => item.label === "Copy"));
-    assert(expected.some((item) => item.label === "More"));
-    assert.equal(expected.at(-1).label, "Delete");
+    assert(expected.some((item) => item.label === "Open"));
+    assert.equal(expected.at(-1).label, "Delete…");
     await close();
     await conversation.click({ button: "right" });
     await menu.waitFor();

@@ -132,7 +132,7 @@ const styles = StyleSheet.create({
   card: {
     marginHorizontal: 10,
     marginVertical: 6,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
     overflow: "hidden",
   },
@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   anchorText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: MONO_FONT,
     fontWeight: "600",
     flex: 1,
@@ -157,7 +157,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   linePreviewText: {
-    fontSize: 11,
+    fontSize: 12,
     fontFamily: MONO_FONT,
   },
   body: {

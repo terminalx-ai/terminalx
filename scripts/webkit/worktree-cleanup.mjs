@@ -94,8 +94,8 @@ for (const width of shots ? [960, 720] : [720]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 3 }, { width, height: 720 });
   const rail = await sidebar(page);
   await page.evaluate(stub);
-  await openSettingsSection(page, "Application", { subTab: "Storage" });
-  await page.getByRole("button", { name: "Clean up worktrees…" }).click();
+  await openSettingsSection(page, "Updates and devices", { subTab: "Storage" });
+  await page.getByRole("region", { name: "Worktree clean-up" }).getByRole("button", { name: "Clean up…", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up worktrees" });
   await dialog.getByText("quiet-amber-fox", { exact: true }).waitFor();
   await dialog.getByText("2.4 GB").waitFor();
@@ -110,7 +110,7 @@ for (const width of shots ? [960, 720] : [720]) {
   failed += report(`list at ${width}px`, {
     "nothing is selected and nothing is removed by opening": state.checked === 0 && state.removed === 0,
     "main directories are locked, not selectable": state.locks === 2,
-    "a cloud workspace that is not connected is unverifiable": (await offline.getByText(/Unverifiable: Not connected/).count()) === 1 && (await offline.getByRole("checkbox").count()) === 0,
+    "a cloud VM that is not connected is unverifiable": (await offline.getByText(/Unverifiable: Not connected/).count()) === 1 && (await offline.getByRole("checkbox").count()) === 0,
     "the dialog is inside the window": listed.fits && listed.documentScroll === 0,
     "nothing leaves the dialog": listed.outside.length === 0,
     "no row runs under its size": listed.overlapping.length === 0,
@@ -148,8 +148,8 @@ for (const width of shots ? [1100, 760] : [760]) {
   await page.locator('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]').waitFor();
   await page.evaluate(stub);
   await page.evaluate(() => { window.__PW_CLEANUP__.hold = true; });
-  await openSettingsSection(page, "Application", { subTab: "Storage" });
-  await page.getByRole("button", { name: "Clean up worktrees…" }).click();
+  await openSettingsSection(page, "Updates and devices", { subTab: "Storage" });
+  await page.getByRole("region", { name: "Worktree clean-up" }).getByRole("button", { name: "Clean up…", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up worktrees" });
   await dialog.getByText("2.4 GB").waitFor();
   await dialog.getByText("Estimating sizes…").waitFor({ state: "detached" });

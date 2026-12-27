@@ -1,4 +1,4 @@
-//! Settings › MCP's commands. Each one is refused unless an organization the
+//! Settings → MCP servers's commands. Each one is refused unless an organization the
 //! person belongs to reports `organization.mcp-servers.v1`; shared servers
 //! also need it for their own organization.
 
@@ -217,7 +217,7 @@ pub async fn mcp_import(agent: String, _state: tauri::State<'_, crate::AppState>
 }
 
 /// Keeps shared servers and OAuth sign-ins current while the app runs, so a
-/// member gets a newly shared server without opening Settings › MCP and a
+/// member gets a newly shared server without opening Settings → MCP servers and a
 /// sign-in does not run out between agent starts.
 pub(crate) fn start_upkeep(account: Arc<AccountManager>, cloud: Arc<CloudWorkspaceService>) {
     let _ = std::thread::Builder::new().name("mcp-upkeep".into()).spawn(move || {

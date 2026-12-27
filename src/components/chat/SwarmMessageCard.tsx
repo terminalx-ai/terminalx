@@ -1,6 +1,7 @@
+import { StateWord } from "@/components/ui/page";
 import { useState, type ReactNode } from "react";
 import { swarmLaunchGoal } from "@terminalx/portable/transcript";
-import { Check, ChevronRight, CodeSimple, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
+import { ChevronRight, CodeSimple, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { deriveSwarmTitle, parseSwarmCommand } from "@/lib/swarmCommand";
@@ -80,7 +81,7 @@ function summarizeBodyText(body: string, maxLength = 200): string {
     .filter((line) => !/^Isolated worktree directory:/i.test(line));
 
   const first = lines[0] ?? "";
-  if (!first) return "Assigned swarm task";
+  if (!first) return "Assigned team task";
   if (first.length <= maxLength) return first;
   return `${first.slice(0, maxLength - 1).trimEnd()}…`;
 }
@@ -179,7 +180,7 @@ export function parseSwarmChatMessage(rawText: string): ParsedSwarmChatMessage |
     return {
       kind: "wake",
       throughSeq,
-      summary: `Checking swarm board updates through #${throughSeq}`,
+      summary: `Checking the team’s messages through #${throughSeq}`,
       rawPayload: rawText,
     };
   }
@@ -190,7 +191,7 @@ export function parseSwarmChatMessage(rawText: string): ParsedSwarmChatMessage |
     return {
       kind: "wake",
       throughSeq,
-      summary: `New swarm board message #${throughSeq}`,
+      summary: `New team message #${throughSeq}`,
       rawPayload: rawText,
     };
   }
@@ -382,12 +383,12 @@ export function SwarmMessageCard({
       {parsed.kind === "launch" && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
               <Users className="size-3.5 shrink-0 text-thinking" aria-hidden />
-              Swarm
+              Team
             </span>
             <span
-              className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-muted-foreground"
+              className="inline-flex items-center rounded-[6px] bg-veil-strong px-2 py-0.5 font-mono text-xs text-muted-foreground"
               data-testid="swarm-role-badge"
             >
               @coordinator
@@ -395,9 +396,9 @@ export function SwarmMessageCard({
             <ChatLink
               href={parsed.swarmHref}
               context={linkContext}
-              className="ml-auto inline-flex items-center gap-1 rounded-full border border-border-control bg-surface-subtle px-2.5 py-0.5 text-xs font-medium text-foreground no-underline transition-colors hover:bg-surface-hover"
+              className="ml-auto inline-flex items-center gap-1 rounded-[6px] border border-border-control bg-surface-subtle px-2.5 py-0.5 text-xs font-medium text-foreground no-underline transition-colors hover:bg-surface-hover"
             >
-              Open Swarm
+              Open the team
             </ChatLink>
           </div>
 
@@ -408,25 +409,25 @@ export function SwarmMessageCard({
             {(parsed.workerCount || parsed.workerModel || parsed.workspaceMode || parsed.machineTarget) && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs text-muted-foreground" data-testid="swarm-launch-meta">
                 {parsed.workerCount && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5">
+                  <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5">
                     <Users className="size-3 shrink-0 text-faint" aria-hidden />
                     {parsed.workerCount} {parsed.workerCount === "1" ? "worker" : "workers"}
                   </span>
                 )}
                 {parsed.workerModel && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5 font-mono">
+                  <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono">
                     <Cpu className="size-3 shrink-0 text-faint" aria-hidden />
                     {parsed.workerModel}
                   </span>
                 )}
                 {parsed.workspaceMode && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5">
+                  <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5">
                     <FolderGit2 className="size-3 shrink-0 text-faint" aria-hidden />
                     {parsed.workspaceMode}
                   </span>
                 )}
                 {parsed.machineTarget && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5 font-mono">
+                  <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono">
                     <Server className="size-3 shrink-0 text-faint" aria-hidden />
                     {parsed.machineTarget}
                   </span>
@@ -440,24 +441,24 @@ export function SwarmMessageCard({
       {parsed.kind === "worker_assignment" && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
               <Users className="size-3.5 shrink-0 text-thinking" aria-hidden />
-              Swarm assignment
+              Team assignment
             </span>
             <span
-              className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
+              className="inline-flex items-center rounded-[6px] bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
               data-testid="swarm-role-badge"
             >
               @{parsed.memberName}
             </span>
             <span className="text-xs text-muted-foreground">from {parsed.coordinator}</span>
             {parsed.boardSeq != null && (
-              <span className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-xs text-faint">
+              <span className="rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-xs text-faint">
                 #{parsed.boardSeq}
               </span>
             )}
             {parsed.worktreePath && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-[6px] bg-surface-subtle px-2 py-0.5 text-xs text-muted-foreground">
                 <FolderGit2 className="size-3 shrink-0 text-faint" aria-hidden />
                 Isolated worktree
               </span>
@@ -472,13 +473,13 @@ export function SwarmMessageCard({
       {parsed.kind === "relay" && (
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
               <MessageSquare className="size-3 shrink-0 text-info" aria-hidden />
-              Swarm relay
+              Team relay
             </span>
             {parsed.sender && (
               <span
-                className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
+                className="inline-flex items-center rounded-[6px] bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
                 data-testid="swarm-role-badge"
               >
                 @{parsed.sender}
@@ -487,16 +488,13 @@ export function SwarmMessageCard({
             {parsed.mentions.slice(0, 3).map((mention) => (
               <span
                 key={mention}
-                className="inline-flex items-center rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-xs text-muted-foreground"
+                className="inline-flex items-center rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-xs text-muted-foreground"
               >
                 {mention}
               </span>
             ))}
             {parsed.done && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-pill-success-bg px-2 py-0.5 text-xs font-medium text-pill-success-fg">
-                <Check className="size-3 shrink-0" aria-hidden />
-                Done
-              </span>
+              <StateWord tone="done">Done</StateWord>
             )}
             {parsed.boardSeq != null && (
               <span className="ml-auto font-mono text-xs text-faint">#{parsed.boardSeq}</span>
@@ -514,7 +512,7 @@ export function SwarmMessageCard({
           onClick={() => setDetailsOpen((open) => !open)}
           aria-expanded={detailsOpen}
           data-testid="swarm-message-details-toggle"
-          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 -ml-2 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 -ml-2 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <ChevronRight
             aria-hidden
@@ -562,7 +560,7 @@ function SwarmWakeMarker({
           aria-label={`${parsed.summary}. ${detailsOpen ? "Hide" : "Show"} details`}
           title={parsed.summary}
           data-testid="swarm-wake-toggle"
-          className="inline-flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 -ml-2 text-xs text-faint transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-[6px] px-2 py-0.5 -ml-2 text-xs text-faint transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <RefreshCw className="size-3 shrink-0" aria-hidden />
           <span data-testid="swarm-wake-summary" className="truncate">

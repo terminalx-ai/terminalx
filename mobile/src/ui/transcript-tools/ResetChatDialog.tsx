@@ -108,7 +108,7 @@ export function ResetChatDialog({
             {(["beforeTurn", "afterTurn"] as const).map((option) => {
               const selected = boundary === option;
               return (
-                <Pressable
+                <Pressable hitSlop={4}
                   key={option}
                   accessibilityRole="radio"
                   accessibilityState={{ selected }}
@@ -135,7 +135,7 @@ export function ResetChatDialog({
         ) : preview ? (
           <>
             {preview.isRunning ? (
-              <View style={[styles.warnBox, { backgroundColor: `${palette.warning}1c`, borderColor: `${palette.warning}44` }]}>
+              <View style={[styles.warnBox, { backgroundColor: "transparent", borderColor: `${palette.warning}44` }]}>
                 <AlertTriangle size={14} color={palette.warning} />
                 <Text style={[styles.warnText, { color: palette.warning }]}>
                   An active turn is currently running and will be stopped before resetting.
@@ -145,7 +145,7 @@ export function ResetChatDialog({
 
             {preview.files.length > 0 ? (
               <View style={styles.section}>
-                <Text style={[styles.sectionLabel, { color: palette.muted }]}>
+                <Text style={[styles.sectionLabel, { color: palette.ink }]}>
                   Worktree files touched ({preview.files.length})
                 </Text>
                 <ScrollView style={styles.fileList}>
@@ -193,7 +193,7 @@ export function ResetChatDialog({
             ) : null}
 
             {resetFiles && hasOverlap ? (
-              <View style={[styles.warnBox, { backgroundColor: `${palette.danger}18`, borderColor: `${palette.danger}44` }]}>
+              <View style={[styles.warnBox, { borderColor: `${palette.danger}44` }]}>
                 <AlertTriangle size={14} color={palette.danger} />
                 <Text style={[styles.warnText, { color: palette.danger }]}>
                   Overlap warning: {preview.overlap.join(", ")} also have later edits that will be overwritten.
@@ -222,7 +222,7 @@ export function ResetChatDialog({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "84%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "84%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
@@ -231,19 +231,19 @@ const styles = StyleSheet.create({
   boundaryText: { fontSize: 13 },
   status: { fontSize: 13, paddingVertical: 8 },
   section: { gap: 6 },
-  sectionLabel: { fontSize: 11, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.5 },
+  sectionLabel: { fontSize: 15, fontWeight: "600" },
   fileList: { maxHeight: 160 },
   fileGroup: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   fileRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 11, paddingVertical: 8 },
   filePath: { flex: 1, fontSize: 13 },
   stats: { flexDirection: "row", gap: 6 },
-  addStat: { fontSize: 11, fontWeight: "700" },
-  delStat: { fontSize: 11, fontWeight: "700" },
+  addStat: { fontSize: 12, fontWeight: "600" },
+  delStat: { fontSize: 12, fontWeight: "600" },
   toggleRow: { flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 11 },
   checkbox: { width: 19, height: 19, borderRadius: 5, borderWidth: 1.5, alignItems: "center", justifyContent: "center" },
-  toggleTitle: { fontSize: 14, fontWeight: "600" },
+  toggleTitle: { fontSize: 15, fontWeight: "600" },
   toggleHint: { fontSize: 12, lineHeight: 16 },
-  warnBox: { flexDirection: "row", alignItems: "flex-start", gap: 8, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
+  warnBox: { flexDirection: "row", alignItems: "flex-start", gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
   warnText: { flex: 1, fontSize: 12, lineHeight: 17 },
   hint: { fontSize: 12, lineHeight: 17 },
   error: { fontSize: 12, lineHeight: 17 },

@@ -141,7 +141,7 @@ for (const ready of [false, true]) {
     await card.waitFor();
     await page.getByTestId("cloud-start-panel").waitFor();
     // The first step took 3 seconds: said as a clock since 36243ddef.
-    await card.getByRole("listitem").filter({ hasText: "Check workspace requirements" }).getByText("00:00:03", { exact: true }).waitFor();
+    await card.getByRole("listitem").filter({ hasText: "Check VM requirements" }).getByText("00:00:03", { exact: true }).waitFor();
     const conversation = await page.locator("[data-conversation-column]").boundingBox();
     const cardBox = await card.boundingBox();
     const log = page.getByTestId("cloud-start-log");
@@ -150,8 +150,8 @@ for (const ready of [false, true]) {
       "the checklist fits the conversation column": !!cardBox && !!conversation && cardBox.x >= conversation.x &&
         cardBox.x + cardBox.width <= conversation.x + conversation.width + SLACK,
       "the start log stays at the bottom of the conversation": !!dockBox && dockBox.y + dockBox.height <= viewport.height + SLACK,
-      "the dock shows member-safe events": await log.getByText("Workspace credentials ready", { exact: false }).isVisible(),
-      "the current phase and finished duration are visible": await card.locator('[aria-current="step"]').getByText("Install the workspace runtime").isVisible() &&
+      "the dock shows member-safe events": await log.getByText("VM credentials ready", { exact: false }).isVisible(),
+      "the current phase and finished duration are visible": await card.locator('[aria-current="step"]').getByText("Install the VM runtime").isVisible() &&
         await card.getByText("00:00:03", { exact: true }).isVisible(),
       "the right panel has its empty state": await page.getByTestId("cloud-start-panel").getByText("Nothing to show yet").isVisible(),
       "a viewer has no cancel or follow-up composer": (await card.getByRole("button", { name: "Cancel" }).count()) === 0 &&
@@ -214,16 +214,17 @@ for (const ready of [false, true]) {
   const menu = page.getByTestId("session-location");
   await menu.waitFor();
   // The header has no details button of its own (3808040da): the workspace's menu opens them.
-  const details = page.getByRole("menuitem", { name: "Workspace details…" });
+  const details = page.getByRole("menuitem", { name: "VM details…" });
   await menu.click();
+  const copies = page.getByRole("menuitem", { name: "Copy details" });
   const copyMachine = page.getByRole("menuitem", { name: "Copy machine ID" });
-  const copyInfo = page.getByRole("menuitem", { name: "Copy workspace info" });
+  const copyInfo = page.getByRole("menuitem", { name: "Copy VM info" });
   const log = page.getByRole("menuitem", { name: "Open provisioning log" });
-  const restartMenu = page.getByRole("menuitem", { name: "Restart workspace…" });
+  const restartMenu = page.getByRole("menuitem", { name: "Restart VM…" });
   if (!ready) {
     await page.getByRole("menuitem", { name: "Share…" }).waitFor();
     failed += report("Phase 2 workspace details held", {
-      "the header and menu stay held by default": (await details.count()) === 0 && (await copyMachine.count()) === 0 &&
+      "the header and menu stay held by default": (await details.count()) === 0 && (await copies.count()) === 0 && (await copyMachine.count()) === 0 &&
         (await copyInfo.count()) === 0 && (await log.count()) === 0 && (await restartMenu.count()) === 0,
       "no details or restart calls": await page.evaluate(() => !window.__PW_DETAILS__.requests.length && !window.__PW_DETAILS__.restarts.length),
     });
@@ -231,18 +232,21 @@ for (const ready of [false, true]) {
     continue;
   }
   await restartMenu.waitFor();
-  await copyMachine.click();
+  // By keyboard: a jump of the pointer from the item to its submenu can close it on the way.
+  await copies.press("ArrowRight");
+  await copyMachine.press("Enter");
   await page.getByText("Copied machine ID", { exact: true }).waitFor();
   await menu.click();
-  await copyInfo.click();
-  await page.getByText("Copied workspace info", { exact: true }).waitFor();
+  await copies.press("ArrowRight");
+  await copyInfo.press("Enter");
+  await page.getByText("Copied VM info", { exact: true }).waitFor();
   await menu.click();
   await details.click();
-  const popover = page.getByRole("dialog", { name: "Workspace details" });
+  const popover = page.getByRole("dialog", { name: "VM details" });
   await popover.getByText("4 cores · 25% used").waitFor();
   await popover.getByRole("button", { name: "Open provisioning log" }).click();
   await page.waitForFunction(() => window.__PW_DETAILS__.opened.length === 1);
-  const health = popover.getByRole("region", { name: "Workspace health" });
+  const health = popover.getByRole("region", { name: "VM health" });
   const resourceReadings = (await health.getByText("2.0 GB used of 4.0 GB").count()) === 1
     && (await health.getByText("10 GB used of 20 GB").count()) === 1;
   const cardBounds = await popover.boundingBox();
@@ -250,7 +254,7 @@ for (const ready of [false, true]) {
     cardBounds.x + cardBounds.width <= viewport.width + SLACK && cardBounds.y + cardBounds.height <= viewport.height + SLACK;
   await health.getByRole("button", { name: "Restart", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "Restart share-demo?" });
-  const submit = confirmation.getByRole("button", { name: "Restart workspace", exact: true });
+  const submit = confirmation.getByRole("button", { name: "Restart VM", exact: true });
   const requiresConfirmation = await submit.isDisabled();
   await confirmation.getByRole("checkbox").check();
   await submit.click();
@@ -262,15 +266,15 @@ for (const ready of [false, true]) {
   await details.click();
   await popover.getByText("Restarting", { exact: true }).waitFor();
   await page.waitForFunction(() => window.__PW_DETAILS__.polls.length > 0);
-  const noEarlySuccess = (await page.getByText("Restarted workspace", { exact: true }).count()) === 0;
+  const noEarlySuccess = (await page.getByText("Restarted VM", { exact: true }).count()) === 0;
   await page.evaluate(() => { window.__PW_DETAILS__.done = true; });
-  await page.getByText("Restarted workspace", { exact: true }).waitFor();
+  await page.getByText("Restarted VM", { exact: true }).waitFor();
   await popover.getByText("Restarting", { exact: true }).waitFor({ state: "hidden" });
   const check = await page.evaluate(() => window.__PW_DETAILS__);
   failed += report("Phase 2 workspace details and restart", {
     "short viewport contains the details dialog with live CPU, memory and disk": fits && resourceReadings,
     "copy actions and provision log use the returned workspace details": check.copied[0] === "machine-w1" &&
-      /Organisation ID: org-a[\s\S]+Workspace ID: w1[\s\S]+Runtime SHA256: fixture-sha/.test(check.copied[1]) &&
+      /Organisation ID: org-a[\s\S]+VM ID: w1[\s\S]+Runtime SHA256: fixture-sha/.test(check.copied[1]) &&
       check.opened[0] === "https://console.example/organizations/org-a" && check.requests.length === 4 &&
       check.requests.every((request) => request.orgId === "org-a" && request.workspaceId === "w1"),
     "restart waits for confirmation and a matching terminal operation": requiresConfirmation && noEarlySuccess &&
@@ -484,7 +488,7 @@ for (const session of [
         const plus = await openComposerPlus(page, page.locator("main"));
         await plus.locator('[data-testid="permission-mode"]').click();
       }
-      await page.getByRole("menuitemradio", { name: /^Bypass\b/ }).click();
+      await page.getByRole("menuitemradio", { name: /^Full access/ }).click();
       const dialog = page.getByRole("dialog");
       const opened = await dialog.waitFor({ timeout: 5_000 }).then(() => true, () => false);
       // Measure the overlay once its fade-in is over: on a loaded runner 300 ms can end mid-fade (opacity 0.996).
@@ -715,11 +719,11 @@ function headerChecks(measured, { collapsed, terminalSwitch = false }) {
     "nothing in the header overlaps": overlapping.length === 0,
     "the header is inside the window": measured.header.right <= measured.viewport + SLACK && measured.right.right <= measured.viewport + SLACK,
   };
-  // Calm header keeps legacy Run, Git, Share and branch chips tucked away behind Session Overview and the location chip.
+  // Calm header keeps legacy Run, Git, Share and branch chips tucked away behind ⋮ and the location chip. The session's overview is the side panel's first page.
   const actions = measured.parts.filter((part) => ["cloud-run-menu-unavailable", "cloud-git-button", "cloud-share-button"].includes(part.name));
-  const overviewButton = measured.parts.find((part) => part.name === "session-overview-menu-button");
+  const moreButton = measured.parts.find((part) => part.name === "session-menu-trigger");
   if (collapsed) checks["Run, Git and Share stay tucked away in the calm header"] = actions.length === 0;
-  else checks["calm header hides legacy Run, Git and Share pills and shows Session overview"] = actions.length === 0 && !!overviewButton && overviewButton.right <= measured.header.right + SLACK;
+  else checks["calm header hides legacy Run, Git and Share pills and shows More actions"] = actions.length === 0 && !!moreButton && moreButton.right <= measured.header.right + SLACK;
   if (collapsed) checks["the chips gave way to the title: no chip shows a clipped stub of its label"] = measured.chips.every((chip) => chip.labelShown === 0 || chip.labelShown >= 14);
   else checks["with room, the project and location chip show with their labels"] = measured.project > 20 && measured.chips.length === 1 && measured.chips[0].id === "session-location" && measured.chips[0].labelShown >= 30;
   return checks;
@@ -795,7 +799,7 @@ function permissionChecks(measured) {
 }
 
 const MODE_TONE = { bypassPermissions: "danger", manual: "guarded", plan: "plan" };
-const MODE_LABEL = { bypassPermissions: "Bypass permissions", manual: "Ask every time", plan: "Plan" };
+const MODE_LABEL = { bypassPermissions: "Full access", manual: "Ask every time", plan: "Plan" };
 for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4, permissionMode } }, { width: 960, height: 700 });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
@@ -903,11 +907,11 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   await page.keyboard.press("Meta+y");
   await page.waitForFunction(() => window.__PW_CLOUD_PORTS__.forwards[0]?.state === "waiting");
   await chip.click();
-  await popover.getByText(/Port forwarding is off for this workspace/).waitFor();
+  await popover.getByText(/Port forwarding is off for this VM/).waitFor();
   await page.keyboard.press("Meta+y");
   await popover.locator('[data-port="5173"][data-state="open"]').waitFor();
   const calls = await page.evaluate(() => window.__PW_CLOUD_PORTS__.calls);
-  failed += report("Phase 2 cloud workspace ports", {
+  failed += report("Phase 2 cloud VM ports", {
     "automatic forwarding starts off": defaultOff,
     "the native watcher announces 5173 with Open and Copy": announcedVite,
     "⌘Y pauses and resumes the active connection": JSON.stringify(calls) === JSON.stringify([

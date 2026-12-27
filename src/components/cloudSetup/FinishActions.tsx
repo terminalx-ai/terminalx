@@ -80,7 +80,7 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
         if (listed) return open(made, null);
       }
       if (unsettledRequest(current.current))
-        throw new Error("An earlier request for the setup check was never answered. Open the organization's workspaces to see whether it was made before asking again.");
+        throw new Error("An earlier request for the setup check was never answered. Open the organization's VMs to see whether it was made before asking again.");
       const [providers, github, logins] = await Promise.all([
         api.cloudProviders().then((response) => creatableProviders(response.providers)),
         organizationGithubApp.summary().then((summary) => summary.repositories.filter((repository) => repository.state === "accessible" && repository.cloneUrl)),
@@ -149,16 +149,18 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
   return (
     <div className="w-full">
       {prepared && quote ? (
-        <div className="rounded-lg border border-hairline bg-card p-3 text-xs" data-testid="setup-check-confirm">
-          <p>
-            Create “{NAME}” on {quote.configuration.machineClassLabel} · {quote.configuration.locationLabel}, with {prepared.form.repositories.map((repository) => repository.fullName.split("/").pop()).join(", ")}:{" "}
-            <span className="font-mono">{formatMicros(quote.activeHourlyMicros, quote.currency)}</span> per hour while it runs. The check message waits in its composer for you to send.
+        <div data-testid="setup-check-confirm">
+          <p className="text-sm text-foreground">
+            “{NAME}” costs <span className="font-medium tabular-nums">{formatMicros(quote.activeHourlyMicros, quote.currency)}</span> per hour while it runs.
           </p>
-          <div className="mt-3 flex gap-2">
-            <PrimaryButton busy={busy} disabled={busy} onClick={() => void create(prepared.form, prepared.pending, prepared.message)}>
+          <p className="mt-1 max-w-[60ch] text-xs text-muted-foreground">
+            {quote.configuration.machineClassLabel} in {quote.configuration.locationLabel}, with {prepared.form.repositories.map((repository) => repository.fullName.split("/").pop()).join(", ")}. The first message waits for you to send it.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <PrimaryButton busy={busy} onClick={() => void create(prepared.form, prepared.pending, prepared.message)}>
               Create and open
             </PrimaryButton>
-            <Button variant="outline" className="h-9" disabled={busy} onClick={() => setPrepared(null)}>
+            <Button variant="ghost" className="h-9" disabled={busy} onClick={() => setPrepared(null)}>
               Cancel
             </Button>
           </div>
@@ -166,17 +168,17 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           {unsent ? (
-            <PrimaryButton busy={busy} disabled={busy} onClick={() => void create(RESEND_FORM, unsent, setupCheckMessage(unsent.request.repositories?.map((repository) => repository.cloneUrl.replace(/\.git$/, "")) ?? []))}>
+            <PrimaryButton busy={busy} onClick={() => void create(RESEND_FORM, unsent, setupCheckMessage(unsent.request.repositories?.map((repository) => repository.cloneUrl.replace(/\.git$/, "")) ?? []))}>
               Resume creating the setup check
             </PrimaryButton>
           ) : (
-            <PrimaryButton busy={busy} disabled={busy} onClick={() => void prepare()}>
+            <PrimaryButton busy={busy} onClick={() => void prepare()}>
               Finish and open the setup check
             </PrimaryButton>
           )}
           <Button
-            variant="outline"
-            className="h-9 text-xs"
+            variant="ghost"
+            className="h-9"
             disabled={busy}
             onClick={() => {
               onRecord(finishFlow(current.current));
@@ -185,6 +187,7 @@ export function FinishActions({ organization, record, onRecord, onDone }: StepPr
           >
             Go to sessions
           </Button>
+          <p className="basis-full text-xs text-muted-foreground">The setup check is a VM where an agent builds and tests each repository, so the first person after you starts on a machine that works. You see its price first.</p>
         </div>
       )}
       <StepError>{error}</StepError>

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PRO-397: a file's Markdown preview (screens 03.22 and 06.11) in WebKit, dark and light, at 1440 wide: H1 22px,
 // H2 15px with a hairline under it, checklist items as a box only, a 624px column inset 48px, code blocks without
-// chrome, and the attachment's stored path in 12px mono. The chat's own prose keeps its headings and lists.
+// chrome, and the attachment's stored path in 13px mono. The chat's own prose keeps its headings and lists.
 // pnpm exec node scripts/webkit/attachment-preview.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, realpath } from "node:fs/promises";
@@ -117,10 +117,10 @@ try {
     assert(r.header.length === 2 && r.header.every(display => display === 'none') && r.buttons === 0, `${mode}: code chrome ${JSON.stringify(r.header)} ${r.buttons}`);
     assert.equal(r.lineNumbers, false);
     assert(r.pre, `${mode}: code is mono`);
-    assert.equal(r.path, 12);
+    assert.equal(r.path, 13);
     assert(r.pathMono.toLowerCase().includes('mono'), `${mode}: path font ${r.pathMono}`);
     // The chat keeps its own sizes and discs.
-    assert.equal(r.chatH1, 14);
+    assert.equal(r.chatH1, 15);
     assert.equal(r.chatH2Border, '0px');
     assert.equal(r.chatList, 'disc');
     if (shots) await page.screenshot({ path: join(shots, `attachment-preview-${mode}.png`) });

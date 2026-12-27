@@ -160,7 +160,6 @@ export function BotSessionRow({
             <View
               style={[
                 styles.statusBadge,
-                { backgroundColor: `${statusColor}20` },
               ]}
             >
               <Text style={[styles.statusBadgeText, { color: statusColor }]}>
@@ -171,7 +170,7 @@ export function BotSessionRow({
           {session.unread && session.status === "unread" ? (
             <View
               testID={`session-unread-dot-${session.key}`}
-              style={[styles.unreadTag, { backgroundColor: `${palette.info}20` }]}
+              style={[styles.unreadTag]}
             >
               <Text style={[styles.statusBadgeText, { color: palette.info }]}>Unread</Text>
             </View>
@@ -179,7 +178,7 @@ export function BotSessionRow({
         </View>
 
         <View style={styles.metaLine}>
-          <View style={[styles.originChip, { backgroundColor: palette.raised }]}>
+          <View style={[styles.originChip]}>
             <OriginIcon origin={session.origin} color={palette.muted} />
             <Text style={[styles.originText, { color: palette.muted }]}>
               {session.originLabel}
@@ -188,7 +187,7 @@ export function BotSessionRow({
           {botTag ? (
             <View
               testID={`session-bot-tag-${botTag.id}`}
-              style={[styles.botTag, { backgroundColor: palette.raised, borderColor: palette.border }]}
+              style={[styles.botTag]}
             >
               <BotAvatar bot={botTag} size={16} />
               <Text numberOfLines={1} style={[styles.botTagText, { color: palette.ink }]}>
@@ -260,23 +259,13 @@ const styles = StyleSheet.create({
   },
   title: {
     flexShrink: 1,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "500",
   },
-  statusBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    flexShrink: 0,
-  },
-  unreadTag: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    flexShrink: 0,
-  },
+  statusBadge: { flexShrink: 0 },
+  unreadTag: { flexShrink: 0 },
   statusBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   metaLine: {
@@ -285,32 +274,20 @@ const styles = StyleSheet.create({
     gap: 6,
     flexWrap: "nowrap",
   },
-  originChip: {
-    flexDirection: "row",
+  originChip: { flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    flexShrink: 0,
-  },
+    flexShrink: 0 },
   originText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "500",
   },
-  botTag: {
-    flexDirection: "row",
+  botTag: { flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingLeft: 3,
-    paddingRight: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexShrink: 0,
-  },
+    flexShrink: 0 },
   botTagText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   preview: {

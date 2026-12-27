@@ -197,7 +197,7 @@ for (const colorScheme of ["light", "dark"]) {
   const header = page.locator("main header");
   await header.locator('[data-testid="machine-chip"]').waitFor();
   await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
-  await header.locator('[data-testid="session-overview-menu-button"]').waitFor();
+  await header.locator('[data-testid="session-menu-trigger"]').waitFor();
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: /^(Show|Hide) panel$/ }).click();
   await page.locator("aside[data-right-panel]").waitFor();
   await showLegacyBottomDock(page);
@@ -212,7 +212,7 @@ for (const colorScheme of ["light", "dark"]) {
       const title = header?.querySelector('[data-testid="session-title"]');
       const location = document.querySelector('main [data-testid="machine-location"]');
       const strip = document.querySelector('main [data-testid="machine-tab-strip"]');
-      const overview = header?.querySelector('[data-testid="session-overview-menu-button"]');
+      const more = header?.querySelector('[data-testid="session-menu-trigger"]');
       return {
         chip: chip?.textContent ?? null,
         chipBeforeTitle: !!chip && !!title && chip.getBoundingClientRect().right <= title.getBoundingClientRect().left + 1,
@@ -220,7 +220,7 @@ for (const colorScheme of ["light", "dark"]) {
         stripVisible: !!strip,
         terminalView: !!document.querySelector('main [data-testid="machine-terminal-view"]'),
         locationVisible: !!location,
-        overviewVisible: !!overview,
+        moreVisible: !!more,
         composer: !!document.querySelector("main textarea[placeholder]"),
         cloudLocation: !!document.querySelector('main header [data-testid="session-location"]'),
         dock: !!document.querySelector('main [data-testid="machine-terminal-dock"]'),
@@ -231,7 +231,7 @@ for (const colorScheme of ["light", "dark"]) {
       "the header's chip names the machine and its route": /Mac mini/.test(m.chip ?? "") && /Direct/.test(m.chip ?? ""),
       "the chip comes before the title": m.chipBeforeTitle,
       "the title is the session's": m.title?.includes(TITLE) ?? false,
-      "the calm header offers Session overview": m.overviewVisible,
+      "the calm header offers More actions": m.moreVisible,
       "single-tab strip stays hidden in calm mode": !m.stripVisible,
       "no cloud location chip": !m.cloudLocation,
       "redundant location banner stays hidden while connected": !m.locationVisible,
@@ -251,9 +251,10 @@ for (const colorScheme of ["light", "dark"]) {
     if (!(await hub.isVisible())) await page.getByTestId("right-panel-new-tab").click();
     await hub.waitFor();
     const terminal = hub.getByTestId("hub-open-terminal");
-    const items = await hub.getByRole("navigation", { name: "Side panel actions" }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => ({ text: button.textContent.trim(), enabled: !button.disabled })));
+    const items = await hub.getByRole("navigation", { name: "Right panel actions" }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => ({ text: button.textContent.trim(), enabled: !button.disabled })));
     await shoot(page, `21.08-new-tab-menu-${colorScheme}`);
     failed += report(`side panel's + (${colorScheme})`, {
+      "it is the session's overview": await hub.getByText("Overview", { exact: true }).isVisible(),
       "it offers a terminal": items.some((item) => /^Terminal/.test(item.text) && item.enabled),
       "no browser page, computer or Local VM can be opened": !items.some((item) => item.enabled && /Browser|Computer|Local VM/i.test(item.text)),
     }, { items });

@@ -124,7 +124,7 @@ function DevicesTabContent() {
         <p className="mb-2.5 text-xs leading-relaxed text-muted-foreground">
           Each device has its own revocable credential. Revoking one ends its live connection at once; Disconnect ends it and keeps the pairing.
         </p>
-        <PairedDeviceList className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40" />
+        <PairedDeviceList />
       </section></RegisteredSetting>
 
       {pairing.status.lastError && <p role="alert" className="text-xs text-destructive">{pairing.status.lastError}</p>}

@@ -507,7 +507,7 @@ pub(crate) const PHASE2_ORGANIZATION_AUTOMATIONS: &str = "cloud.automations.orga
 const PHASE2_TEAMS_PLAN: &str = "organization.teams-plan.v1";
 pub(crate) const PHASE2_NUDGES: &str = "team.nudges.v1";
 pub(crate) const PHASE2_SHARED_SETUPS: &str = "team.shared-setups.v1";
-/// Settings › MCP and its shared servers (PRO-239).
+/// Settings → MCP servers and its shared servers (PRO-239).
 pub(crate) const PHASE2_MCP_SERVERS: &str = "organization.mcp-servers.v1";
 pub(crate) const PHASE2_DESKTOP_BILLING: &str = "organization.desktop-billing.v1";
 pub(crate) const PHASE2_WORKSPACE_SSH: &str = "cloud.workspaces.ssh.v1";

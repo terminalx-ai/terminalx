@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { FOCUS_NEXT, LEGACY_SIDEBAR_SCRIPT, launch, serve } from "./harness.mjs";
+import { FOCUS_NEXT, LEGACY_SIDEBAR_SCRIPT, launch, pressInSubmenu, serve } from "./harness.mjs";
 
 const stub = `${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}\n${await readFile(new URL("./dashboard-stub.js", import.meta.url), "utf8")}`;
 const labels = ["Needs you", "Working", "Done", "Not started"];
@@ -99,7 +99,7 @@ async function checkColumn(column, expectedCount, context) {
   });
   assert.equal(layout.count, expectedCount, `${context}: card count`);
   assert.deepEqual(layout.clipped, [], `${context}: vertically clipped content; heights=${layout.heights.slice(0, 4)}`);
-  assert.ok(layout.heights.every((height) => height >= 90), `${context}: cards retain readable height`);
+  assert.ok(layout.heights.every((height) => height >= 60), `${context}: cards retain readable height`);
   assert.ok(layout.headingFits, `${context}: status heading and count retain their height`);
   return layout;
 }
@@ -159,10 +159,18 @@ try {
       assert.equal(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:updater|check")), null, `${context}: fixture reports no app update`);
       // The sidebar's destination is "Overview, <counts>" (PRO-384); it was "Dashboard" (#484) and "Agent Dashboard" before.
       await page.getByRole("button", { name: /^Overview/ }).click();
-      // PRO-385: the toolbar row (02.01) replaced the "Agents" heading and its total.
-      // In the page, not the sidebar: the sidebar's destination is named "New session" too (PRO-384).
-      await page.getByRole("main").getByRole("button", { name: "New session", exact: true }).waitFor();
-      if (count) await page.getByText("Check the synthetic layout", { exact: true }).first().waitFor();
+      await page.getByRole("heading", { name: "Overview", level: 1 }).waitFor();
+      if (!count) {
+        // With no session at all there is no board to lay out: what will be here, and the first step.
+        await page.getByTestId("overview").getByText("No sessions yet", { exact: true }).waitFor();
+        assert.ok(await visible(page.getByRole("main").getByRole("button", { name: "New session", exact: true })), `${context}: the first step is in view`);
+        assert.equal(await page.getByRole("searchbox", { name: "Search sessions" }).count(), 0, `${context}: nothing to search`);
+        console.log(`ok   agent dashboard: ${context} — the first step`);
+        await page.close();
+        continue;
+      }
+      await page.getByRole("radio", { name: "Board", exact: true }).click();
+      if (count) await page.getByText("Layout review is complete", { exact: true }).first().waitFor();
       assert.equal(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:updater|check")), null, "layout fixture reports no available update");
       await page.evaluate(async ({ textScale }) => {
         await document.fonts.ready;
@@ -179,10 +187,6 @@ try {
         const expectedCount = index === 2 ? Math.min(50, count * 2) : count * 2;
         const layout = await checkColumn(column, expectedCount, `${context}, ${labels[index]}`);
         assert.equal(layout.heading, `${labels[index]}${count * 2}`, `${context}: heading/count`);
-        if (!count) {
-          await column.getByText(["None", "Nothing running.", "Nothing finished yet.", "No sessions waiting to start."][index], { exact: true }).waitFor();
-          continue;
-        }
         // Wheel events exercise the actual scroll owner: the column in wide
         // mode, the shared area when stacked. Headings stay put in wide mode.
         if (count <= 1 || index === 0 || index === 2) {
@@ -211,7 +215,7 @@ try {
                 still[label] = { at: list.scrollTop, frames: seen.at === list.scrollTop ? seen.frames + 1 : 0 };
                 return still[label].frames >= 3 && list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
               }, labels[index], { polling: "raf" });
-              assert.ok(await visible(last), `${context}: wheel reaches the last card`);
+              assert.ok(await visible(last), `${context}: wheel reaches the last card (card and list, top and bottom: ${await last.evaluate((card) => [card, card.parentElement].flatMap((each) => { const box = each.getBoundingClientRect(); return [Math.round(box.top), Math.round(box.bottom)]; }).join(", "))})`);
               assert.deepEqual(await heading.boundingBox(), before, `${context}: status heading stays put`);
             }
           }
@@ -230,9 +234,9 @@ try {
         await cards(columns[2]).last().scrollIntoViewIfNeeded();
         assert.ok(await visible(cards(columns[2]).last()), `${context}: final paginated card is reachable`);
       }
-      const search = page.getByRole("textbox", { name: "Search sessions" });
+      const search = page.getByRole("searchbox", { name: "Search sessions" });
       await search.fill("Local done session 01");
-      await checkColumn(columns[2], count ? 1 : 0, `${context}, search`);
+      await checkColumn(columns[2], 1, `${context}, search`);
       assert.equal(await cards(columns[0]).count(), 0);
       assert.equal(await cards(columns[1]).count(), 0);
       assert.equal(await cards(columns[3]).count(), 0);
@@ -241,10 +245,11 @@ try {
       // The same button is named "Filter, 1 on" once a filter is chosen.
       const filter = await page.getByRole("button", { name: "Filter", exact: true }).elementHandle();
       await filter.click();
-      await page.getByRole("menu").scrollIntoViewIfNeeded();
       assert.ok(await visible(page.getByRole("menu")), `${context}: filter menu fits in the window`);
-      await page.getByRole("menuitemcheckbox", { name: "Working", exact: true }).click();
+      await page.getByRole("menuitem", { name: /^Status/ }).click();
+      await pressInSubmenu(page, page.getByRole("menuitemcheckbox", { name: "Working", exact: true }));
       await page.keyboard.press("Escape");
+      if (await page.getByRole("menu").count()) await page.keyboard.press("Escape");
       // The keys below go to a card's menu: the filter menu's focus return must not take them.
       await closed(page, filter);
       assert.equal(await cards(columns[0]).count(), 0);

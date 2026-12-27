@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MediaPreview } from "@/components/editor/MediaPane";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
-import { Check, Copy, Crosshair, FileText, FileX2 } from "@/icons";
+import { Crosshair, FileText, FileX2 } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
 import type { GitSource } from "@/lib/gitSource";
 import mediaTypes from "@/lib/mediaTypes.json";
 import { fileName } from "@/lib/paths";
-import { DiffModeToggle, DiffViewOptionsMenu } from "./DiffOptions";
+import { DiffViewOptionsMenu } from "./DiffOptions";
 import { OpenInSplitButton } from "@/components/external/OpenInButton";
 import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
 import { bindingText } from "@/lib/shortcuts";
@@ -17,7 +17,6 @@ import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
 import { ImageRegionAnnotator } from "./ImageRegionAnnotator";
 import { safeImageDataUrl, type ImageRegionAnnotation } from "@/lib/imageAnnotations";
-import { WithTooltip } from "@/components/ui/tooltip";
 
 /** What a read returns in place of a file over the text preview limit. */
 export const TOO_LARGE = "<file too large to show>";
@@ -29,38 +28,20 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** The diff header's file: icon and path in a chip, the path cut from the start of its folders last. */
+/** The diff header's file: icon and path; the folders are cut first, so the name is always read. */
 export function PathChip({ path, size }: { path: string; size?: number | null }) {
   return <>
-    <span className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-full border border-hairline bg-card/80 px-2.5 font-mono text-xs text-foreground shadow-surface" title={path}>
+    <span className="flex min-w-0 shrink items-center gap-1.5 font-mono text-xs text-foreground" title={path}>
       <FileTypeIcon name={fileName(path)} isDir={false} size={13} />
-      <span className="min-w-0 truncate">{path}</span>
+      {path.includes("/") && <span className="-me-1.5 min-w-0 truncate text-muted-foreground">{path.slice(0, path.lastIndexOf("/") + 1)}</span>}
+      <span className="min-w-0 shrink-0 truncate">{fileName(path)}</span>
     </span>
     {size != null && <span className="shrink-0 font-mono text-xs text-faint tabular-nums">{formatSize(size)}</span>}
   </>;
 }
 
-export function DiffStats({ additions, deletions, pill = false }: { additions: number; deletions: number; pill?: boolean }) {
+export function DiffStats({ additions, deletions }: { additions: number; deletions: number }) {
   if (!additions && !deletions) return null;
-  if (pill) {
-    return (
-      <span
-        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-2xs font-medium tabular-nums"
-        aria-label={`${additions} added, ${deletions} removed`}
-      >
-        {additions > 0 && (
-          <span className="rounded-full border border-add/25 bg-add/10 px-2 py-0.5 text-add">
-            +{additions}
-          </span>
-        )}
-        {deletions > 0 && (
-          <span className="rounded-full border border-destructive/25 bg-destructive/10 px-2 py-0.5 text-destructive">
-            −{deletions}
-          </span>
-        )}
-      </span>
-    );
-  }
   return <span className="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums" aria-label={`${additions} added, ${deletions} removed`}>
     {additions > 0 && <span className="text-add">+{additions}</span>}{additions > 0 && deletions > 0 && " "}
     {deletions > 0 && <span className="text-destructive">−{deletions}</span>}
@@ -182,46 +163,41 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
     shortcut: bindingText("mod+o"),
     onSelect: () => { void openInDefaultExternalApp({ path: externalPath, line: firstChangedLine }); },
   } : undefined;
-  const [copied, setCopied] = useState(false);
   const copy = pair?.kind === "text" ? () => {
     setCopyStatus(null);
-    void copyText(pair.after).then(() => { setCopyStatus("Copied file"); setCopied(true); window.setTimeout(() => setCopied(false), 1500); })
+    void copyText(pair.after).then(() => { setCopyStatus("Copied file"); window.setTimeout(() => setCopyStatus((was) => was === "Copied file" ? null : was), 1500); })
       .catch(() => setCopyStatus("Could not copy file. Try again."));
   } : undefined;
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card/85 px-2.5 text-xs">
+    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <PathChip path={path} size={pair?.kind === "large" ? pair.size ?? size : undefined} />
-        {stats && <DiffStats {...stats} pill />}
+        {stats && <DiffStats {...stats} />}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {staging && source.applyHunk && Array.from({ length: hunks }, (_, index) => <Button key={index} size="xs" variant="ghost" disabled={staging.disabled} onClick={() => staging.onHunk(index)}>{staging.staged ? "Unstage" : "Stage"} hunk {index + 1}</Button>)}
         {kind === "svg" && pair?.kind === "text" && <Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button>}
         {safeAfterImageSrc && (
-          <Button data-testid="file-diff-annotate-toggle" size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
+          <Button data-testid="file-diff-annotate-toggle" size="xs" variant="secondary" aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
             <Crosshair />
             {annotatingImage ? "Done annotating" : "Annotate"}
           </Button>
         )}
-        {copy && <WithTooltip label="Copy file contents">
-          <Button size="icon-xs" variant="ghost" aria-label="Copy file contents" onClick={copy}>{copied ? <Check /> : <Copy />}</Button>
-        </WithTooltip>}
-        {textView && <DiffModeToggle />}
-        {externalPath && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={path} />}
-        <DiffViewOptionsMenu fileKey={fileKey} openExternal={openExternal} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
+        {externalPath && <OpenInSplitButton variant="icon" path={externalPath} line={firstChangedLine} title={path} />}
+        <DiffViewOptionsMenu fileKey={fileKey} layout={textView} openExternal={openExternal} onCopy={copy} onDiscard={onDiscard} discardLabel={`Discard changes to ${path}`} />
       </div>
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end border-b border-hairline bg-card/60 px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
     {!chrome && safeAfterImageSrc && (
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-card/60 px-3 py-1.5 text-2xs text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-card/60 px-3 py-1.5 text-xs text-muted-foreground">
         <span className="truncate font-mono">{annotatingImage ? "Region annotation mode" : "Side-by-side image diff"}</span>
-        <Button data-testid="file-diff-annotate-toggle" size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
+        <Button data-testid="file-diff-annotate-toggle" size="xs" variant="secondary" aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
           <Crosshair />
           {annotatingImage ? "Done annotating" : "Annotate"}
         </Button>
       </div>
     )}
-    {copyStatus && <p role="status" className={cn("px-3 py-1 text-xs", copyStatus === "Copied file" ? "sr-only" : "text-muted-foreground")}>{copyStatus}</p>}
+    {copyStatus && <p role="status" className={"px-3 py-1 text-xs text-muted-foreground"}>{copyStatus}</p>}
     {error ? <div role="alert" className="p-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
       : !pair ? <div role="status" className="p-3 text-xs text-muted-foreground">Loading file diff…</div>
       : pair.kind === "large" ? <TooLargeState path={path} size={pair.size ?? size} onOpenFile={onOpenFile} />
@@ -241,7 +217,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       )
       : <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-hairline">
         {(["before", "after"] as const).map((side) => <section key={side} aria-label={side === "before" ? "Before" : "After"} className="flex min-h-0 min-w-0 flex-col">
-          <h4 className={cn("shrink-0 border-b border-hairline bg-card/70 px-2.5 py-1.5 text-2xs font-medium", side === "before" ? "text-muted-foreground" : "text-foreground")}>
+          <h4 className={cn("shrink-0 border-b border-hairline bg-card/70 px-2.5 py-1.5 text-xs font-medium", side === "before" ? "text-muted-foreground" : "text-foreground")}>
             {side === "before" ? "Before" : "After"}
           </h4>
           {pair.kind === "media" ? pair[side] ? <MediaPreview data={pair[side].data} mime={pair[side].mime} name={`${side}: ${path}`} /> : <p className="p-3 text-xs text-faint">File does not exist in this revision.</p>

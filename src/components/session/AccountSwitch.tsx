@@ -180,7 +180,7 @@ export function AccountGoneNotice({ gone, targets, switching, error, onSwitch }:
     : `${gone.label} is signed out. Sign it in again in Settings → Agents, or continue on another account.`;
   return (
     <div role="status" data-testid="account-gone" className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5">
-      <div className="rounded-xl border border-warning/30 bg-warning/10 p-3">
+      <div className="rounded-xl border border-warning/30 p-3">
         <p>{what}</p>
         {error ? <p className="mt-1 text-warning">{error}</p> : null}
         {targets.length ? (

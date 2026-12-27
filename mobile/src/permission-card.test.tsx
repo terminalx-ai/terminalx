@@ -40,7 +40,7 @@ const draw = (node: ReactNode) => act(() => root.render(node));
 const byTestId = (id: string) => container.querySelector(`[data-testid="${id}"]`);
 
 // #775: the phone says what the desktop card says. In bypass mode Claude Code's own safety check asked, and the agent's description is labelled as the agent's.
-const reason = "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify.";
+const reason = "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify.";
 const ask: PendingAsk = {
   requestId: "r", toolUseId: "", seq: 1, kind: "permission", toolName: "Bash", title: "Bash",
   input: { command: 'a=("${(@f)$(printf "x\\ny")}"); echo ${#a}', description: "Clear the composer and type the prompt" },

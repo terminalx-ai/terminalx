@@ -45,7 +45,7 @@ export function CloudBotQuestions({ client, live }: { client: BotsClient; live: 
       if (result.delivery && !result.delivery.sent) setNotes((current) => [...current, `Saved. ${question.bot.name} gets it when its chat next starts.`]);
       await read();
     } catch (cause) {
-      setErrors((current) => ({ ...current, [key]: screenMessage(cause, "Couldn’t reach the workspace. Try again once it is connected.") }));
+      setErrors((current) => ({ ...current, [key]: screenMessage(cause, "Couldn’t reach the VM. Try again once it is connected.") }));
     } finally {
       setAnswering(null);
     }

@@ -157,14 +157,14 @@ describe("ModelSelectionDialog", () => {
       <ModelSelectionDialog
         value={value}
         onChange={onChange}
-        label="Worker model"
-        inheritLabel="Inherit coordinator"
+        label="Other agents’ model"
+        inheritLabel="Same as the main agent"
         testId="worker-picker"
       />,
     );
 
     const trigger = screen.getByTestId("worker-picker");
-    expect(trigger.textContent).toContain("Claude Code · Sonnet 4.6 · Extra High");
+    expect(trigger.textContent).toContain("Claude Code · Sonnet 4.6 · Extra high");
     expect(trigger.querySelector('[data-agent-id="claude"]')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("worker-picker-clear"));
@@ -206,7 +206,7 @@ describe("ModelSelectionDialog", () => {
       <ModelSelectionDialog
         value={{ agent: null, model: null, effort: null }}
         onChange={onChange}
-        label="Worker model"
+        label="Other agents’ model"
         allowCustomModel
         testId="custom-picker"
       />,

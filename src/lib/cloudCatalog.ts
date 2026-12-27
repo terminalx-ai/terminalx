@@ -610,7 +610,7 @@ function errorText(error: unknown): string {
 const LIST_ERRORS: Record<string, string> = {
   cloud_workspace_unavailable: "The cloud service did not answer.",
   cloud_catalog_feed_unavailable: "The cloud service did not answer.",
-  cloud_organization_unavailable: "Cloud workspaces are turned off for this organization.",
+  cloud_organization_unavailable: "Cloud VMs are turned off for this organization.",
   cloud_workspace_invalid_response: "The cloud service sent an answer this app could not read.",
   cloud_workspace_not_found: "You may no longer be a member of this organization.",
   account_signed_out: "You are signed out.",

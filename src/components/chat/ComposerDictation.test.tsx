@@ -51,6 +51,7 @@ const event = async (payload: unknown) => { await act(async () => deliver(payloa
 const learnCalls = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "transcription_learn");
 async function record(text: string) {
   await act(async () => fireEvent.click(screen.getByTestId("composer-options-menu")));
+  await act(async () => fireEvent.click(screen.getByTestId("composer-plus-more")));
   await act(async () => fireEvent.click(screen.getByTestId("composer-overflow-dictate")));
   await event({ kind: "listening" });
   await event({ kind: "partial", text, raw: text, segment: 0 });
@@ -219,7 +220,7 @@ it("preserves microphone permission recovery UI when dictation_start emits a pri
       deliver({
         kind: "error",
         settings: "microphone",
-        message: "Dictation needs it. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press the dictation shortcut again.",
+        message: "Dictation needs it. Turn TerminalX on in System Settings → Privacy & Security → Microphone, then press the dictation shortcut again.",
       });
       throw new Error("Dictation needs it.");
     }
@@ -248,6 +249,6 @@ it("offers the AI Editor's Fix on dictated text and never applies it on its own"
   expect(screen.queryByTestId("dictation-fix-offer")).toBeNull();
 
   await record(" again");
-  fireEvent.click(within(await screen.findByTestId("dictation-fix-offer")).getByRole("button", { name: "Fix with AI Editor" }));
+  fireEvent.click(within(await screen.findByTestId("dictation-fix-offer")).getByRole("button", { name: "Fix with AI editor" }));
   expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
 });

@@ -62,7 +62,7 @@ it("locks a forced setting and explains what it disables", async () => {
   expect(control.className).toContain("disabled:opacity-100");
   expect(screen.getByText("Turned off while it’s on")).toBeTruthy();
   expect(screen.getByRole("status").textContent).toContain("configuration profile");
-  for (const label of ["Cloud workspaces", "Organisations", "Remote control and pairing", "MCP servers from organisation config", "External logging"]) {
+  for (const label of ["Cloud VMs", "Organisations", "Remote control and pairing", "MCP servers from organisation config", "External logging"]) {
     expect(screen.getByText(label)).toBeTruthy();
   }
   native.mockClear();

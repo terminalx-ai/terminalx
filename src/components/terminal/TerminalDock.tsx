@@ -430,7 +430,7 @@ export function TerminalDock({
                   ? <TerminalView id={pane.id} visible={drawer.open && visible} focused={drawer.open && isPrimary} redraw={false} shell />
                   : <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />}
                 {pane.exited && isHere(pane.id) && (
-                  <span className="absolute bottom-2.5 left-3 rounded-full bg-popover px-2.5 py-1 text-2xs text-muted-foreground shadow-elevated hairline">
+                  <span className="absolute bottom-2.5 left-3 rounded-[8px] bg-popover px-2.5 py-1 text-2xs text-muted-foreground shadow-elevated hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </span>
                 )}
@@ -453,12 +453,12 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
   const runKeys = joinKeycaps(useShortcutKeys("session.runAction"));
   if (!actions.length) {
     return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="run-empty">
-      <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
+      <h3 className="text-2xs font-medium text-faint">Run</h3>
       <p className="text-xs text-muted-foreground">No run script yet. Add one in <span className="text-foreground">{RUN_ACTIONS_PLACE}</span>: it starts the project's dev server or app{runKeys ? <>, and {runKeys} runs it</> : null}.</p>
     </div>;
   }
   return <div className="flex h-full flex-col gap-2 overflow-auto px-3.5 py-3 scrollbar-thin" data-testid="run-pane">
-    <h3 className="text-2xs font-medium tracking-[0.08em] text-faint uppercase">Run</h3>
+    <h3 className="text-2xs font-medium text-faint">Run</h3>
     <ul className="flex flex-col gap-1.5">
       {actions.map((action) => {
         const run = runs.get(action.id);

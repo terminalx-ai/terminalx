@@ -9,7 +9,7 @@ import type { BotSuggestion, BuiltinLast, BuiltinStatus, SuggestionStarted, Sugg
 /**
  * A bot's suggestions and its built-in duties (PRO-477). A look around proposes work, read-only; the owner presses
  * Start, which makes an item and sends it to the bot as the owner's message, or Dismiss. Start carries a person's
- * proof, as giving work does. Every call is refused while Settings → Experimental → Bots is off.
+ * proof, as giving work does. Every call is refused while Settings → Bots is off.
  */
 export const suggestionsApi = {
   /** The open suggestions, newest first, and how Look around and Tidy memory last went. */

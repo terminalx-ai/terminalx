@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowUp, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -281,6 +281,7 @@ export function Composer({
   editingHeldIndex = null,
   waking = false,
   onLinkIssue,
+  onContinueOnDevice,
   narrow: narrowOverride,
   richEditor: richEditorOverride,
   linkedDirs,
@@ -317,6 +318,7 @@ export function Composer({
   waking?: boolean;
   /** Open the Link issue dialog for this session from the composer options menu (PRO-208). */
   onLinkIssue?: () => void;
+  onContinueOnDevice?: () => void;
   /** Optional width override to force the narrow-composer overflow menu (used by tests). */
   narrow?: boolean;
   /** Optional feature-flag override for the rich inline-chip editor (PRO-205). */
@@ -487,7 +489,7 @@ export function Composer({
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
   /** The Auto PR menu, told whether the box is too narrow for its words. */
-  autoPr?: (narrow: boolean) => ReactNode;
+  autoPr?: (narrow: boolean, home?: "bar" | "menu") => ReactNode;
 }) {
   const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(tab.harness), !modelsAreLocal, modelClient, tab.harness);
   const model = modelForTab(listed, tab.model);
@@ -1417,10 +1419,10 @@ export function Composer({
           const msg = error instanceof Error ? error.message : String(error);
           if (!forceNewTask && /working|active/i.test(msg)) {
             showError(
-              "A previous swarm task still has active workers. Interrupt them to start the new task, or cancel to keep them running.",
+              "Agents of the last team are still working. Interrupt them to start the new task, or cancel to keep them running.",
               error,
               {
-                title: "Swarm workers still active",
+                title: "The last team is still working",
                 copy: false,
                 key: `swarm-workers-active:${tab.id}`,
                 actions: [{ label: "Interrupt & start new task", run: () => { void launchSwarm(true); } }],
@@ -1428,7 +1430,7 @@ export function Composer({
             );
             return;
           }
-          showError("Couldn't start swarm", error);
+          showError("Couldn't start the team", error);
         }
       };
 
@@ -1441,15 +1443,15 @@ export function Composer({
         const otherCount = running.otherRunningTabs.length;
         const detail =
           running.currentTabRunning && otherCount > 0
-            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer.`
+            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a team now may interrupt running work. Your /swarm command is still in the composer.`
             : running.currentTabRunning
-              ? "This tab is still running an active turn. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer."
+              ? "This tab is still running an active turn. Starting a team now may interrupt running work. Your /swarm command is still in the composer."
               : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. Your /swarm command is still in the composer.`;
         showError(detail, undefined, {
           title: "Agents are still running",
           copy: false,
           key: `swarm-running-agents:${tab.id}`,
-          actions: [{ label: "Start swarm anyway", run: () => { void launchSwarm(true); } }],
+          actions: [{ label: "Start the team anyway", run: () => { void launchSwarm(true); } }],
         });
         return;
       }
@@ -1953,7 +1955,7 @@ export function Composer({
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
     <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
       {disabledReason && (
-        <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">
+        <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-warning">
           <span className="min-w-0 flex-1">{disabledReason}</span>
           {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
@@ -2038,7 +2040,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          "relative rounded-composer border-[0.5px] border-hairline-strong bg-composer px-3 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
           isPlanMode && "border-info/45 bg-[color-mix(in_oklab,var(--color-composer)_96%,var(--color-info)_4%)] focus-within:border-info/60",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
@@ -2118,7 +2120,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 {h.label}
               </button>
@@ -2252,12 +2254,12 @@ export function Composer({
         )}
         {oversizedText !== null && (
           <div
-            className="mb-1 flex items-center justify-between gap-2 rounded-lg bg-pill-warning-bg px-2.5 py-1.5 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
+            className="mb-1 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
             role="alert"
             data-testid="composer-oversized-notice"
           >
             <span className="min-w-0">
-              This message is too long for a cloud workspace (48 KB limit).
+              This message is too long for a cloud VM (48 KB limit).
             </span>
             <div className="flex shrink-0 items-center gap-2">
               {!attach.imagesOnly && (
@@ -2365,6 +2367,7 @@ export function Composer({
             disabled={disabled}
             narrow={isNarrow}
             onLinkIssue={onLinkIssue}
+            onContinueOnDevice={onContinueOnDevice}
             canPlanMode={canPlanMode}
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
@@ -2422,7 +2425,7 @@ export function Composer({
               ) : undefined
             }
             turnTrackControl={
-              showTurnTrackPill ? (
+              showTurnTrackPill && !showTurnTrackInline ? (
                 <TurnTrackPill
                   value={activeTurnTrack}
                   onChange={setTurnTrack}
@@ -2434,18 +2437,19 @@ export function Composer({
               ) : undefined
             }
             extraControl={beforeSend}
+            autoPrControl={autoPr?.(false, "menu")}
           />
 
           <DropdownMenu {...modelMenu.root}>
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
               {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). It grows to its whole name before the empty space beside it does. */}
-              <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[100_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
+              <Button variant="ghost" size="sm" className="h-8 min-w-12 max-w-max flex-[100_1_3rem] gap-1.5 overflow-hidden px-2 text-muted-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
                 <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative brand />
                 <span className="min-w-0 truncate text-foreground/90">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
                 {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
-                <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
+                <ChevronDown className="-ml-0.5 size-3 shrink-0 text-faint" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -2521,7 +2525,7 @@ export function Composer({
                         sidekickSettings.enabled ? "text-thinking" : "text-muted-foreground",
                       )}
                     />
-                    <span className="min-w-0 flex-1 truncate">Lead + Sidekick</span>
+                    <span className="min-w-0 flex-1 truncate">Cheaper model for the legwork</span>
                     <span className="ml-auto shrink-0 text-2xs text-faint">
                       {sidekickSettings.enabled ? activeSidekickLabel : "Off"}
                     </span>
@@ -2538,14 +2542,14 @@ export function Composer({
                   type="button"
                   disabled={!!modelLock}
                   data-testid="composer-sidekick-trigger"
-                  aria-label={`Lead and Sidekick loadout: ${sidekickSettings.enabled ? `${modelName} + ${activeSidekickLabel}` : "Single Model"}`}
+                  aria-label={`Cheaper model for the legwork: ${sidekickSettings.enabled ? `${modelName} with ${activeSidekickLabel}` : "off"}`}
                   title={
                     sidekickSettings.enabled
-                      ? `Lead + Sidekick: ${modelName} + ${activeSidekickLabel}${effectiveSidekickRules.readOnlySidekick ? " (Read-Only Sidekick)" : ""}`
-                      : "Configure Lead + Sidekick loadout"
+                      ? `${modelName} edits. ${activeSidekickLabel} searches, reads logs and runs tests${effectiveSidekickRules.readOnlySidekick ? ", and changes nothing" : ""}.`
+                      : "Use a cheaper model for the legwork"
                   }
                   className={cn(
-                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-pill border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-[9px] border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
                     sidekickSettings.enabled
                       ? "border-card-edge bg-veil-raised text-foreground hover:bg-veil-strong"
                       : "border-hairline bg-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
@@ -2553,7 +2557,7 @@ export function Composer({
                 >
                   <GitFork aria-hidden className={cn("size-3 shrink-0", sidekickSettings.enabled ? "text-thinking" : "text-muted-foreground")} />
                   <span className="min-w-0 truncate">
-                    {sidekickSettings.enabled ? `+ ${activeSidekickLabel}` : "Sidekick"}
+                    {sidekickSettings.enabled ? `+ ${activeSidekickLabel}` : "Helper model"}
                   </span>
                   {sidekickSettings.enabled && effectiveSidekickRules.readOnlySidekick && (
                     <Lock
@@ -2577,11 +2581,10 @@ export function Composer({
                   collisionPadding={12}
                   sticky="always"
                   data-testid="composer-sidekick-popover"
-                  className="z-(--z-menu) w-[min(34rem,calc(100vw-1.5rem))] outline-none"
+                  className="z-(--z-menu) w-[min(24rem,calc(100vw-1.5rem))] outline-none"
                 >
                   <LeadSidekickLoadoutCard
                     leadModelLabel={modelName}
-                    leadProvider={tab.harness}
                     initialSettings={sidekickSettings}
                     onSettingsChange={setSidekickSettingsState}
                     onClose={() => setSidekickLoadoutOpen(false)}
@@ -2591,7 +2594,7 @@ export function Composer({
             </Popover.Root>
           )}
 
-          {autoPr?.(isNarrow || (containerWidth > 0 && containerWidth < (showTurnTrackInline ? 720 : 560)))}
+          {autoPr?.(isNarrow || (containerWidth > 0 && containerWidth < (showTurnTrackInline ? 720 : 560)), "bar")}
 
           {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too when it fits. */}
           {showTurnTrackInline && (
@@ -2628,7 +2631,7 @@ export function Composer({
               requested={tab.requestedPermissionMode ?? null}
               lockReason={modeLock}
               disabled={disabled}
-              heading={remote ? "Remote Permissions" : "Local Permissions"}
+              heading="What it may do without asking"
               settingsMode={getPrefs().lastMode}
               planShortcut={planShortcut}
               onOpenChange={setModeMenuOpen}
@@ -2641,8 +2644,8 @@ export function Composer({
                 backend={aiEditor}
                 open={aiEditorOpen}
                 onOpenChange={setAiEditorOpenWithSelection}
-                // Its own button where it fits; a narrow composer keeps it in the + menu only.
-                hideTrigger={isNarrow}
+                // Opened from the + menu and by its shortcut; the bar keeps to what every message needs.
+                hideTrigger
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
@@ -2650,7 +2653,7 @@ export function Composer({
                   const before = draft;
                   setAiEditorOpenWithSelection(false);
                   const nativeUndo = applyAiEditToComposer(text, range);
-                  setAiApplied({ before, after: text, label: "AI Editor changed your draft.", nativeUndo });
+                  setAiApplied({ before, after: text, label: "AI editor changed your draft.", nativeUndo });
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
                 onApplyAndSend={(text) => {
@@ -2669,7 +2672,7 @@ export function Composer({
               <WithTooltip label={stopMode === "force" ? "Stop session" : "Stop"} keys={keysOf(stopMode === "interrupt" ? "session.interrupt" : "session.stop")}>
                 <Button
                   size="icon-sm"
-                  className={cn(CORNER, "size-7")}
+                  className={cn(CORNER, "size-8")}
                   variant={stopMode === "force" ? "destructive" : "secondary"}
                   aria-label={stopMode === "force" ? "Stop session" : "Stop"}
                   onClick={onStop}
@@ -2682,14 +2685,14 @@ export function Composer({
                 <WithTooltip label={sending ? "Sending…" : (heldReason ?? sendHint)} keys={keysOf("composer.send")}>
                   <Button
                     size="icon-sm"
-                    className={cn(CORNER, "size-7")}
+                    className={cn(CORNER, "size-8")}
                     variant={draft.trim() || sendable.length || pasteChips.length ? "accent" : "secondary"}
                     aria-label={sending ? "Sending" : "Send"}
                     aria-busy={sending}
                     disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length && !pasteChips.length)}
                     onClick={() => void send()}
                   >
-                    <ArrowRight className="size-3.5" />
+                    <ArrowUp className="size-4" />
                   </Button>
                 </WithTooltip>
               </SetupCheckCoach>
@@ -2706,7 +2709,7 @@ export function Composer({
         <div id={`${tab.id}-swarm-problem`} role="alert" className="flex items-center gap-1.5 px-1 pt-1.5 text-xs text-destructive" data-testid="swarm-problem">
           <CircleAlert aria-hidden className="size-3 shrink-0" />
           {currentSwarmProblem === "invalid_workers"
-            ? `Worker count must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
+            ? `The number of agents must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
             : "Type a goal after /swarm, like “/swarm build feature X --workers 3”"}
         </div>
       ) : null}
@@ -2762,7 +2765,7 @@ export function Composer({
             className="rounded px-0.5 underline underline-offset-2 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             onClick={() => setAiEditorOpenWithSelection(true)}
           >
-            Fix with AI Editor
+            Fix with AI editor
           </button>
           <button
             type="button"

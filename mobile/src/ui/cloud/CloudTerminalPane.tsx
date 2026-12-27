@@ -227,7 +227,7 @@ export function CloudTerminalPane({
             if (!active) return;
             setProblem(
               reason === "runtime-restarted"
-                ? "The workspace runtime restarted."
+                ? "The VM runtime restarted."
                 : "This terminal was closed.",
             );
           },
@@ -267,7 +267,7 @@ export function CloudTerminalPane({
         const code = (error as { code?: unknown })?.code;
         if (code === "would-wake") {
           onWouldWake?.();
-          setProblem("This workspace is stopped.");
+          setProblem("This VM is stopped.");
         } else {
           setProblem((typeof code === "string" ? codeText(code) : null) ?? "The cloud terminal could not be opened.");
         }
@@ -403,11 +403,11 @@ export function CloudTerminalPane({
   const driverSubtitle = !canDrive
     ? "Live terminal output · read-only"
     : isDriving
-      ? "The Wheel · desktop input paused while typing"
+      ? "You are typing here · the desktop waits"
       : wheel.heldByOther
         ? wheel.canTakeOver
           ? "Take over to type in this terminal"
-          : "Waiting for driver to release The Wheel"
+          : "Someone else is typing · wait for them to finish"
         : "Take control to send input";
 
   const statusText = !live ? "Offline" : opening ? "Opening…" : problem ? "Unavailable" : refusal ? "Refused" : "Live · E2EE";
@@ -416,13 +416,13 @@ export function CloudTerminalPane({
 
   return (
     <KeyboardAvoidingView testID="cloud-terminal-pane" style={styles.flex} behavior={keyboardAvoidingBehavior()}>
-      {/* Cloud Workspace + Driver Lease / The Wheel Header Strip */}
+      {/* Cloud workspace + Driver Lease / The Wheel Header Strip */}
       <View
         testID="cloud-terminal-lease-bar"
         style={[styles.leaseBar, { backgroundColor: palette.card, borderColor: palette.border }]}
       >
         <View style={styles.leaseLeft}>
-          <View style={[styles.cloudBadge, { backgroundColor: `${palette.info}24`, borderColor: `${palette.info}52` }]}>
+          <View style={[styles.cloudBadge]}>
             <Cloud size={13} color={palette.info} />
             <Text style={[styles.cloudBadgeText, { color: palette.info }]}>Cloud</Text>
           </View>
@@ -447,7 +447,7 @@ export function CloudTerminalPane({
 
         <View style={styles.leaseActions}>
           {isDriving ? (
-            <Pressable
+            <Pressable hitSlop={5}
               testID="cloud-terminal-release"
               accessibilityRole="button"
               accessibilityLabel="Release"
@@ -458,7 +458,7 @@ export function CloudTerminalPane({
                 {
                   backgroundColor: palette.raised,
                   borderColor: palette.border,
-                  opacity: releasing ? 0.5 : pressed ? 0.75 : 1,
+                  opacity: releasing ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -467,7 +467,7 @@ export function CloudTerminalPane({
               </Text>
             </Pressable>
           ) : canDrive && (wheel.canTake || wheel.canTakeOver || control !== "you") ? (
-            <Pressable
+            <Pressable hitSlop={5}
               testID="cloud-terminal-take-control"
               accessibilityRole="button"
               accessibilityLabel={wheel.canTakeOver ? "Take over" : "Take control"}
@@ -477,7 +477,7 @@ export function CloudTerminalPane({
                 {
                   backgroundColor: palette.raised,
                   borderColor: palette.border,
-                  opacity: pressed ? 0.75 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -497,7 +497,7 @@ export function CloudTerminalPane({
           style={[styles.ptyStrip, { backgroundColor: palette.page, borderBottomColor: palette.border }]}
           contentContainerStyle={styles.ptyStripContent}
         >
-          <Pressable
+          <Pressable hitSlop={6}
             accessibilityRole="tab"
             accessibilityState={{ selected: selectedPtyId === null }}
             onPress={() => setSelectedPtyId(null)}
@@ -514,7 +514,7 @@ export function CloudTerminalPane({
           {shells.map((shell) => {
             const active = selectedPtyId === shell.ptyId;
             return (
-              <Pressable
+              <Pressable hitSlop={6}
                 key={shell.ptyId}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
@@ -540,7 +540,7 @@ export function CloudTerminalPane({
           <NativeSurface
             ref={nativeViewRef}
             terminalKey={`cloud:${scope}:${targetKey}`}
-            fontSize={11}
+            fontSize={12}
             fontFamily={Platform.select({ ios: "Menlo", default: "monospace" })}
             readOnly={!canWrite}
             autoFocus={false}
@@ -701,7 +701,7 @@ export function CloudTerminalPane({
           onPress={enter}
           style={({ pressed }) => [
             styles.enterButton,
-            { backgroundColor: palette.ink, opacity: !canWrite ? 0.35 : pressed ? 0.8 : 1 },
+            { backgroundColor: palette.ink, opacity: !canWrite ? 0.35 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
           ]}
         >
           {sendsText ? (
@@ -730,7 +730,7 @@ function KeyCap({
 }) {
   const { palette } = useTheme();
   return (
-    <Pressable
+    <Pressable hitSlop={2}
       accessibilityRole="button"
       accessibilityLabel={name}
       accessibilityState={selected ? { selected } : undefined}
@@ -783,31 +783,25 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   leaseLeft: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 },
-  cloudBadge: {
-    flexDirection: "row",
+  cloudBadge: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+    gap: 5 },
   cloudBadgeText: { fontSize: 12, fontWeight: "600" },
   leaseCopy: { flex: 1, minWidth: 0 },
   leaseTitleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  leaseTitle: { fontSize: 12.5, fontWeight: "600", flexShrink: 1 },
+  leaseTitle: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
   leaseTimer: {
-    fontSize: 11,
+    fontSize: 12,
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
     fontVariant: ["tabular-nums"],
   },
-  leaseSubtitle: { fontSize: 11, marginTop: 1 },
+  leaseSubtitle: { fontSize: 12, marginTop: 1 },
   leaseActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   leaseButton: {
     minHeight: 34,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
@@ -819,7 +813,7 @@ const styles = StyleSheet.create({
     minHeight: 32,
     paddingHorizontal: 11,
     paddingVertical: 5,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
@@ -827,8 +821,8 @@ const styles = StyleSheet.create({
   terminalOutput: { paddingHorizontal: 11, paddingVertical: 13 },
   terminalText: {
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
-    fontSize: 11,
-    lineHeight: 16,
+    fontSize: 12,
+    lineHeight: 17,
   },
   terminalStatus: {
     position: "absolute",
@@ -838,7 +832,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
     minHeight: 26,
-    borderRadius: 13,
+    borderRadius: 12,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderWidth: StyleSheet.hairlineWidth,
@@ -851,10 +845,10 @@ const styles = StyleSheet.create({
     top: 48,
     padding: 15,
     gap: 8,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  problemTitle: { fontSize: 15, fontWeight: "700" },
+  problemTitle: { fontSize: 15, fontWeight: "600" },
   problemDetail: { fontSize: 13, lineHeight: 19 },
   refusal: { fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 6 },
   keysBar: { flexGrow: 0 },
@@ -880,7 +874,7 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     gap: 4,
     minHeight: 48,
-    borderRadius: 24,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     paddingLeft: 8,
     paddingRight: 5,

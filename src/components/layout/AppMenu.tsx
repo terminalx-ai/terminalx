@@ -52,7 +52,7 @@ export function AppMenu({ mac = isMac }: { mac?: boolean }) {
                     checked={statusBarVisible}
                     onCheckedChange={(checked) => { void setStatusSettings({ visible: checked === true }); }}
                   >
-                    Status Bar
+                    Status bar
                   </DropdownMenuCheckboxItem>
                 </>
               )}

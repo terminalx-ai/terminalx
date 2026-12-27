@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PrivacyEmptyState } from "./DataPrivacySettings";
+import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
+import { SettingsHeaderActions } from "./settingsHeaderActions";
 import { RegisteredSetting } from "./settingsRegistry";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
@@ -62,7 +64,7 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
       <>
         {blocked && (
           <span
-            className="rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
+            className="rounded-md bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning"
             data-testid={`org-requires-sso-${org.id}`}
           >
             Requires single sign-on
@@ -87,10 +89,36 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
     );
   };
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col gap-6">
       {/* Invitations addressed to the person lead the page (PRO-175, 12.20). */}
       <OrganizationInvitations />
       <OrganizationsTabState alwaysRefresh />
+      <SettingsHeaderActions>
+        {/* Any signed-in person can create another organization, whatever they belong to (PRO-370): the full-window setup does it. */}
+        <RegisteredSetting setting="organizations.create"><div>
+          {status.state === "signed-in" && status.identity ? (
+            <Button size="sm" onClick={() => openCloudSetup({ kind: "create" })}>Create organization</Button>
+          ) : (
+            <Button size="sm" disabled={busy} onClick={() => void signIn()}>Sign in to create an organization</Button>
+          )}
+        </div></RegisteredSetting>
+      </SettingsHeaderActions>
+      {all.length > 0 && <div className={SETTINGS_CARD_CONTAINER_CLASS}>
+      {all.map((org) => {
+        const running = organizationRunningCount(org.id, catalog);
+        return <RegisteredSetting setting="organizations.organization" instance={org.id} key={org.id} label={organizationName(org)} description={`${org.role} · ${running ? `${running} running VM${running === 1 ? "" : "s"}` : "No running VMs"}${temporaryOrganization === org.id ? " · Shown while selected" : ""}`} control={
+          <div className="flex items-center gap-3">
+            {settingsButton(org)}
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              Show in sidebar
+              <Switch aria-label={`Show ${organizationName(org)} in sidebar`} checked={!prefs.hiddenOrganizations.includes(org.id)} disabled={prefs.organizationDisplay === "one"} onCheckedChange={(shown) => void setOrganizationHidden(org.id, !shown)} />
+            </label>
+          </div>
+        } />;
+      })}
+      </div>}
+      <SettingsFold title="What the sidebar shows" note={prefs.organizationDisplay === "one" ? "One organization at a time" : "Every organization"}>
+        <div className={SETTINGS_CARD_CONTAINER_CLASS}>
       <RegisteredSetting setting="organizations.sidebar"
         control={
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -106,31 +134,10 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
           </div>
         }
       />
-      <p className="py-3 text-xs text-muted-foreground">Needs you, notifications, and the dock badge include every organization. Working, Done, the command palette, and sidebar keyboard navigation follow the visible organizations; search can find hidden sessions by name. {switchingEnabled && prefs.organizationDisplay === "one" ? "Open sessions stay open when you switch." : "Opening a hidden session shows its organization while selected."} New cloud sessions can use any available organization.</p>
-      {prefs.organizationDisplay === "one" && <p className="pb-3 text-xs text-muted-foreground">Show in sidebar toggles apply in All organizations mode. Switching back restores your choices.</p>}
-      {/* Any signed-in person can create another organization, whatever they belong to (PRO-370): the full-window setup does it. */}
-      <RegisteredSetting setting="organizations.create"><div className="flex flex-wrap items-center justify-between gap-3 py-3">
-        <p className="text-xs text-muted-foreground">
-          {all.length ? "Create another organization and set up its GitHub, compute, agent logins, environment and team." : "Create an organization to collaborate with your team."}
-        </p>
-        {status.state === "signed-in" && status.identity ? (
-          <Button size="sm" onClick={() => openCloudSetup({ kind: "create" })}>Create organization</Button>
-        ) : (
-          <Button size="sm" disabled={busy} onClick={() => void signIn()}>Sign in to create an organization</Button>
-        )}
-      </div></RegisteredSetting>
-      {all.map((org) => {
-        const running = organizationRunningCount(org.id, catalog);
-        return <RegisteredSetting setting="organizations.organization" instance={org.id} key={org.id} label={organizationName(org)} description={`${org.role} · ${running ? `${running} running workspace${running === 1 ? "" : "s"}` : "No running workspaces"}${temporaryOrganization === org.id ? " · Shown while selected" : ""}`} control={
-          <div className="flex items-center gap-3">
-            {settingsButton(org)}
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              Show in sidebar
-              <Switch aria-label={`Show ${organizationName(org)} in sidebar`} checked={!prefs.hiddenOrganizations.includes(org.id)} disabled={prefs.organizationDisplay === "one"} onCheckedChange={(shown) => void setOrganizationHidden(org.id, !shown)} />
-            </label>
-          </div>
-        } />;
-      })}
+      <p className="px-4 py-3.5 text-xs text-muted-foreground">Needs you, notifications, and the dock badge include every organization. Working, Done, the command palette, and sidebar keyboard navigation follow the visible organizations; search can find hidden sessions by name. {switchingEnabled && prefs.organizationDisplay === "one" ? "Open sessions stay open when you switch." : "Opening a hidden session shows its organization while selected."} New cloud sessions can use any available organization.</p>
+      {prefs.organizationDisplay === "one" && <p className="px-4 py-3.5 text-xs text-muted-foreground">Show in sidebar toggles apply in All organizations mode. Switching back restores your choices.</p>}
+        </div>
+      </SettingsFold>
       <OrganizationDeleteBulk />
       <SsoSignInModal organization={ssoOrg} onClose={() => setSsoOrg(null)} />
     </div>

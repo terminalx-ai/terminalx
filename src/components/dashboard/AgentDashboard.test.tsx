@@ -31,7 +31,8 @@ vi.mock("@/components/dashboard/AgentCard", () => ({
   AgentCardSkeleton: () => null,
 }));
 beforeEach(() => {
-  setPrefs({ dashboard: DEFAULT_DASHBOARD_PREFERENCES });
+  // The board; the list, which the Overview opens on, has tests of its own (OverviewList.test.tsx).
+  setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "board" } });
   state.sessions = [];
   state.select.mockClear();
   Element.prototype.scrollIntoView = vi.fn();
@@ -53,7 +54,7 @@ it("renders empty chats under Not started and moves a chat after its first messa
   expect(column("Done").queryByText("Empty chat")).toBeNull();
   expect(column("Done").getByText("Read chat")).toBeDefined();
 
-  fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "Empty" } });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "Empty" } });
   expect(column("Not started").getByText("Empty chat")).toBeDefined();
   expect(column("Done").queryByText("Read chat")).toBeNull();
 
@@ -69,8 +70,17 @@ function session(id: string, patch: Partial<SessionEntry> = {}): SessionEntry {
     tabs: [{ id: `${id}-tab`, harness: "codex", status: "in_progress", created: at, modified: at, model: "", permissionMode: "auto" }], ...patch };
 }
 const rowNames = () => within(screen.getByRole("table", { name: "Sessions" })).getAllByRole("row").slice(1).map((r) => r.querySelector("[data-session-title]")?.textContent);
-const openMenu = (name: string) => fireEvent.pointerDown(screen.getByRole("button", { name }), { button: 0, ctrlKey: false, pointerType: "mouse" });
-const closeMenu = () => fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+const openMenu = (name: string | RegExp) => fireEvent.pointerDown(screen.getByRole("button", { name }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+const closeMenu = () => fireEvent.keyDown(screen.getAllByRole("menu").at(-1)!, { key: "Escape" });
+/** Opens the one Filter button on one of its lines. */
+async function openFilter(line: string) {
+  openMenu(/^Filter/);
+  fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`^${line}`) }));
+}
+async function closeFilter() {
+  closeMenu();
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
 
 it("updates live cards and counts across team views, with waiting taking priority", () => {
   const first = session("First");
@@ -81,10 +91,6 @@ it("updates live cards and counts across team views, with waiting taking priorit
   expect(column("Working").getByText("2")).toBeTruthy();
   expect(column("Working").getByText("First")).toBeTruthy();
   expect(column("Working").getByText("Second")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /^Active now0/ }));
-  expect(column("Working").getByText(/current view/)).toBeTruthy();
-  fireEvent.click(column("Working").getByRole("button", { name: "Show all sessions" }));
-  expect(column("Working").getByText("2")).toBeTruthy();
   state.sessions = [{ ...first, tabs: [{ ...first.tabs[0], status: "completed" }] }, second];
   view.rerender(<AgentDashboard />);
   expect(column("Working").getByText("1")).toBeTruthy();
@@ -96,8 +102,9 @@ it("updates live cards and counts across team views, with waiting taking priorit
   state.sessions = [first, second];
   view.rerender(<AgentDashboard />);
   expect(column("Working").getByText("2")).toBeTruthy();
-  fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "missing" } });
-  fireEvent.click(column("Working").getByRole("button", { name: "Show all sessions" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "missing" } });
+  expect(screen.getByText("No sessions match")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show all sessions" }));
   expect(column("Working").getByText("2")).toBeTruthy();
 });
 
@@ -132,18 +139,18 @@ it("keeps Overview rail counts and working dot in sync with the board during loc
   expectActivity(false);
 });
 
-it("explains when hidden automations are the only running sessions", async () => {
-  state.sessions = [session("Automated", { automation: { id: "auto", name: "Daily", runId: "run", runNumber: 1 } })];
+it("says so when an automation that works is hidden, and shows it from there", async () => {
+  state.sessions = [session("Automated", { automation: { id: "auto", name: "Daily", runId: "run", runNumber: 1 } }), session("Mine")];
   render(<AgentDashboard />);
   const working = within(screen.getByRole("region", { name: "Working" }));
-  expect(working.getByText(/current view/)).toBeTruthy();
-  fireEvent.click(working.getByRole("button", { name: "Show all sessions" }));
+  expect(working.queryByText("Automated")).toBeNull();
+  expect(screen.getByText(/An automation is working too/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show automations" }));
   expect(working.getByText("Automated")).toBeTruthy();
-  openMenu("With automations");
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Hide automations" }));
-  await waitFor(() => expect(working.getByText(/current view/)).toBeTruthy());
-  fireEvent.click(working.getByRole("button", { name: "Show all sessions" }));
-  expect(working.getByText("Automated")).toBeTruthy();
+  expect(screen.queryByText(/An automation is working too/)).toBeNull();
+  // Shown, it is a filter that is on, and comes off as any other.
+  fireEvent.click(screen.getByRole("button", { name: "Remove filter: With automations" }));
+  expect(working.queryByText("Automated")).toBeNull();
 });
 it("shows an automation's session that waits for the reader while automations are hidden", async () => {
   const automation = { id: "auto", name: "Tickets", runId: "run", runNumber: 1 };
@@ -152,16 +159,12 @@ it("shows an automation's session that waits for the reader while automations ar
   render(<AgentDashboard />);
   expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("#12 Add due dates")).toBeTruthy();
   expect(screen.queryByText("Nightly digest")).toBeNull();
-  openMenu("Hiding automations");
-  expect((await screen.findByRole("menu")).textContent).toContain("one that needs you is shown");
+  await openFilter("Automations");
+  expect(screen.getAllByRole("menu").at(-1)!.textContent).toContain("one that needs you is shown");
 });
 
-/** The view lives in the Display menu (02.15). */
-async function showView(name: "Table" | "Board") {
-  openMenu("Display");
-  fireEvent.click(await screen.findByRole("button", { name }));
-  closeMenu();
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+async function showView(name: "List" | "Table" | "Board") {
+  fireEvent.click(screen.getByRole("radio", { name }));
 }
 
 it("shows each row's own status in the Status column, never the board's bucket", async () => {
@@ -188,30 +191,46 @@ it("keeps search and filters across views, hides automations and archives until 
   const automation = { id: "auto", name: "Daily", runId: "run", runNumber: 1 };
   state.sessions = [session("Fix live"), session("Fix archived", { archived: true, automation }), session("Fix nightly", { automation }), session("Other")];
   render(<AgentDashboard />);
-  fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "Fix" } });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "Fix" } });
   expect(screen.queryByText("Fix nightly")).toBeNull();
-  openMenu("Hiding archived");
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Only archived" }));
+  await openFilter("Archived");
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Only these" }));
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  openMenu("Hiding automations");
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Only automations" }));
+  await openFilter("Automations");
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Only these" }));
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(within(screen.getByRole("region", { name: "Archived" })).getByText("Fix archived")).toBeDefined();
   await showView("Table");
   expect(rowNames()).toEqual(["Fix archived"]);
-  expect((screen.getByRole("textbox", { name: "Search sessions" }) as HTMLInputElement).value).toBe("Fix");
-  openMenu("Only archived");
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Hide archived" }));
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect((screen.getByRole("searchbox", { name: "Search sessions" }) as HTMLInputElement).value).toBe("Fix");
+  fireEvent.click(screen.getByRole("button", { name: "Remove filter: Only archived" }));
   expect(rowNames()).toEqual(["Fix nightly"]);
-  openMenu("Filter");
+  await openFilter("Status");
   fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Done" }));
-  closeMenu();
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await closeFilter();
   expect(screen.getByText("No sessions match your search and filters.")).toBeDefined();
-  openMenu("Filter, 1 on");
+  // What is on is counted on the button and shown as a chip each.
+  expect(screen.getAllByRole("button", { name: /^Remove filter: / }).map((chip) => chip.textContent)).toEqual(["Done", "Only automations"]);
+  openMenu("Filter, 2 on");
   fireEvent.click(await screen.findByRole("menuitem", { name: "Clear filters" }));
-  await waitFor(() => expect(rowNames()).toEqual(["Fix nightly"]));
+  await waitFor(() => expect(screen.queryByText("No sessions match your search and filters.")).toBeNull());
+  expect(screen.queryByRole("button", { name: /^Remove filter: / })).toBeNull();
+  expect(rowNames()).toEqual(["Fix live"]);
+});
+
+it("lists a filter's choices under its line where the window has no room for a second menu", async () => {
+  const width = window.innerWidth;
+  window.innerWidth = 380;
+  try {
+    state.sessions = [session("Live")];
+    render(<AgentDashboard />);
+    await openFilter("Status");
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.getByRole("menuitem", { name: /^Status/ }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(within(screen.getByRole("group", { name: "Status" })).getByRole("menuitemcheckbox", { name: "Done" }));
+    await closeFilter();
+    expect(screen.getByRole("button", { name: "Remove filter: Done" })).toBeDefined();
+  } finally { window.innerWidth = width; }
 });
 
 // Where is offered only with a machine paired: MachineDashboard.test sorts and hides it.
@@ -227,7 +246,7 @@ it.each(tableColumns(false))("sorts and toggles the $label column", async ({ id,
   expect(table.getByRole("columnheader", { name: label }).getAttribute("aria-sort")).toBe("ascending");
   fireEvent.click(table.getByRole("button", { name: label }));
   expect(table.getByRole("columnheader", { name: label }).getAttribute("aria-sort")).toBe("descending");
-  openMenu("Display");
+  openMenu("Columns");
   if (id === "name") {
     // The session names the row: it is not offered to hide.
     await screen.findByRole("menuitemcheckbox", { name: "Project" });
@@ -246,15 +265,17 @@ it("shows the designed default columns, people and the toolbar", async () => {
   state.sessions = [session("Task")];
   render(<AgentDashboard />);
   expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
-  expect(screen.getByRole("button", { name: /New session/ })).toBeDefined();
-  expect(screen.getByRole("textbox", { name: "Search sessions" }).getAttribute("placeholder")).toBe("Search sessions, branches, PRs");
+  expect(screen.getByRole("heading", { name: "Overview" })).toBeDefined();
+  // The sidebar has it, on every page: a second one here would be the same button twice.
+  expect(screen.queryByRole("button", { name: /New session/ })).toBeNull();
+  expect(screen.getByRole("searchbox", { name: "Search sessions" }).getAttribute("placeholder")).toBe("Search sessions, branches, PRs");
   await showView("Table");
   const headers = within(screen.getByRole("table", { name: "Sessions" })).getAllByRole("columnheader").map((header) => header.textContent);
   // Where joins after Project only once a machine is paired (PRO-346).
-  expect(headers).toEqual(["Session", "Project", "Branch", "Changes", "Status", "Agent", "Owner", "Active"]);
+  expect(headers).toEqual(["Session", "Status", "Project", "Branch", "Changes", "Agent", "Owner", "Active"]);
   expect(screen.getByRole("img", { name: "You" })).toBeDefined();
   fireEvent.keyDown(window, { key: "/" });
-  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search sessions" }));
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search sessions" }));
 });
 
 it("remembers the view, sorting, hidden columns and density, preserving natural name order", async () => {
@@ -265,7 +286,7 @@ it("remembers the view, sorting, hidden columns and density, preserving natural 
   expect(rowNames()).toEqual(["Task 2", "Task 10"]);
   fireEvent.click(screen.getByRole("button", { name: "Session" }));
   expect(rowNames()).toEqual(["Task 10", "Task 2"]);
-  openMenu("Display");
+  openMenu("Columns");
   fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Branch" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Compact rows" }));
   closeMenu();
@@ -295,12 +316,12 @@ it("moves and opens in sorted order, preserves selection after sorting, and leav
   expect(state.select).toHaveBeenLastCalledWith("Alpha");
   state.select.mockClear();
   fireEvent.keyDown(screen.getByRole("button", { name: "Session" }), { key: "Enter" });
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "Search sessions" }), { key: "Enter" });
-  openMenu("Display");
+  fireEvent.keyDown(screen.getByRole("searchbox", { name: "Search sessions" }), { key: "Enter" });
+  openMenu("Columns");
   fireEvent.keyDown(await screen.findByRole("menu"), { key: "ArrowDown" });
   expect(state.select).not.toHaveBeenCalled();
   closeMenu();
-  fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "Beta" } });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "Beta" } });
   fireEvent.keyDown(window, { key: "Enter" });
   expect(state.select).not.toHaveBeenCalled(); // filtered-out cursor cannot open a different session
   fireEvent.keyDown(window, { key: "ArrowDown" });
@@ -345,12 +366,14 @@ it("keeps the legacy owner preference when presence is held", () => {
   setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table", owners: ["another-account"] } });
   state.sessions = [session("Local task")];
   render(<AgentDashboard />);
-  expect(screen.queryByRole("button", { name: "By Anyone" })).toBeNull();
-  expect(screen.getByRole("button", { name: /^People:/ })).toBeTruthy();
   expect(screen.queryByText("Local task")).toBeNull();
+  // Said, and undone where it is said: nothing else would tell why the page is empty.
+  fireEvent.click(screen.getByRole("button", { name: "Remove filter: By 1 person" }));
+  expect(screen.getByText("Local task")).toBeTruthy();
+  expect(getPrefs().dashboard.owners).toEqual([]);
 });
 
-it("renders a single owner filter without duplicate By Anyone controls and yields hotkeys to open dialogs", () => {
+it("yields its keys to an open dialog", () => {
   state.sessions = [session("Alpha"), session("Beta")];
   render(<AgentDashboard />);
 
@@ -378,7 +401,7 @@ it("moves a session with its Autopilot run through the columns, the rail's count
   const COLUMNS = ["Needs you", "Working", "Done", "Not started"];
   const agree = (column: string) => {
     expect(within(screen.getByRole("region", { name: column })).getByText("Roles table")).toBeTruthy();
-    const counts = COLUMNS.map((name) => `${screen.getByRole("region", { name }).querySelector("header span:last-child")!.textContent} ${name.toLowerCase()}`);
+    const counts = COLUMNS.map((name) => `${screen.getByRole("region", { name }).hasAttribute("data-empty") ? 0 : screen.getByRole("region", { name }).querySelector("header span:last-child")!.textContent} ${name.toLowerCase()}`);
     expect(screen.getByRole("button", { name: `Overview, ${counts.join(", ")}` })).toBeTruthy();
   };
   agree("Done");

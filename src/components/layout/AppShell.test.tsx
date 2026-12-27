@@ -118,7 +118,7 @@ vi.mock("@/lib/hotkeys", () => ({
 // PRO-362: whether runs are on, and the run each session leads, as the Run view shortcut reads them.
 const runShortcut = vi.hoisted(() => ({ orchestratorRuns: false, bots: false, portfolio: false, runs: {} as Record<string, unknown>, showRunView: vi.fn() }));
 vi.mock("@/lib/experimentalSettings", () => ({ getExperimentalSettings: () => ({ orchestratorRuns: runShortcut.orchestratorRuns, bots: runShortcut.bots, portfolio: runShortcut.portfolio }), useExperimentalSettings: () => ({ orchestratorRuns: runShortcut.orchestratorRuns, bots: runShortcut.bots, portfolio: runShortcut.portfolio }) }));
-// PRO-466: the bots' store is booted only while Settings → Experimental → Bots is on.
+// PRO-466: the bots' store is booted only while Settings → Bots is on.
 const botStore = vi.hoisted(() => ({ bootBots: vi.fn(async () => {}), shutBots: vi.fn(), listed: [] as { id: string }[] }));
 vi.mock("@/lib/bots", () => ({ bootBots: botStore.bootBots, shutBots: botStore.shutBots, useBotStore: () => ({ bots: botStore.listed }) }));
 // PRO-468: a bot's view, with the chat it shows.
@@ -168,8 +168,12 @@ vi.mock("@/lib/status", async () => {
   };
 });
 vi.mock("@/components/layout/StatusBar", () => ({
+  // The sidebar's foot holds it while the sidebar is open.
+  SidebarStatus: ({ onOpenAgentSettings, onOpenUsageDetails }: { onOpenAgentSettings: () => void; onOpenUsageDetails: () => void }) => (
+    <><button type="button" onClick={onOpenAgentSettings}>Agent settings</button><button type="button" onClick={onOpenUsageDetails}>Open usage</button></>
+  ),
   StatusBar: ({ onOpenAgentSettings, onOpenUsageDetails }: { onOpenAgentSettings: () => void; onOpenUsageDetails: () => void }) => (
-    <><button type="button" onClick={onOpenAgentSettings}>Agent settings</button><button type="button" onClick={onOpenUsageDetails}>Open Stats & Usage</button></>
+    <><button type="button" onClick={onOpenAgentSettings}>Agent settings</button><button type="button" onClick={onOpenUsageDetails}>Open usage</button></>
   ),
 }));
 vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn(), subscribeAgentEvents: vi.fn() }));
@@ -240,15 +244,17 @@ vi.mock("@/lib/pairing", async (importOriginal) => {
 vi.mock("@/lib/notify", () => ({ startNotifications: vi.fn(), notePipelinesWaiting: vi.fn() }));
 vi.mock("@/lib/tabViews", () => ({ subscribeTabPty: vi.fn() }));
 vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children?: unknown }) => children,
   KbdGroup: () => null,
   WithTooltip: ({ label, children }: { label?: string; children: ReactNode }) =>
     isValidElement(children) && label ? cloneElement(children as ReactElement<{ "data-tooltip"?: string }>, { "data-tooltip": label }) : children,
 }));
 vi.mock("@/components/layout/Sidebar", () => ({
-  Sidebar: ({ onOpenSettings, onOpenHome }: { onOpenSettings: () => void; onOpenHome: () => void }) => (
+  Sidebar: ({ onOpenSettings, onOpenHome, footerStatus }: { onOpenSettings: () => void; onOpenHome: () => void; footerStatus?: ReactNode }) => (
     <div data-testid="sidebar">
       <button type="button" onClick={onOpenHome}>Home</button>
       <button type="button" onClick={onOpenSettings}>Open settings</button>
+      {footerStatus}
     </div>
   ),
 }));
@@ -701,7 +707,7 @@ describe("the bots' store (PRO-466)", () => {
     runShortcut.bots = false;
   });
 
-  it("is not booted while Settings → Experimental → Bots is off", () => {
+  it("is not booted while Settings → Bots is off", () => {
     botStore.bootBots.mockClear();
     render(<AppShell />);
     expect(botStore.bootBots).not.toHaveBeenCalled();
@@ -912,7 +918,7 @@ describe("settings page navigation", () => {
     await waitFor(() => expect(Number(screen.getByTestId("settings-page").dataset.openRequest)).toBe(first + 1));
     expect(screen.getByTestId("settings-page").dataset.initialTab).toBe("general");
     // An action that names a section counts too (Agent settings stays reachable with Settings open).
-    fireEvent.click(screen.getByRole("button", { name: "Agent settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings", hidden: true }));
     await waitFor(() => expect(Number(screen.getByTestId("settings-page").dataset.openRequest)).toBe(first + 2));
     expect(screen.getByTestId("settings-page").dataset.initialTab).toBe("agents");
   });
@@ -920,7 +926,7 @@ describe("settings page navigation", () => {
   // PRO-463: Stats & usage is a page of Settings; every way in opens it there.
   it("opens Stats & usage in Settings from the usage menu, a session's cost, the shortcut and the palette's entry", async () => {
     render(<AppShell />);
-    fireEvent.click(screen.getByRole("button", { name: "Open Stats & Usage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open usage" }));
     expect(await section()).toBe("stats");
     close();
     act(() => openStatsSettings());
@@ -1210,7 +1216,7 @@ it("renders cloud workspace deletion purge notices inside the bottom-right notic
   }
 });
 
-it("shows the bottom StatusBar exactly when the Status bar setting is on", async () => {
+it("shows usage and resources exactly when the Status bar setting is on", async () => {
   render(<AppShell />);
   expect(screen.getByRole("button", { name: "Agent settings" })).toBeTruthy();
 

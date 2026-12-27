@@ -38,7 +38,7 @@ export const DropdownMenuRadioGroup = Prim.RadioGroup;
 const COLLISION_PADDING = 12;
 
 const contentClass =
-  "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-card bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
+  "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[14px] bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
 
 const dropdownHeightClass =
   "max-h-[min(var(--radix-dropdown-menu-content-available-height),28rem,calc(100dvh-24px))] max-w-[min(var(--radix-dropdown-menu-content-available-width),calc(100vw-24px))]";
@@ -105,14 +105,14 @@ export const DropdownMenuSubContent = React.forwardRef<
 DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
 
 const itemClass =
-  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs outline-none data-[highlighted]:bg-veil-strong data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
+  "relative flex cursor-default select-none items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-xs outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /** A row that opens a submenu, styled as an item; the arrow at its end says so. */
 export const DropdownMenuSubTrigger = React.forwardRef<
   React.ComponentRef<typeof Prim.SubTrigger>,
   React.ComponentPropsWithoutRef<typeof Prim.SubTrigger>
 >(({ className, children, ...props }, ref) => (
-  <Prim.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-veil-strong", className)} {...props}>
+  <Prim.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
     <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Prim.SubTrigger>
@@ -171,11 +171,11 @@ export const DropdownMenuRadioItem = React.forwardRef<
 DropdownMenuRadioItem.displayName = "DropdownMenuRadioItem";
 
 export function DropdownMenuLabel({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("px-2 py-1 text-2xs font-medium uppercase tracking-wide text-faint", className)} {...props} />;
+  return <div className={cn("px-2.5 pb-1 pt-1.5 text-2xs font-medium text-faint", className)} {...props} />;
 }
 
 export function DropdownMenuSeparator({ className }: { className?: string }) {
-  return <Prim.Separator className={cn("my-1 h-px bg-hairline", className)} />;
+  return <Prim.Separator className={cn("mx-2.5 my-1.5 h-px bg-hairline", className)} />;
 }
 
 export function MenuShortcut({ keys }: { keys: string[] }) {
@@ -193,7 +193,7 @@ export function MenuKbd({ keys }: { keys: string | string[] }) {
   const text = Array.isArray(keys) ? joinKeycaps(keys) : keys;
   if (!text) return null;
   return (
-    <kbd aria-hidden data-menu-kbd="" className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[4px] px-1 pl-1 font-sans text-2xs font-medium text-faint hairline">
+    <kbd aria-hidden data-menu-kbd="" className="ml-auto inline-flex shrink-0 items-center justify-center pl-4 font-sans text-2xs font-medium text-faint">
       {text}
     </kbd>
   );
@@ -279,7 +279,7 @@ export const ContextMenuCheckboxItem = React.forwardRef<
 ContextMenuCheckboxItem.displayName = "ContextMenuCheckboxItem";
 
 export function ContextMenuSeparator({ className }: { className?: string }) {
-  return <Ctx.Separator className={cn("my-1 h-px bg-hairline", className)} />;
+  return <Ctx.Separator className={cn("mx-2.5 my-1.5 h-px bg-hairline", className)} />;
 }
 
 export const ContextMenuSub = Ctx.Sub;
@@ -289,7 +289,7 @@ export const ContextMenuSubTrigger = React.forwardRef<
   React.ComponentRef<typeof Ctx.SubTrigger>,
   React.ComponentPropsWithoutRef<typeof Ctx.SubTrigger>
 >(({ className, children, ...props }, ref) => (
-  <Ctx.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-veil-strong", className)} {...props}>
+  <Ctx.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
     <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Ctx.SubTrigger>

@@ -472,7 +472,7 @@ export function VisualAnnotatorOverlay({
           <span className="flex size-5 items-center justify-center rounded-md bg-accent/15 text-accent">
             <Crosshair aria-hidden className="size-3.5" />
           </span>
-          <span>Inspect &amp; Annotate</span>
+          <span>Inspect and annotate</span>
         </span>
         <span aria-hidden className="h-3.5 w-px shrink-0 bg-hairline-strong" />
         {activeHeading ? (
@@ -702,7 +702,7 @@ export function VisualAnnotatorOverlay({
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1 text-2xs font-medium text-foreground">
                       <Palette className="size-3 text-muted-foreground" aria-hidden />
-                      <span>Style Tweaks</span>
+                      <span>Style tweaks</span>
                     </span>
                     <button
                       type="button"
@@ -778,7 +778,7 @@ export function VisualAnnotatorOverlay({
           <div className="flex h-9 shrink-0 items-center justify-between border-b border-hairline px-3">
             <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <span>Annotations</span>
-              <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
+              <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
                 {annotations.length}
               </span>
             </span>

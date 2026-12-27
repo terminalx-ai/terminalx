@@ -360,7 +360,9 @@ it("filters multiple local artifacts and recovers cleanly from no-match queries"
     latestVersion: 1,
     versions: [{ ...SAMPLE_RECORD.versions[1], version: 1, contentType: "text/markdown" }],
   };
-  storedArtifacts = [SAMPLE_RECORD, secondRecord];
+  // The filter comes once there is enough to narrow.
+  const more = Array.from({ length: 7 }, (_, n): LocalArtifactRecord => ({ ...SAMPLE_RECORD, id: `page-${n}`, slug: `page-${n}`, title: `Page ${n}` }));
+  storedArtifacts = [SAMPLE_RECORD, secondRecord, ...more];
   storedContents.set("benchmark-report:v2", {
     slug: "benchmark-report",
     title: "Benchmark Report",
@@ -464,7 +466,7 @@ it("renders Excalidraw thumbnail cards and Preview/JSON Source toggle in LocalAr
   expect(await screen.findByTestId("local-artifact-excalidraw")).toBeTruthy();
   expect(screen.getByTestId("excalidraw-svg")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("radio", { name: "JSON Source" }));
+  fireEvent.click(screen.getByRole("radio", { name: "JSON source" }));
   expect(screen.getByTestId("local-artifact-excalidraw-source").textContent).toContain('"type":"excalidraw"');
 
   fireEvent.click(screen.getByRole("radio", { name: "Preview" }));

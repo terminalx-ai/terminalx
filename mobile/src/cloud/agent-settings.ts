@@ -5,7 +5,7 @@ import { BYPASS_MODE, EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES 
  * workspace: at launch (25.09) and in a running workspace (25.10). The names
  * and hints are the desktop's (`@terminalx/portable/agentSettings`).
  *
- * A phone never starts an agent in Bypass permissions, and never leaves the
+ * A phone never starts an agent in Full access, and never leaves the
  * mode out: the runtime starts a launch that names no mode in bypass
  * (`cloud_agents/launch.rs`, `new_tab`), so every request from the phone names
  * one of the four modes here, and the server refuses anything else
@@ -18,7 +18,7 @@ export type PhoneMode = (typeof PHONE_MODE_IDS)[number];
 export const PHONE_DEFAULT_MODE: PhoneMode = FIRST_RUN_PERMISSION_MODE as PhoneMode;
 
 /** The owner's line under the modes (approved 2026-11-24), wherever a phone picks one. */
-export const BYPASS_NOT_FROM_PHONE = "Bypass permissions can't be chosen from a phone.";
+export const BYPASS_NOT_FROM_PHONE = "Full access can't be chosen from a phone.";
 
 export const isPhoneMode = (mode: unknown): mode is PhoneMode => (PHONE_MODE_IDS as readonly unknown[]).includes(mode);
 
@@ -30,7 +30,7 @@ export interface PhoneModeChoice { id: PhoneMode; label: string; hint: string }
 /**
  * The modes a phone offers for an agent, in the desktop's order with its
  * names and hints. `listed` is what the agent's own list carries, when there
- * is one: only those are offered, and Bypass permissions is left out whoever
+ * is one: only those are offered, and Full access is left out whoever
  * lists it. An agent that lists none has nothing to choose (no row is drawn),
  * and the request names `PHONE_DEFAULT_MODE`.
  */

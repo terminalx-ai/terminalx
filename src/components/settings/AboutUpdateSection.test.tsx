@@ -196,15 +196,14 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     const { AboutUpdatesSection, AboutHelpSection } = await import("./AboutUpdateSection");
     const { getPrefs } = await import("@/lib/prefs");
 
-    const onOpenDiagnostics = vi.fn();
     render(
       <>
         <AboutUpdatesSection version="0.2.43" />
-        <AboutHelpSection onOpenDiagnostics={onOpenDiagnostics} />
+        <AboutHelpSection />
       </>,
     );
 
-    const idleToggle = screen.getByRole("switch", { name: "Restart to update when idle" });
+    const idleToggle = screen.getByRole("switch", { name: "Update when nothing is running" });
     expect(idleToggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(idleToggle);
     expect(getPrefs().restartToUpdateWhenIdle).toBe(true);
@@ -215,8 +214,6 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     fireEvent.click(screen.getByRole("button", { name: /Send feedback/i }));
     expect(mocks.openSendFeedback).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(onOpenDiagnostics).toHaveBeenCalledOnce();
   });
 
   it("mounts ReleaseRolloutCard in Settings → Updates wired to channel prefs, downgrade guard, and rollout check", async () => {
@@ -241,8 +238,8 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     const rolloutCard = screen.getByTestId("release-rollout-card");
     expect(rolloutCard).toBeTruthy();
     expect(screen.getByTestId("release-current-version").textContent).toContain("v0.3.0-beta.2 · Beta");
-    expect(screen.getByTestId("remote-update-status").textContent).toContain("Idle");
-    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("Healthy");
+    expect(screen.getByTestId("remote-update-status").textContent).toContain("None");
+    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("The window answers: yes");
 
     // Only one authoritative Stable/Beta channel switch is rendered (no duplicate inside ReleaseRolloutCard).
     expect(screen.queryByRole("radiogroup", { name: "Release channel" })).toBeNull();
@@ -254,13 +251,13 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     expect(screen.getByTestId("downgrade-warning-banner")).toBeTruthy();
 
     // Confirming downgrade updates prefs.updateChannel to stable.
-    fireEvent.click(screen.getByRole("button", { name: "Switch anyway (acknowledge reset risk)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch anyway" }));
     expect(getPrefs().updateChannel).toBe("stable");
     expect(screen.queryByTestId("downgrade-warning-banner")).toBeNull();
 
     // Check rollout button delegates to checkForUpdate.
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Check rollout" }));
+      fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     });
     expect(mocks.check).toHaveBeenCalledTimes(1);
   });

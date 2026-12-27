@@ -107,10 +107,10 @@ describe("PRO-618 ReleaseRolloutCard mounting and updates.ts canary/downgrade gu
     render(<AboutUpdatesSection version="0.3.0" />);
 
     expect(screen.getByTestId("release-rollout-card")).toBeTruthy();
-    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("Healthy");
+    expect(screen.getByTestId("watchdog-status-row").textContent).toContain("The window answers: yes");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Check rollout" }));
+      fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     });
 
     await waitFor(() => {
@@ -139,10 +139,10 @@ describe("PRO-618 ReleaseRolloutCard mounting and updates.ts canary/downgrade gu
       });
     });
 
-    expect(screen.getByTestId("remote-update-status").textContent).toContain("Phase 1 Verified");
+    expect(screen.getByTestId("remote-update-status").textContent).toContain("Downloaded and checked");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Prepare apply" }));
+      fireEvent.click(screen.getByRole("button", { name: "Get it ready" }));
     });
 
     await waitFor(() => {
@@ -153,7 +153,7 @@ describe("PRO-618 ReleaseRolloutCard mounting and updates.ts canary/downgrade gu
         }),
       );
       expect(screen.getByTestId("remote-update-status").textContent).toContain(
-        "Phase 2 Ready to Apply",
+        "Ready to install",
       );
     });
   });

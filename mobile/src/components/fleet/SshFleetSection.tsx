@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import {
-  Activity,
-  ArrowRightLeft,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   KeyRound,
   RefreshCw,
@@ -53,8 +54,8 @@ function findTunnelForMachine(
  * PRO-637 SSH Fleet Section for the Machines tab (Superdesign 37.02 Part B).
  *
  * Strictly capability-gated via `useSshFleet` (`multiMachineTransfer: 1`).
- * Renders paired SSH fleet machines with live tunnel health/latency badges,
- * discovered `~/.ssh/config` hosts, and Transfer Workspace triggers.
+ * A fold: the machines this one reaches over SSH, each with how its tunnel is,
+ * the hosts named in its SSH settings, and moving a workspace to one of them.
  */
 export function SshFleetSection({
   api,
@@ -66,6 +67,7 @@ export function SshFleetSection({
   const { palette } = useTheme();
   const fleetApi = api && typeof api.hasMultiMachineTransfer === "function" ? api : null;
   const fleet = useSshFleet(fleetApi);
+  const [open, setOpen] = useState(false);
 
   // Gracefully hide on older hosts that do not advertise `multiMachineTransfer: 1`.
   if (!fleet.supported) return null;
@@ -74,84 +76,41 @@ export function SshFleetSection({
   const totalHosts = pairedCount + fleet.discoveredHosts.length;
   const allTunnels = fleet.fleet?.tunnels ?? [];
 
-  const successSoft = paletteTint(palette.success, "24") ?? palette.raised;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-
   return (
     <View testID="ssh-fleet-section" style={styles.section}>
-      {/* Section Header */}
+      {/* Closed to its heading: another machine is reached through this one only now and then. */}
       <View style={styles.headerRow}>
-        <View style={styles.headerTitles}>
-          <Text accessibilityRole="header" style={[styles.sectionTitle, { color: palette.muted }]}>
-            SSH FLEET
-          </Text>
-          <Text numberOfLines={1} style={[styles.viaText, { color: palette.faint }]}>
-            {`Via ${hostName} · ${totalHosts} ${totalHosts === 1 ? "host" : "hosts"}`}
-          </Text>
-        </View>
-        <View style={styles.headerActions}>
-          {onOpenTransfer && canDrive ? (
-            <Pressable
-              testID="ssh-fleet-transfer-trigger"
-              accessibilityRole="button"
-              accessibilityLabel="Transfer workspace"
-              onPress={() => onOpenTransfer()}
-              style={({ pressed }) => [
-                styles.transferTrigger,
-                { backgroundColor: accentSoft, opacity: pressed ? 0.72 : 1 },
-              ]}
-            >
-              <ArrowRightLeft size={13} color={palette.accent} strokeWidth={2} />
-              <Text style={[styles.transferTriggerText, { color: palette.accent }]}>Transfer</Text>
-            </Pressable>
-          ) : null}
-          <Pressable
+        <Pressable
+          testID="ssh-fleet-toggle"
+          accessibilityRole="button"
+          accessibilityLabel={`Reached through ${hostName}, ${totalHosts}`}
+          accessibilityState={{ expanded: open }}
+          onPress={() => setOpen((value) => !value)}
+          style={({ pressed }) => [styles.fold, { transform: [{ scale: pressed ? 0.98 : 1 }] }]}
+        >
+          {open ? <ChevronDown size={16} color={palette.muted} strokeWidth={2} /> : <ChevronRight size={16} color={palette.muted} strokeWidth={2} />}
+          <Text numberOfLines={1} style={[styles.sectionTitle, { color: palette.ink }]}>{`Reached through ${hostName}`}</Text>
+          {totalHosts > 0 ? <Text style={[styles.viaText, { color: palette.muted }]}>{totalHosts}</Text> : null}
+        </Pressable>
+        {open ? (
+          <Pressable hitSlop={7}
             testID="ssh-fleet-refresh"
             accessibilityRole="button"
-            accessibilityLabel="Refresh SSH Fleet"
+            accessibilityLabel="Refresh SSH fleet"
             disabled={fleet.loading}
             onPress={() => { void fleet.refresh(); }}
-            style={({ pressed }) => [
-              styles.refreshBtn,
-              { backgroundColor: palette.raised, opacity: pressed || fleet.loading ? 0.6 : 1 },
-            ]}
+            style={({ pressed }) => [styles.refreshBtn, { backgroundColor: pressed ? palette.selected : "transparent" }]}
           >
-            {fleet.loading ? (
-              <Spinner size={13} color={palette.muted} />
-            ) : (
-              <RefreshCw size={13} color={palette.muted} strokeWidth={2} />
-            )}
+            {fleet.loading ? <Spinner size={15} color={palette.muted} /> : <RefreshCw size={16} color={palette.muted} strokeWidth={2} />}
           </Pressable>
-        </View>
+        ) : null}
       </View>
 
-      {/* Active Tunnels Telemetry Pill */}
-      {fleet.activeTunnels.length > 0 ? (
-        <View
-          testID="ssh-fleet-tunnels-bar"
-          style={[
-            styles.tunnelBar,
-            { backgroundColor: palette.raised, borderColor: palette.border },
-          ]}
-        >
-          <Activity size={13} color={palette.success} strokeWidth={2} />
-          <Text numberOfLines={1} style={[styles.tunnelBarText, { color: palette.muted }]}>
-            {`${fleet.activeTunnels.length} live ${fleet.activeTunnels.length === 1 ? "tunnel" : "tunnels"}`}
-            {(() => {
-              const healthy = fleet.activeTunnels.filter((t) => t.healthy);
-              const lowestMs = Math.min(...fleet.activeTunnels.map((t) => t.latencyMs));
-              return ` · ${healthy.length}/${fleet.activeTunnels.length} healthy · ${Math.round(lowestMs)}ms`;
-            })()}
-          </Text>
-        </View>
-      ) : null}
-
+      {open ? <>
       {/* Error State */}
       {fleet.error ? (
         <Card style={[styles.errorCard, { borderColor: paletteTint(palette.danger, "66") ?? palette.border }]}>
-          <Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t read SSH Fleet</Text>
+          <Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t read its SSH machines</Text>
           <Text style={[styles.errorDetail, { color: palette.muted }]}>{fleet.error}</Text>
           <Button label="Retry" kind="secondary" size="small" onPress={() => { void fleet.refresh(); }} />
         </Card>
@@ -162,7 +121,7 @@ export function SshFleetSection({
         <Card style={styles.emptyCard}>
           <Spinner size={16} color={palette.accent} />
           <Text style={[styles.emptyText, { color: palette.muted }]}>
-            {`Checking SSH fleet on ${hostName}…`}
+            {`Looking on ${hostName}…`}
           </Text>
         </Card>
       ) : null}
@@ -175,16 +134,9 @@ export function SshFleetSection({
               machine.tunnelHealthy || machine.tunnelActive || machine.lastRoute !== null;
             const tunnel = findTunnelForMachine(machine, allTunnels);
             const latencyText = tunnel ? `${Math.round(tunnel.latencyMs)}ms` : null;
-            const badgeBg = machine.tunnelHealthy
-              ? successSoft
-              : machine.tunnelActive || isOnline
-                ? infoSoft
-                : warningSoft;
             const badgeColor = machine.tunnelHealthy
               ? palette.success
-              : machine.tunnelActive || isOnline
-                ? palette.info
-                : palette.warning;
+              : palette.faint;
             const badgeLabel = machine.tunnelHealthy
               ? latencyText
                 ? `Healthy · ${latencyText}`
@@ -213,11 +165,11 @@ export function SshFleetSection({
                   index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
                 ]}
               >
-                <View style={[styles.iconBox, { backgroundColor: badgeBg }]}>
+                <View style={styles.iconBox}>
                   {isOnline ? (
-                    <Terminal size={16} color={badgeColor} strokeWidth={2} />
+                    <Terminal size={18} color={palette.muted} strokeWidth={2} />
                   ) : (
-                    <WifiOff size={16} color={badgeColor} strokeWidth={2} />
+                    <WifiOff size={18} color={palette.faint} strokeWidth={2} />
                   )}
                 </View>
 
@@ -228,9 +180,10 @@ export function SshFleetSection({
                     </Text>
                     <View
                       testID={`ssh-fleet-health-${machine.machineId}`}
-                      style={[styles.badge, { backgroundColor: badgeBg }]}
+                      style={styles.badge}
                     >
-                      <Text style={[styles.badgeText, { color: badgeColor }]}>{badgeLabel}</Text>
+                      <View style={[styles.dot, { backgroundColor: badgeColor }]} />
+                      <Text style={[styles.badgeText, { color: palette.muted }]}>{badgeLabel}</Text>
                     </View>
                   </View>
                   <Text numberOfLines={1} style={[styles.monoDetail, { color: palette.muted }]}>
@@ -247,7 +200,7 @@ export function SshFleetSection({
                     onPress={() => onOpenTransfer(machine.machineId)}
                     style={({ pressed }) => [
                       styles.rowAction,
-                      { backgroundColor: palette.raised, opacity: pressed ? 0.72 : 1 },
+                      { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
                     <Text style={[styles.rowActionText, { color: palette.ink }]}>Transfer</Text>
@@ -274,11 +227,11 @@ export function SshFleetSection({
                   divided && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
                 ]}
               >
-                <View style={[styles.iconBox, { backgroundColor: infoSoft }]}>
+                <View style={styles.iconBox}>
                   {host.hasIdentityFile ? (
-                    <KeyRound size={16} color={palette.info} strokeWidth={2} />
+                    <KeyRound size={18} color={palette.muted} strokeWidth={2} />
                   ) : (
-                    <Cpu size={16} color={palette.info} strokeWidth={2} />
+                    <Cpu size={18} color={palette.muted} strokeWidth={2} />
                   )}
                 </View>
 
@@ -287,7 +240,7 @@ export function SshFleetSection({
                     <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
                       {host.alias}
                     </Text>
-                    <View style={[styles.badge, { backgroundColor: palette.raised }]}>
+                    <View style={[styles.badge]}>
                       <Text style={[styles.badgeText, { color: palette.muted }]}>SSH config</Text>
                     </View>
                   </View>
@@ -305,10 +258,10 @@ export function SshFleetSection({
                     onPress={() => onPairDiscoveredHost(host)}
                     style={({ pressed }) => [
                       styles.rowAction,
-                      { backgroundColor: accentSoft, opacity: pressed ? 0.72 : 1 },
+                      { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
-                    <Text style={[styles.rowActionText, { color: palette.accent }]}>Pair</Text>
+                    <Text style={[styles.rowActionText, { color: palette.ink }]}>Pair</Text>
                   </Pressable>
                 ) : null}
               </View>
@@ -322,14 +275,15 @@ export function SshFleetSection({
         <Card style={styles.emptyCard}>
           <Server size={18} color={palette.faint} strokeWidth={1.8} />
           <Text style={[styles.emptyText, { color: palette.muted }]}>
-            No SSH fleet peers or `~/.ssh/config` hosts found on {hostName}.
+            {hostName} has no other machines in its SSH settings.
           </Text>
         </Card>
       ) : null}
 
-      <Text style={[styles.footnote, { color: palette.muted }]}>
-        All machines &amp; Cloud mode keeps lightweight summary connections to up to 4 online hosts with idle throttling when backgrounded.
-      </Text>
+      {onOpenTransfer && canDrive ? (
+        <Button testID="ssh-fleet-transfer-trigger" label="Transfer a workspace" kind="secondary" onPress={() => onOpenTransfer()} />
+      ) : null}
+      </> : null}
     </View>
   );
 }
@@ -347,58 +301,20 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 4,
   },
-  headerTitles: {
-    flex: 1,
-    minWidth: 140,
-    gap: 2,
-  },
   sectionTitle: {
-    fontSize: 12,
+    flexShrink: 1,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
   },
   viaText: {
-    fontSize: 11.5,
-  },
-  headerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  transferTrigger: {
-    minHeight: 30,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 9,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  transferTriggerText: {
-    fontSize: 12.5,
-    fontWeight: "600",
+    fontSize: 13,
   },
   refreshBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-  },
-  tunnelBar: {
-    borderRadius: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-  },
-  tunnelBarText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: "500",
-    fontVariant: ["tabular-nums"],
   },
   row: {
     minHeight: 58,
@@ -408,13 +324,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 11,
   },
-  iconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  iconBox: { width: 22, alignItems: "center" },
   rowCopy: {
     flex: 1,
     minWidth: 0,
@@ -431,13 +341,11 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     flexShrink: 1,
   },
-  badge: {
-    borderRadius: 999,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-  },
+  badge: { flexDirection: "row", alignItems: "center", gap: 5 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  fold: { flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6 },
   badgeText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -449,12 +357,12 @@ const styles = StyleSheet.create({
     minHeight: 32,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     justifyContent: "center",
     alignItems: "center",
   },
   rowActionText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   errorCard: {
@@ -479,10 +387,5 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13,
     lineHeight: 18,
-  },
-  footnote: {
-    fontSize: 12.5,
-    lineHeight: 18,
-    paddingHorizontal: 4,
   },
 });

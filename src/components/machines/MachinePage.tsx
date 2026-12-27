@@ -1,18 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import {
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  Globe,
-  QrCode,
-  Smartphone,
-} from "@/icons";
+import { ChevronRight, Globe, Smartphone } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
 import { errorMessage, type CloudWorkspaceConnection } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -37,7 +29,7 @@ import { MachinePageResources } from "./MachinePageResources";
 import { MachinePageHosting } from "./MachinePageHosting";
 import { RemoveMachineDialog } from "./RemoveMachineDialog";
 import { MachineVersionBanner } from "./MachineUpdate";
-import { PairPhoneModal, type RemoteLoginUiState } from "./MachinePairPhone";
+import { PairPhoneModal, RemoteLoginCode, type RemoteLoginUiState } from "./MachinePairPhone";
 import { MachinePhoneList } from "./MachinePhoneList";
 import { MachineKeepUpToDate, MachineOldCopy } from "./MachineKeepUpToDate";
 import { keyLabel, osLabel, shortDate } from "./machineText";
@@ -142,19 +134,17 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
   // Choosing where it listens needs `machine/9` and a computer that manages it; without them it is shown only.
   const listenGranted = !!view.granted && view.granted.includes("machine/9") && view.client?.connection.state === "connected" && view.client.connection.authority === "manage";
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-6" data-testid="machine-page" data-machine={machineId}>
+    <div className="-mx-3.5 grid min-w-0 grid-cols-1 gap-8 px-3.5" data-testid="machine-page" data-machine={machineId}>
       <div className="grid min-w-0 grid-cols-1 gap-5">
         <Breadcrumb name={machine.name} onBack={onBack} />
         <header className="flex flex-wrap items-center gap-3.5">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-well">
-            <MachineIcon machine={machine} className="size-[18px] text-muted-foreground" />
-          </span>
+          <MachineIcon machine={machine} className="size-6 shrink-0 text-muted-foreground" />
           <div className="min-w-0 flex-1">
             {renaming ? (
               <RenameForm machine={machine} onDone={() => setRenaming(false)} />
             ) : (
               <div className="flex min-w-0 items-center gap-2.5">
-                <h2 className="truncate text-xl font-semibold leading-7">{machine.name}</h2>
+                <h2 className="truncate text-2xl font-semibold tracking-tight">{machine.name}</h2>
                 <span className={cn("flex shrink-0 items-center gap-1.5 text-xs", toneText(tone))} data-testid="machine-page-state" data-state={view.state.state}>
                   <MachineStateMark state={view.state} />
                   {pageStateLabel(view, view.state)}
@@ -179,15 +169,15 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
             )}
           </div>
           {!renaming && (
-            <Button size="sm" variant="outline" className="shrink-0 self-start" onClick={() => setRenaming(true)}>
+            <Button size="sm" variant="ghost" className="shrink-0 self-start" onClick={() => setRenaming(true)}>
               Rename
             </Button>
           )}
         </header>
         <MachineVersionBanner machineId={machineId} view={view} />
       </div>
-      <MachinePageAgents machine={machine} client={view.client} connected={connected} setupGranted={setupGranted} />
       <MachinePageProjects machine={machine} client={view.client} connected={connected} manage={projectsGranted} projects={catalog.projects} ready={catalog.entry?.source === "live"} />
+      <MachinePageAgents machine={machine} client={view.client} connected={connected} setupGranted={setupGranted} />
       <MachinePageResources name={machine.name} client={view.client} connected={connected} />
       {oldCopy ? <MachineOldCopy machine={machine} client={view.client} /> : connected && <MachineKeepUpToDate machineId={machineId} view={view} />}
       <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
@@ -197,12 +187,12 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
         // A computer with TerminalX's window pairs phones there: Settings → Devices.
         machine.hasWindow === false && <MachinePhoneSection machine={machine} view={view} connected={connected} />
       )}
-      <section className="flex flex-wrap items-center gap-4 border-t border-hairline pt-4 sm:gap-6" data-testid="machine-remove" aria-label="Remove this machine">
+      <section className="flex flex-wrap items-center gap-4 sm:gap-6" data-testid="machine-remove" aria-label="Remove this machine">
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium">Remove this machine</div>
+          <div className="text-sm font-medium">Remove this machine</div>
           <p className="mt-0.5 text-xs text-muted-foreground">{ThisComputer} stops operating {machine.name} and forgets its credential. Sessions on {machine.hasWindow === false ? "the server" : machine.name} stay there.</p>
         </div>
-        <Button size="sm" variant="outline" className="shrink-0 border-destructive/60 text-destructive hover:bg-destructive/10" onClick={() => setRemoving(true)}>
+        <Button size="sm" variant="destructive" className="shrink-0" onClick={() => setRemoving(true)}>
           Remove
         </Button>
       </section>
@@ -299,100 +289,50 @@ function MachineAnywhereAccessSection({ machine, ssh, view, connected }: { machi
 
   return (
     <section
-      className="grid gap-2.5"
+      className="grid gap-1"
       data-testid="machine-anywhere-access"
-      aria-label="Mobile & Anywhere Access"
+      aria-label="Phones and other networks"
     >
-      <h3 className={pageHeading}>Mobile &amp; Anywhere Access</h3>
-      <div className={cn(pageCard, "divide-y divide-hairline")}>
+      <h3 className={pageHeading}>Phones and other networks</h3>
+      <div className={pageCard}>
         <div className="grid gap-2.5 px-3.5 py-3">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="grid size-8 shrink-0 place-items-center rounded-md bg-well">
-              <Globe className="size-4 text-muted-foreground" aria-hidden />
-            </span>
+            <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-foreground">Relay &amp; Anywhere Access</div>
+              <div className="text-sm font-medium text-foreground">Reach it from anywhere</div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Sign {machine.name} into your TerminalX account so it joins end-to-end encrypted Relay and Account Directory while staying loopback-only with zero public ports.
+                Sign {machine.name} in to your TerminalX account. It is then reached through the end-to-end encrypted relay, and still opens no port.
               </p>
             </div>
             {loginState.phase === "authenticated" ? (
               <span
                 data-testid="ssh-relay-enabled-badge"
-                className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-add"
+                className="shrink-0"
               >
-                <CheckCircle2 className="size-3.5" aria-hidden />
-                {loginState.account ? `Signed in (${loginState.account})` : "Relay enabled"}
+                <StateWord tone="done">{loginState.account ? `Signed in (${loginState.account})` : "Relay enabled"}</StateWord>
               </span>
             ) : (
               <Button
                 size="sm"
-                variant="outline"
-                disabled={loginState.phase === "starting"}
+                variant="secondary"
+                busy={loginState.phase === "starting"}
                 onClick={() => void startRemoteLogin()}
                 data-testid="ssh-enable-relay-button"
                 className="shrink-0"
               >
-                {loginState.phase === "starting" ? <ProcessingMark size="icon" tone="current" decorative /> : <Globe />}
-                Enable Relay &amp; Anywhere Access
+                Sign it in
               </Button>
             )}
           </div>
 
           {loginState.phase === "waiting" && (
-            <div
-              role="status"
-              data-testid="ssh-remote-login-code"
-              className="grid gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs sm:ml-11"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-muted-foreground">
-                  Approve sign-in in your browser using this code:
-                </span>
-                {(loginState.result.verificationUriComplete ?? loginState.result.verificationUri) && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      const uri = loginState.result.verificationUriComplete ?? loginState.result.verificationUri;
-                      if (uri) void openExternalWebUrl(uri).catch(() => undefined);
-                    }}
-                    className="h-6 shrink-0 gap-1 px-2 text-xs"
-                  >
-                    <ExternalLink className="size-3" /> Open browser
-                  </Button>
-                )}
-              </div>
-              {loginState.result.userCode && (
-                <div className="flex items-center gap-2">
-                  <code
-                    data-testid="ssh-remote-login-user-code"
-                    className="rounded-md border border-hairline bg-background px-2.5 py-1 font-mono text-sm font-semibold tracking-wider text-foreground"
-                  >
-                    {loginState.result.userCode}
-                  </code>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => void copyUserCode(loginState.result.userCode!)}
-                    aria-label={copiedCode ? "Code copied" : "Copy verification code"}
-                    className="h-6 gap-1 px-2 text-xs"
-                  >
-                    {copiedCode ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
-                    {copiedCode ? "Copied" : "Copy"}
-                  </Button>
-                  <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
-                    <ProcessingMark tone="current" decorative className="size-3" /> Waiting for approval…
-                  </span>
-                </div>
-              )}
+            <div className="sm:ml-7">
+              <RemoteLoginCode testId="ssh-remote-login-code" codeTestId="ssh-remote-login-user-code" result={loginState.result} copied={copiedCode} onCopy={(code) => void copyUserCode(code)} />
             </div>
           )}
 
           {loginState.phase === "error" && (
-            <p role="alert" className="text-xs text-destructive sm:ml-11">
+            <p role="alert" className="text-xs text-destructive sm:ml-7">
               {loginState.message}
             </p>
           )}
@@ -417,18 +357,16 @@ function MachineAnywhereAccessSection({ machine, ssh, view, connected }: { machi
 function PairPhoneRow({ name, onPair, instead }: { name: string; onPair: () => void; instead?: string | null }) {
   return (
     <div className="flex flex-wrap items-center gap-3 px-3.5 py-3">
-      <span className="grid size-8 shrink-0 place-items-center rounded-md bg-well">
-        <Smartphone className="size-4 text-muted-foreground" aria-hidden />
-      </span>
+      <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-foreground">Pair a phone</div>
+        <div className="text-sm font-medium text-foreground">Pair a phone</div>
         <p className="mt-0.5 text-xs text-muted-foreground" data-testid="machine-pair-phone-text">
-          {instead ?? `Scan a QR code from TerminalX on iOS to monitor and steer coding sessions on ${name} from anywhere.`}
+          {instead ?? `Follow and steer the sessions on ${name} from TerminalX on your phone.`}
         </p>
       </div>
       {!instead && (
-        <Button size="sm" variant="outline" onClick={onPair} data-testid="ssh-pair-phone-button" className="shrink-0">
-          <QrCode /> Pair Phone (QR)
+        <Button size="sm" variant="secondary" onClick={onPair} aria-label={`Pair a phone with ${name}`} data-testid="ssh-pair-phone-button" className="shrink-0">
+          Pair…
         </Button>
       )}
     </div>
@@ -457,9 +395,9 @@ function MachinePhoneSection({ machine, view, connected }: { machine: PairedMach
   const [open, setOpen] = useState(false);
   const { road, instead, connection } = usePairedPhoneRoad(machine, view, connected);
   return (
-    <section className="grid gap-2.5" data-testid="machine-phone-access" aria-label="Mobile Access">
-      <h3 className={pageHeading}>Mobile Access</h3>
-      <div className={cn(pageCard, "divide-y divide-hairline")}>
+    <section className="grid gap-1" data-testid="machine-phone-access" aria-label="Phones">
+      <h3 className={pageHeading}>Phones</h3>
+      <div className={pageCard}>
         <PairPhoneRow name={machine.name} onPair={() => setOpen(true)} instead={instead} />
         {road && <MachinePhoneList name={machine.name} connection={connection} readAgain={open} />}
       </div>
@@ -506,7 +444,7 @@ function RenameForm({ machine, onDone }: { machine: PairedMachine; onDone: () =>
           onKeyDown={(event) => {
             if (event.key === "Escape") onDone();
           }}
-          className="h-8 w-64 min-w-0 rounded-md border border-hairline bg-background px-2 text-sm outline-none focus:border-border"
+          className="tx-field h-8 w-64 min-w-0 rounded-[10px] bg-transparent px-3 text-sm outline-none"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === machine.name}>
           {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save

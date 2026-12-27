@@ -167,7 +167,7 @@ describe("interrupted provisioning disposition", () => {
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(calls("environment.inspect")).toHaveLength(1));
     expect(calls("environment.inspect")[0][1].params).toEqual({ environmentId: environment.id, generation: environment.generation, purpose: "provisionRecovery" });
-    expect(dialog.textContent).toContain("original provisioning outcome stays unknown");
+    expect(dialog.textContent).toContain("its history still says the first try is unknown");
     const adopt = within(dialog).getByRole("button", { name: "Adopt verified existing VM" });
     expect((adopt as HTMLButtonElement).disabled).toBe(true);
     await waitFor(() => expect((within(dialog).getByRole("checkbox") as HTMLInputElement).disabled).toBe(false));

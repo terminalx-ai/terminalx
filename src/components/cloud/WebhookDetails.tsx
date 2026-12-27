@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Check, Copy, RefreshCw } from "@/icons";
+import { StateWord } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, type CloudScheduleWebhookTrigger } from "@/lib/api";
@@ -10,7 +11,7 @@ import { useAutomationFence } from "./CloudAutomationScope";
 
 export function WebhookPayloadHint() {
   return (
-    <p className="text-2xs text-muted-foreground">
+    <p className="text-xs text-muted-foreground">
       Fields in the JSON body are available in the prompt as{" "}
       <code className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-foreground">{"{{payload.*}}"}</code>.
     </p>
@@ -33,7 +34,7 @@ function WebhookCopyButton({ label, value }: { label: string; value: string }) {
         {status === "Copied" ? <Check className="text-add" /> : <Copy />}
         {label}
       </Button>
-      <span role="status" className="text-2xs text-muted-foreground">{status}</span>
+      <span role="status" className="text-xs text-muted-foreground">{status}</span>
     </div>
   );
 }
@@ -42,7 +43,7 @@ function WebhookSecret({ secret }: { secret: string }) {
   return (
     <div className="flex flex-col gap-2 text-xs">
       <p className="text-muted-foreground">Copy this secret now. It is only shown here once.</p>
-      <code className="min-w-0 break-all rounded-xl border border-hairline bg-well px-3 py-2.5 font-mono text-2xs text-foreground select-text">
+      <code className="min-w-0 break-all rounded-xl border border-hairline bg-well px-3 py-2.5 font-mono text-xs text-foreground select-text">
         {secret}
       </code>
       <WebhookCopyButton label="Copy secret" value={secret} />
@@ -58,11 +59,10 @@ export function WebhookSecretDialog({ secret, onClose }: { secret: string; onClo
         width="max-w-md"
         data-state={undefined}
         data-testid="webhook-secret"
-        className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated"
-      >
+              >
         <DialogHeader>
-          <DialogTitle>Webhook secret</DialogTitle>
-          <DialogDescription>Set TERMINALX_WEBHOOK_SECRET in the tools that call this automation.</DialogDescription>
+          <DialogTitle className="pe-8 text-base font-semibold">Webhook secret</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">Set TERMINALX_WEBHOOK_SECRET in the tools that call this automation.</DialogDescription>
         </DialogHeader>
         <WebhookSecret secret={secret} />
         <DialogFooter>
@@ -120,22 +120,22 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
 
   return (
     <section
-      className="mt-1 flex min-w-0 flex-col gap-2.5 rounded-xl border border-hairline bg-well/60 p-3 text-xs"
+      className="flex min-w-0 flex-col gap-2 text-xs"
       aria-label="Webhook details"
       data-testid="webhook-details"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         {rotated ? (
-          <span className="tx-status-pill tx-pill-success text-2xs">New secret · just now</span>
+          <StateWord tone="done">New secret · just now</StateWord>
         ) : secretUpdatedAt ? (
-          <span className="text-2xs text-muted-foreground">Secret updated {whenText(secretUpdatedAt)}</span>
+          <span className="text-xs text-muted-foreground">Secret updated {whenText(secretUpdatedAt)}</span>
         ) : (
-          <span className="text-2xs font-medium text-muted-foreground">Webhook endpoint</span>
+          <span className="text-xs font-medium text-muted-foreground">Webhook endpoint</span>
         )}
         <Button
           type="button"
           size="xs"
-          variant="outline"
+          variant="ghost"
           disabled={disabled}
           onClick={() => { setError(null); setConfirming(true); }}
         >
@@ -143,14 +143,14 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
         </Button>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <code className="min-w-0 flex-1 break-all rounded-lg border border-hairline bg-background/60 px-2.5 py-1.5 font-mono text-2xs text-foreground select-text">
+        <code className="min-w-0 flex-1 break-all rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-xs text-foreground select-text">
           {url}
         </code>
         <WebhookCopyButton label="Copy URL" value={url} />
       </div>
-      {rotated && <p className="text-2xs text-muted-foreground">The old secret now returns 401.</p>}
+      {rotated && <p className="text-xs text-muted-foreground">The old secret now returns 401.</p>}
       {secret && <WebhookSecretDialog secret={secret} onClose={() => setSecret(null)} />}
-      <pre className="min-w-0 break-all whitespace-pre-wrap rounded-lg border border-hairline bg-background/60 px-2.5 py-2 font-mono text-2xs text-foreground select-text">
+      <pre className="min-w-0 break-all whitespace-pre-wrap rounded-md bg-(--control) px-2.5 py-2 font-mono text-xs text-foreground select-text">
         {curl}
       </pre>
       <WebhookPayloadHint />
@@ -158,22 +158,21 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
         <DialogContent
           width="max-w-md"
           data-testid="webhook-rotate-confirm"
-          className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated"
-        >
+                  >
           <DialogHeader>
-            <DialogTitle>Rotate the webhook secret?</DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="pe-8 text-base font-semibold">Rotate the webhook secret?</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
               The old secret stops working immediately and requests using it return 401. Update the tools that call this automation with the new secret. The URL stays the same.
             </DialogDescription>
           </DialogHeader>
           {error && (
-            <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {error}
             </p>
           )}
           <DialogFooter>
             <Button size="sm" variant="ghost" disabled={rotating} onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button size="sm" variant="destructive" disabled={rotating || disabled} onClick={() => void rotate()}>
+            <Button size="sm" variant="danger" disabled={rotating || disabled} onClick={() => void rotate()}>
               {rotating ? "Rotating…" : "Rotate secret"}
             </Button>
           </DialogFooter>

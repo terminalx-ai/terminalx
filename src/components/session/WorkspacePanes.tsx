@@ -95,7 +95,7 @@ const SPLIT_PANE_PRESETS: readonly SplitPanePreset[] = [
   { id: "terminal", kind: "terminal", label: "Terminal" },
   { id: "diff", kind: "diff", label: "Diff" },
   { id: "preview", kind: "preview", label: "Preview", title: "Preview" },
-  { id: "swarm", kind: "preview", label: "Swarm", title: "Swarm", payload: { surface: "swarm" } },
+  { id: "swarm", kind: "preview", label: "Team", title: "Team", payload: { surface: "swarm" } },
   { id: "chat", kind: "chat", label: "Chat" },
 ];
 
@@ -173,27 +173,23 @@ function openSplitPresetLayout(
   setWorkspaceSplitTree(workspace, focusTreePane(threeWay, rootLeaf.id));
 }
 
-/**
- * Dropdown trigger to enter or extend multi-pane `SplitPaneTree` layout mode
- * (PRO-613), allowing horizontal/vertical splits across Chat, Terminal, Diff,
- * Preview, and Swarm panes.
- */
-export function SplitPaneMenuButton({
-  workspace,
-  remote = false,
-  initialKind = "chat",
-  initialTitle,
-  initialPayload,
-  className,
-}: {
+/** What a split starts from: the workspace, and the tab its first pane keeps. */
+export interface SplitPaneStart {
   workspace: string;
   /** Cloud / remote workspaces omit local-only split presets (Preview, Swarm). */
   remote?: boolean;
   initialKind?: PaneKind;
   initialTitle?: string;
   initialPayload?: Record<string, unknown>;
-  className?: string;
-}) {
+}
+
+/**
+ * The rows that enter or extend multi-pane `SplitPaneTree` layout mode
+ * (PRO-613): horizontal and vertical splits across Chat, Terminal, Diff,
+ * Preview and Swarm panes, and the way out. The calm header has them under ⋮,
+ * the full header behind a button of their own.
+ */
+export function SplitPaneMenuItems({ workspace, remote = false, initialKind = "chat", initialTitle, initialPayload }: SplitPaneStart) {
   const splitTree = useWorkspaceSplitTree(workspace);
   const leafCount = splitTree ? countPaneLeaves(splitTree.root) : 0;
   const presets = remote ? SPLIT_PANE_PRESETS.filter((preset) => preset.kind !== "preview") : SPLIT_PANE_PRESETS;
@@ -222,6 +218,97 @@ export function SplitPaneMenuButton({
   };
 
   return (
+    <>
+      {splitTree !== null && (
+        <>
+          <DropdownMenuLabel className="flex items-center justify-between gap-2">
+            <span>Workbench split</span>
+            <span className="rounded-[9px] border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
+              {leafCount} {leafCount === 1 ? "pane" : "panes"}
+            </span>
+          </DropdownMenuLabel>
+          {leafCount > 1 && (
+            <DropdownMenuItem
+              data-testid="split-swap-focused"
+              onSelect={triggerSwapFocused}
+            >
+              <ArrowLeftRight />
+              Swap focused pane
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            data-testid="split-exit-layout"
+            onSelect={() => setWorkspaceSplitTree(workspace, null)}
+          >
+            <X />
+            Exit split layout
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
+      <DropdownMenuLabel>Quick layouts</DropdownMenuLabel>
+      <DropdownMenuItem
+        data-testid="split-preset-2way"
+        onSelect={() =>
+          openSplitPresetLayout(workspace, "2way", {
+            initialKind,
+            initialTitle,
+            initialPayload,
+          })
+        }
+      >
+        <Columns2 className="size-3.5 text-muted-foreground" />
+        <span className="flex-1">2-way split</span>
+        <Kbd>{bindingText("mod+d")}</Kbd>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        data-testid="split-preset-3way"
+        onSelect={() =>
+          openSplitPresetLayout(workspace, "3way", {
+            initialKind,
+            initialTitle,
+            initialPayload,
+            remote,
+          })
+        }
+      >
+        <Columns3 className="size-3.5 text-muted-foreground" />
+        <span className="flex-1">3-way workbench</span>
+        <Kbd>{bindingText("mod+shift+d")}</Kbd>
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
+      {presets.map((preset) => (
+        <DropdownMenuItem
+          key={`h-${preset.id}`}
+          data-testid={`split-horizontal-${preset.id}`}
+          onSelect={() => triggerSplit("horizontal", preset)}
+        >
+          <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
+          <span className="flex-1">Split right · {preset.label}</span>
+        </DropdownMenuItem>
+      ))}
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>Split vertically</DropdownMenuLabel>
+      {presets.map((preset) => (
+        <DropdownMenuItem
+          key={`v-${preset.id}`}
+          data-testid={`split-vertical-${preset.id}`}
+          onSelect={() => triggerSplit("vertical", preset)}
+        >
+          <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
+          <span className="flex-1">Split down · {preset.label}</span>
+        </DropdownMenuItem>
+      ))}
+    </>
+  );
+}
+
+/** The full header's own button for `SplitPaneMenuItems`. */
+export function SplitPaneMenuButton({ className, ...start }: SplitPaneStart & { className?: string }) {
+  const splitTree = useWorkspaceSplitTree(start.workspace);
+  const leafCount = splitTree ? countPaneLeaves(splitTree.root) : 0;
+  return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
@@ -246,92 +333,7 @@ export function SplitPaneMenuButton({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-56">
-        {splitTree !== null && (
-          <>
-            <DropdownMenuLabel className="flex items-center justify-between gap-2">
-              <span>Workbench split</span>
-              <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-                {leafCount} {leafCount === 1 ? "pane" : "panes"}
-              </span>
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        <DropdownMenuLabel>Quick layouts</DropdownMenuLabel>
-        <DropdownMenuItem
-          data-testid="split-preset-2way"
-          onSelect={() =>
-            openSplitPresetLayout(workspace, "2way", {
-              initialKind,
-              initialTitle,
-              initialPayload,
-            })
-          }
-        >
-          <Columns2 className="size-3.5 text-muted-foreground" />
-          <span className="flex-1">2-way split</span>
-          <Kbd>{bindingText("mod+d")}</Kbd>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          data-testid="split-preset-3way"
-          onSelect={() =>
-            openSplitPresetLayout(workspace, "3way", {
-              initialKind,
-              initialTitle,
-              initialPayload,
-              remote,
-            })
-          }
-        >
-          <Columns3 className="size-3.5 text-muted-foreground" />
-          <span className="flex-1">3-way workbench</span>
-          <Kbd>{bindingText("mod+shift+d")}</Kbd>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Split horizontally</DropdownMenuLabel>
-        {presets.map((preset) => (
-          <DropdownMenuItem
-            key={`h-${preset.id}`}
-            data-testid={`split-horizontal-${preset.id}`}
-            onSelect={() => triggerSplit("horizontal", preset)}
-          >
-            <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
-            <span className="flex-1">Split right · {preset.label}</span>
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Split vertically</DropdownMenuLabel>
-        {presets.map((preset) => (
-          <DropdownMenuItem
-            key={`v-${preset.id}`}
-            data-testid={`split-vertical-${preset.id}`}
-            onSelect={() => triggerSplit("vertical", preset)}
-          >
-            <PaneKindIcon kind={preset.kind} swarm={preset.id === "swarm"} className="size-3.5 text-muted-foreground" />
-            <span className="flex-1">Split down · {preset.label}</span>
-          </DropdownMenuItem>
-        ))}
-        {splitTree !== null && (
-          <>
-            <DropdownMenuSeparator />
-            {leafCount > 1 && (
-              <DropdownMenuItem
-                data-testid="split-swap-focused"
-                onSelect={triggerSwapFocused}
-              >
-                <ArrowLeftRight />
-                Swap focused pane
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem
-              data-testid="split-exit-layout"
-              onSelect={() => setWorkspaceSplitTree(workspace, null)}
-            >
-              <X />
-              Exit split layout
-            </DropdownMenuItem>
-          </>
-        )}
+        <SplitPaneMenuItems {...start} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -508,7 +510,7 @@ function SplitPreviewPaneBody({
         <p className="font-medium text-foreground">No live preview open</p>
         <p className="text-2xs text-muted-foreground">
           {remote
-            ? "Open a forwarded port from the side panel to preview this cloud workspace."
+            ? "Open a forwarded port from the right panel to preview this cloud VM."
             : "Launch an embedded preview pane to inspect UI changes alongside your chat."}
         </p>
       </div>
@@ -547,7 +549,7 @@ function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId
       data-testid={`split-swarm-pane-${leaf.id}`}
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
     >
-      <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading swarm board…</div>}>
+      <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading the team…</div>}>
         <LiveSwarmBoard swarmId={boundSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
       </Suspense>
     </div>
@@ -807,7 +809,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         : activeAgentPeer;
       const leafTab = leafAgentPeer?.kind === "agent" ? leafAgentPeer.tab : activeAgentTab;
       const leafOwner = leafAgentPeer ? (row.sessions.find((owner) => owner.id === leafAgentPeer.sessionId) ?? session) : activeAgentOwner;
-      const paneLabel = leaf.title ?? (swarmLeaf ? "Swarm" : defaultPaneTitle(leaf.kind));
+      const paneLabel = leaf.title ?? (swarmLeaf ? "Team" : defaultPaneTitle(leaf.kind));
 
       return (
         <div
@@ -1046,7 +1048,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     setWorkspaceSplitTree(row.workspace, null);
                   }}
-                  className="rounded-full border border-hairline bg-card px-2.5 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="rounded-[8px] border border-hairline bg-card px-2.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Exit split
                 </button>
@@ -1193,7 +1195,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
             <span
               aria-hidden
               className={cn(
-                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full border border-hairline-strong bg-popover opacity-0 shadow-surface",
+                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover opacity-0 shadow-surface",
                 !reducedMotion && "transition-opacity duration-150",
                 resizing !== null
                   ? "border-accent bg-accent opacity-100"
@@ -1255,14 +1257,14 @@ function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: s
       >
         <SquareTerminal className="size-4 text-faint" aria-hidden />
         <p className="font-medium text-foreground">
-          {cloud.comingUp ? "Workspace is starting" : cloud.asleep ? "Workspace is asleep" : "Terminal disconnected"}
+          {cloud.comingUp ? "VM is starting" : cloud.asleep ? "VM is asleep" : "Terminal disconnected"}
         </p>
         <p className="max-w-64 text-2xs text-muted-foreground">
           {cloud.comingUp
             ? "The terminal reconnects once it runs."
             : cloud.asleep
-            ? "This workspace is stopped. Wake it or send a message to reconnect the terminal."
-            : "Reconnecting to the cloud workspace terminal…"}
+            ? "This VM is stopped. Wake it or send a message to reconnect the terminal."
+            : "Reconnecting to the cloud VM terminal…"}
         </p>
       </div>
     );

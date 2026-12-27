@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { Check, ChevronRight, Copy, EllipsisVertical, Info, Plus, Trash2 } from "@/icons";
+import { ChevronRight, EllipsisVertical, Info, Plus, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Switch } from "@/components/ui/controls";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { StateWord } from "@/components/ui/page";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { RegisteredSetting } from "@/components/settings/settingsRegistry";
 import { minutesSeconds, useSecondsLeft } from "@/components/pairing/pairingText";
@@ -38,7 +40,7 @@ import { copyText } from "@/lib/clipboard";
 
 const heading = "text-sm font-semibold";
 const card = "flex min-h-14 items-center gap-3 px-4 py-3";
-const iconBox = "grid size-8 shrink-0 place-items-center rounded-md bg-muted";
+const iconBox = "grid size-5 shrink-0 place-items-center";
 
 /**
  * Settings → Machines (PRO-349, screen 21.02): the switch that lets other
@@ -101,8 +103,14 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
   return (
     <div className="flex flex-col" data-testid="machines-settings">
       {showIntroduction && <SettingsDescription section="machines" className="mb-4" />}
-      <section aria-label={ThisComputer}>
-        <h3 className="mb-2 text-xs font-medium text-foreground">{ThisComputer}</h3>
+      <RegisteredSetting setting="machines.yours">
+        <section>
+          <YourMachines onOpen={onOpen} />
+        </section>
+      </RegisteredSetting>
+      <SshFleetSection machineId={view?.status?.machineId ?? null} />
+      <section aria-label={ThisComputer} className="mt-10">
+        <h3 className={cn(heading, "mb-2.5")}>{ThisComputer}</h3>
         <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
           <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
@@ -143,13 +151,6 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
           </div>
         </div>
       </section>
-      <RegisteredSetting setting="machines.yours">
-        <section className="mt-6">
-          <YourMachines onOpen={onOpen} />
-        </section>
-      </RegisteredSetting>
-      <SshFleetSection machineId={view?.status?.machineId ?? null} />
-      <RemoteDevProxySection />
       <RegisteredSetting setting="machines.computers">
         <section className="mt-6">
           <h3 className={heading}>Computers that can operate {thisComputer}</h3>
@@ -157,7 +158,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
           {/* A code is how a computer joins this list, so it is made here: nothing sits between This Mac and Your machines (21.02, PRO-398). */}
           {allow && (
             <RegisteredSetting setting="machines.pairingCode">
-              <div className="mt-2.5 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+              <div className="mt-2.5 border-t border-hairline pt-3.5">
                 <PairingCode />
               </div>
             </RegisteredSetting>
@@ -166,6 +167,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
           <ActivityLog />
         </section>
       </RegisteredSetting>
+      <RemoteDevProxySection />
     </div>
   );
 }
@@ -307,14 +309,14 @@ function PairingCode() {
       </div>
       {live && left > 0 && (
         <div className="grid gap-1.5" data-testid="machine-pairing-code">
-          <code className="block break-all rounded-lg border border-hairline-strong bg-well px-3 py-2 font-mono text-xs leading-[19px]">{live.code}</code>
+          <code className="block break-all rounded-[10px] bg-(--control) px-3 py-2 font-mono text-xs leading-[19px]">{live.code}</code>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>Expires in {minutesSeconds(left)} · works once</span>
             <span className="sr-only" aria-live="polite">
               {left <= 60_000 ? "Pairing code expires in less than a minute." : "Pairing code ready."}
             </span>
             <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void copy()}>
-              {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy code"}
+              <CopySwap copied={copied} /> {copied ? "Copied" : "Copy code"}
             </Button>
           </div>
         </div>
@@ -345,7 +347,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
           <h3 className={heading}>Your machines</h3>
-          <p className={cn(soft, "mt-0.5")}>Computers {thisComputer} can operate. Each one appears as a section in the sidebar.</p>
+          <p className={cn(soft, "mt-0.5")}>Where work can run besides {thisComputer}. Each one is a section in the sidebar.</p>
         </div>
         <Button className="shrink-0" onClick={() => setAdding(true)}>
           <Plus /> Add a machine
@@ -375,7 +377,7 @@ function MachinesFirstRun() {
   const step = "text-xs leading-[18px] text-muted-foreground";
   return (
     <div className="mt-2.5 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5" data-testid="machines-first-run">
-      <p className="text-xs font-medium">No machines yet</p>
+      <p className="text-sm font-medium">No machines yet</p>
       <p className={cn(soft, "mt-0.5")}>Add a Mac, a Windows PC or a Linux server that runs TerminalX. Its sessions run there, and {thisComputer} shows them in the sidebar.</p>
       <ol className="mt-3 grid gap-3" aria-label="How to add a machine">
         <StepRow n={1} title="Get the other computer ready">
@@ -400,7 +402,7 @@ const connectedState = (state: MachineConnectionState) => state.state === "direc
 /** The state beside a machine's name on its card (21.02). */
 function CardState({ state }: { state: MachineConnectionState }) {
   if (state.state === "needsUpdate") {
-    return <span className="inline-flex h-5 items-center rounded bg-warning/12 px-1.5 text-xs font-medium whitespace-nowrap text-warning">Needs update</span>;
+    return <StateWord tone="attention" className="shrink-0">Needs update</StateWord>;
   }
   const label: Record<MachineConnectionState["state"], string> = {
     idle: "Not connected",
@@ -472,15 +474,15 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
         onClick={() => openCloudWorkspace(machineSectionKey(machine.machineId))}
       >
         <span className={iconBox}>
-          <MachineIcon machine={machine} className="size-[15px] text-muted-foreground" />
+          <MachineIcon machine={machine} className="size-4 text-muted-foreground" />
         </span>
         <span className="min-w-0 flex-1">
           <span className={cn("flex min-w-0 items-center gap-2 text-xs font-medium", dim && "text-muted-foreground")}>
-            <span className="truncate">{machine.name}</span>
+            <span className="truncate text-sm">{machine.name}</span>
             <CardState state={shown} />
           </span>
-          <span className="block truncate text-xs text-faint" data-testid="paired-machine-line">{cardLine(machine, shown, running)}</span>
-          {needsUpdate && update.note && <span className="block truncate text-xs text-faint" data-testid="paired-machine-update-note">{update.note}</span>}
+          <span className="block truncate text-xs text-muted-foreground" data-testid="paired-machine-line">{cardLine(machine, shown, running)}</span>
+          {needsUpdate && update.note && <span className="block truncate text-xs text-muted-foreground" data-testid="paired-machine-update-note">{update.note}</span>}
         </span>
         {label && <span className="shrink-0 font-mono text-xs text-faint">{label}</span>}
         <ChevronRight className="size-3.5 shrink-0 text-faint" aria-hidden />
@@ -555,29 +557,23 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
   return (
     <li className={cn(card, "flex-wrap sm:flex-nowrap", confirming && "sm:flex-wrap")} data-testid="operating-computer">
       <span className={iconBox}>
-        <PlatformIcon platform={computer.platform} className="size-[15px] text-muted-foreground" />
+        <PlatformIcon platform={computer.platform} className="size-4 text-muted-foreground" />
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
-          <span className="truncate">{computer.label}</span>
+          <span className="truncate text-sm">{computer.label}</span>
           {computer.connected && !held && (
-            <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-add" data-testid="computer-connected">
-              <span className="size-1.5 rounded-full bg-add" aria-hidden />
-              Connected now
-            </span>
+            <span data-testid="computer-connected"><StateWord tone="done">Connected now</StateWord></span>
           )}
           {held && (
-            <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-warning" data-testid="computer-disconnected">
-              <span className="size-1.5 rounded-full bg-warning" aria-hidden />
-              Disconnected
-            </span>
+            <span data-testid="computer-disconnected"><StateWord tone="attention">Disconnected</StateWord></span>
           )}
         </div>
-        <div className="truncate text-xs text-faint">{computerLine(computer)}</div>
+        <div className="truncate text-xs text-muted-foreground">{computerLine(computer)}</div>
       </div>
       {label && <span className="shrink-0 font-mono text-xs text-faint">{label}</span>}
       {confirming ? (
-        <div className="flex w-full flex-wrap items-center gap-2 pb-1 pl-11" role="group" aria-label={`Revoke ${computer.label}`}>
+        <div className="flex w-full flex-wrap items-center gap-2 pb-1 pl-8" role="group" aria-label={`Revoke ${computer.label}`}>
           <span className="mr-auto min-w-0 text-xs text-muted-foreground">
             Ends {computer.label}’s credential and closes its connection. It does not undo what it already did on {thisComputer}.
           </span>
@@ -604,7 +600,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
               </Button>
             )
           )}
-          <Button size="sm" variant="ghost" className="shrink-0 text-xs text-destructive hover:text-destructive" disabled={busy} onClick={() => setConfirming(true)}>
+          <Button size="sm" variant="ghost" className="shrink-0" disabled={busy} onClick={() => setConfirming(true)}>
             Revoke
           </Button>
         </>
@@ -686,8 +682,8 @@ function ActivityLog() {
 
   return (
     <div className="mt-5" data-testid="machine-activity">
-      <h4 className="text-xs font-medium">Activity</h4>
-      <p className={cn(soft, "mt-0.5")}>Connections, sessions and terminals opened, and changes to access, with the computer and the time. Never what was typed or a file’s contents. The last 200 are kept.</p>
+      <h4 className="text-sm font-medium">What they did</h4>
+      <p className={cn(soft, "mt-0.5")}>The last 200 connections, sessions, terminals and changes to access. Never what was typed or what a file holds.</p>
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       {entries && entries.length === 0 && !error && <p className="mt-2 text-xs text-faint">Nothing yet.</p>}
       {entries && entries.length > 0 && (

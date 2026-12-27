@@ -240,16 +240,16 @@ try {
       readySelector: '[role="dialog"][aria-label="Settings"]',
       viewport: { width: 1024, height: 700 },
       arrangeFn: async (page) => {
-        const swarmTab = page.getByRole("tab", { name: "Swarm", exact: true });
+        const swarmTab = page.getByRole("tab", { name: "Agent teams", exact: true });
         if ((await swarmTab.count()) > 0) {
           await swarmTab.first().click();
           await page.locator('[data-testid="swarm-settings"]').waitFor({ timeout: 10_000 });
         }
       },
       assertFn: async (page) => {
-        check((await page.locator('[data-testid="swarm-settings"]').count()) === 1, "expected Models -> Swarm settings section visible");
+        check((await page.locator('[data-testid="swarm-settings"]').count()) === 1, "expected Models -> Team settings section visible");
         const txt = await page.locator('[data-testid="swarm-settings"]').textContent();
-        check(txt?.includes("Default Swarm mode for new sessions"), "expected Swarm defaults inside Settings -> Models -> Swarm");
+        check(txt?.includes("Start new sessions as a team"), "expected Swarm defaults inside Settings -> Models -> Swarm");
       },
     },
     {
@@ -267,8 +267,8 @@ try {
         const grid = page.locator('#settings-search-results');
         check((await grid.count()) === 1, "expected settings search results for 'swarm'");
         const text = await grid.textContent();
-        check(text?.includes("Default Swarm mode for new sessions"), "expected swarm.enabledByDefault in search results");
-        check(text?.includes("Swarm"), "expected repositories.swarm or Swarm section in search results");
+        check(text?.includes("Start new sessions as a team"), "expected swarm.enabledByDefault in search results");
+        check(text?.includes("Agent teams"), "expected repositories.swarm or the Agent teams section in search results");
       },
     },
     {
@@ -312,7 +312,7 @@ try {
           }
           await swarmOpt.scrollIntoViewIfNeeded();
         } else {
-          const bypass = page.getByText("Bypass permissions").first();
+          const bypass = page.getByText("Full access").first();
           if ((await bypass.count()) > 0) await bypass.scrollIntoViewIfNeeded();
         }
       },
@@ -320,8 +320,8 @@ try {
         check((await page.locator('[data-testid="new-session-swarm-config"]').count()) === 0, "expected new-session-swarm-config removed from toolbar (#1965)");
         check((await page.locator('[data-testid="swarm-config-trigger"]').count()) === 0, "expected swarm-config-trigger removed from toolbar (#1965)");
         const swarmOpt = page.locator('[data-testid="new-session-option-swarm"]');
-        check((await swarmOpt.count()) === 1, "expected Swarm mode toggle inside New Session + menu");
-        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected Swarm mode active after toggle");
+        check((await swarmOpt.count()) === 1, "expected Team mode toggle inside New session + menu");
+        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected Team mode active after toggle");
       },
     },
   ];

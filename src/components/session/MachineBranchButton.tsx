@@ -10,6 +10,8 @@ import { DiffStats } from "@/components/changes/FileDiff";
 import { isMac, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { BRANCH_ACTIONS, BRANCH_STATES, type BranchAction } from "@/lib/branchStep";
+import { fixChecksLabel, noteBranchStep } from "@/lib/branchStepView";
+import { isFailingCheck } from "@/lib/checks";
 import { currentMergeMethod, noteMerge, type MergeMethod } from "@/lib/mergeMethods";
 import { openWorkspaceDelete } from "@/lib/dialogs";
 import type { GitSource } from "@/lib/gitSource";
@@ -255,9 +257,12 @@ interface Pending { action: BranchAction; expected: MachineBranchSnapshot; sourc
  * The header's branch actions for a session on a paired machine (21.08):
  * the branch's diff size, and the same split button as a local session's, whose
  * actions run on the machine through its `git/1` with the machine's Git
- * sign-in. Commits carry this computer's Git identity, as in Changes.
+ * sign-in. Commits carry this computer's Git identity, as in Changes. The Changes
+ * view says and presses the same step (branchStepView). `keysOnly` leaves the
+ * header without a button: the step is then in Changes and on its shortcuts. A cloud
+ * workspace's session is the same, through its own runtime.
  */
-export function MachineBranchButton({ branch, workspace }: { branch: MachineBranch; workspace?: RemovableWorkspace }) {
+export function MachineBranchButton({ branch, workspace, keysOnly = false }: { branch: MachineBranch; workspace?: RemovableWorkspace; keysOnly?: boolean }) {
   const { session, backend, gitSource: source, machineName, tabId } = branch.input;
   const { snapshot, error: readError, refreshing, refresh, working, agent: agentRun, agentDone } = branch;
   const [running, setRunning] = useState<string | null>(null);
@@ -406,15 +411,56 @@ export function MachineBranchButton({ branch, workspace }: { branch: MachineBran
   useShortcut("git.fixChecks", shortcuts.fixChecks);
   useShortcut("git.merge", shortcuts.merge);
 
+  const action = state?.action ?? null;
+  const canStep = !!action && enabled(action) && !pending;
+  const shownState = working ? "agentWorking" as const : snapshot?.state;
+  const failing = snapshot?.state === "checksFailing" && !working ? new Set(snapshot.pr?.checks?.filter(isFailingCheck).map((check) => check.name)).size : 0;
+  const stepLabel = running ?? (failing ? fixChecksLabel(failing) : state?.label ?? "");
+  useEffect(() => {
+    if (!snapshot || readError || !shownState || shownState === "hidden") { noteBranchStep(session.id, null); return; }
+    noteBranchStep(session.id, {
+      state: shownState, snapshot, place: machineName, label: stepLabel, action, enabled: canStep, busy: !!running, error, notice,
+      run: () => { if (action) void latest.current.prepare(action); },
+    });
+  }, [session.id, snapshot, readError, shownState, machineName, stepLabel, action, canStep, running, error, notice]);
+  useEffect(() => () => noteBranchStep(session.id, null), [session.id]);
+
   const failure = error ?? readError;
   const hasGitFeedback = !!(failure || running || pending);
   const showGitStep = !!snapshot && (snapshot.state !== "merged" || hasGitFeedback);
-  if (!showGitStep && !workspace && !hasGitFeedback) return null;
+  if (keysOnly ? !pending : !showGitStep && !workspace && !hasGitFeedback) return null;
   const where = `Runs on ${machineName} with its Git sign-in.`;
   const tooltip = snapshot
     ? `${state?.detail}. Base: ${snapshot.base}. ${where}${snapshot.state === "behind" ? (snapshot.pullNeedsAgent ? (snapshot.behindUpstream ? " The agent preserves uncommitted work while pulling." : " The agent merges the latest base into this branch.") : " Pull fast-forwards from the upstream branch.") : ""}${canWrite ? "" : " You may only read this machine's Git."}`
     : "Reading branch status";
   const needsMessage = pending?.action === "commitPush" || pending?.action === "createPr";
+  const question = (
+      <Dialog open={!!pending} onOpenChange={(open) => { if (!open) setPending(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{pending ? BRANCH_ACTIONS[pending.action].label : "Git action"}</DialogTitle>
+            <DialogDescription>
+              {pending?.action === "commitPush" ? `Commit all staged, unstaged and new files in this checkout on ${machineName}, then push to origin. ` : null}
+              {pending?.action === "createPr" ? `Push ${pending.expected.branch} and open a pull request into ${pending.expected.base}. ` : null}
+              {pending?.action === "merge" ? `Merge #${pending.expected.pr?.number} into ${pending.expected.base} using ${pending.method}. ` : null}
+              {pending?.action === "push" ? `Push ${pending.expected.branch} to origin. ` : null}
+              {where}
+            </DialogDescription>
+          </DialogHeader>
+          {needsMessage && <label className="block text-sm font-medium">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="tx-field mt-1.5 h-9 w-full rounded-[10px] bg-transparent px-3 text-sm font-normal outline-none" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
+          {pending?.action === "createPr" && <label className="mt-3 block text-sm font-medium">Description<textarea className="tx-field mt-1.5 min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 text-sm font-normal outline-none" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
+            <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => {
+              if (!pending) return;
+              if (BRANCH_ACTIONS[pending.action].publishes) approved.current.add(pending.expected.branch);
+              void run(pending, { message, body });
+            }}>{pending ? BRANCH_ACTIONS[pending.action].label : "Continue"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+  );
+  if (keysOnly) return question;
   return (
     <div className="flex min-w-0 items-center gap-2" data-testid="machine-branch-button">
       {(showGitStep || workspace) && <div className="flex shrink-0 items-center">
@@ -445,30 +491,7 @@ export function MachineBranchButton({ branch, workspace }: { branch: MachineBran
       </div>}
       {failure ? <span role="alert" className="max-w-48 truncate text-xs text-destructive" title={failure}>{failure}</span>
         : notice && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={notice}>{notice}</span>}
-      <Dialog open={!!pending} onOpenChange={(open) => { if (!open) setPending(null); }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{pending ? BRANCH_ACTIONS[pending.action].label : "Git action"}</DialogTitle>
-            <DialogDescription>
-              {pending?.action === "commitPush" ? `Commit all staged, unstaged and new files in this checkout on ${machineName}, then push to origin. ` : null}
-              {pending?.action === "createPr" ? `Push ${pending.expected.branch} and open a pull request into ${pending.expected.base}. ` : null}
-              {pending?.action === "merge" ? `Merge #${pending.expected.pr?.number} into ${pending.expected.base} using ${pending.method}. ` : null}
-              {pending?.action === "push" ? `Push ${pending.expected.branch} to origin. ` : null}
-              {where}
-            </DialogDescription>
-          </DialogHeader>
-          {needsMessage && <label className="block text-sm">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="mt-1 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
-          {pending?.action === "createPr" && <label className="mt-3 block text-sm">Description<textarea className="mt-1 min-h-24 w-full rounded-md border border-hairline bg-transparent px-3 py-2" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
-            <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => {
-              if (!pending) return;
-              if (BRANCH_ACTIONS[pending.action].publishes) approved.current.add(pending.expected.branch);
-              void run(pending, { message, body });
-            }}>{pending ? BRANCH_ACTIONS[pending.action].label : "Continue"}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {question}
     </div>
   );
 }

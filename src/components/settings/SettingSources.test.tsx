@@ -44,59 +44,41 @@ async function boot() {
 }
 const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { button: 0, ctrlKey: false, pointerType: "mouse" });
 
-it("shows the selected value beside a row's title only while the user file sets its key", async () => {
-  file.setKeys = ["preferences.linkActions", "preferences.fontScale"];
-  file.preferences = { linkActions: true, fontScale: "lg" };
+it("marks a row that is not at its default with a dot and offers Reset there, and says nothing about the others", async () => {
+  // websiteLinks is in the file, but at its default: writing a default down changes nothing for the person.
+  file.setKeys = ["preferences.linkActions", "preferences.linkBrowser"];
+  file.preferences = { linkActions: false, linkBrowser: "ask" };
   await boot();
   const { RegisteredSetting } = await import("./settingsRegistry");
-  const { Segmented, Switch } = await import("@/components/ui/controls");
-  const { rerender } = render(
-    <>
-      <RegisteredSetting setting="general.linkActions" control={<Switch checked={true} onCheckedChange={() => {}} />} />
-      <RegisteredSetting setting="general.websiteLinks" control={<span />} />
-      <RegisteredSetting
-        setting="general.textSize"
-        control={
-          <Segmented
-            aria-label="Text size"
-            value="lg"
-            onChange={() => {}}
-            options={[
-              { value: "sm", label: "Small" },
-              { value: "md", label: "Default" },
-              { value: "lg", label: "Large" },
-            ]}
-          />
-        }
-      />
-    </>,
-  );
-  const set = screen.getByText("Link actions").closest("[data-setting-id]") as HTMLElement;
-  const unset = screen.getByText("Website links").closest("[data-setting-id]") as HTMLElement;
-  const textSize = screen.getByText("Text size").closest("[data-setting-id]") as HTMLElement;
-  expect(set.querySelector('[data-source-badge="yours"]')?.textContent).toBe("On");
-  expect(unset.querySelector('[data-source-badge="yours"]')).toBeNull();
-  expect(textSize.querySelector('[data-source-badge="yours"]')?.textContent).toBe("Large");
-  expect(screen.queryByText("Your value")).toBeNull();
+  render(<>
+    <RegisteredSetting setting="general.linkActions" control={<span />} />
+    <RegisteredSetting setting="general.websiteLinks" control={<span />} />
+    <RegisteredSetting setting="general.textSize" control={<span />} />
+  </>);
+  const row = (id: string) => document.querySelector<HTMLElement>(`[data-setting-id="${id}"]`)!;
+  expect(within(row("general.linkActions")).getByRole("img", { name: "Changed from the default" })).toBeTruthy();
+  expect(within(row("general.websiteLinks")).queryByRole("img", { name: "Changed from the default" })).toBeNull();
+  expect(within(row("general.textSize")).queryByRole("img", { name: "Changed from the default" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: /^Reset / })).toHaveLength(1);
+  fireEvent.click(within(row("general.linkActions")).getByRole("button", { name: "Reset Offer both browsers on every link" }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("reset_user_setting", { key: "preferences.linkActions" }));
+  await waitFor(() => expect(document.querySelector("[data-setting-changed]")).toBeNull());
+});
 
-  rerender(
-    <RegisteredSetting
-      setting="general.textSize"
-      control={
-        <Segmented
-          aria-label="Text size"
-          value="sm"
-          onChange={() => {}}
-          options={[
-            { value: "sm", label: "Small" },
-            { value: "md", label: "Default" },
-            { value: "lg", label: "Large" },
-          ]}
-        />
-      }
-    />,
-  );
-  expect(screen.getByText("Text size").closest("[data-setting-id]")?.querySelector('[data-source-badge="yours"]')?.textContent).toBe("Small");
+it("says Saved on the row that was changed, once the file holds it, and not after an edit made elsewhere", async () => {
+  await boot();
+  const { RegisteredSetting } = await import("./settingsRegistry");
+  render(<RegisteredSetting setting="general.linkActions" control={<button>Switch</button>} />);
+  expect(document.querySelector("[data-setting-saved]")).toBeNull();
+  file = { ...file, setKeys: ["preferences.linkActions"], preferences: { linkActions: false } };
+  await act(async () => mocks.listeners.get("settings_file_changed")!());
+  await waitFor(() => expect(document.querySelector("[data-setting-changed]")).toBeTruthy());
+  expect(document.querySelector("[data-setting-saved]")).toBeNull();
+
+  screen.getByRole("button", { name: "Switch" }).focus();
+  file = { ...file, setKeys: [], preferences: {} };
+  await act(async () => mocks.listeners.get("settings_file_changed")!());
+  await waitFor(() => expect(document.querySelector("[data-setting-saved]")?.textContent).toBe("Saved"));
 });
 
 it("Reset to default removes the row's key with reset_user_setting, and is disabled when the key is not set", async () => {
@@ -105,7 +87,7 @@ it("Reset to default removes the row's key with reset_user_setting, and is disab
   const { RegisteredSetting } = await import("./settingsRegistry");
   render(<><RegisteredSetting setting="general.linkActions" control={<span />} /><RegisteredSetting setting="general.websiteLinks" control={<span />} /></>);
 
-  mouseClick(screen.getByRole("button", { name: "Actions for Website links" }));
+  mouseClick(screen.getByRole("button", { name: "Actions for Open website links in" }));
   let menu = await screen.findByRole("menu");
   expect(within(menu).getByRole("menuitem", { name: "Reset to default" }).getAttribute("aria-disabled")).toBe("true");
   fireEvent.keyDown(menu, { key: "Escape" });
@@ -113,7 +95,7 @@ it("Reset to default removes the row's key with reset_user_setting, and is disab
 
   // PRO-374: one “…” per row, holding Reset to default (with the default), Copy setting link, Save for this project… and Saved in.
   expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(2);
-  mouseClick(screen.getByRole("button", { name: "Actions for Link actions" }));
+  mouseClick(screen.getByRole("button", { name: "Actions for Offer both browsers on every link" }));
   menu = await screen.findByRole("menu");
   expect(menu.textContent).toContain("Saved in ~/.raccoon/settings.json");
   expect(within(menu).getByRole("menuitem", { name: "Reset to default" }).textContent).toContain("On");
@@ -123,7 +105,7 @@ it("Reset to default removes the row's key with reset_user_setting, and is disab
   expect(project.textContent).toContain("This setting is per person only");
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Reset to default" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("reset_user_setting", { key: "preferences.linkActions" }));
-  await waitFor(() => expect(document.querySelector('[data-source-badge="yours"]')).toBeNull());
+  await waitFor(() => expect(document.querySelector("[data-setting-changed]")).toBeNull());
 });
 
 it("Open personal settings.json opens the user file, names its broken line, and opens it in a chosen editor", async () => {

@@ -13,7 +13,7 @@ export const organizationDeletionText = {
   title: "Delete organization",
   start: "Delete organization…",
   warning: (name: string) =>
-    `Permanently delete ${name}. Members will lose access. This cannot be undone. This also deletes cloud resources, including private and archived workspaces.`,
+    `Permanently delete ${name}. Members will lose access. This cannot be undone. This also deletes cloud resources, including private and archived VMs.`,
   pending: "Deletion requested. Cloud cleanup is running in the background. The organization will be deleted when cleanup finishes.",
   prompt: "Type this name to confirm deletion:",
   inputLabel: "Organization name to delete",

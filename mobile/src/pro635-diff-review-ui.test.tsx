@@ -398,7 +398,7 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
         }),
       );
       expect(container.textContent).toContain("Use a descriptive constant name");
-      expect(container.textContent).toContain("Review Comments (1)");
+      expect(container.textContent).toContain("Review comments (1)");
     });
 
     // Edit inline comment
@@ -450,8 +450,7 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
     });
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain("1 / 2 reviewed");
-      expect(container.textContent).toContain("(50%)");
+      expect(container.textContent).toContain("1 of 2 reviewed");
     });
 
     // Hide reviewed files removes src/app.ts from visible list
@@ -469,7 +468,7 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
       expect(hostApi.reviewSetFileReviewed).toHaveBeenCalledWith(
         expect.objectContaining({ path: "src/helper.ts", reviewed: true }),
       );
-      expect(container.textContent).toContain("2 / 2 reviewed");
+      expect(container.textContent).toContain("All reviewed");
     });
   });
 
@@ -536,7 +535,7 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
     expect(hostApi.fsWrite).toHaveBeenCalledTimes(2);
   });
 
-  it("supports Worktree Files + menu (New File / New Folder) and row actions (Rename, Share, Delete)", async () => {
+  it("supports Worktree Files + menu (New file / New folder) and row actions (Rename, Share, Delete)", async () => {
     const { client } = makeWorkspaceClient();
     const hostApi = makeReviewHostApi();
 
@@ -560,7 +559,7 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
       expect(button("Actions for app.ts")).toBeDefined();
     });
 
-    // Create New File via + menu (rejects traversal first)
+    // Create New file via + menu (rejects traversal first)
     await act(async () => button("New file or folder")!.click());
     await setTextareaValue(textareaByLabel("New file path")!, "../escape.ts");
     await act(async () => button("Create file")!.click());
@@ -574,9 +573,9 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
       expect.objectContaining({ path: "notes.ts", expectedMtimeMs: null }),
     );
 
-    // Create New Folder via + menu
+    // Create New folder via + menu
     await act(async () => button("New file or folder")!.click());
-    await act(async () => button("New Folder")!.click());
+    await act(async () => button("New folder")!.click());
     await setTextareaValue(textareaByLabel("New folder path")!, "utils");
     await act(async () => button("Create folder")!.click());
     expect(hostApi.fsMkdir).toHaveBeenCalledWith(expect.objectContaining({ path: "utils", recursive: true }));
@@ -643,7 +642,7 @@ describe("PRO-635 Inline Diff Comments, Reviewed-Files Tracking & Worktree File 
     });
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain("Review Comments (1)");
+      expect(container.textContent).toContain("Review comments (1)");
       expect(container.textContent).toContain("View only");
     });
 

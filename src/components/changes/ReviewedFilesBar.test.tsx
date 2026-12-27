@@ -62,7 +62,7 @@ describe("ReviewedFilesBar & FileReviewedToggle", () => {
     );
 
     expect(screen.getByTestId("stale-badge-src/app.ts").textContent).toContain(
-      "Modified since review",
+      "Changed since",
     );
     const checkbox = screen.getByRole("checkbox", { name: "Mark src/app.ts as reviewed" });
     expect(checkbox).toHaveProperty("checked", false);

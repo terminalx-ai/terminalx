@@ -317,7 +317,7 @@ describe("PRO-549: phone launch to second conversation and added agent tab", () 
       await oldRuntime.session.start();
       await waitFor(() => expect(oldRuntime.session.getSnapshot().connection.state).toBe("connected"));
       expect(oldRuntime.session.getSnapshot().startOffer).toBe("old");
-      expect(START_WORDS.old).toBe("This workspace needs a newer runtime before a phone can start a conversation. Stop it and start it again.");
+      expect(START_WORDS.old).toBe("This VM needs a newer runtime before a phone can start a conversation. Stop it and start it again.");
     } finally {
       oldRuntime.session.close();
     }
@@ -325,7 +325,7 @@ describe("PRO-549: phone launch to second conversation and added agent tab", () 
     // Mailbox `tab-unknown` rejection maps to clear user-facing wording on the phone.
     expect(outboxLine({ state: "rejected", category: "tab-unknown" } as never)).toEqual({
       tone: "warn",
-      text: "Not sent: this agent tab is no longer in the workspace.",
+      text: "Not sent: this agent tab is no longer in the VM.",
     });
   });
 });

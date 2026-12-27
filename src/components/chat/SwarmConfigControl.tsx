@@ -29,7 +29,7 @@ import {
 } from "@/lib/swarmClient";
 
 const WORKSPACE_OPTIONS: readonly { value: SwarmWorkspaceMode; label: string }[] = [
-  { value: "inherit", label: "Coordinator" },
+  { value: "inherit", label: "Main agent" },
   { value: "share", label: "Same checkout" },
   { value: "branch", label: "Branch worktree" },
 ];
@@ -156,9 +156,9 @@ export function SwarmConfigControl({
         : "coordinator";
   const summaryLabel = resolved.enabled
     ? narrow
-      ? "Swarm"
-      : `Swarm · ${resolved.workers ? `${resolved.workers}w` : "Auto"} · ${compactWorkspace}`
-    : "Swarm";
+      ? "Team"
+      : `Team · ${resolved.workers ? `${resolved.workers}w` : "Auto"} · ${compactWorkspace}`
+    : "Team";
 
   const coordSource =
     resolved.sources.coordinatorModel !== "builtin"
@@ -254,7 +254,7 @@ export function SwarmConfigControl({
         }
       }}
     >
-      <WithTooltip label={resolved.enabled ? `Swarm mode active (${summaryLabel})` : "Configure persistent Swarm mode"}>
+      <WithTooltip label={resolved.enabled ? `Tasks are split between several agents (${summaryLabel})` : "Split every task between several agents"}>
         <PopoverTrigger asChild>
           <Button
             type="button"
@@ -264,7 +264,7 @@ export function SwarmConfigControl({
             data-testid={testId}
             aria-pressed={resolved.enabled}
             className={cn(
-              "h-7 max-w-[200px] gap-1.5 rounded-full px-2 text-xs font-medium transition-colors",
+              "h-7 max-w-[200px] gap-1.5 rounded-[9px] px-2 text-xs font-medium transition-colors",
               resolved.enabled
                 ? "bg-accent/15 text-accent hover:bg-accent/20"
                 : "text-muted-foreground hover:text-foreground",
@@ -278,7 +278,7 @@ export function SwarmConfigControl({
       </WithTooltip>
 
       <PopoverContent
-        label="Swarm settings"
+        label="Team settings"
         className="w-80 space-y-3 text-xs"
         onInteractOutside={keepOpenForDialog}
         onPointerDownOutside={keepOpenForDialog}
@@ -290,7 +290,7 @@ export function SwarmConfigControl({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="font-medium text-foreground">Run consecutive tasks as Swarm</div>
+            <div className="font-medium text-foreground">Split every task between several agents</div>
             <div className="text-2xs text-muted-foreground">
               {enabledScopeCopy(resolved.enabled, resolved.sources.enabled)}
             </div>
@@ -299,7 +299,7 @@ export function SwarmConfigControl({
             ref={enableSwitchRef}
             size="sm"
             data-testid="swarm-config-enabled-switch"
-            aria-label="Run consecutive tasks as Swarm"
+            aria-label="Split every task between several agents"
             checked={resolved.enabled}
             onCheckedChange={(checked) => setSwarmStickyConfig(scopeKey, { enabled: checked }, remoteTarget)}
           />
@@ -310,19 +310,19 @@ export function SwarmConfigControl({
             data-testid="swarm-config-remote-fallback-notice"
             className="rounded-md border border-hairline bg-well px-2.5 py-1.5 text-2xs text-muted-foreground"
           >
-            This remote runtime does not advertise live Swarm support yet; preferences are preserved locally until the runtime is updated.
+            TerminalX on this machine is too old for teams. Your choices are kept here until it is updated.
           </div>
         )}
 
         <div className="grid grid-cols-2 gap-2">
           <label className="flex flex-col gap-1">
             <span className="flex items-center justify-between text-2xs text-muted-foreground">
-              <span>Workers</span>
+              <span>Agents</span>
               <span>{sourceBadge(resolved.sources.workers)}</span>
             </span>
             <select
               data-testid="swarm-config-workers"
-              aria-label="Swarm workers"
+              aria-label="Agents in the team"
               className={selectClass}
               value={resolved.workers === null ? "" : String(resolved.workers)}
               onChange={(e) => {
@@ -352,7 +352,7 @@ export function SwarmConfigControl({
             </span>
             <select
               data-testid="swarm-config-workspace"
-              aria-label="Swarm worker workspace"
+              aria-label="Where agents change files"
               className={selectClass}
               value={resolved.workspaceMode}
               onChange={(e) =>
@@ -376,12 +376,12 @@ export function SwarmConfigControl({
 
         <div className="flex flex-col gap-1">
           <span className="flex items-center justify-between text-2xs text-muted-foreground">
-            <span>Coordinator model</span>
+            <span>Main agent’s model</span>
             <span>{sourceBadge(coordSource)}</span>
           </span>
           <ModelSelectionDialog
             compact
-            label="Swarm coordinator model"
+            label="Main agent’s model"
             placeholder="Inherit active tab"
             inheritLabel="Inherit"
             testId="swarm-config-coordinator-model"
@@ -406,13 +406,13 @@ export function SwarmConfigControl({
 
         <div className="flex flex-col gap-1">
           <span className="flex items-center justify-between text-2xs text-muted-foreground">
-            <span>Worker model</span>
+            <span>Other agents’ model</span>
             <span>{sourceBadge(workerSource)}</span>
           </span>
           <ModelSelectionDialog
             compact
-            label="Swarm worker model"
-            placeholder="Inherit coordinator"
+            label="Other agents’ model"
+            placeholder="Same as the main agent"
             inheritLabel="Inherit"
             testId="swarm-config-worker-model"
             value={{
@@ -441,7 +441,7 @@ export function SwarmConfigControl({
           </span>
           <select
             data-testid="swarm-config-target"
-            aria-label="Swarm target device"
+            aria-label="Where the team runs"
             className={cn(selectClass, "w-full")}
             value={currentTargetToken}
             onChange={(e) => {

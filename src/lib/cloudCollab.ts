@@ -139,11 +139,11 @@ export function dropCollabIn(orgId: string) {
 }
 
 /** What a composer says to someone the workspace is shared with as a viewer. */
-export const VIEWER_REASON = "You can view this workspace; ask an admin for driver access";
+export const VIEWER_REASON = "You can view this VM; ask an admin for driver access";
 /** What a composer says to a member the workspace is not shared with. */
-export const NOT_SHARED_REASON = "This workspace has not been shared with you. Ask an organization admin or its creator to share it.";
+export const NOT_SHARED_REASON = "This VM has not been shared with you. Ask an organization admin or its creator to share it.";
 /** Shown on the model, effort and mode pickers to someone who may not change them (review M1). */
-export const SETTINGS_LOCKED_REASON = "Only a workspace admin or someone who can approve permissions changes the model, effort or permission mode";
+export const SETTINGS_LOCKED_REASON = "Only a VM admin or someone who can approve permissions changes the model, effort or permission mode";
 /**
  * Shown in an agent tab's terminal view (PRO-86) to a driver who may not
  * approve: the agent's own screen answers its permission prompts and changes
@@ -157,13 +157,13 @@ export const APPROVE_BLOCKED_REASON = "Waiting for someone who can approve";
 /** Shown when a setting change was dropped because this person may no longer change settings (the receipt's `settingsIgnored`). */
 export const SETTINGS_IGNORED_REASON = "Your model, effort or mode change was not applied: you can no longer approve permissions";
 /** Why someone who does not manage a workspace cannot switch it between private and organization-visible (PRO-73: its creator and owners and admins manage it). */
-export const VISIBILITY_ADMIN_REASON = "Only this workspace's creator or an organization owner or admin can change whether it is private or visible to the organization";
+export const VISIBILITY_ADMIN_REASON = "Only this VM's creator or an organization owner or admin can change whether it is private or visible to the organization";
 /** Shown to an approver whose connection cannot change a tab's settings live: they ride with the next message. */
 export const SETTINGS_WITH_NEXT_MESSAGE = "Model, effort and mode changes apply with your next message";
 /** The lock pane of someone whose access ended while they had the session, or who had it before. */
-export const ACCESS_REMOVED_TITLE = "Your access to this workspace was removed.";
+export const ACCESS_REMOVED_TITLE = "Your access to this VM was removed.";
 /** Why Stop, Resume, Archive and Delete are not offered: the API keeps them for whoever manages the workspace, its creator and owners and admins (PRO-73). */
-export const LIFECYCLE_ADMIN_REASON = "Only this workspace's creator or an organization owner or admin can stop, archive or delete it";
+export const LIFECYCLE_ADMIN_REASON = "Only this VM's creator or an organization owner or admin can stop, archive or delete it";
 /**
  * Why a member is not offered a new cloud session, against a server from
  * before PRO-73 only: there, creating a workspace is an owner's or admin's.
@@ -171,7 +171,7 @@ export const LIFECYCLE_ADMIN_REASON = "Only this workspace's creator or an organ
  */
 export const NEW_SESSION_ADMIN_REASON = "Only an organization owner or admin can start a new cloud session";
 /** Why a member is not offered "New cloud workspace…" against such a server: the same rule as a new session, which is what creates one. */
-export const NEW_WORKSPACE_ADMIN_REASON = "Only an organization owner or admin can create a cloud workspace";
+export const NEW_WORKSPACE_ADMIN_REASON = "Only an organization owner or admin can create a cloud VM";
 
 /**
  * What the API lets this person do to a workspace as a whole, from the
@@ -448,7 +448,7 @@ const INPUT_REFUSALS: Record<string, string> = {
   // For everyone: a slash or `!` command is not queued behind a running turn.
   "command-not-queued": "Not sent: a turn is running. Send this command when it has ended.",
   // For everyone (PRO-22): the message names an image the runtime does not hold.
-  "attachment-missing": "Not sent: an image of this message did not reach the workspace. Attach it and send again.",
+  "attachment-missing": "Not sent: an image of this message did not reach the VM. Attach it and send again.",
 };
 
 /**

@@ -52,13 +52,13 @@ export function ChoiceSheet<T extends string>({ visible, title, detail, choices,
 // 22.07 frame 5's sizes: the machine menu's sheet (26 pt corners, the grabber 14 pt above the title), 50 pt rows of 16 pt words.
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.6)" },
-  sheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, borderCurve: "continuous", borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10, gap: 12, maxHeight: "75%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, borderCurve: "continuous", borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10, gap: 12, maxHeight: "75%" },
   grabber: { alignSelf: "center", width: 38, height: 5, borderRadius: 3, marginBottom: 2 },
   heading: { gap: 2 },
   title: { fontSize: 17, fontWeight: "600" },
   detail: { fontSize: 13, lineHeight: 18 },
   scroll: { flexGrow: 0 },
-  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   row: { minHeight: 50, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 12 },
   label: { flex: 1, fontSize: 16 },
 });

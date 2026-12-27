@@ -1,9 +1,9 @@
+import { midSentence } from "@/lib/midSentence";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Archive, Check, Clock, GitBranch, Pause, Trash2 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox, Segmented } from "@/components/ui/controls";
+import { Facts, StateWord } from "@/components/ui/page";
 import { api, type CloudWorkspaceDisposition, type CloudWorkspaceListItem, type CloudWorkspaceOperation, type CloudWorkspaceSnapshot } from "@/lib/api";
 import {
   checkRuntime,
@@ -50,6 +50,12 @@ export function actionsFor(item: CloudWorkspaceListItem): LifecycleAction[] {
 }
 
 const LABELS: Record<LifecycleAction, string> = { stop: "Stop", archive: "Archive", delete: "Delete" };
+/** What each of the three comes to, in one sentence. */
+const SAID: Record<LifecycleAction, string> = {
+  stop: "Nothing runs until you wake it. Everything in it is kept.",
+  archive: "Put it away for a while. It can come back until the day below, then it is deleted.",
+  delete: "For good: the machine, its files and its conversations.",
+};
 
 /**
  * Stop, archive or permanently delete a cloud workspace. The three are shown
@@ -214,12 +220,12 @@ export function CloudWorkspaceLifecycleDialog({
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent width="max-w-[34rem]" data-testid="cloud-lifecycle-dialog">
         <DialogHeader>
-          <DialogTitle>{workspace.name}</DialogTitle>
-          <DialogDescription>Choose what happens to this cloud workspace.</DialogDescription>
+          <DialogTitle className="pe-8 text-base font-semibold break-words">{actions.length > 1 ? workspace.name : `${LABELS[action]} ${workspace.name}?`}</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">{SAID[action]}</DialogDescription>
         </DialogHeader>
         {actions.length > 1 && (
           <Segmented
-            className="mt-3"
+            className="mb-4 justify-self-start"
             aria-label="Action"
             value={action}
             onChange={(next) => {
@@ -238,28 +244,24 @@ export function CloudWorkspaceLifecycleDialog({
         />
 
         {action === "archive" && choices.length > 1 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" data-testid="cloud-lifecycle-retention">
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-xs" data-testid="cloud-lifecycle-retention">
             <span className="text-muted-foreground">Keep it for</span>
             <Segmented aria-label="Keep it for" value={String(retentionDays)} onChange={(next) => setChosenDays(Number(next))} options={choices.map((days) => ({ value: String(days), label: daysText(days) }))} />
           </div>
         )}
 
         {destructive && (
-          <section className="mt-3 flex flex-col gap-1.5 rounded-lg bg-well px-3 py-2 text-xs" aria-label="Before this action" data-testid="cloud-lifecycle-facts">
-            {(server === undefined || (runtime === null && server !== undefined)) && (
-              <span className="flex items-center gap-2 text-muted-foreground">
-                <ProcessingMark tone="current" decorative className="size-3.5" /> Checking for running and unpublished work…
-              </span>
-            )}
+          <section className="mt-4 flex flex-col gap-1.5 border-t border-hairline pt-4 text-xs text-muted-foreground" aria-label="Before this action" data-testid="cloud-lifecycle-facts">
+            {(server === undefined || (runtime === null && server !== undefined)) && <StateWord tone="working" live>Checking for running and unpublished work…</StateWord>}
             {serverError && <span className="text-destructive">{serverError}</span>}
             {risks.activeTurns > 0 && <Warn text={`${risks.activeTurns} agent turn${risks.activeTurns === 1 ? " is" : "s are"} running.`} />}
             {risks.pendingApprovals > 0 && <Warn text={`${risks.pendingApprovals} permission request${risks.pendingApprovals === 1 ? " is" : "s are"} waiting for an answer.`} />}
             {risks.runningProcesses > 0 && <Warn text={`${risks.runningProcesses} terminal${risks.runningProcesses === 1 ? " is" : "s are"} running a program.`} />}
-            {risks.operationInProgress && <Warn text="Another action on this workspace is still running." />}
+            {risks.operationInProgress && <Warn text="Another action on this VM is still running." />}
             {risks.repositories.map((repo) => (
               <div key={repo.path} className="flex items-start gap-2">
-                <GitBranch className="mt-0.5 size-3.5 shrink-0 text-warning" />
-                <span className="min-w-0 flex-1" data-testid="cloud-lifecycle-repo">
+                <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-warning" />
+                <span className="min-w-0 flex-1 text-foreground wrap-anywhere" data-testid="cloud-lifecycle-repo">
                   <span className="font-mono">
                     {repositoryLabel(repo, workspace.name)}
                     {repo.branch ? ` · ${repo.branch}` : ""}
@@ -267,47 +269,33 @@ export function CloudWorkspaceLifecycleDialog({
                   : {repositoryRiskLines(repo).join(", ")}
                 </span>
                 {pushed.has(repo.path) ? (
-                  <span className="shrink-0 text-muted-foreground">Pushed</span>
+                  <span className="shrink-0">Pushed</span>
                 ) : pushable(repo) && (
-                  <Button size="xs" variant="outline" className="shrink-0" disabled={busy || pushing !== null} onClick={() => void pushNow(repo.path)} aria-label={`Push ${repositoryLabel(repo, workspace.name)}`}>
-                    {pushing === repo.path && <ProcessingMark size="icon" tone="current" decorative />} Push
-                  </Button>
+                  <Button size="xs" variant="secondary" className="shrink-0" busy={pushing === repo.path} disabled={busy || pushing !== null} onClick={() => void pushNow(repo.path)} aria-label={`Push ${repositoryLabel(repo, workspace.name)}`}>Push</Button>
                 )}
               </div>
             ))}
-            {runtime?.kind === "checked" && risks.repositories.length === 0 && runtime.facts.repositories.length > 0 && (
-              <Ok text="Everything is committed and pushed, with no open pull requests." />
-            )}
-            {runtime?.kind === "offline" && (
-              <span className="text-muted-foreground">
-                {offlineText(server?.state ?? workspace.state)}
-              </span>
-            )}
+            {runtime?.kind === "checked" && risks.repositories.length === 0 && runtime.facts.repositories.length > 0 && <StateWord tone="done">Everything is committed and pushed, with no open pull requests.</StateWord>}
+            {runtime?.kind === "offline" && <span>{offlineText(server?.state ?? workspace.state)}</span>}
             {runtime?.kind === "unreachable" && (
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-                Couldn't reach the workspace to check for uncommitted and unpushed work.
-                <Button size="xs" variant="ghost" onClick={() => setAgain((value) => value + 1)}>
-                  Check again
-                </Button>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                Couldn't reach the VM to check for uncommitted and unpushed work.
+                <Button size="xs" variant="ghost" onClick={() => setAgain((value) => value + 1)}>Check again</Button>
               </span>
             )}
-            {runtime?.kind === "unsupported" && <span className="text-muted-foreground">This workspace's runtime does not report unpublished work.</span>}
-            {runtime?.kind === "error" && <span className="text-muted-foreground">The runtime could not be asked about unpublished work ({runtime.message}).</span>}
-            {pushError && (
-              <span className="text-destructive" role="alert">
-                {pushError}
-              </span>
-            )}
+            {runtime?.kind === "unsupported" && <span>This VM's runtime does not report unpublished work.</span>}
+            {runtime?.kind === "error" && <span>The runtime could not be asked about unpublished work ({runtime.message}).</span>}
+            {pushError && <span className="text-destructive" role="alert">{pushError}</span>}
             {(risks.repositories.length > 0 || unverified) && (
               <div className="mt-1 flex flex-wrap items-center gap-2" data-testid="cloud-lifecycle-export">
                 <span className="text-muted-foreground">
                   {risks.repositories.some((repo) => repo.dirtyFiles) ? "Uncommitted files need a commit, or a copy, before they can leave:" : "Push or copy files out first:"}
                 </span>
-                <Button size="xs" variant="outline" onClick={onExport}>
-                  Open workspace
+                <Button size="xs" variant="secondary" onClick={onExport}>
+                  Open VM
                 </Button>
                 {action === "delete" && actions.includes("archive") && (
-                  <Button size="xs" variant="outline" onClick={() => setAction("archive")}>
+                  <Button size="xs" variant="secondary" onClick={() => setAction("archive")}>
                     Archive instead (kept {daysText(retentionDays)})
                   </Button>
                 )}
@@ -317,7 +305,7 @@ export function CloudWorkspaceLifecycleDialog({
         )}
 
         {action === "delete" && !permanentDelete && (
-          <p className="mt-2 text-xs text-destructive">This provider connection cannot delete workspaces permanently; archive it instead.</p>
+          <p className="mt-2 text-xs text-destructive">This provider connection cannot delete VMs permanently; archive it instead.</p>
         )}
         {needsForce && (
           <Checkbox
@@ -346,13 +334,12 @@ export function CloudWorkspaceLifecycleDialog({
         )}
         {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
 
-        <DialogFooter className="mt-4">
+        <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button variant={action === "delete" ? "destructive" : "default"} disabled={!ready} onClick={() => void run()}>
-            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : action === "stop" ? <Pause /> : action === "archive" ? <Archive /> : <Trash2 />}
-            {action === "stop" ? "Stop workspace" : action === "archive" ? "Archive workspace" : "Delete permanently"}
+          <Button variant={action === "delete" ? "danger" : "default"} busy={busy} disabled={!ready && !busy} onClick={() => void run()}>
+            {action === "stop" ? "Stop VM" : action === "archive" ? "Archive VM" : "Delete permanently"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -363,46 +350,29 @@ export function CloudWorkspaceLifecycleDialog({
 function ActionSummary({ action, retentionDays, removedOnDelete, resume }: { action: LifecycleAction; retentionDays: number; removedOnDelete: string[]; resume: string | null }) {
   const until = dateText(Date.now() + retentionDays * DAY_MS);
   return (
-    <dl className="mt-3 grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-xs" data-testid="cloud-lifecycle-summary" data-action={action}>
-      <dt className="text-muted-foreground">Compute</dt>
-      <dd>{action === "delete" ? "Removed." : "Stops. Nothing runs until it is resumed."}</dd>
-      <dt className="text-muted-foreground">Data</dt>
-      <dd>
-        {action === "stop" && "Kept: the files in the workspace, its repositories among them, and the saved conversations."}
-        {action === "archive" && `Kept for ${retentionDays} days, until ${until}, then deleted automatically. Unarchive any time before.`}
-        {action === "delete" &&
-          `Removed once the provider confirms${removedOnDelete.length ? `: ${removedOnDelete.map(cleanupKindText).join(", ").toLowerCase()}` : ""}.`}
-      </dd>
-      <dt className="text-muted-foreground">Charges</dt>
-      <dd>{action === "delete" ? "Stop once the provider confirms the removal." : "Storage keeps billing at the provider while it is kept."}</dd>
-      <dt className="text-muted-foreground">Undo</dt>
-      <dd data-testid="cloud-lifecycle-undo">{action === "stop" ? (resume ?? "Resume at any time.") : action === "archive" ? "Unarchive, then resume." : "Not possible."}</dd>
-    </dl>
+    <div data-testid="cloud-lifecycle-summary" data-action={action}>
+      <Facts className="text-xs" facts={[
+        {
+          label: "Data",
+          value: action === "stop" ? "Kept: the files in the VM, its repositories among them, and the saved conversations."
+            : action === "archive" ? `Kept for ${retentionDays} days, until ${until}, then deleted automatically. Unarchive any time before.`
+              : `Removed once the provider confirms${removedOnDelete.length ? `: ${midSentence(removedOnDelete.map(cleanupKindText).join(", "))}` : ""}.`,
+        },
+        { label: "Charges", value: action === "delete" ? "Stop once the provider confirms the removal." : "Storage keeps billing at the provider while it is kept." },
+        { label: "Undo", value: <span data-testid="cloud-lifecycle-undo">{action === "stop" ? (resume ?? "Wake at any time.") : action === "archive" ? "Unarchive, then wake." : "Not possible."}</span> },
+      ]} />
+    </div>
   );
 }
 
 /** Why a workspace that is not running cannot be asked about its work. */
 function offlineText(state: string): string {
-  if (state === "provisioning") return "The workspace is still starting, so its uncommitted and unpushed work cannot be checked yet.";
-  return `The workspace ${state === "archived" ? "is archived" : "is not running"}, so its uncommitted and unpushed work cannot be checked without waking it.`;
+  if (state === "provisioning") return "The VM is still starting, so its uncommitted and unpushed work cannot be checked yet.";
+  return `The VM ${state === "archived" ? "is archived" : "is not running"}, so its uncommitted and unpushed work cannot be checked without waking it.`;
 }
 
 function Warn({ text }: { text: string }) {
-  return (
-    <div className="flex items-start gap-2">
-      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
-      <span>{text}</span>
-    </div>
-  );
-}
-
-function Ok({ text }: { text: string }) {
-  return (
-    <div className="flex items-start gap-2">
-      <Check className="mt-0.5 size-3.5 shrink-0 text-add" />
-      <span>{text}</span>
-    </div>
-  );
+  return <StateWord tone="attention"><span className="text-foreground">{text}</span></StateWord>;
 }
 
 /**
@@ -495,7 +465,7 @@ export function DeletionProgress({
         <ul className="flex flex-col gap-0.5" aria-label="Cleanup remaining">
           {left.map((entry) => (
             <li key={entry.kind} className="flex items-start gap-1.5 text-muted-foreground" data-testid="cloud-cleanup-item" data-state={entry.state}>
-              <Clock className="mt-0.5 size-3 shrink-0" />
+              <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-faint" />
               <span>
                 {cleanupKindText(entry.kind)}: {cleanupStateText(entry)}
               </span>
@@ -505,9 +475,7 @@ export function DeletionProgress({
       )}
       {failure?.retry && (
         <div className="flex items-center gap-2">
-          <Button size="xs" variant="outline" disabled={busy} onClick={() => void retry()}>
-            {busy && <ProcessingMark size="icon" tone="current" decorative />} {RETRY_DELETE}
-          </Button>
+          <Button size="xs" variant="secondary" busy={busy} onClick={() => void retry()}>{RETRY_DELETE}</Button>
           <span className="text-muted-foreground">Resumes the same cleanup; nothing is created again.</span>
         </div>
       )}

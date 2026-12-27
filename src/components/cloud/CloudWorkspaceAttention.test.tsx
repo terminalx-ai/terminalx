@@ -47,7 +47,7 @@ for (const compact of [true, false]) describe(compact ? "sidebar recovery" : "pa
     mocks.refresh.mockResolvedValue(undefined);
     render(<CloudWorkspaceAttention item={row} compact={compact} />);
     expect(screen.getByRole("status").textContent).toContain("The provider did not answer.");
-    const retry = screen.getByRole("button", { name: "Retry resume" });
+    const retry = screen.getByRole("button", { name: "Retry wake" });
     fireEvent.click(retry); fireEvent.click(retry);
     expect(mocks.resume).toHaveBeenCalledExactlyOnceWith(row);
     finish();
@@ -60,13 +60,13 @@ for (const compact of [true, false]) describe(compact ? "sidebar recovery" : "pa
     row.latestOperation = { id: "op", action: "resume", state: "failed", errorCode: "cloud_provider_not_found" } as never;
     render(<CloudWorkspaceAttention item={row} compact={compact} />);
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("This workspace's machine no longer exists at the provider.");
+    expect(status.textContent).toContain("This VM's machine no longer exists at the provider.");
     expect(status.textContent).not.toContain("cloud_provider_not_found");
     if (!compact) expect(status.textContent).toContain("Its files, and anything that was running on it, went with the machine.");
-    expect(screen.queryByRole("button", { name: "Retry resume" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Delete workspace" }));
+    expect(screen.queryByRole("button", { name: "Retry wake" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete VM" }));
     expect(screen.getByRole("dialog").textContent).toBe("Confirm delete");
-    fireEvent.click(screen.getByRole("button", { name: "Create new workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create new VM" }));
     expect(mocks.start).toHaveBeenCalledExactlyOnceWith("cloud:workspace-org:blank/Work");
     expect(mocks.resume).not.toHaveBeenCalled();
   });
@@ -75,7 +75,7 @@ for (const compact of [true, false]) describe(compact ? "sidebar recovery" : "pa
     row.workspace.you = { role: "viewer", canApprove: false }; row.workspace.authority = "participate";
     row.latestOperation = { action: "resume", state: "failed", errorCode: "cloud_provider_not_found" } as never;
     render(<CloudWorkspaceAttention item={row} compact={compact} />);
-    for (const name of ["Delete workspace", "Create new workspace"]) {
+    for (const name of ["Delete VM", "Create new VM"]) {
       const button = screen.getByRole("button", { name }) as HTMLButtonElement;
       expect(button.disabled).toBe(true); fireEvent.click(button);
     }
@@ -87,7 +87,7 @@ for (const compact of [true, false]) describe(compact ? "sidebar recovery" : "pa
     row.workspace.you = { role: "viewer", canApprove: false }; row.workspace.authority = "participate";
     row.latestOperation = { action: "resume", state: "failed", errorCode: "cloud_provider_unavailable" } as never;
     render(<CloudWorkspaceAttention item={row} compact={compact} />);
-    const button = screen.getByRole("button", { name: "Retry resume" }) as HTMLButtonElement;
+    const button = screen.getByRole("button", { name: "Retry wake" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true); fireEvent.click(button); expect(mocks.resume).not.toHaveBeenCalled();
   });
   it("clears after authoritative refresh and after agent activity", () => {

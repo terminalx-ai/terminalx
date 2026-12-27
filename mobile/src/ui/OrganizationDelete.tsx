@@ -121,5 +121,5 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: "600" },
   detail: { fontSize: 15, lineHeight: 21 },
   nameRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  name: { flexShrink: 1, fontSize: 16, fontWeight: "600", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, overflow: "hidden" },
+  name: { flexShrink: 1, fontSize: 16, fontWeight: "600", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, overflow: "hidden" },
 });

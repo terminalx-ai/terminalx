@@ -157,7 +157,7 @@ export function WorktreeCleanupDialog() {
         <DialogHeader>
           <DialogTitle className="text-sm font-medium">Clean up worktrees</DialogTitle>
           <DialogDescription id="worktree-cleanup-description" className="text-xs leading-relaxed text-muted-foreground">
-            {stage === "review" && "Worktrees of the projects that are open, on this computer and on connected cloud workspaces. Scanning removes nothing. A project's main directory and its sessions are never removed."}
+            {stage === "review" && "Worktrees of the projects that are open, on this computer and on connected cloud VMs. Scanning removes nothing. A project's main directory and its sessions are never removed."}
             {stage === "confirm" && "This is exactly what will be removed. Each worktree is checked again on its own machine first; one that changed since this scan is left alone."}
             {stage === "running" && "Removing. Each worktree is checked again before it goes. You can hide this and keep working: the clean-up carries on, and shows in the corner of the window."}
             {stage === "done" && "What happened to each worktree you selected."}
@@ -204,7 +204,7 @@ export function WorktreeCleanupDialog() {
                     <div className="flex items-center gap-2 border-b border-hairline pb-1">
                       {entry.host.kind === "cloud" ? <Cloud className="size-3.5 text-muted-foreground" /> : <Monitor className="size-3.5 text-muted-foreground" />}
                       <h3 className="text-xs font-medium">{entry.host.name}</h3>
-                      {entry.host.kind === "cloud" && <span className="text-2xs text-faint">Cloud workspace</span>}
+                      {entry.host.kind === "cloud" && <span className="text-2xs text-faint">Cloud VM</span>}
                       {hostKeys.length > 0 && (
                         <label className="ml-auto flex items-center gap-1.5 text-2xs text-muted-foreground">
                           <input type="checkbox" className="size-3.5 accent-foreground" checked={allOn} onChange={() => setMany(hostKeys, !allOn)} aria-label={`Select all safe worktrees on ${entry.host.name}`} />

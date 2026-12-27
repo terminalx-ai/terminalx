@@ -47,8 +47,8 @@ describe("Executable row (PRO-157, design 10.01)", () => {
   it("shows the PATH's program as the placeholder until one is chosen", async () => {
     render(<AgentExecutableRow harness="claude" agentName="Claude Code" />);
     await waitFor(() => expect(note()).toBe("From your PATH · ~/.local/bin/claude · 2.3.41"));
-    expect(screen.getByText("Executable")).toBeTruthy();
-    expect(screen.getByText("Leave empty to use the version TerminalX finds on your PATH. TerminalX checks it with --version.")).toBeTruthy();
+    expect(screen.getByText("Program")).toBeTruthy();
+    expect(screen.getByText("Empty uses the one your terminal finds.")).toBeTruthy();
     expect(field().value).toBe("");
     expect(field().placeholder).toBe("~/.local/bin/claude");
     expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);

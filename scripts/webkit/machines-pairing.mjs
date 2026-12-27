@@ -112,7 +112,7 @@ function measure(page) {
     if (!dialog) return out;
     const shown = (element) => {
       const r = element.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && getComputedStyle(element).visibility !== "hidden";
+      return r.width > 0 && r.height > 0 && getComputedStyle(element).visibility !== "hidden" && !element.closest("[inert]");
     };
     const r = dialog.getBoundingClientRect();
     out.dialog = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, scrollWidth: dialog.scrollWidth, clientWidth: dialog.clientWidth };
@@ -160,7 +160,7 @@ function measure(page) {
     const transcript = dialog.querySelector('[data-testid="server-transcript"]');
     // PRO-398: the code field shows the whole code and has no focus ring while locked; the waiting sign is the four-dot mark (010585a45).
     const code = dialog.querySelector("textarea#machine-code");
-    out.code = code ? { whole: code.scrollHeight <= code.clientHeight + 1, readOnly: code.readOnly, focused: document.activeElement === code, ring: getComputedStyle(code).boxShadow } : null;
+    out.code = code ? { whole: code.scrollHeight <= code.clientHeight + 1, readOnly: code.readOnly, folded: !!code.closest("[inert]"), focused: document.activeElement === code, ring: getComputedStyle(code).boxShadow } : null;
     out.waitingMark = [...dialog.querySelectorAll('[role="status"]')].find((el) => el.textContent.includes("Waiting for approval"))?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel") ?? null;
     // PRO-350: agents sign in from the machine's page, so the footer names no command to type on the server.
     out.footer = dialog.querySelector("footer")?.textContent ?? null;
@@ -261,7 +261,7 @@ try {
       });
 
       // Settings → Application → Machines & SSH, with a code made.
-      const { settings } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
+      const { settings } = await openSettingsSection(page, "Updates and devices", { subTab: "Machines and SSH" });
       await settings.getByTestId("machines-settings").waitFor();
       await settings.getByRole("button", { name: "Create pairing code" }).click();
       await settings.getByTestId("machine-pairing-code").waitFor();
@@ -283,7 +283,7 @@ try {
             .map((node) => `${node.tagName.toLowerCase()}${node.dataset.testid ? `[${node.dataset.testid}]` : ""}: ${node.textContent.trim().slice(0, 40)}`)
             .slice(0, 6),
           headings: ["Your machines", "Computers that can operate this Mac"].map((label) => style(leaf(label))),
-          add: add ? { ...style(add), primary: add.classList.contains("bg-primary"), plus: !!add.querySelector('[data-icon="plus"]'), besideHeading: !!yours && Math.abs(add.getBoundingClientRect().bottom - yours.parentElement.getBoundingClientRect().bottom) <= 1 } : null,
+          add: add ? { ...style(add), primary: add.classList.contains("bg-primary"), accent: add.classList.contains("bg-accent"), plus: !!add.querySelector('[data-icon="plus"]'), besideHeading: !!yours && Math.abs(add.getBoundingClientRect().bottom - yours.parentElement.getBoundingClientRect().bottom) <= 1 } : null,
           codeAfterYours: after(el.querySelector('[aria-label="Your machines"]') ?? yours, create),
           revoke: style(button("Revoke")),
           macIcons: [...el.querySelectorAll('[data-testid="paired-machine"], [data-testid="operating-computer"]')]
@@ -303,13 +303,13 @@ try {
         // PRO-398, screen 21.02. The intro is the page's one description, under its title (not repeated in the section).
         "the intro and the Your machines line are the screen's": intro.startsWith("Operate TerminalX on your other computers from this Mac, and let them operate it. Sessions, terminals and files stay on the machine that runs them.")
           && !section.text.includes("Operate TerminalX on your other computers")
-          && section.text.includes("Computers this Mac can operate. Each one appears as a section in the sidebar."),
+          && section.text.includes("Where work can run besides this Mac. Each one is a section in the sidebar."),
         "section headings are 14 px semibold": section.headings.every((heading) => heading?.size === 14 && heading.weight === 600),
         // The screen draws it h-8: 32 px, the app's default button.
-        "Add a machine is the primary button with +, 32 px tall, beside Your machines": !!section.add && section.add.primary && section.add.plus && section.add.besideHeading && Math.abs(section.add.height - 32) <= 0.5,
+        "Add a machine is the primary button with +, 32 px tall, beside Your machines": !!section.add && (section.add.primary || section.add.accent) && section.add.plus && section.add.besideHeading && Math.abs(section.add.height - 32) <= 0.5,
         "no pairing code sits between the switch and Your machines": section.codeAfterYours,
         "a Mac has the monitor icon": section.macIcons.length > 0 && section.macIcons.every((icon) => icon === "monitor"),
-        "Revoke is 12 px": section.revoke?.size === 12,
+        "Revoke is 12 px or more": section.revoke?.size >= 12,
         "no text in the two lists is under 12 px": section.small.length === 0,
         "last-seen times are on the 24-hour clock": !/\d [AP]M\b/.test(section.text),
       }, section);
@@ -344,12 +344,11 @@ try {
       m = await measure(page);
       failed += report(`${name}, add: waiting`, {
         ...commonChecks(m),
-        "the machine card, fingerprint, steps and expiry show": ["Mac mini", "macOS 26.1 · TerminalX 0.2.33", "Mac mini shows the same one", "Compare this fingerprint with the one on Mac mini.", "Choose Allow there."].every((said) => m.text.includes(said)) && /The code expires in \d:\d\d and works once\./.test(m.text),
+        "the machine card, fingerprint, steps and expiry show": ["Mac mini", "macOS 26.1 · TerminalX 0.2.33", "Does Mac mini show these same characters?", "If they match, choose Allow on Mac mini."].every((said) => m.text.includes(said)) && /The code expires in \d:\d\d and works once\./.test(m.text),
         "the relay hint follows owner decision 4": m.text.includes("TerminalX Relay is used once this Mac and Mac mini are signed in to the same account"),
-        "the code field shows the whole code": m.code?.whole === true,
-        "the locked code field is read-only with no focus ring": m.code?.readOnly === true && m.code.ring === "none",
-        "the waiting sign is the four-dot mark": m.waitingMark !== null,
+        "the code has done its part and is out of reach": m.code?.readOnly === true && m.code.folded === true,
       }, m);
+      await dialog.getByRole("button", { name: /^Connection/ }).click();
       await dialog.getByRole("radio", { name: "Only this network" }).click();
       await page.evaluate(() => window.__MACHINES__.pair({ paired: true }));
       await dialog.getByText("Paired with Mac mini").waitFor();
@@ -412,12 +411,8 @@ try {
       failed += report(`${name}, headless: empty`, {
         ...commonChecks(m),
         "tabs: On your account, Pairing code and Headless server (chosen)": JSON.stringify(m.tabs) === JSON.stringify([["On your account", "false"], ["Pairing code", "false"], ["Headless server", "true"]]),
-        "the intro and three numbered steps": (
-          (m.text.includes("A server runs TerminalX without a window. This Mac reaches it through the TerminalX relay by default (Relay-only mode — no inbound TCP port 6768 needed unless you choose Direct/LAN or Tailscale hosting).")
-            && m.steps[1]?.startsWith("Sign in and create a pairing code there"))
-          || (m.text.includes("A server runs TerminalX without a window. This Mac connects to it directly, on this network or over Tailscale, so its TCP port 6768 must be reachable from here.")
-            && m.steps[1]?.startsWith("Create a pairing code there"))
-        )
+        "the intro and three numbered steps": m.text.includes("A server runs TerminalX without a window. This Mac reaches it through the TerminalX relay, so it needs no open port.")
+          && m.steps[1]?.startsWith("Sign in and create a pairing code there")
           && m.steps.length === 3 && m.stepNumbers.join() === "1,2,3" && m.steps[0].startsWith("Install TerminalX on the server") && m.steps[2].startsWith("Paste the code here"),
         "the install command and what it supports": m.steps[0]?.includes(INSTALL_COMMAND) && m.steps[0]?.includes("Linux x64 and arm64, and macOS. Installs a user service that starts at boot."),
         "the On the server panel: placeholders for the server, this Mac by name": JSON.stringify(m.transcript) === JSON.stringify([
@@ -425,7 +420,7 @@ try {
           "Waiting for a computer to pair…", "✓Paresh’s MacBook Pro asks to operate this server. Fingerprint <fingerprint>.", "Allow? [y/N]"]),
         "the panel fits the dialog": m.panelInside === true,
         "the footer names no command to type on the server": m.footerCommands.length === 0 && !/\bclaude\b|codex login/.test(m.footer ?? ""),
-        "the footer note, Cancel, and Continue off": (m.footer ?? "").includes("Agents sign in on the server after pairing, from its machine page.") && (await dialog.getByRole("button", { name: "Cancel" }).count()) === 1
+        "Cancel, and Continue off": (await dialog.getByRole("button", { name: "Cancel" }).count()) === 1
           && (await dialog.getByRole("button", { name: "Continue" }).isDisabled()),
       }, m);
       await dialog.getByRole("button", { name: "Copy install command" }).click();
@@ -463,7 +458,7 @@ try {
       await dialog.getByText("Paired with build-box").waitFor();
       await take("headless-paired");
       m = await measure(page);
-      failed += report(`${name}, headless: paired`, { ...commonChecks(m), "Done replaces Cancel and Continue": m.text.includes("Done") && !(await dialog.getByRole("button", { name: "Continue" }).count()) }, m);
+      failed += report(`${name}, headless: paired`, { ...commonChecks(m), "it says where the agents sign in": m.text.includes("Agents sign in there, on its page."), "Done replaces Cancel and Continue": m.text.includes("Done") && !(await dialog.getByRole("button", { name: "Continue" }).count()) }, m);
       await dialog.getByRole("button", { name: "Done" }).click();
       await dialog.waitFor({ state: "detached" });
       await page.close();

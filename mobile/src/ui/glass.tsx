@@ -25,7 +25,7 @@ export function GlassIconButton({ icon, label, onPress, disabled, prominent, siz
   testID?: string;
 }) {
   const { palette } = useTheme();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} testID={testID} disabled={disabled} onPress={onPress} hitSlop={6} style={({ pressed }) => ({ opacity: disabled ? 0.4 : pressed ? 0.7 : 1 })}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} testID={testID} disabled={disabled} onPress={onPress} hitSlop={6} style={({ pressed }) => ({ opacity: disabled ? 0.4 : 1, transform: [{ scale: pressed ? 0.94 : 1 }] })}>
     <Glass interactive tint={prominent ? palette.accent : undefined} style={[styles.round, { width: size, height: size, borderRadius: size / 2 }]}>{icon}</Glass>
   </Pressable>;
 }
@@ -45,8 +45,9 @@ export function LargeTitle({ title, children, onLayout }: { title: string; child
 
 const styles = StyleSheet.create({
   fallback: { borderWidth: StyleSheet.hairlineWidth },
-  round: { alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  // A control has a fill and no line: the line is for what is framed.
+  round: { borderWidth: 0, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 6, paddingBottom: 4, paddingHorizontal: 4 },
-  title: { flex: 1, fontSize: 34, fontWeight: "700", letterSpacing: 0.4 },
+  title: { flex: 1, fontSize: 28, fontWeight: "600" },
   actions: { flexDirection: "row", alignItems: "center", gap: 10 },
 });

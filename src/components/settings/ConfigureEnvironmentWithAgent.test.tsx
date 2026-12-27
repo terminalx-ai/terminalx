@@ -106,7 +106,7 @@ it("asks before any machine starts: what it costs, the running limit, and when i
   expect(before.textContent).toMatch(/after 60 minutes, whichever comes first\. The server enforces the 60 minutes even if this app is closed/);
   expect(before.textContent).toMatch(/none of the organization's configured secrets/);
   expect(before.textContent).toMatch(/login for the agent you choose, and read access to the repositories you name, are placed on the machine/);
-  expect(before.textContent).toMatch(/permissions bypassed.*Name only repositories you trust/);
+  expect(before.textContent).toMatch(/runs with full access.*Name only repositories you trust/);
   expect((within(before).getByLabelText("Repositories to prepare") as HTMLTextAreaElement).value).toBe("acme/widgets@main");
   fireEvent.click(within(before).getByRole("button", { name: "Show what the agent is asked" }));
   const asked = within(before).getByLabelText("What the agent is asked");

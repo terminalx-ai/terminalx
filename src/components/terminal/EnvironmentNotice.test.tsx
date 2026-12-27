@@ -12,7 +12,7 @@ describe("environment restart notice", () => {
     expect(screen.queryByRole("status")).toBeNull();
     changed.mockResolvedValue({ changed: true, unavailable: false });
     act(() => { window.dispatchEvent(new Event("local-environment-changed")); });
-    expect((await screen.findByRole("status")).textContent).toContain("Restart to apply");
+    expect((await screen.findByRole("status")).textContent).toContain("environment variables changed");
     changed.mockResolvedValue({ changed: false, unavailable: false });
     act(() => { window.dispatchEvent(new Event("focus")); });
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
@@ -20,7 +20,7 @@ describe("environment restart notice", () => {
   it("explains that a failed read omitted overrides without stopping the tab", async () => {
     changed.mockResolvedValue({ changed: true, unavailable: true });
     render(<EnvironmentNotice id="tab:unavailable" />);
-    expect((await screen.findByRole("status")).textContent).toContain("started without environment overrides");
+    expect((await screen.findByRole("status")).textContent).toContain("started without your environment variables");
   });
   it("ignores a response from a previously selected tab and skips hidden tabs", async () => {
     let resolve!: (value: { changed: boolean; unavailable: boolean }) => void;

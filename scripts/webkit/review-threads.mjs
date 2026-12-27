@@ -161,7 +161,7 @@ try {
       "Checks list counts open and resolved threads": rows.length === 2 && addAll === 1,
       "Checks list rows name file, line and comment": rows[0].includes("slug.js:4") && rows[0].includes("Does the new pattern") && rows[1].includes("Resolved"),
       "Checks list has no overlap": clean(listLayout),
-      "Changes footer counts the PR's threads": footerText === "PR #14 review threads1 open · 1 resolved",
+      "Changes footer counts the PR's threads": footerText === "1 open thread on #141 resolved",
       "Changes footer has no overlap and sits under the file list": clean(footerLayout) && footerClear,
       "a row opens the thread inline, focused, between its lines": placement.inEditor && placement.betweenLines && placement.focused,
       "inline thread has no overlap": clean(cardLayout) && clean(resolvedCardLayout),

@@ -10,7 +10,7 @@ export function runsOnLabel(runsOn: BotRunsOn): string {
     case "thisMac":
       return ThisComputer;
     case "cloud":
-      return "Cloud workspace";
+      return "Cloud VM";
     case "machine":
       return "Another machine";
     default:

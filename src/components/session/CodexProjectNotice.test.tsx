@@ -22,7 +22,7 @@ const notice = () => screen.queryByTestId("codex-project-left-out");
 it("says what a chat leaves out, and goes once a person has approved it", async () => {
   render(<CodexProjectNotice sessionId="s" tabId="t" moved="idle" />);
   expect((await screen.findByRole("status")).textContent).toContain("Codex settings and AGENTS.md are not used until you approve them");
-  expect(screen.getByRole("status").title).toBe(".codex/config.toml\n.codex/hooks.json");
+  expect(screen.getByTestId("codex-project-left-out").title).toBe(".codex/config.toml\n.codex/hooks.json");
   fireEvent.click(screen.getByRole("button", { name: "Review" }));
   await waitFor(() => expect(notice()).toBeNull());
   expect(calls("codex_project_review")).toEqual([{ sessionId: "s", tabId: "t" }]);

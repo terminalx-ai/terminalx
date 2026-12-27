@@ -45,6 +45,7 @@ import {
   mcpHealthMeta,
   sanitizeDisplayText,
 } from "@mobile/components/host-admin/format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 type CustomizationFilter = "all" | "mcp" | "skills" | "plugins";
 
@@ -97,9 +98,9 @@ function CustomizationsScreen() {
       else offline += 1;
     }
     const parts: string[] = [];
-    if (healthy > 0) parts.push(`${healthy} Healthy`);
-    if (degraded > 0) parts.push(`${degraded} Degraded`);
-    if (offline > 0) parts.push(`${offline} Offline`);
+    if (healthy > 0) parts.push(`${healthy} healthy`);
+    if (degraded > 0) parts.push(`${degraded} degraded`);
+    if (offline > 0) parts.push(`${offline} offline`);
     const tone: "success" | "warning" | "danger" =
       degraded > 0
         ? "warning"
@@ -146,7 +147,7 @@ function CustomizationsScreen() {
 
   const filterChips: { key: CustomizationFilter; label: string; count: number }[] = [
     { key: "all", label: "All", count: counts.all },
-    { key: "mcp", label: "MCP Servers", count: counts.mcp },
+    { key: "mcp", label: "MCP servers", count: counts.mcp },
     { key: "skills", label: "Skills", count: counts.skills },
     { key: "plugins", label: "Plugins", count: counts.plugins },
   ];
@@ -206,16 +207,16 @@ function CustomizationsScreen() {
               />
               <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
                 {hostName}
-                {connected ? ` · ${state.canDrive ? "Driver" : "View-only"}` : " · Disconnected"}
-                {lastProbedAgo ? ` · Probed ${lastProbedAgo}` : ""}
+                {!connected ? " · Disconnected" : state.canDrive ? "" : " · View only"}
+                {lastProbedAgo ? ` · Checked ${lastProbedAgo}` : ""}
               </Text>
             </View>
           </View>
 
-          <Pressable
+          <Pressable hitSlop={4}
             testID="customizations-reprobe-all"
             accessibilityRole="button"
-            accessibilityLabel="Re-probe all MCP servers"
+            accessibilityLabel="Check all MCP servers again"
             disabled={!connected || !state.canDrive || state.probing || state.supported === false}
             onPress={() => void state.probeMcp({ forceRefresh: true })}
             style={({ pressed }) => [
@@ -239,7 +240,7 @@ function CustomizationsScreen() {
               <RefreshCw size={14} color={palette.accent} />
             )}
             {!isCompactFoldable ? (
-              <Text style={[styles.reprobeText, { color: palette.ink }]}>Re-probe</Text>
+              <Text style={[styles.reprobeText, { color: palette.ink }]}>Check again</Text>
             ) : null}
           </Pressable>
         </View>
@@ -253,7 +254,7 @@ function CustomizationsScreen() {
           {filterChips.map((chip) => {
             const active = filter === chip.key;
             return (
-              <Pressable
+              <Pressable hitSlop={6}
                 key={chip.key}
                 testID={`customizations-filter-${chip.key}`}
                 accessibilityRole="button"
@@ -262,14 +263,14 @@ function CustomizationsScreen() {
                 style={[
                   styles.chip,
                   active
-                    ? { backgroundColor: palette.ink, borderColor: palette.ink }
+                    ? { backgroundColor: palette.selected, borderColor: palette.border }
                     : { backgroundColor: palette.card, borderColor: palette.border },
                 ]}
               >
                 <Text
                   style={[
                     styles.chipText,
-                    { color: active ? palette.page : palette.muted },
+                    { color: active ? palette.ink : palette.muted },
                   ]}
                 >
                   {chip.label} · {chip.count}
@@ -320,20 +321,20 @@ function CustomizationsScreen() {
           />
         ) : null}
 
-        {/* Context Token Budget Meter */}
+        {/* Context token budget Meter */}
         {budget && state.supported !== false ? (
           <Card style={styles.budgetCard} testID="customizations-token-budget">
             <View style={styles.budgetHeader}>
               <View style={styles.budgetTitleRow}>
                 <Gauge size={16} color={palette.accent} />
                 <Text style={[styles.budgetTitle, { color: palette.ink }]}>
-                  Context Token Budget
+                  Room used in every chat
                 </Text>
               </View>
               <Text style={[styles.budgetNumbers, { color: palette.ink }]}>
                 {budget.totalTokens.toLocaleString("en-US")}{" "}
                 <Text style={{ color: palette.muted, fontWeight: "400" }}>
-                  / {budget.budgetLimitTokens.toLocaleString("en-US")} tok ({state.budgetPercent}%)
+                  of {budget.budgetLimitTokens.toLocaleString("en-US")} ({state.budgetPercent}%)
                 </Text>
               </Text>
             </View>
@@ -356,7 +357,7 @@ function CustomizationsScreen() {
                 <View
                   style={[
                     styles.meterSegment,
-                    { width: `${budgetShares.pluginsPct}%`, backgroundColor: palette.info },
+                    { width: `${budgetShares.pluginsPct}%`, backgroundColor: palette.muted },
                   ]}
                 />
               ) : null}
@@ -364,7 +365,7 @@ function CustomizationsScreen() {
                 <View
                   style={[
                     styles.meterSegment,
-                    { width: `${budgetShares.mcpPct}%`, backgroundColor: palette.success },
+                    { width: `${budgetShares.mcpPct}%`, backgroundColor: palette.faint },
                   ]}
                 />
               ) : null}
@@ -378,13 +379,13 @@ function CustomizationsScreen() {
                 </Text>
               </View>
               <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: palette.info }]} />
+                <View style={[styles.legendDot, { backgroundColor: palette.muted }]} />
                 <Text style={[styles.legendText, { color: palette.muted }]}>
                   Plugins {formatCompactTokens(budget.pluginsTokens)}
                 </Text>
               </View>
               <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: palette.success }]} />
+                <View style={[styles.legendDot, { backgroundColor: palette.faint }]} />
                 <Text style={[styles.legendText, { color: palette.muted }]}>
                   MCP {formatCompactTokens(budget.mcpTokens)}
                 </Text>
@@ -397,12 +398,12 @@ function CustomizationsScreen() {
           </Card>
         ) : null}
 
-        {/* MCP Servers Section */}
+        {/* MCP servers Section */}
         {showMcp && state.supported !== false ? (
           <View style={styles.section} testID="customizations-mcp-section">
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                MCP SERVERS · {state.mcpServers.length}
+              <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                MCP servers · {state.mcpServers.length}
               </Text>
               {mcpSummary.text ? (
                 <Text
@@ -471,9 +472,9 @@ function CustomizationsScreen() {
                           ]}
                         >
                           {server.health === "needs_auth" ? (
-                            <KeyRound size={17} color={colors.fg} />
+                            <KeyRound size={17} color={palette.muted} />
                           ) : (
-                            <PlugZap size={17} color={colors.fg} />
+                            <PlugZap size={17} color={palette.muted} />
                           )}
                         </View>
 
@@ -482,7 +483,7 @@ function CustomizationsScreen() {
                             <Text numberOfLines={1} style={[styles.itemName, { color: palette.ink }]}>
                               {server.name}
                             </Text>
-                            <View style={[styles.badge, { backgroundColor: colors.bg }]}>
+                            <View style={[styles.badge]}>
                               {health.label === "Degraded" ? (
                                 <AlertTriangle size={11} color={colors.fg} />
                               ) : (
@@ -493,7 +494,7 @@ function CustomizationsScreen() {
                               </Text>
                             </View>
                             {server.hasSecret ? (
-                              <View style={[styles.badge, { backgroundColor: palette.raised }]}>
+                              <View style={[styles.badge]}>
                                 <Lock size={10} color={palette.muted} />
                                 <Text style={[styles.badgeText, { color: palette.muted }]}>
                                   Secret on host
@@ -513,7 +514,7 @@ function CustomizationsScreen() {
                           value={server.enabled}
                           disabled={!state.canDrive || mutating}
                           onValueChange={(next) => void state.setEnabled("mcp", server.id, next)}
-                          trackColor={{ true: palette.accent }}
+                          {...switchColors(palette, server.enabled)}
                         />
                       </View>
 
@@ -531,10 +532,10 @@ function CustomizationsScreen() {
                                 ? "Reconnect authentication on host to restore access."
                                 : "Server health check needs attention.")}
                           </Text>
-                          <Pressable
+                          <Pressable hitSlop={6}
                             testID={`mcp-reprobe-${server.id}`}
                             accessibilityRole="button"
-                            accessibilityLabel={`Re-probe ${server.name}`}
+                            accessibilityLabel={`Check ${server.name}`}
                             disabled={!state.canDrive || state.probing}
                             onPress={() =>
                               void state.probeMcp({ id: server.id, forceRefresh: true })
@@ -544,13 +545,13 @@ function CustomizationsScreen() {
                               {
                                 backgroundColor: palette.raised,
                                 borderColor: palette.border,
-                                opacity: !state.canDrive || state.probing ? 0.45 : pressed ? 0.72 : 1,
+                                opacity: !state.canDrive || state.probing ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
                             <RefreshCw size={12} color={palette.ink} />
                             <Text style={[styles.inlineProbeText, { color: palette.ink }]}>
-                              Re-probe
+                              Check again
                             </Text>
                           </Pressable>
                         </View>
@@ -567,8 +568,8 @@ function CustomizationsScreen() {
         {showSkills && state.supported !== false ? (
           <View style={styles.section} testID="customizations-skills-section">
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                SKILLS · {state.skills.length}
+              <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                Skills · {state.skills.length}
               </Text>
               <Text style={[styles.sectionMeta, { color: palette.faint }]}>
                 {enabledSkillsCount} enabled
@@ -642,7 +643,7 @@ function CustomizationsScreen() {
                         value={skill.enabled}
                         disabled={!state.canDrive || mutating}
                         onValueChange={(next) => void state.setEnabled("skill", skill.id, next)}
-                        trackColor={{ true: palette.accent }}
+                        {...switchColors(palette, skill.enabled)}
                       />
                     </View>
                   );
@@ -656,8 +657,8 @@ function CustomizationsScreen() {
         {showPlugins && state.supported !== false ? (
           <View style={styles.section} testID="customizations-plugins-section">
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                PLUGINS · {state.plugins.length}
+              <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                Plugins · {state.plugins.length}
               </Text>
               {budget ? (
                 <Text style={[styles.sectionMeta, { color: palette.faint }]}>
@@ -728,7 +729,7 @@ function CustomizationsScreen() {
                         value={plugin.enabled}
                         disabled={!state.canDrive || mutating}
                         onValueChange={(next) => void state.setEnabled("plugin", plugin.id, next)}
-                        trackColor={{ true: palette.accent }}
+                        {...switchColors(palette, plugin.enabled)}
                       />
                     </View>
                   );
@@ -742,7 +743,7 @@ function CustomizationsScreen() {
         <View style={styles.securityNoteRow}>
           <Lock size={12} color={palette.faint} />
           <Text style={[styles.securityNoteText, { color: palette.faint }]}>
-            {state.canDrive ? "Driver scope active. " : "View-only scope. "}
+            {state.canDrive ? "" : "This phone can only look. "}
             MCP credentials and local host file paths stay on {hostName}.
           </Text>
         </View>
@@ -761,14 +762,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-  title: { fontSize: 18, fontWeight: "700", letterSpacing: -0.3 },
+  title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   subtitleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  subtitle: { fontSize: 12.5, flex: 1 },
+  subtitle: { fontSize: 13, flex: 1 },
   reprobePill: {
     minHeight: 36,
     paddingHorizontal: 12,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -779,17 +780,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     justifyContent: "center",
   },
-  reprobeText: { fontSize: 12.5, fontWeight: "600" },
+  reprobeText: { fontSize: 13, fontWeight: "600" },
   chipsRow: { gap: 6, paddingBottom: 2 },
   chip: {
     minHeight: 32,
     paddingHorizontal: 12,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
-  chipText: { fontSize: 12.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  chipText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   content: { padding: 16, gap: 16 },
   budgetCard: { padding: 14, gap: 10 },
   budgetHeader: {
@@ -800,7 +801,7 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   budgetTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  budgetTitle: { fontSize: 14, fontWeight: "600" },
+  budgetTitle: { fontSize: 15, fontWeight: "600" },
   budgetNumbers: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   meterTrack: {
     width: "100%",
@@ -826,7 +827,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 4,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7 },
+  sectionTitle: { fontSize: 15, fontWeight: "600" },
   sectionMeta: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
   emptyCard: { padding: 14 },
   itemContainer: { padding: 14, gap: 10 },
@@ -842,17 +843,12 @@ const styles = StyleSheet.create({
   },
   titleBadgeRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   itemName: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
-  rowSub: { fontSize: 12.5, lineHeight: 17, marginTop: 2, fontVariant: ["tabular-nums"] },
-  badge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    flexDirection: "row",
+  rowSub: { fontSize: 13, lineHeight: 18, marginTop: 2, fontVariant: ["tabular-nums"] },
+  badge: { flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-  },
+    gap: 4 },
   badgeDot: { width: 6, height: 6, borderRadius: 3 },
-  badgeText: { fontSize: 11, fontWeight: "600" },
+  badgeText: { fontSize: 12, fontWeight: "600" },
   probeFooter: {
     paddingLeft: 50,
     flexDirection: "row",
@@ -864,7 +860,7 @@ const styles = StyleSheet.create({
   inlineProbeBtn: {
     minHeight: 32,
     paddingHorizontal: 10,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",

@@ -248,7 +248,7 @@ export function buildPaletteIndex(
     if (project.archived) continue;
     for (const workspace of workspaces[project.path] ?? []) {
       const primary = workspace.branch ?? workspace.name;
-      const secondary = `${project.name} · ↑${workspace.ahead} ↓${workspace.behind}`;
+      const secondary = [project.name, [workspace.ahead ? `↑${workspace.ahead}` : "", workspace.behind ? `↓${workspace.behind}` : ""].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
       indexedWorkspaces.push({
         id: `workspace:${workspace.path}`,
         group: "workspaces",

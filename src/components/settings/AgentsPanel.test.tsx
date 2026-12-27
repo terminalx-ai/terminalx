@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { agentDetails, openAgent } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInfo, SessionEntry } from "@/types/session";
 import type { AgentReadiness } from "@/lib/agentReadiness";
@@ -128,15 +129,18 @@ function backend(command: string, args: Record<string, unknown> = {}) {
 
 const calls = (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 
-function show(harnesses: HarnessInfo[] = [claude, codex]) {
-  return render(<>
+/** The page with its first agent opened, which is where most of these tests look. */
+function show(harnesses: HarnessInfo[] = [claude, codex], { closed = false } = {}) {
+  const view = render(<>
     <AgentsPanel harnesses={harnesses} checkRun={0} busy={false} onRecheck={() => {}} />
     <AgentLoginToasts />
   </>);
+  if (!closed) openAgent(harnesses[0].id);
+  return view;
 }
 
-const statusLine = () => screen.getAllByRole("status").find((node) => node.closest("[role=tabpanel]") && !node.closest("section"))!;
-const row = (label: string) => within(screen.getByRole("tabpanel")).getByText(label, { selector: "dt" }).nextElementSibling!.textContent;
+const statusLine = () => within(agentDetails()).getAllByRole("status").find((node) => node.closest("section, [role=region]") === agentDetails())!;
+const row = (label: string) => within(agentDetails()).getByText(label, { selector: "dt" }).nextElementSibling!.textContent;
 const toast = (title: string) => screen.getByRole("status", { name: title });
 
 beforeEach(() => {
@@ -174,19 +178,19 @@ describe("Agents · API key (PRO-306)", () => {
   it("shows which login each agent uses", async () => {
     show();
     await waitFor(() => expect(statusLine().textContent).toBe("Signed in"));
-    expect(screen.getByRole("tab", { name: "Claude Code: Signed in", selected: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Claude Code: Signed in", expanded: true })).toBeTruthy();
     expect(screen.getByRole("radio", { name: /Claude subscription/, checked: true })).toBeTruthy();
     expect(screen.getByRole("radio", { name: /API key\s*ANTHROPIC_API_KEY/, checked: false })).toBeTruthy();
     // PRO-377: the installed version beside the latest release.
     await waitFor(() => expect(row("Version")).toBe("2.3.41 · up to date"));
     expect(row("Login")).toBe("Claude Max · ada@example.com");
     expect(row("Organization")).toBe("Acme");
-    expect(row("Executable")).toBe("~/.local/bin/claude");
+    await waitFor(() => expect((within(agentDetails()).getByRole("textbox", { name: "Claude Code executable" }) as HTMLInputElement).placeholder).toBe("~/.local/bin/claude"));
 
-    fireEvent.click(screen.getByRole("tab", { name: /Codex/ }));
+    openAgent("codex");
     expect(await screen.findByRole("radio", { name: /ChatGPT\s*ada@example.com · Pro/, checked: true })).toBeTruthy();
     await waitFor(() => expect(row("Config")).toBe("~/.codex/config.toml"));
-    expect(row("Executable")).toBe("/opt/homebrew/bin/codex");
+    await waitFor(() => expect((within(agentDetails()).getByRole("textbox", { name: "Codex executable" }) as HTMLInputElement).placeholder).toBe("/opt/homebrew/bin/codex"));
     await waitFor(() => expect(row("Version")).toBe("0.166.0 · 0.167.0 available"));
   });
 
@@ -239,7 +243,7 @@ describe("Agents · API key (PRO-306)", () => {
     // PRO-377: the organization stays in the details with a key in use.
     expect(row("Organization")).toBe("Acme");
     // The badge follows the readiness check a save asks for, which may answer after the key's own check.
-    expect(await screen.findByRole("tab", { name: "Claude Code: Using an API key" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Claude Code: Using an API key" })).toBeTruthy();
 
     // A Codex tab, a tab already on the new key: neither is restarted.
     running.claude.push({ sessionId: "s1", tabId: "t9", current: true });
@@ -321,7 +325,7 @@ describe("Agents · API key (PRO-306)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(statusLine().textContent).toBe("Using an API key · not verified: api.anthropic.com refused this key (HTTP 401). Check it was copied whole, or make a new one"));
     // The tab's badge follows once the page has the new status.
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Claude Code: Using an API key" }).querySelector(".text-add")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Claude Code: Using an API key" }).querySelector(".text-add")).toBeNull());
     // Refresh asks the provider again.
     verification = { ok: true };
     fireEvent.click(within(statusLine().parentElement!).getByRole("button", { name: "Refresh" }));
@@ -410,7 +414,7 @@ describe("Agents · API key (PRO-306)", () => {
     readiness.codex = { ...ready("codex"), loginMethod: "API key", plan: null, account: null, ownLogin: { state: "signed_out" } };
     show([codex]);
     expect(await screen.findByRole("radio", { name: /ChatGPT\s*Not signed in/ })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Codex: Using an API key" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Codex: Using an API key" })).toBeTruthy();
   });
 
   it("switches between a saved key and the subscription without forgetting the key", async () => {
@@ -448,7 +452,7 @@ describe("Agents · accounts (#980)", () => {
     show();
     await waitFor(() => expect(statusLine().textContent).toBe("Signed in"));
     await waitFor(() => expect(calls("agent_accounts_list")).toContainEqual({ harness: "claude" }));
-    const panel = within(screen.getByRole("tabpanel"));
+    const panel = within(agentDetails());
     expect(panel.getByRole("radio", { name: /Claude subscription/, checked: true })).toBeTruthy();
     expect(row("Login")).toBe("Claude Max · ada@example.com");
     expect(panel.queryByRole("region", { name: /Accounts/ })).toBeNull();
@@ -460,7 +464,7 @@ describe("Agents · accounts (#980)", () => {
   it("asks for accounts only for the agents that have them", async () => {
     show([claude, opencode]);
     await waitFor(() => expect(statusLine().textContent).toBe("Signed in"));
-    fireEvent.click(screen.getByRole("tab", { name: /OpenCode/ }));
+    openAgent("opencode");
     await waitFor(() => expect(statusLine().textContent).toBe("Not installed"));
     expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
     const asked = calls("agent_accounts_list").map((args) => (args as { harness: string }).harness);
@@ -485,26 +489,26 @@ describe("Agents · accounts (#980)", () => {
   });
 });
 
-describe("Agents · tabs keep their badge and body together (PRO-170)", () => {
+describe("Agents · a line and its details say the same (PRO-170)", () => {
   const answer = (state: AgentReadiness["state"]): AgentReadiness => ({ state, checkedAt: "2026-11-05T16:00:00Z", version: state === "missing" ? null : "0.166.0" });
 
   it("follows one probe through missing → installed → ready", async () => {
     readiness.codex = answer("missing");
     show([{ ...codex, available: false, path: undefined }]);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Codex: Not installed" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Codex: Not installed" })).toBeTruthy());
     expect(statusLine().textContent).toBe("Not installed");
     expect(screen.getByRole("button", { name: "Install Codex and sign in" })).toBeTruthy();
 
     readiness.codex = answer("signed_out");
     act(() => window.dispatchEvent(new Event("focus")));
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Codex: Sign in required" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Codex: Sign in required" })).toBeTruthy());
     expect(statusLine().textContent).toBe("Sign in required");
     expect(screen.queryByRole("button", { name: "Install Codex and sign in" })).toBeNull();
     expect(screen.getByRole("button", { name: "Sign in to Codex" })).toBeTruthy();
 
     readiness.codex = answer("ready");
     act(() => window.dispatchEvent(new Event("focus")));
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Codex: Signed in" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Codex: Signed in" })).toBeTruthy());
     expect(statusLine().textContent).toBe("Signed in");
     expect(screen.queryByRole("button", { name: "Sign in to Codex" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Codex setup" })).toBeNull();
@@ -517,12 +521,12 @@ describe("Agents · tabs keep their badge and body together (PRO-170)", () => {
     fireEvent.click(within(statusLine().parentElement!).getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(statusLine().textContent).toBe("Not installed"));
     expect(refreshHarnesses).toHaveBeenCalledOnce();
-    expect(screen.getByRole("tab", { name: "Claude Code: Not installed" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Claude Code: Not installed" })).toBeTruthy();
   });
 
   it("shows agents without a key choice with their status and setup only", async () => {
     show([claude, opencode]);
-    fireEvent.click(await screen.findByRole("tab", { name: /OpenCode/ }));
+    openAgent("opencode");
     await waitFor(() => expect(statusLine().textContent).toBe("Not installed"));
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(screen.getByRole("region", { name: "OpenCode setup" })).toBeTruthy();
@@ -616,13 +620,13 @@ describe("Agents · custom ACP agents", () => {
     customAgentList = [{ ...mine, approved: true }];
     readiness["acp:my-agent"] = { state: "ready", checkedAt: "2026-11-11T10:00:00Z", version: null };
     show([claude, codex, myHarness]);
-    fireEvent.click(screen.getByRole("tab", { name: /My Agent/ }));
+    openAgent("acp:my-agent");
     await waitFor(() => expect(row("Command")).toBe("/opt/agents/my-agent"));
     expect(row("Arguments")).toBe("acp");
     expect(row("Variables")).toBe("MY_TOKEN, OTHER");
     expect(statusLine().textContent).toBe("Program found");
-    expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: /Edit/ })).toBeTruthy();
-    fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: /Remove/ }));
+    expect(within(agentDetails()).getByRole("button", { name: /Edit/ })).toBeTruthy();
+    fireEvent.click(within(agentDetails()).getByRole("button", { name: /Remove/ }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(calls("custom_agent_remove")).toEqual([{ id: "acp:my-agent" }]));
     expect(refreshHarnesses).toHaveBeenCalled();
@@ -634,7 +638,7 @@ describe("Agents · custom ACP agents", () => {
     approval = mine;
     readiness["acp:my-agent"] = { state: "ready", checkedAt: "2026-11-11T10:00:00Z", version: null };
     show([claude, codex, myHarness]);
-    fireEvent.click(screen.getByRole("tab", { name: /My Agent/ }));
+    openAgent("acp:my-agent");
     const note = await screen.findByRole("note");
     expect(note.textContent).toContain("Not approved — approve it again");
     fireEvent.click(within(note).getByRole("button", { name: /Approve/ }));
@@ -643,35 +647,35 @@ describe("Agents · custom ACP agents", () => {
     expect(refreshHarnesses).toHaveBeenCalled();
   });
 
-  it("shows themed horizontal scrollbar and stable scroll controls when the agent list overflows", () => {
-    show([claude, codex, opencode]);
-    const tablist = screen.getByRole("tablist", { name: "Agents" });
-    expect(tablist.className).toContain("scrollbar-thin");
-    expect(tablist.className).toContain("overflow-x-auto");
+  it("lists each agent as a line with its state and account, all closed, and opens one at a time", async () => {
+    show([claude, codex, opencode], { closed: true });
+    const lines = within(screen.getByRole("list", { name: "Agents" }));
+    expect((await lines.findByRole("button", { name: "Claude Code: Signed in" })).textContent).toContain("ada@example.com");
+    expect(lines.getAllByRole("button").every((line) => line.getAttribute("aria-expanded") === "false")).toBe(true);
+    // Nothing is asked about an agent's accounts until its details are looked at.
+    expect(calls("agent_accounts_list")).toEqual([]);
 
-    let scrollLeft = 0;
-    Object.defineProperty(tablist, "clientWidth", { configurable: true, value: 300 });
-    Object.defineProperty(tablist, "scrollWidth", { configurable: true, value: 900 });
-    Object.defineProperty(tablist, "scrollLeft", {
-      configurable: true,
-      get: () => scrollLeft,
-      set: (value: number) => { scrollLeft = value; },
-    });
+    fireEvent.click(lines.getByRole("button", { name: /^Claude Code/ }));
+    expect(screen.getByRole("region", { name: "Claude Code" })).toBeTruthy();
+    fireEvent.click(lines.getByRole("button", { name: /^Codex/ }));
+    expect(screen.getByRole("region", { name: "Codex" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Claude Code" })).toBeNull();
+    fireEvent.click(lines.getByRole("button", { name: /^Codex/ }));
+    expect(screen.queryByRole("region", { name: "Codex" })).toBeNull();
+  });
 
-    fireEvent.scroll(tablist);
-    const leftBtn = screen.getByRole("button", { name: "Scroll agents left" }) as HTMLButtonElement;
-    const rightBtn = screen.getByRole("button", { name: "Scroll agents right" }) as HTMLButtonElement;
-    expect(leftBtn.disabled).toBe(true);
-    expect(rightBtn.disabled).toBe(false);
+  it("keeps agents that are not installed in a fold of their own", () => {
+    show([claude, { ...opencode, available: false }], { closed: true });
+    expect(screen.queryByRole("button", { name: /^OpenCode/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More agents to install" }));
+    expect(within(screen.getByRole("list", { name: "Agents to install" })).getByRole("button", { name: /^OpenCode/ })).toBeTruthy();
+  });
 
-    // Vertical mouse wheel scrolls the agent list horizontally when overflowing.
-    const wheel = new WheelEvent("wheel", { deltaY: 120, cancelable: true });
-    act(() => { tablist.dispatchEvent(wheel); });
-    expect(wheel.defaultPrevented).toBe(true);
-    expect(scrollLeft).toBe(120);
-
-    fireEvent.scroll(tablist);
-    expect(leftBtn.disabled).toBe(false);
-    expect(rightBtn.disabled).toBe(false);
+  it("opens the agent whose details hold the setting a link asked for", () => {
+    render(<AgentsPanel harnesses={[claude, codex, opencode]} checkRun={0} busy={false} onRecheck={() => {}} row="agents.opencodeProviders" openRequest={1} />);
+    expect(document.querySelector('[data-harness-row="opencode"]')?.getAttribute("aria-expanded")).toBe("true");
+    cleanup();
+    render(<AgentsPanel harnesses={[claude, codex]} checkRun={0} busy={false} onRecheck={() => {}} row="agents.executable" openRequest={1} />);
+    expect(document.querySelector('[data-harness-row="claude"]')?.getAttribute("aria-expanded")).toBe("true");
   });
 });

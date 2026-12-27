@@ -381,7 +381,7 @@ pub fn attach_to_capabilities(capabilities: &mut serde_json::Value, status: &Per
     if let Some(step) = next_step(&status.permissions, status.legacy_helper.as_ref()) {
         object.insert(
             "nextStep".into(),
-            serde_json::json!(format!("{step} Run `terminalx computer permissions`, or open TerminalX Settings > General > Computer use.")),
+            serde_json::json!(format!("{step} Run `terminalx computer permissions`, or open TerminalX Settings → Limits and safety.")),
         );
     }
 }

@@ -98,14 +98,14 @@ export async function loadWorkspaceDetails(item: CloudWorkspaceListItem): Promis
   const { id, orgId } = item.workspace;
   const result = await requireContracts().api.cloudWorkspaceDetails(id, orgId);
   if (scope !== detailsScope() || result.workspace.id !== id || result.workspace.orgId !== orgId
-    || result.details.workspaceId !== id || result.details.organizationId !== orgId) throw new Error("Workspace details are no longer available in this account.");
+    || result.details.workspaceId !== id || result.details.organizationId !== orgId) throw new Error("VM details are no longer available in this account.");
   return result;
 }
 
 /** Deliberate support fields only. No tokens, credentials, clone URLs or raw workspace serialization. */
 export function workspaceInfo({ workspace: w, details: d }: CloudWorkspaceDetailsResponse): string {
   return [
-    `Organisation ID: ${d.organizationId}`, `Workspace ID: ${d.workspaceId}`, `Provider: ${d.provider}`,
+    `Organisation ID: ${d.organizationId}`, `VM ID: ${d.workspaceId}`, `Provider: ${d.provider}`,
     `Machine ID: ${d.machineId ?? "Unavailable"}`, `Creator ID: ${d.createdBy}`,
     `Environment version: ${d.environmentVersion?.versionNumber ?? "Unavailable"}`,
     `Toolchain version: ${d.environmentVersion?.toolchainVersion ?? "Unavailable"}`,
@@ -132,13 +132,13 @@ export class RestartAlreadyPendingError extends Error {
 
 /** Queued is pending. Keep held leases, then replace their transport using connect only. */
 export async function restartCloudWorkspace(item: CloudWorkspaceListItem): Promise<void> {
-  if (!canRestartWorkspace(item)) throw new Error("Restart is unavailable for this workspace.");
+  if (!canRestartWorkspace(item)) throw new Error("Restart is unavailable for this VM.");
   const scope = detailsScope();
   const w = item.workspace;
   const key = JSON.stringify([scope, w.orgId, w.id]);
   if (restarts.has(key)) throw new RestartAlreadyPendingError();
   restarts.add(key);
-  const current = () => { if (detailsScope() !== scope) throw new Error("The account changed. Check the workspace in the current account."); };
+  const current = () => { if (detailsScope() !== scope) throw new Error("The account changed. Check the VM in the current account."); };
   try {
     const { api, project } = requireContracts();
     const requestedAt = Date.now();
@@ -148,7 +148,7 @@ export async function restartCloudWorkspace(item: CloudWorkspaceListItem): Promi
       if (response.workspace.id !== w.id || response.workspace.orgId !== w.orgId
         || response.operation.workspaceId !== w.id || response.operation.action !== "restart"
         || response.operation.type !== "create" || (operationId && response.operation.id !== operationId)) {
-        throw new Error("The restart response does not match this workspace. Check the workspace again.");
+        throw new Error("The restart response does not match this VM. Check the VM again.");
       }
     };
     validate(snapshot);

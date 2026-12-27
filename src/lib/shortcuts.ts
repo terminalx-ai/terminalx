@@ -114,9 +114,9 @@ const STANDARD_ACTIONS = [
   { id: "app.startFrom", label: "Start session from…", group: "App", keys: ["mod+shift+n"], menu: { section: "file", order: 1.5, label: "Start From…" } },
   { id: "app.issues", label: "Issues", group: "App", keys: ["mod+i"], menu: { section: "go", order: 1, label: "Issues" } },
   { id: "app.agentDashboard", label: "Overview", group: "App", keys: ["mod+shift+0"], menu: { section: "go", order: 0, label: "Overview" } },
-  { id: "app.stats", label: "Stats & usage", group: "App", keys: ["mod+shift+u"] },
+  { id: "app.stats", label: "Usage", group: "App", keys: ["mod+shift+u"] },
   { id: "app.automations", label: "Automations", group: "App", keys: ["mod+shift+r"], menu: { section: "go", order: 2, label: "Automations" } },
-  // The Bots page (PRO-467); does nothing while Settings → Experimental → Bots is off.
+  // The Bots page (PRO-467); does nothing while Settings → Bots is off.
   { id: "app.bots", label: "Bots", group: "App", keys: ["mod+shift+j"], requires: "bots" },
   // PRO-474: the designs' ⇧⌘P is the markdown preview's (`files.togglePreview`), so Pause all takes ⌥⇧⌘P.
   { id: "app.pauseAllBots", label: "Pause all bots", group: "App", keys: ["mod+alt+shift+p"], requires: "bots" },
@@ -219,7 +219,7 @@ const STANDARD_ACTIONS = [
   { id: "issues.comment", label: "Write a comment on the open issue", group: "Issues", keys: ["c"], scope: "context" },
   // Right Option is AltGr on many Windows and Linux layouts, so holding it to dictate is a macOS default only.
   { id: "composer.dictate", label: "Start or stop dictation", group: "Composer", keys: ["mod+shift+d"], macKeys: ["hold:AltRight", "mod+shift+d"], hold: true },
-  { id: "composer.aiEditor", label: "Open the AI Editor", group: "Composer", keys: ["mod+alt+e"], scope: "context" },
+  { id: "composer.aiEditor", label: "Open the AI editor", group: "Composer", keys: ["mod+alt+e"], scope: "context" },
   // Avoid mod+alt+q: macOS reserves ⌥⌘Q for Quit and Keep Windows, and shortcutSearch tests treat mod+alt+q as unbound.
   { id: "composer.sideQuestion", label: "Toggle side question", group: "Composer", keys: ["mod+alt+s"], scope: "context" },
   { id: "composer.togglePlanMode", label: "Toggle plan mode", group: "Composer", keys: ["shift+tab"], scope: "context" },

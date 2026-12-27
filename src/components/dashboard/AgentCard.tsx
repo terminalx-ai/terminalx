@@ -1,514 +1,176 @@
-import { sessionStatus as detailedStatus } from "@terminalx/portable/sessionStatus";
-import { thisComputer } from "@/lib/platform";
-import { archiveWithUndo } from "@/lib/archiveNotices";
-import { StatusBadge, SessionStatus } from "@/components/ui/SessionStatus";
 import { useEffect, useRef, type ReactNode } from "react";
-import { Archive, Cloud, FolderGit2, FolderOpen, GitBranch, MessageCircle, MessageSquare, PanelsTopLeft, Square } from "@/icons";
-import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
-import { askingFor, IssuePill, PipelineChecks, PipelineLines } from "./AutopilotCard";
+import { Archive, EllipsisVertical, PanelsTopLeft, Square } from "@/icons";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { ProjectGlyph } from "@/components/layout/ProjectRail";
+import { StateWord } from "@/components/ui/page";
 import { agent, errorMessage, type SessionSummary } from "@/lib/api";
+import { archiveWithUndo } from "@/lib/archiveNotices";
+import type { CloudDashboardSession } from "@/lib/cloudDashboard";
+import { cn } from "@/lib/cn";
+import type { DashboardState } from "@/lib/dashboard";
+import type { MachineDashboardSession } from "@/lib/machineDashboard";
+import { sessionProjectName } from "@/lib/quickChats";
 import { archiveSession, selectSession } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
-import { cn } from "@/lib/cn";
-import { workspaceName, type DashboardState } from "@/lib/dashboard";
-import { isQuickChat, quickChatPlace, sessionProjectName } from "@/lib/quickChats";
-import type { CloudDashboardSession } from "@/lib/cloudDashboard";
-import type { MachineDashboardSession } from "@/lib/machineDashboard";
-import { MachineIcon } from "@/components/machines/connectionStatus";
 import type { PairedMachine } from "@/types/machines";
 import type { Project, SessionEntry } from "@/types/session";
+import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
+import { AskAnswers, askSubject, askTitle, useOpenAsk } from "./askInPlace";
+import { askingFor, IssuePill, PipelineChecks, PipelineLines } from "./AutopilotCard";
+import { branchFact, placeFact, remoteWait, sessionLine, stateFact, waitFact, type OverviewSession } from "./sessionFacts";
 
 /**
- * One session as a card.
- * Cards keep their content height inside the dashboard's scrolling flex columns.
- *
- * The card answers "can I leave this alone?" without opening the session, so
- * it carries the last thing said in both directions — and, when the agent is
- * parked on a decision, what it is parked on instead of its last reply, which
- * by then is stale news.
+ * One session as a card on the board. It says what a person needs to leave it alone or to go to it: its title, the one
+ * line on what it is doing or asking, and under that where the work is. A branch, a pull request and a state are there
+ * only when there is one. A session that asks something is answered on the card.
  */
-export function AgentCard({
-  session,
-  summary,
-  column,
-  project,
-  agentName,
-  focused,
-  tabbable = focused,
-  focusSignal = 0,
-  onFocus,
-}: {
+
+interface CardFrame {
+  focused: boolean;
+  tabbable?: boolean;
+  focusSignal?: number;
+  onFocus: () => void;
+}
+
+/** The keyboard cursor lives in the Overview; the card follows it into view and takes DOM focus on keyboard moves. */
+export function useCardFocus(focused: boolean, focusSignal: number) {
+  const card = useRef<HTMLElement>(null);
+  const title = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!focused) return;
+    card.current?.scrollIntoView({ block: "nearest" });
+    if (focusSignal > 0) title.current?.focus({ preventScroll: true });
+  }, [focused, focusSignal]);
+  return { card, title };
+}
+
+/** The card's material: a hairline that lights under the pointer. The title is the real button and covers the card. */
+export const cardClass = "tx-work-card group relative flex shrink-0 cursor-default flex-col gap-1.5 rounded-xl p-3 text-start";
+export const cardTitleClass = "line-clamp-2 min-w-0 flex-1 text-start text-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-xl";
+
+export function AgentCard({ session, summary, column, project, agentName, answers = false, ...frame }: CardFrame & {
   session: SessionEntry & { pipeline?: PipelineSummary | null };
   summary?: SessionSummary;
   column: DashboardState;
   project?: Project;
   agentName: string;
-  focused: boolean;
-  tabbable?: boolean;
-  focusSignal?: number;
-  onFocus: () => void;
+  /** Read the open request and offer its answers. Off for the cards far down a long column, whose logs nobody is looking at. */
+  answers?: boolean;
 }) {
-  const cardRef = useRef<HTMLElement>(null);
-  const ref = useRef<HTMLButtonElement>(null);
-  const quick = isQuickChat(session);
-  const wsLabel = quick ? "" : workspaceName(session);
-  const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
-  const { pipeline } = session;
-  const issue = session.issue ?? pipeline?.issue;
-  const asking = pipeline ? askingFor(session) : null;
-  const stoppable = session.tabs.filter((t) => t.status === "in_progress" || t.status === "waiting");
-
-  // The keyboard cursor lives in the dashboard; the card follows it into view and takes DOM focus on keyboard nav.
-  useEffect(() => {
-    if (!focused) return;
-    cardRef.current?.scrollIntoView({ block: "nearest" });
-    if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
-  }, [focused, focusSignal]);
-
   const open = () => selectSession(session.id);
+  const ask = useOpenAsk(answers && column === "needs" ? session : null);
+  const stoppable = session.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting");
   const stop = () => {
-    for (const t of stoppable) {
-      void agent.stop(session.id, t.id).catch((e) => console.error("stop failed", errorMessage(e)));
-    }
+    for (const tab of stoppable) void agent.stop(session.id, tab.id).catch((cause) => console.error("stop failed", errorMessage(cause)));
   };
-
   return (
-    <DropdownMenu>
-      <article
-        ref={cardRef}
-        onClick={(e) => {
-          if (e.target instanceof Element && e.target.closest("button, a")) return;
-          onFocus();
-          open();
-        }}
-        className={cn(
-          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card transition-colors hover:bg-selected/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50",
-          focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
-        )}
-      >
-        <ColumnStripe column={column} />
-
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex shrink-0 -space-x-1 text-muted-foreground">
-            {harnesses.map((h) => (
-              <AgentMark key={h} id={h} className="size-4 rounded-full bg-background" decorative />
-            ))}
-          </div>
-          <button
-            ref={ref}
-            type="button"
-            tabIndex={tabbable ? 0 : -1}
-            aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}`}
-            onClick={() => {
-              onFocus();
-              open();
-            }}
-            onFocus={onFocus}
-            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
-          >
-            {session.title}
-          </button>
-          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
-            {relativeTime(session.modified)}
-          </span>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Session menu"
-              className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <span className="text-xs leading-none">…</span>
-            </Button>
-          </DropdownMenuTrigger>
-        </div>
-
-        {(quick || wsLabel || issue) && (
-          <div className={cn("flex min-w-0 items-center gap-1", !pipeline && "flex-wrap")}>
-            {quick ? (
-              // No branch or worktree to name: where it runs instead.
-              <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd}>
-                <FolderOpen className="size-2.5 shrink-0" />
-                <span className="truncate">{quickChatPlace(session)}</span>
-              </span>
-            ) : wsLabel ? (
-              <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
-                <GitBranch className="size-2.5 shrink-0" />
-                <span className="truncate font-mono">{wsLabel}</span>
-              </span>
-            ) : null}
-            {issue && <IssuePill issue={issue} />}
-          </div>
-        )}
-
-        {pipeline ? (
-          <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: summary?.waitingOn ?? summary?.lastReply } : null} />
-        ) : (
-          <>
-            {/* A session's card is its detail view: it names the state behind the label too. */}
-            <SessionStatus session={session} detail />
-            <Snippet who="You" text={summary?.lastPrompt} icon={<MessageSquare className="size-3" />} />
-            {column === "needs" ? (
-              <Snippet who={agentName} text={summary?.waitingOn ?? summary?.lastReply} tone="warning" />
-            ) : (
-              <Snippet who={agentName} text={summary?.lastReply} />
-            )}
-          </>
-        )}
-
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
-          {project ? <ProjectGlyph project={project} size={12} /> : quick ? <MessageCircle className="size-3" /> : <FolderOpen className="size-3" />}
-          <span className="min-w-0 truncate">{sessionProjectName(session, project)}</span>
-          {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
-          {pipeline && <PipelineChecks checks={pipeline.checks} />}
-        </div>
-      </article>
-
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={open}>
-          <PanelsTopLeft /> Open
-        </DropdownMenuItem>
-        {stoppable.length > 0 && (
-          <DropdownMenuItem onSelect={stop}>
-            <Square /> Stop
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void (session.archived ? archiveSession(session.id, false) : archiveWithUndo(session.id)).catch(() => {})}>
-          <Archive /> {session.archived ? "Unarchive" : "Archive"}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <SessionCard {...frame} session={session} column={column} project={sessionProjectName(session, project)} line={sessionLine(session, summary)} agentName={agentName} ask={ask} onOpen={open} menu={<>
+      {stoppable.length > 0 && <DropdownMenuItem onSelect={stop}><Square /> Stop</DropdownMenuItem>}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => void (session.archived ? archiveSession(session.id, false) : archiveWithUndo(session.id)).catch(() => {})}>
+        <Archive /> {session.archived ? "Unarchive" : "Archive"}
+      </DropdownMenuItem>
+    </>} />
   );
 }
 
-/**
- * A cloud session as a card (PRO-23 CS-19), drawn like a local one: its
- * agents, title, branch, and what it waits on. It runs in a cloud workspace,
- * so there is no local transcript to quote; the card says where it runs and
- * what it waits on instead. Opening it only looks: nothing wakes the workspace.
- */
-export function CloudAgentCard({
-  session,
-  column,
-  agentName,
-  focused,
-  tabbable = focused,
-  focusSignal = 0,
-  onFocus,
-  onOpen,
-}: {
-  session: CloudDashboardSession;
+/** A session in a cloud workspace. Its conversation is not on this computer, so the card says what it waits on. Opening it only looks: nothing wakes the workspace. */
+export function CloudAgentCard({ session, column, agentName, onOpen, ...frame }: CardFrame & { session: CloudDashboardSession; column: DashboardState; agentName: string; onOpen: () => void }) {
+  return <SessionCard {...frame} testId="cloud-agent-card" sessionKey={session.key} where={`in ${session.orgName} cloud`} session={session} column={column} project={session.projectName} line={sessionLine(session)} agentName={agentName} onOpen={onOpen} />;
+}
+
+/** A session on a paired machine (PRO-346), opened in that machine's view. */
+export function MachineAgentCard({ session, machine, column, agentName, onOpen, ...frame }: CardFrame & { session: MachineDashboardSession; machine: PairedMachine | null; column: DashboardState; agentName: string; onOpen: () => void }) {
+  return <SessionCard {...frame} testId="machine-agent-card" sessionKey={session.key} where={`on ${session.machineName}`} session={session} machine={machine} column={column} project={session.projectName} line={sessionLine(session)} agentName={agentName} onOpen={onOpen} />;
+}
+
+function SessionCard({ session, column, project, line, agentName, ask = null, machine = null, where, testId, sessionKey, menu, onOpen, focused, tabbable = focused, focusSignal = 0, onFocus }: CardFrame & {
+  session: OverviewSession;
   column: DashboardState;
+  project: string;
+  line: string | null;
   agentName: string;
-  focused: boolean;
-  tabbable?: boolean;
-  focusSignal?: number;
-  onFocus: () => void;
+  ask?: ReturnType<typeof useOpenAsk>;
+  machine?: PairedMachine | null;
+  where?: string;
+  testId?: string;
+  sessionKey?: string;
+  menu?: ReactNode;
   onOpen: () => void;
 }) {
-  const cardRef = useRef<HTMLElement>(null);
-  const ref = useRef<HTMLButtonElement>(null);
-  const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
-  const waiting = session.tabs.find((t) => t.status === "waiting");
+  const { card, title } = useCardFocus(focused, focusSignal);
+  const harnesses = [...new Set(session.tabs.map((tab) => tab.harness))];
   const { pipeline } = session;
-  const asking = pipeline ? askingFor(session) : null;
-  useEffect(() => {
-    if (!focused) return;
-    cardRef.current?.scrollIntoView({ block: "nearest" });
-    if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
-  }, [focused, focusSignal]);
-  const state = column === "archived" ? "Archived" : column === "needs"
-    ? waiting?.failure ? "Workspace needs recovery" : waiting?.waitingOn ? `Wants to use ${waiting.waitingOn}` : "Waiting for your decision"
-    : column === "working" ? "Working" : column === "not-started" ? "Not started" : session.stopped ? "Workspace stopped" : "Finished";
-
+  const issue = ((session as Pick<SessionEntry, "issue">).issue ?? pipeline?.issue) || null;
+  const asking = pipeline ? askingFor(session as SessionEntry) : null;
+  // Under Needs you the line above has said it already.
+  const state = pipeline || column === "needs" ? null : stateFact(session);
+  // A pull request names the work better than its branch, and there is room for one of them.
+  const branch = state && / PR #\d/.test(state.label) ? null : branchFact(session);
+  const place = placeFact(session, machine);
+  const asleep = "stopped" in session && session.stopped && pipeline?.readAt ? ` Last read ${new Date(pipeline.readAt).toLocaleString()}.` : "";
+  const press = () => { onFocus(); onOpen(); };
+  const subject = ask && askSubject(ask.ask);
   return (
     <DropdownMenu>
       <article
-        ref={cardRef}
-        data-testid="cloud-agent-card"
-        data-session={session.key}
-        onClick={(e) => {
-          if (e.target instanceof Element && e.target.closest("button, a")) return;
-          onFocus();
-          onOpen();
-        }}
-        className={cn(
-          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card transition-colors hover:bg-selected/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50",
-          focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
-        )}
+        ref={card}
+        data-testid={testId}
+        data-session={sessionKey}
+        onClick={(event) => { if (!(event.target instanceof Element && event.target.closest("button, a"))) press(); }}
+        data-focused={focused}
+        className={cardClass}
       >
-        <ColumnStripe column={column} />
-
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex shrink-0 -space-x-1 text-muted-foreground">
-            {harnesses.map((h) => (
-              <AgentMark key={h} id={h} className="size-4 rounded-full bg-background" decorative />
-            ))}
-          </div>
-          <button
-            ref={ref}
-            type="button"
-            tabIndex={tabbable ? 0 : -1}
-            aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}, in ${session.orgName} cloud`}
-            onClick={() => {
-              onFocus();
-              onOpen();
-            }}
-            onFocus={onFocus}
-            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
-          >
+        <div className="flex min-w-0 items-start gap-2">
+          <span className="flex h-5 shrink-0 items-center -space-x-1 text-muted-foreground">
+            {harnesses.map((harness) => <AgentMark key={harness} id={harness} className="size-4 rounded-full bg-background" decorative />)}
+          </span>
+          <button ref={title} type="button" tabIndex={tabbable ? 0 : -1} onClick={press} onFocus={onFocus} className={cardTitleClass}
+            aria-label={[session.title, harnesses.map(agentDisplayName).join(", "), where].filter(Boolean).join(", ")}>
             {session.title}
           </button>
-          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
-            {relativeTime(session.modified)}
-          </span>
+          <span className="shrink-0 pt-0.5 text-xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">{relativeTime(session.modified)}</span>
           <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Session menu"
-              className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <span className="text-xs leading-none">…</span>
-            </Button>
+            <Button variant="ghost" size="icon-xs" aria-label="Session menu" onClick={(event) => event.stopPropagation()}
+              className="absolute right-2 top-2 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><EllipsisVertical /></Button>
           </DropdownMenuTrigger>
         </div>
 
-        <div className={cn("flex min-w-0 items-center gap-1", !pipeline && "flex-wrap")}>
-          {(session.worktreeName || session.branch) && (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
-              <GitBranch className="size-2.5 shrink-0" />
-              <span className="truncate font-mono">{workspaceName(session)}</span>
-            </span>
-          )}
-          {pipeline ? pipeline.issue && <IssuePill issue={pipeline.issue} /> : (
-            <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer`}>
-              <Cloud className="size-2.5 shrink-0" />
-              <span className="truncate">{session.workspaceName}</span>
-            </span>
-          )}
-        </div>
+        {pipeline
+          ? <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: ask ? askTitle(ask.ask) : column === "needs" && testId ? remoteWait(session as CloudDashboardSession) : line } : null} />
+          : ask ? <p className="line-clamp-3 text-xs text-foreground">{askTitle(ask.ask)}</p>
+          : (line ?? (column === "needs" ? waitFact(session) : null)) && <p className={cn("text-xs", column === "needs" ? "line-clamp-3 text-foreground" : "line-clamp-2 text-muted-foreground")} title={line ? `${agentName}: ${line}` : undefined}>{line ?? waitFact(session)}</p>}
+        {ask && <>
+          {subject && <code className="line-clamp-4 whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" title={subject}>{subject}</code>}
+          <div className="relative z-10 pt-0.5"><AskAnswers open={ask} onOpen={press} /></div>
+        </>}
 
-        {pipeline ? (
-          <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: state } : null} />
-        ) : (
-          <>
-            <StatusBadge status={detailedStatus(session.rowStatus ?? session)} detail />
-            {column === "needs" && <Snippet who={agentName} text={state} tone="warning" />}
-            {session.stopped && <Snippet who={agentName} text="Workspace stopped" />}
-          </>
-        )}
-
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
-          {pipeline ? (
-            <>
-              <Cloud className="size-3 shrink-0" />
-              <span className="min-w-0 truncate" title={cloudPlace(session, pipeline)}>{session.projectName}{session.stopped && " · Asleep"}</span>
-            </>
-          ) : (
-            <>
-              <FolderGit2 className="size-3 shrink-0" />
-              <span className="min-w-0 truncate">{session.projectName}</span>
-              <span className="shrink-0">· {session.orgName}</span>
-            </>
-          )}
-          {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
+        <div className="flex min-w-0 items-center gap-1.5 text-xs text-faint">
+          <span className="min-w-8 truncate">{project}</span>
+          {place && <span className="flex min-w-0 shrink items-center gap-1" title={place.title + asleep}>{place.icon}<span className="truncate">{place.label}</span></span>}
+          {branch && <span className="min-w-0 shrink-[4] truncate font-mono" title={branch}>{branch}</span>}
+          {issue && <IssuePill issue={issue} />}
+          {state && <StateWord tone={state.tone} live={state.live} className="ms-auto shrink-0">{state.label}</StateWord>}
           {pipeline && <PipelineChecks checks={pipeline.checks} />}
         </div>
       </article>
 
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onOpen}>
-          <PanelsTopLeft /> Open
-        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onOpen}><PanelsTopLeft /> Open</DropdownMenuItem>
+        {menu}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** Where a cloud run is, and how old what the card says is while its workspace sleeps: looking never wakes it. */
-function cloudPlace(session: CloudDashboardSession, pipeline: PipelineSummary): string {
-  const place = `Runs in the cloud workspace ${session.workspaceName} (${session.orgName}), not on this computer.`;
-  return session.stopped && pipeline.readAt ? `${place} Last read ${new Date(pipeline.readAt).toLocaleString()}.` : place;
-}
-
-/**
- * A session on a paired machine (PRO-346): the same card as a cloud one, with
- * the machine in place of the workspace. Opening it shows the machine's view.
- */
-export function MachineAgentCard({
-  session,
-  machine,
-  column,
-  agentName,
-  focused,
-  tabbable = focused,
-  focusSignal = 0,
-  onFocus,
-  onOpen,
-}: {
-  session: MachineDashboardSession;
-  machine: PairedMachine | null;
-  column: DashboardState;
-  agentName: string;
-  focused: boolean;
-  tabbable?: boolean;
-  focusSignal?: number;
-  onFocus: () => void;
-  onOpen: () => void;
-}) {
-  const cardRef = useRef<HTMLElement>(null);
-  const ref = useRef<HTMLButtonElement>(null);
-  const harnesses = [...new Set(session.tabs.map((t) => t.harness))];
-  useEffect(() => {
-    if (!focused) return;
-    cardRef.current?.scrollIntoView({ block: "nearest" });
-    if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
-  }, [focused, focusSignal]);
-  const { pipeline } = session;
-  const asking = pipeline ? askingFor(session) : null;
-  const state = column === "needs" ? "Waiting for your decision" : null;
-
-  return (
-    <DropdownMenu>
-      <article
-        ref={cardRef}
-        data-testid="machine-agent-card"
-        data-session={session.key}
-        onClick={(e) => {
-          if (e.target instanceof Element && e.target.closest("button, a")) return;
-          onFocus();
-          onOpen();
-        }}
-        className={cn(
-          "group relative flex shrink-0 cursor-default flex-col gap-1.5 overflow-hidden rounded-lg bg-card p-2.5 pl-3 text-left shadow-card transition-colors hover:bg-selected/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50",
-          focused ? "ring-2 ring-inset ring-ring/50" : "hairline",
-        )}
-      >
-        <ColumnStripe column={column} />
-
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex shrink-0 -space-x-1 text-muted-foreground">
-            {harnesses.map((h) => (
-              <AgentMark key={h} id={h} className="size-4 rounded-full bg-background" decorative />
-            ))}
-          </div>
-          <button
-            ref={ref}
-            type="button"
-            tabIndex={tabbable ? 0 : -1}
-            aria-label={`${session.title}, ${harnesses.map(agentDisplayName).join(", ")}, on ${session.machineName}`}
-            onClick={() => {
-              onFocus();
-              onOpen();
-            }}
-            onFocus={onFocus}
-            className="min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
-          >
-            {session.title}
-          </button>
-          <span className="shrink-0 text-2xs tabular-nums text-faint group-hover:opacity-0 group-has-[[data-state=open]]:opacity-0">
-            {relativeTime(session.modified)}
-          </span>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Session menu"
-              className="absolute right-1.5 top-1.5 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <span className="text-xs leading-none">…</span>
-            </Button>
-          </DropdownMenuTrigger>
-        </div>
-
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {(session.worktreeName || session.branch) && (
-            <span className="flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
-              <GitBranch className="size-2.5 shrink-0" />
-              <span className="truncate font-mono">{workspaceName(session)}</span>
-            </span>
-          )}
-          <span className="flex min-w-0 shrink items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={`Runs on ${session.machineName}, not on ${thisComputer}`}>
-            <MachineIcon machine={machine} className="size-2.5 shrink-0" />
-            <span className="truncate">{session.machineName}</span>
-          </span>
-        </div>
-
-        {pipeline ? (
-          <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: state } : null} />
-        ) : (
-          <>
-            <StatusBadge status={detailedStatus(session.rowStatus ?? session)} detail />
-            {state && <Snippet who={agentName} text={state} tone="warning" />}
-          </>
-        )}
-        {!session.connected && <Snippet who={session.machineName} text="Not connected · last known state" />}
-
-        <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
-          <FolderGit2 className="size-3 shrink-0" />
-          <span className="min-w-0 truncate">{session.projectName}</span>
-          {session.tabs.length > 1 && <span className="shrink-0">· {session.tabs.length} tabs</span>}
-          {pipeline && <PipelineChecks checks={pipeline.checks} />}
-        </div>
-      </article>
-
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onOpen}>
-          <PanelsTopLeft /> Open
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/** One line of what was said: who said it, then as much as fits. */
-/** A card's leading edge in its column's colour. Still: the status badge's pinwheel is what moves. */
-export function ColumnStripe({ column }: { column: DashboardState }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "absolute left-0 top-2 bottom-2 w-0.5 rounded-full",
-        column === "needs" && "bg-warning",
-        column === "working" && "bg-info",
-        column === "done" && "bg-add",
-        (column === "not-started" || column === "archived") && "bg-faint",
-      )}
-    />
-  );
-}
-
-function Snippet({ who, text, tone, icon }: { who: string; text?: string | null; tone?: "warning"; icon?: ReactNode }) {
-  return (
-    <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-snug">
-      <span className="flex min-w-0 max-w-[55%] items-center gap-1 text-2xs text-faint" title={who}>
-        {icon && <span className="shrink-0">{icon}</span>}
-        <span className="min-w-0 truncate">{who}</span>
-      </span>
-      <span className={cn("min-w-0 flex-1 truncate", tone === "warning" ? "text-warning" : "text-muted-foreground", !text && "text-faint")}>
-        {text ?? "—"}
-      </span>
-    </div>
-  );
-}
-
-/** What a card looks like before its snippets have been read off disk. */
+/** A card whose line has not been read off disk yet. */
 export function AgentCardSkeleton() {
   return (
-    <div aria-hidden className="flex shrink-0 flex-col gap-2 rounded-lg bg-card p-2.5 pl-3 shadow-card hairline">
+    <div aria-hidden className="tx-work-card flex shrink-0 flex-col gap-2 rounded-xl p-3">
       <div className="h-3 w-2/3 rounded-sm bg-veil-raised" />
-      <div className="h-2.5 w-1/3 rounded-sm bg-veil-raised" />
-      <div className="h-2.5 w-5/6 rounded-sm bg-veil-raised" />
-      <div className="h-2.5 w-1/2 rounded-sm bg-veil-raised" />
+      <div className="h-3 w-5/6 rounded-sm bg-veil-raised" />
+      <div className="h-3 w-1/3 rounded-sm bg-veil-raised" />
     </div>
   );
 }

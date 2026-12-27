@@ -239,7 +239,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
           </button>
         ) : <span className="w-3 shrink-0" />}
         {box(state, `${folder.path}/`, onToggle)}
-        <Folder aria-hidden className={cn("size-3.5 shrink-0", dim ? "text-faint" : "text-accent")} />
+        <Folder aria-hidden className={cn("size-3.5 shrink-0", dim ? "text-faint" : "text-muted-foreground")} />
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className={cn("min-w-0 break-all font-mono text-xs", dim && "text-faint")}>{folder.path}/</span>
           {!sparseFolderAllowed(folder.path)
@@ -255,11 +255,11 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
       <DialogContent width="max-w-[600px]" layout="pinned" className="mt-14 max-h-[calc(100dvh-4.5rem)] p-0" aria-describedby="sparse-checkout-subtitle" onKeyDown={onKeyDown}>
         <div className="shrink-0 px-5 pb-3 pt-4 pr-12">
-          <DialogTitle className="text-sm font-semibold">Check out only some folders</DialogTitle>
-          <DialogDescription id="sparse-checkout-subtitle" className="mt-0.5 break-words text-xs text-muted-foreground">{subtitle}</DialogDescription>
+          <DialogTitle>Check out only some folders</DialogTitle>
+          <DialogDescription id="sparse-checkout-subtitle" className="mt-1 break-words">{subtitle}</DialogDescription>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5">
-          <label className="flex h-8 min-w-40 flex-1 items-center gap-2 rounded-md border border-border px-2.5 text-xs focus-within:ring-1 focus-within:ring-ring/50 [&_svg]:size-3.5">
+          <label className="tx-field flex h-8 min-w-40 flex-1 items-center gap-2 rounded-[10px] px-3 text-sm [&_svg]:size-4">
             <Search aria-hidden className="shrink-0 text-faint" />
             <input type="search" aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => setFilter(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
           </label>
@@ -320,7 +320,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline px-5 py-3">
           <span className="min-w-0 text-xs text-faint">Saved in <span className="font-mono">.terminalx/settings.json</span> for everyone on this project</span>
           <div className="ml-auto flex items-center gap-2">
-            <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+            <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
             <Button disabled={!listing || saving} onClick={() => void save()} aria-label={saving ? "Saving…" : "Save"} aria-keyshortcuts="Meta+Enter Control+Enter">
               {saving ? "Saving…" : "Save"}<Kbd className="ml-0.5 bg-transparent text-xs text-current opacity-70">{bindingText("mod+enter")}</Kbd>
             </Button>

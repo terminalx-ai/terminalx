@@ -1,28 +1,22 @@
-import { useMemo, useState } from "react";
-import {
-  AlertCircle,
-  ArrowUpCircle,
-  ArrowUpRight,
-  CheckCircle2,
-  FileText,
-  Gauge,
-  History,
-  PanelsTopLeft,
-  RotateCcw,
-  Sparkles,
-} from "@/icons";
-import { cn } from "@/lib/cn";
-import {
-  formatDayHeading,
-  formatRelativeTime,
-  openPortfolioThread,
-  revertSidebarEdit,
-  type ChangelogEntry,
-  type ChangelogKind,
-  type WorkstreamRowViewModel,
-} from "./portfolioData";
+import { useMemo, useState, type ComponentType } from "react";
+import { ArrowUpCircle, CheckCircle2, FileText, Filter, Gauge, History, PanelsTopLeft, Sparkles } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { Blank, Notice, Row, Rows, Section, Toolbar } from "@/components/ui/page";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
+import { formatDayHeading, formatRelativeTime, openPortfolioThread, revertSidebarEdit, type ChangelogEntry, type ChangelogKind, type WorkstreamRowViewModel } from "./portfolioData";
 
-export interface PortfolioChangelogProps {
+const KINDS: Record<ChangelogKind, { label: string; Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }> }> = {
+  priority_change: { label: "Priorities", Icon: ArrowUpCircle },
+  quota_rebalance: { label: "Limits", Icon: Gauge },
+  milestone_done: { label: "Milestones", Icon: CheckCircle2 },
+  report_updated: { label: "Reports", Icon: FileText },
+  sidebar_edit: { label: "Sidebar changes", Icon: PanelsTopLeft },
+  decision: { label: "Decisions", Icon: Sparkles },
+};
+
+/** What managers and people changed, by day. A change to the sidebar can be taken back where it stands. */
+export function PortfolioChangelog({ entries, loading, error, workstreams, kindFilter, onKindFilterChange, workstreamFilter, onWorkstreamFilterChange, onSelectWorkstream, onRefresh }: {
   entries: ChangelogEntry[];
   loading: boolean;
   error: string | null;
@@ -33,300 +27,102 @@ export interface PortfolioChangelogProps {
   onWorkstreamFilterChange: (sectionId: string | null) => void;
   onSelectWorkstream: (sectionId: string) => void;
   onRefresh: () => void;
-}
-
-const KIND_FILTERS: { id: ChangelogKind | null; label: string }[] = [
-  { id: null, label: "All" },
-  { id: "quota_rebalance", label: "Quota rebalances" },
-  { id: "priority_change", label: "Priorities" },
-  { id: "milestone_done", label: "Milestones" },
-  { id: "sidebar_edit", label: "Sidebar edits" },
-];
-
-function kindBadgeVisual(kind: ChangelogKind): {
-  icon: React.ReactNode;
-  iconBg: string;
-  pillClass: string;
-} {
-  switch (kind) {
-    case "quota_rebalance":
-      return {
-        icon: <Gauge className="size-4" />,
-        iconBg: "bg-primary/15 text-info",
-        pillClass: "border-primary/35 text-info",
-      };
-    case "sidebar_edit":
-      return {
-        icon: <PanelsTopLeft className="size-4" />,
-        iconBg: "bg-merged/15 text-merged",
-        pillClass: "border-merged/35 text-merged",
-      };
-    case "milestone_done":
-      return {
-        icon: <CheckCircle2 className="size-4" />,
-        iconBg: "bg-add/15 text-add",
-        pillClass: "border-pill-success-border text-pill-success-fg",
-      };
-    case "priority_change":
-      return {
-        icon: <ArrowUpCircle className="size-4" />,
-        iconBg: "bg-warning/15 text-warning",
-        pillClass: "border-pill-waiting-border text-pill-waiting-fg",
-      };
-    case "report_updated":
-      return {
-        icon: <FileText className="size-4" />,
-        iconBg: "bg-info/15 text-info",
-        pillClass: "border-pill-working-border text-pill-working-fg",
-      };
-    case "decision":
-    default:
-      return {
-        icon: <Sparkles className="size-4" />,
-        iconBg: "bg-primary/15 text-primary",
-        pillClass: "border-border text-secondary-foreground",
-      };
-  }
-}
-
-export function PortfolioChangelog({
-  entries,
-  loading,
-  error,
-  workstreams,
-  kindFilter,
-  onKindFilterChange,
-  workstreamFilter,
-  onWorkstreamFilterChange,
-  onSelectWorkstream,
-  onRefresh,
-}: PortfolioChangelogProps) {
-  const [revertingId, setRevertingId] = useState<string | null>(null);
-  const [revertedIds, setRevertedIds] = useState<Set<string>>(() => new Set());
-  const [revertError, setRevertError] = useState<string | null>(null);
-
-  const workstreamNameById = useMemo(
-    () => new Map(workstreams.map((ws) => [ws.id, ws.name])),
-    [workstreams],
-  );
-
-  const grouped = useMemo(() => {
-    const groups: { heading: string; items: ChangelogEntry[] }[] = [];
-    const byHeading = new Map<string, ChangelogEntry[]>();
-    for (const entry of entries) {
-      const heading = formatDayHeading(entry.ts);
-      const list = byHeading.get(heading);
-      if (list) list.push(entry);
-      else {
-        const created = [entry];
-        byHeading.set(heading, created);
-        groups.push({ heading, items: created });
-      }
-    }
-    return groups;
+}) {
+  const [undoing, setUndoing] = useState<string | null>(null);
+  const [undone, setUndone] = useState<Set<string>>(() => new Set());
+  const [undoError, setUndoError] = useState<string | null>(null);
+  const names = useMemo(() => new Map(workstreams.map((row) => [row.id, row.name])), [workstreams]);
+  const days = useMemo(() => {
+    const found = new Map<string, ChangelogEntry[]>();
+    for (const entry of entries) found.set(formatDayHeading(entry.ts), [...(found.get(formatDayHeading(entry.ts)) ?? []), entry]);
+    return [...found.entries()];
   }, [entries]);
+  const narrowed = !!kindFilter || !!workstreamFilter;
 
-  const handleRevert = async (editId: string) => {
-    setRevertingId(editId);
-    setRevertError(null);
+  const undo = async (editId: string) => {
+    setUndoing(editId);
+    setUndoError(null);
     try {
       await revertSidebarEdit(editId);
-      setRevertedIds((prev) => new Set(prev).add(editId));
+      setUndone((now) => new Set(now).add(editId));
       onRefresh();
     } catch (cause) {
-      setRevertError(cause instanceof Error ? cause.message : "Could not revert sidebar edit");
+      setUndoError(cause instanceof Error ? cause.message : "The change was not taken back.");
     } finally {
-      setRevertingId(null);
+      setUndoing(null);
     }
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="portfolio-changelog">
-      {/* Header */}
-      <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-hairline px-6">
-        <h1 className="m-0 text-base font-semibold tracking-tight text-foreground">Changelog</h1>
-
-        <div role="group" aria-label="Filter changelog kind" className="ml-2 flex flex-wrap items-center gap-1 text-2xs">
-          {KIND_FILTERS.map((chip) => {
-            const active = kindFilter === chip.id;
-            return (
-              <button
-                key={chip.id ?? "all"}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onKindFilterChange(chip.id)}
-                className={cn(
-                  "rounded-full px-2.5 py-0.5 transition-colors",
-                  active
-                    ? "bg-selected font-medium text-foreground"
-                    : "border border-border bg-veil-raised text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {chip.id === null ? `All (${entries.length})` : chip.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <label className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-veil-raised px-2.5 py-1 text-xs text-secondary-foreground">
-          <select
-            aria-label="Filter by workstream"
-            data-testid="changelog-workstream-filter"
-            value={workstreamFilter ?? ""}
-            onChange={(e) => onWorkstreamFilterChange(e.target.value || null)}
-            className="bg-transparent text-xs text-secondary-foreground outline-none"
-          >
-            <option value="" className="bg-card text-foreground">
-              All workstreams
-            </option>
-            {workstreams.map((ws) => (
-              <option key={ws.id} value={ws.id} className="bg-card text-foreground">
-                {ws.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </header>
-
-      {revertError && (
-        <div
-          role="alert"
-          className="mx-7 mt-3 flex items-center gap-2 rounded-lg border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg"
+    <div className="flex flex-col gap-6" data-testid="portfolio-changelog">
+      {(entries.length > 0 || narrowed) && (
+        <Toolbar
+          onClear={() => { onKindFilterChange(null); onWorkstreamFilterChange(null); }}
+          filters={[
+            ...(kindFilter ? [{ id: "kind", label: KINDS[kindFilter].label, onRemove: () => onKindFilterChange(null) }] : []),
+            ...(workstreamFilter ? [{ id: "workstream", label: names.get(workstreamFilter) ?? "One workstream", onRemove: () => onWorkstreamFilterChange(null) }] : []),
+          ]}
         >
-          <AlertCircle className="size-3.5 shrink-0" />
-          <span>{revertError}</span>
-        </div>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild><Button variant="secondary" size="sm"><Filter aria-hidden /> Filter</Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-60">
+              <DropdownMenuLabel>What changed</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={kindFilter ?? ""} onValueChange={(next) => onKindFilterChange((next || null) as ChangelogKind | null)}>
+                <DropdownMenuRadioItem value="">Everything</DropdownMenuRadioItem>
+                {(Object.keys(KINDS) as ChangelogKind[]).map((kind) => <DropdownMenuRadioItem key={kind} value={kind}>{KINDS[kind].label}</DropdownMenuRadioItem>)}
+              </DropdownMenuRadioGroup>
+              {workstreams.length > 0 && <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Workstream</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={workstreamFilter ?? ""} onValueChange={(next) => onWorkstreamFilterChange(next || null)}>
+                  <DropdownMenuRadioItem value="">All of them</DropdownMenuRadioItem>
+                  {workstreams.map((row) => <DropdownMenuRadioItem key={row.id} value={row.id}>{row.name}</DropdownMenuRadioItem>)}
+                </DropdownMenuRadioGroup>
+              </>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </Toolbar>
       )}
-
-      {/* Timeline Body */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-7 py-5">
-        {error && entries.length === 0 ? (
-          <div
-            role="alert"
-            className="flex flex-col items-center justify-center rounded-xl border border-pill-error-border bg-pill-error-bg px-6 py-10 text-center"
-          >
-            <AlertCircle className="mb-2 size-5 text-pill-error-fg" />
-            <p className="m-0 text-sm font-medium text-foreground">Could not load changelog</p>
-            <p className="mt-1 text-xs text-muted-foreground">{error}</p>
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="mt-3 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover"
-            >
-              Retry
-            </button>
-          </div>
-        ) : loading && entries.length === 0 ? (
-          <div className="rounded-xl border border-border bg-card p-6 text-xs text-muted-foreground">
-            Loading changelog entries…
-          </div>
-        ) : grouped.length === 0 ? (
-          <div
-            data-testid="changelog-empty"
-            className="flex flex-col items-center justify-center rounded-xl border border-border bg-card px-8 py-12 text-center"
-          >
-            <History className="mb-2 size-6 text-muted-foreground" />
-            <h2 className="m-0 text-sm font-semibold text-foreground">No changelog events yet</h2>
-            <p className="mt-1 max-w-md text-xs text-muted-foreground">
-              Priority shifts, quota rebalances, completed milestones, and agent sidebar edits are recorded here in
-              chronological order.
-            </p>
-          </div>
-        ) : (
-          grouped.map((group) => (
-            <section key={group.heading} className="flex flex-col gap-3">
-              <div className="text-3xs font-semibold uppercase tracking-wider text-faint">{group.heading}</div>
-              {group.items.map((entry) => {
-                const visual = kindBadgeVisual(entry.kind);
-                const workstreamName = entry.sectionId ? workstreamNameById.get(entry.sectionId) : null;
-                const isReverted = Boolean(entry.revertEditId && revertedIds.has(entry.revertEditId));
-                return (
-                  <article
-                    key={entry.id}
-                    data-testid={`changelog-entry-${entry.id}`}
-                    className="flex items-start gap-3.5 rounded-xl border border-border bg-card p-4"
-                  >
-                    <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", visual.iconBg)}>
-                      {visual.icon}
-                    </span>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-foreground">{entry.summary}</span>
-                        <span
-                          className={cn(
-                            "rounded-full border bg-veil-raised px-2 py-0.5 font-mono text-3xs",
-                            visual.pillClass,
-                          )}
-                        >
-                          {entry.kind}
-                        </span>
-                        <span className="ml-auto font-mono text-2xs text-faint">
-                          {formatRelativeTime(entry.ts)}
-                        </span>
-                      </div>
-
-                      {entry.detail && (
-                        <p className="m-0 mt-1 text-xs leading-relaxed text-secondary-foreground">{entry.detail}</p>
-                      )}
-
-                      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-2xs text-faint">
-                        {entry.actorSessionId ? (
-                          <button
-                            type="button"
-                            onClick={() => openPortfolioThread(entry.actorSessionId!)}
-                            className="inline-flex items-center gap-1 text-info hover:underline"
-                          >
-                            <span>{entry.actorLabel || "Manager thread"}</span>
-                            <ArrowUpRight className="size-3" />
-                          </button>
-                        ) : entry.actorLabel ? (
-                          <span className="text-muted-foreground">{entry.actorLabel}</span>
-                        ) : null}
-
-                        {entry.sectionId && (
-                          <>
-                            <span aria-hidden>·</span>
-                            <button
-                              type="button"
-                              onClick={() => onSelectWorkstream(entry.sectionId!)}
-                              className="text-muted-foreground hover:text-foreground hover:underline"
-                            >
-                              View {workstreamName || "workstream"} →
-                            </button>
-                          </>
-                        )}
-
-                        {entry.kind === "sidebar_edit" && entry.revertEditId && (
-                          <>
-                            <span aria-hidden>·</span>
-                            <button
-                              type="button"
-                              disabled={revertingId === entry.revertEditId || isReverted}
-                              onClick={() => void handleRevert(entry.revertEditId!)}
-                              data-testid={`revert-sidebar-edit-${entry.id}`}
-                              className="inline-flex items-center gap-1 rounded-md border border-border bg-veil-raised px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
-                            >
-                              <RotateCcw className="size-3" />
-                              <span>
-                                {isReverted
-                                  ? "Reverted"
-                                  : revertingId === entry.revertEditId
-                                    ? "Reverting…"
-                                    : "Revert sidebar edit"}
-                              </span>
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </section>
-          ))
-        )}
-      </div>
+      {undoError && <Notice tone="failed" title="Couldn’t take the change back" onDismiss={() => setUndoError(null)}>{undoError}</Notice>}
+      {error && entries.length === 0 ? (
+        <Notice tone="failed" title="Couldn’t read the history" action={<Button variant="secondary" size="sm" onClick={onRefresh}>Try again</Button>}>{error}</Notice>
+      ) : loading && entries.length === 0 ? (
+        <><p role="status" className="sr-only">Reading the history…</p><SkeletonRows rows={4} /></>
+      ) : days.length === 0 ? (
+        narrowed ? <p role="status" data-testid="changelog-empty" className="py-4 text-sm text-muted-foreground">Nothing like that has changed.</p> : (
+          <Blank data-testid="changelog-empty" icon={History} title="Nothing has changed yet">
+            When a priority moves, a milestone is done or a manager rearranges the sidebar, it is written here, and what was rearranged can be taken back.
+          </Blank>
+        )
+      ) : days.map(([day, items]) => (
+        <Section key={day} title={day}>
+          <Rows label={day}>
+            {items.map((entry) => {
+              const { Icon, label } = KINDS[entry.kind] ?? KINDS.decision;
+              const workstream = entry.sectionId ? names.get(entry.sectionId) : null;
+              const editId = entry.kind === "sidebar_edit" ? entry.revertEditId : null;
+              const wasUndone = !!editId && undone.has(editId);
+              return (
+                <Row
+                  key={entry.id}
+                  data-testid={`changelog-entry-${entry.id}`}
+                  lead={<span title={label}><Icon aria-hidden className="size-4" /></span>}
+                  title={<span title={entry.summary}>{entry.summary}</span>}
+                  onOpen={entry.sectionId ? () => onSelectWorkstream(entry.sectionId!) : undefined}
+                  note={[workstream, entry.actorLabel && `by ${entry.actorLabel}`, formatRelativeTime(entry.ts)].filter(Boolean).join(" · ")}
+                  keepActions={!!editId}
+                  actions={(editId || entry.actorSessionId) && <>
+                    {entry.actorSessionId && <Button variant="ghost" size="xs" aria-label={`Open ${entry.actorLabel || "the session"} that did this`} onClick={() => openPortfolioThread(entry.actorSessionId!)}>Open session</Button>}
+                    {editId && <Button variant="secondary" size="xs" data-testid={`revert-sidebar-edit-${entry.id}`} busy={undoing === editId} disabled={wasUndone} onClick={() => void undo(editId)}>{wasUndone ? "Undone" : "Undo"}</Button>}
+                  </>}
+                >
+                  {entry.detail && <p className="pointer-events-none -mt-1.5 ps-7 text-xs text-muted-foreground">{entry.detail}</p>}
+                </Row>
+              );
+            })}
+          </Rows>
+        </Section>
+      ))}
     </div>
   );
 }

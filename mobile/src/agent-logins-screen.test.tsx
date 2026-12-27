@@ -45,9 +45,9 @@ it("nothing connected yet: each agent says how it can sign in", async () => {
   serve();
   await open();
   expect(page.byId("screen-header")!.textContent).toBe("Agent loginsNorthwind");
-  expect(text()).toContain("What each agent signs in with on this organization’s cloud workspaces. Members use these logins; they do not sign in themselves.");
-  expect(text()).toContain("AGENTS");
-  expect(text()).toContain("REPOSITORIES");
+  expect(text()).toContain("What each agent signs in with on this organization’s cloud VMs. Members use these logins; they do not sign in themselves.");
+  expect(text()).toContain("Agents");
+  expect(text()).toContain("Repositories");
   expect(rows()).toEqual([
     "Codex, Not connected, ChatGPT sign-in or API key",
     "Claude Code, Not connected, Claude sign-in or API key",
@@ -55,7 +55,7 @@ it("nothing connected yet: each agent says how it can sign in", async () => {
     "Cursor, Not connected, API key",
     "GitHub, Not connected, A token, for private repositories",
   ]);
-  expect(text()).toContain("One agent is enough to launch a workspace.");
+  expect(text()).toContain("One agent is enough to launch a VM.");
   expect(reads()).toHaveLength(1);
 });
 
@@ -74,7 +74,7 @@ it("some connected: the service's four states, with the kind and whose account o
     "Cursor, Revoked, API key · Updated 14 Oct",
     "GitHub, Connected, Personal access token · Updated 23 Nov",
   ]);
-  expect(text()).not.toContain("One agent is enough to launch a workspace.");
+  expect(text()).not.toContain("One agent is enough to launch a VM.");
 });
 
 it("a login the service calls disconnected reads as not connected, and one it does not know is not listed", async () => {
@@ -114,7 +114,7 @@ it("a member's view: told who manages agent logins, with no rows", async () => {
   service.on("GET", "", () => refuse("organization_admin_required", 403));
   await open();
   const note = page.byId("agent-logins-member")!;
-  expect(note.textContent).toBe("Owners and admins manage agent logins. You use them when you launch a workspace in Acme.");
+  expect(note.textContent).toBe("Owners and admins manage agent logins. You use them when you launch a VM in Acme.");
   expect(note.getAttribute("role")).toBeNull();
   expect(page.icon("Info")).not.toBeNull();
   expect(rows()).toEqual([]);

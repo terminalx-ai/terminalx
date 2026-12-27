@@ -163,24 +163,25 @@ export function ResetChatDialog({
   const title = undo
     ? "Undo chat reset?"
     : mode === "edit"
-      ? "Confirm Edit & Rewind"
-      : "Confirm Undo";
+      ? "Rewind to edit?"
+      : "Undo this turn?";
+  const verb = mode === "edit" ? "Rewind" : "Undo";
 
   const description = undo
     ? `Restore the conversation saved before the last reset. Messages sent since that reset will leave this chat.${filesRestored ? ` The ${filesRestored === 1 ? "file it restored goes" : `${filesRestored} files it restored go`} back to how ${filesRestored === 1 ? "it was" : "they were"} before the reset.` : ""}`
     : loadingPreview
       ? "Checking file changes…"
       : previewFailed && willRevertFiles
-        ? "Confirming this will rewind the chat and revert the files changed since then."
+        ? "The chat goes back to this message, and so do the files changed since."
       : willRevertFiles && hasFileChanges
-        ? "Confirming this undo action will make the following changes:"
-        : "This undo action will not make any code changes.";
+        ? "The chat goes back to this message, and these files with it:"
+        : "The chat goes back to this message. No file changes.";
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent
         width="max-w-[30rem]"
-        className="rounded-2xl p-6"
+        className="p-6"
         showClose={!busy}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -196,7 +197,7 @@ export function ResetChatDialog({
         }}
       >
         <DialogHeader className="mb-3 gap-2">
-          <DialogTitle className="text-lg font-semibold tracking-tight text-foreground">{title}</DialogTitle>
+          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
           <DialogDescription className="text-sm text-muted-foreground">{description}</DialogDescription>
         </DialogHeader>
 
@@ -251,16 +252,16 @@ export function ResetChatDialog({
                 <div
                   role="status"
                   data-testid="reset-running-notice"
-                  className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                  className="rounded-lg border border-warning/30 px-3 py-2 text-xs text-foreground"
                 >
-                  The agent is currently running. Confirming will interrupt the active turn before undoing.
+                  The agent is working. It is interrupted first.
                 </div>
               )}
             </div>
           )}
 
           {overlap && overlap.length > 0 && (
-            <div role="alert" className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs">
+            <div role="alert" className="rounded-lg border border-warning/30 p-3 text-xs">
               <p>
                 {overlap.length === 1 ? "This file was" : `${overlap.length} files were`} changed by another chat or by hand since {undo ? "the reset" : "this turn"}:
               </p>
@@ -287,8 +288,7 @@ export function ResetChatDialog({
             variant="accent"
             disabled={busy || loadingPreview}
             data-testid="reset-confirm-button"
-            className="px-4 ring-2 ring-accent/50 ring-offset-2 ring-offset-popover"
-            onClick={() => void confirmReset()}
+                        onClick={() => void confirmReset()}
           >
             {busy
               ? (undo ? "Restoring…" : "Undoing…")
@@ -296,7 +296,7 @@ export function ResetChatDialog({
                 ? (refusal ? "Undo anyway" : "Undo reset")
                 : (
                   <>
-                    <span>{refusal ? "Confirm anyway" : "Confirm"}</span>
+                    <span>{refusal ? `${verb} anyway` : verb}</span>
                     <span aria-hidden className="ml-0.5 opacity-80">↵</span>
                   </>
                 )}

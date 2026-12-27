@@ -36,7 +36,7 @@ vi.mock("@/lib/models", async (original) => ({
   EFFORT_LABEL: {},
   PERMISSION_MODES: [
     { id: "auto", label: "Auto", hint: "" },
-    { id: "bypassPermissions", label: "Bypass permissions", hint: "" },
+    { id: "bypassPermissions", label: "Full access", hint: "" },
   ],
   refreshModels: vi.fn(),
   upgradeHint: () => null,
@@ -529,7 +529,7 @@ describe("composer pickers", () => {
   it("the model picker opens on a real mouse click and closes on a second one", async () => {
     const models = await import("@/lib/models");
     render(<TestComposer onSend={vi.fn()} />);
-    for (const [name, label] of [[/Default/, "Favourites"]] as const) {
+    for (const [name, label] of [[/Default/, "Loading Codex model"]] as const) {
       mouseClick(picker(name));
       const menu = await screen.findByRole("menu");
       expect(menu.textContent).toContain(label);
@@ -599,7 +599,7 @@ describe("a Claude alias in the model picker (#256)", () => {
     await screen.findByRole("menu");
     // The desktop's pinned versions may not exist on the workspace's CLI.
     const sub = await openRow(/^Model/);
-    expect(sub.textContent).not.toContain("Pinned version");
+    expect(within(sub).queryByTestId("model-picker-versions")).toBeNull();
     await closeRow(sub);
     expect(await choiceTexts()).toEqual(["Opuslatest", "low", "high"]);
     view.unmount();
@@ -614,9 +614,11 @@ describe("a Claude alias in the model picker (#256)", () => {
     const onSetModel = vi.fn();
     show({ onSetModel });
     mouseClick(screen.getByTitle("Model: Opus (latest, running Opus 5.5)"));
-    expect(await choiceTexts()).toEqual(["Opuslatest · Opus 5.5", "Opus 5.5", "Opus 5", "low", "high"]);
+    // The versions wait behind one row, so the list opens short.
+    expect(await choiceTexts()).toEqual(["Opuslatest · Opus 5.5", "low", "high"]);
     const menu = await openRow(/^Model/);
-    expect(menu.textContent).toContain("Pinned version");
+    fireEvent.click(within(menu).getByTestId("model-picker-versions"));
+    expect(await choiceTexts()).toEqual(["Opuslatest · Opus 5.5", "Opus 5.5", "Opus 5", "low", "high"]);
     // Before the first turn a pick applies at once.
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Opus 5", hidden: true }));
     expect(onSetModel).toHaveBeenCalledWith("claude-opus-5");
@@ -652,7 +654,7 @@ describe("a Claude alias in the model picker (#256)", () => {
     // and it keeps the effort menu of its family and its own ticked row.
     mouseClick(button);
     const choices = await pickerChoices();
-    expect(choices.map((row) => row.text)).toEqual(["Opuslatest · Opus 5.5", "Opus 5.5", "Opus 5", "Opus 4.8", "low", "high"]);
+    expect(choices.map((row) => row.text)).toEqual(["Opuslatest · Opus 5.5", "Opus 4.8", "low", "high"]);
     expect(choices.find((row) => row.text === "Opus 4.8")?.ticked).toBe(true);
   });
 });
@@ -689,7 +691,8 @@ describe("the pickers show what the agent is running (#404)", () => {
     mouseClick(button);
     const choices = await pickerChoices();
     expect(choices.filter((row) => row.ticked).map((row) => row.text)).toEqual(["GPT-5.6 Sol", "low"]);
-    expect(choices.map((row) => row.text)).toEqual(["GPT-5.6 Sol", "GPT-6 Astraswitching…", "low", "highswitching…"]);
+    expect(choices.map((row) => row.text)).toEqual(["GPT-5.6 Sol", "GPT-6 Astraswitching…", "low", "high"]);
+    expect(screen.getByTitle("Switching…").textContent).toBe("high");
   });
 
   it("says a change to an idle agent is on its way, for either setting alone", () => {
@@ -741,7 +744,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(ticked(menu)).toEqual([]);
     expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
       "Autoswitching…",
-      "Bypass permissions",
+      "Full access",
     ]);
   });
 
@@ -761,7 +764,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
       "never, workspace-writeSet in the terminal.",
       "Auto",
-      "Bypass permissions",
+      "Full access",
     ]);
   });
 
@@ -801,27 +804,28 @@ describe("a shared cloud tab's limits (PRO-30 review)", () => {
         onSetModel={vi.fn()}
         onSetEffort={vi.fn()}
         onSetMode={onSetMode}
-        settingsLockedReason="Only a workspace admin or someone who can approve permissions changes the model, effort or permission mode"
+        settingsLockedReason="Only a VM admin or someone who can approve permissions changes the model, effort or permission mode"
         canStop={false}
       />,
     );
-    const model = screen.getByRole("button", { name: /^Model: Only a workspace admin/ }) as HTMLButtonElement;
+    const model = screen.getByRole("button", { name: /^Model: Only a VM admin/ }) as HTMLButtonElement;
     expect(model.disabled).toBe(true);
     await openPlusMenu();
     const mode = await permissionEntry();
-    expect(mode.getAttribute("aria-label")).toMatch(/^Permission mode: Only a workspace admin/);
+    expect(mode.getAttribute("aria-label")).toMatch(/^Permission mode: Only a VM admin/);
     expect(mode.hasAttribute("data-disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
   it("turns Attach files, Bypass and Dictate off with the composer for someone who may not send (a viewer)", async () => {
     const base = { tab, busy: false, draft: "", onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onSetModel: vi.fn(), onSetEffort: vi.fn(), onSetMode: vi.fn() };
-    const { rerender } = render(<Composer {...base} disabled disabledReason="You can view this workspace; ask an admin for driver access" />);
+    const { rerender } = render(<Composer {...base} disabled disabledReason="You can view this VM; ask an admin for driver access" />);
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("composer-mic-button") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("permission-mode") as HTMLButtonElement).disabled).toBe(true);
     await openPlusMenu();
     expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(true);
     // A click on the disabled attach item opens nothing.
     fireEvent.click(screen.getByTestId("composer-overflow-attach"));
@@ -2058,7 +2062,7 @@ describe("the composer's model picker (PRO-397)", () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "ai-editor", "composer-mic-button", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "composer-mic-button", "Send"]);
     expect(screen.queryByTestId("swarm-config-trigger")).toBeNull();
     expect(within(toolbar as HTMLElement).getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
@@ -2069,6 +2073,7 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(within(popover).getByTestId("composer-overflow-attach")).toBeTruthy();
     expect(within(popover).getByTestId("composer-overflow-slash")).toBeTruthy();
     expect(within(popover).getByTestId("composer-overflow-mention")).toBeTruthy();
+    fireEvent.click(within(popover).getByTestId("composer-plus-more"));
     expect(within(popover).getByTestId("composer-overflow-dictate")).toBeTruthy();
     expect(within(popover).getByTestId("composer-option-voice-mode")).toBeTruthy();
   });
@@ -2093,7 +2098,7 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Auto");
 
     const menu = await openPermissionModes();
-    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Bypass/ }));
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Full access/ }));
     expect(chooseMode).toHaveBeenCalledWith("claude", "bypassPermissions", onSetMode);
     expect(onSetMode).toHaveBeenLastCalledWith("bypassPermissions");
 
@@ -2111,7 +2116,7 @@ describe("the composer's model picker (PRO-397)", () => {
       />,
     );
     expect(trigger.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Full access");
 
     const menu2 = await openPermissionModes();
     fireEvent.click(within(menu2).getByRole("menuitemradio", { name: /^Auto/ }));
@@ -2216,7 +2221,7 @@ describe("the composer's model picker (PRO-397)", () => {
     const card = await openRow(/^Model/);
     expect(within(card).getByText("No models from Codex")).toBeTruthy();
     expect(card.textContent).toContain("Its ChatGPT sign-in may have expired");
-    expect(within(card).getAllByRole("menuitem", { hidden: true }).map((item) => item.textContent)).toEqual(["Open Settings › Agents", "Retry"]);
+    expect(within(card).getAllByRole("menuitem", { hidden: true }).map((item) => item.textContent)).toEqual(["Open Settings → Agents", "Retry"]);
     expect(card.textContent).toContain("Claude Code models still work.");
     expect(button.textContent).toBe("GPT-6.1 Sol");
     listed.loaded = false;

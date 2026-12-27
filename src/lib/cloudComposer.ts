@@ -286,20 +286,20 @@ export function remoteProjectFiles(target: { key: string; client: WorkspaceRpcCl
 }
 
 /** A runtime from before `composer/3` cannot take an image. */
-export const CLOUD_IMAGES_OLD_RUNTIME = "Images need a newer workspace runtime. They can be sent here once this workspace's runtime is updated.";
+export const CLOUD_IMAGES_OLD_RUNTIME = "Images need a newer VM runtime. They can be sent here once this VM's runtime is updated.";
 /**
  * Images are uploaded straight to the workspace, so it has to be running.
  * Sending them to a stopped one starts it (the same single wake a message
  * asks for) and keeps the message in the composer.
  */
-export const CLOUD_IMAGES_NEED_RUNNING = "Starting the workspace: images are uploaded straight to it. Send again once it is running.";
+export const CLOUD_IMAGES_NEED_RUNNING = "Waking the VM: images are uploaded straight to it. Send again once it is running.";
 /** Not connected for another reason (reconnecting, offline): nothing is started, and the message stays in the composer. */
-export const CLOUD_IMAGES_NEED_CONNECTION = "Not connected to the workspace: images are uploaded straight to it. Send again once it is connected.";
+export const CLOUD_IMAGES_NEED_CONNECTION = "Not connected to the VM: images are uploaded straight to it. Send again once it is connected.";
 /** A runtime from before `composer/4` takes images only (#1329). */
-export const CLOUD_FILES_OLD_RUNTIME = "Files other than images need a newer workspace runtime. They can be sent here once this workspace's runtime is updated.";
+export const CLOUD_FILES_OLD_RUNTIME = "Files other than images need a newer VM runtime. They can be sent here once this VM's runtime is updated.";
 /** As images (`CLOUD_IMAGES_NEED_RUNNING`): files are uploaded straight to the workspace, so sending them starts a stopped one. */
-export const CLOUD_FILES_NEED_RUNNING = "Starting the workspace: attached files are uploaded straight to it. Send again once it is running.";
-export const CLOUD_FILES_NEED_CONNECTION = "Not connected to the workspace: attached files are uploaded straight to it. Send again once it is connected.";
+export const CLOUD_FILES_NEED_RUNNING = "Waking the VM: attached files are uploaded straight to it. Send again once it is running.";
+export const CLOUD_FILES_NEED_CONNECTION = "Not connected to the VM: attached files are uploaded straight to it. Send again once it is connected.";
 /** As many as the runtime takes with one message. */
 export const CLOUD_MAX_IMAGES = 8;
 export const CLOUD_TOO_MANY_IMAGES = `A message to a cloud agent carries at most ${CLOUD_MAX_IMAGES} images.`;
@@ -490,7 +490,7 @@ export function cloudComposerPrs(target: { workspaceKey: string; sessionId: stri
     },
     pick: async (number) => {
       const result = await client.call<{ name?: unknown; text?: unknown }>("session.prContext", { sessionId: target.sessionId, number });
-      if (typeof result.text !== "string") throw new Error(`Pull request #${number} could not be read on the workspace.`);
+      if (typeof result.text !== "string") throw new Error(`Pull request #${number} could not be read on the VM.`);
       const name = typeof result.name === "string" && /^pr-\d+\.md$/.test(result.name) ? result.name : `pr-${number}.md`;
       return { file: { name, data: utf8Base64(result.text), mediaType: "text/markdown" } };
     },

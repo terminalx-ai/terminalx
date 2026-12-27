@@ -62,7 +62,7 @@ export function TicketRunText({ ticket, spend, category }: { ticket: TicketRun; 
     <View style={styles.text}>
       <Text numberOfLines={3} style={[styles.title, { color: palette.ink }]}>{ticketTitle(ticket)}</Text>
       <View style={styles.phase}>
-        <View style={[styles.pill, { backgroundColor: colors.bg }]}>
+        <View style={[styles.pill]}>
           <Text style={[styles.pillText, { color: phase.tone === "neutral" ? palette.ink : colors.fg }]}>{phase.label}</Text>
         </View>
         {ticket.vmAsleep ? <Text style={[styles.note, { color: palette.muted }]}>VM asleep</Text> : null}
@@ -76,14 +76,14 @@ export function TicketRunText({ ticket, spend, category }: { ticket: TicketRun; 
 
 const styles = StyleSheet.create({
   summary: { gap: 3 },
-  counts: { fontSize: 13.5, fontWeight: "600" },
+  counts: { fontSize: 13, fontWeight: "600" },
   spend: { fontSize: 13, fontVariant: ["tabular-nums"] },
   note: { fontSize: 12, lineHeight: 16 },
   text: { flex: 1, minWidth: 0, gap: 4 },
-  title: { fontSize: 14, fontWeight: "600", lineHeight: 19 },
+  title: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   phase: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
-  pill: { alignSelf: "flex-start", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
-  pillText: { fontSize: 11.5, fontWeight: "600" },
-  why: { fontSize: 12.5, lineHeight: 17 },
-  facts: { fontSize: 12.5, fontVariant: ["tabular-nums"] },
+  pill: { alignSelf: "flex-start" },
+  pillText: { fontSize: 12, fontWeight: "600" },
+  why: { fontSize: 13, lineHeight: 18 },
+  facts: { fontSize: 13, fontVariant: ["tabular-nums"] },
 });

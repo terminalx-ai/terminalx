@@ -2,6 +2,8 @@ import { ago } from "@/lib/time";
 import { useState } from "react";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
+import { ChevronRight } from "@/icons";
 import {
   CHECK_LABEL,
   checkFailed,
@@ -22,7 +24,7 @@ import {
 } from "@/lib/organizationEnvironment";
 
 // No height limit: a script someone is about to apply is shown whole, never behind a scroll box.
-const scriptClass = "whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1 font-mono text-xs";
+const scriptClass = "whitespace-pre-wrap break-words rounded-lg bg-well px-3 py-2 font-mono text-xs";
 
 /** A proposed script in full, with its length, and with any character that would not show written out. */
 function Script({ label, script }: { label: string; script: string }) {
@@ -77,7 +79,7 @@ export function RecipeDetails({ definition, observations, current }: { definitio
   const comparison = compareDefinitions(current, definition);
   return (
     <>
-      <p className="rounded-md bg-well px-2 py-1 text-xs" aria-label="Who observed the results">
+      <p className="text-xs text-muted-foreground" aria-label="Who observed the results">
         {observedByLabel(observations.observedBy)}
       </p>
 
@@ -178,21 +180,20 @@ function RecipeCard({
   const summary = checkSummary(observations);
 
   return (
-    <li className="rounded-md border border-hairline p-2" aria-label={name}>
+    <li className="border-t border-hairline py-3 first:border-t-0" aria-label={name}>
       <div className="flex items-center justify-between gap-2">
-        <button type="button" className="min-w-0 text-left text-xs font-medium" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {name}
+        <button type="button" className="flex min-w-0 items-center gap-1.5 rounded text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ChevronRight aria-hidden className={`size-4 shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`} />{name}
         </button>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {STATE_LABEL[recipe.state]}
-          {recipe.state === "applied" && recipe.appliedRevision !== null ? ` as revision ${recipe.appliedRevision}` : ""}
-        </span>
+        <StateWord tone={recipe.state === "applied" ? "done" : recipe.state === "proposed" ? "attention" : "neutral"} className="shrink-0">
+          {STATE_LABEL[recipe.state]}{recipe.state === "applied" && recipe.appliedRevision !== null ? ` as revision ${recipe.appliedRevision}` : ""}
+        </StateWord>
       </div>
-      <p className={`mt-1 text-xs ${failures ? failedClass : "text-muted-foreground"}`}>
-        {summary} A recipe is a proposal: it changes nothing until an admin applies it, and applying builds nothing.
+      <p className={`mt-1 ps-5.5 text-xs ${failures ? failedClass : "text-muted-foreground"}`}>
+        {summary}
       </p>
       {open && (
-        <div className="mt-2 flex flex-col gap-3">
+        <div className="tx-unfold mt-3 flex flex-col gap-4 ps-5.5">
           <RecipeDetails definition={recipe.definition} observations={observations} current={current} />
 
           {recipe.state === "proposed" && (
@@ -216,7 +217,7 @@ function RecipeCard({
                 </div>
               ) : (
                 <div className="flex gap-2">
-                  <Button size="sm" variant="outline" disabled={Boolean(busy) || stale || unsavedTemplate} onClick={() => setConfirming(true)}>
+                  <Button size="sm" variant="secondary" disabled={Boolean(busy) || stale || unsavedTemplate} onClick={() => setConfirming(true)}>
                     Apply…
                   </Button>
                   <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => onDismiss(recipe)}>
@@ -254,15 +255,18 @@ export function EnvironmentRecipes({
 }) {
   return (
     <section className="mt-3 flex flex-col gap-1.5" aria-label="Environment recipes">
-      <div className="text-xs font-medium text-muted-foreground">Recipes</div>
+      <div>
+        <div className="text-sm font-medium">Recipes</div>
+        <p className="text-xs text-muted-foreground">Proposed machine and repository setups, with how their checks ended. Nothing changes until an admin applies one, and applying builds nothing.</p>
+      </div>
       {recipes.length ? (
-        <ul className="flex flex-col gap-2">
+        <ul className="flex flex-col">
           {recipes.map((recipe) => (
             <RecipeCard key={recipe.id} recipe={recipe} current={current} currentRevision={currentRevision} busy={busy} unsavedTemplate={unsavedTemplate} onApply={onApply} onDismiss={onDismiss} />
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">No recipes yet. A recipe is a proposed machine script and repository setup, with how its install, lint, test, build and start checks ended.</p>
+        <p className="text-xs text-muted-foreground">No recipes yet.</p>
       )}
     </section>
   );

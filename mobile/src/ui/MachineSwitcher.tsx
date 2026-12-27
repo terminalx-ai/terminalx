@@ -2,7 +2,6 @@ import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { Activity, Check, Layers, Plus } from "lucide-react-native";
 import type { MachineTone, PairedMachine } from "@mobile/state/machines";
 import { MachineGlyph } from "@mobile/ui/DeviceMenu";
-import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme, type Palette } from "@mobile/ui/theme";
 
 export interface MachineSwitcherPoolSummary {
@@ -65,9 +64,7 @@ export function MachineSwitcher({
   const hasCloud = (poolSummary?.cloudCount ?? 0) > 0;
   const showAll = Boolean(onChooseAll) && (showAllOption || allSelected || machines.length > 1 || hasCloud);
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.selected;
-  const successSoft = paletteTint(palette.success, "26") ?? palette.raised;
-  const infoSoft = paletteTint(palette.info, "26") ?? palette.raised;
+  const accentSoft = palette.selected;
 
   const onlinePaired = poolSummary
     ? poolSummary.onlineCount
@@ -106,7 +103,7 @@ export function MachineSwitcher({
               <Pressable
                 testID="switch-to-all"
                 accessibilityRole="button"
-                accessibilityLabel={`All machines & Cloud, ${allSubtitle}`}
+                accessibilityLabel={`All machines and cloud, ${allSubtitle}`}
                 accessibilityState={{ selected: allSelected }}
                 onPress={onChooseAll}
                 style={({ pressed }) => [
@@ -120,7 +117,7 @@ export function MachineSwitcher({
                   <Layers size={18} color={palette.accent} strokeWidth={1.9} />
                 </View>
                 <View style={styles.copy}>
-                  <Text numberOfLines={1} style={[styles.name, { color: palette.ink }]}>All machines &amp; Cloud</Text>
+                  <Text numberOfLines={1} style={[styles.name, { color: palette.ink }]}>All machines and cloud</Text>
                   <Text numberOfLines={1} style={[styles.state, { color: allSelected ? palette.accent : palette.muted }]}>
                     {allSubtitle}
                   </Text>
@@ -164,7 +161,7 @@ export function MachineSwitcher({
                 </View>
                 {selected ? <Check size={18} color={palette.accent} strokeWidth={2} /> : null}
                 {showLivePill ? (
-                  <View style={[styles.rolePill, { backgroundColor: pooled.role === "foreground" ? successSoft : infoSoft }]}>
+                  <View style={[styles.rolePill]}>
                     <Text style={[styles.rolePillText, { color: pooled.role === "foreground" ? palette.success : palette.info }]}>
                       {pooled.role === "foreground" ? "Live" : "Sync"}
                     </Text>
@@ -196,20 +193,20 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.35)" },
   panel: { position: "absolute", left: 12, right: 44, maxWidth: 360, borderRadius: 16, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 12 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
-  caption: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, textTransform: "uppercase" },
+  caption: { fontSize: 12, fontWeight: "600" },
   poolBadge: { flexDirection: "row", alignItems: "center", gap: 5 },
   poolDot: { width: 6, height: 6, borderRadius: 3 },
-  poolBadgeText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  poolBadgeText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   allIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   telemetry: { paddingHorizontal: 14, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 6 },
-  telemetryText: { flex: 1, fontSize: 11.5, fontWeight: "500" },
+  telemetryText: { flex: 1, fontSize: 12, fontWeight: "500" },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 12, borderTopWidth: StyleSheet.hairlineWidth },
   off: { opacity: 0.45 },
   copy: { flex: 1, gap: 1 },
   name: { fontSize: 16, fontWeight: "600" },
   state: { fontSize: 13 },
-  rolePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  rolePillText: { fontSize: 11, fontWeight: "600" },
+  rolePill: {  },
+  rolePillText: { fontSize: 12, fontWeight: "600" },
   add: { minHeight: 48, gap: 10 },
   addText: { fontSize: 16 },
 });

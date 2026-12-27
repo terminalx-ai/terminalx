@@ -78,6 +78,11 @@ afterEach(() => {
   mocks.listeners.clear();
 });
 
+const editFromList = async () => {
+  fireEvent.keyDown(screen.getByRole("button", { name: "Actions for Tickets" }), { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+};
+
 describe("a machine's automations on the page", () => {
   it("stand in the list with the machine's name and how their tickets are", async () => {
     await show((it) => {
@@ -85,9 +90,9 @@ describe("a machine's automations on the page", () => {
       it.pipelines = [wirePipeline("p1", "needsYou", "2026-12-24T01:00:00Z")];
       it.runs = [{ runId: "r1", automationId: "a1", runNumber: 1, trigger: "issue", status: "completed", repeatCount: 1, awaitsPipeline: "p1" }];
     });
-    expect(screen.getByText("api · build-box")).toBeTruthy();
+    expect(screen.getByText(/ · api on build-box$/)).toBeTruthy();
     expect(screen.getAllByText("1 needs you").length).toBeGreaterThan(0);
-    expect(screen.queryByText("Completed", { selector: ".tx-status-pill" })).toBeNull();
+    expect(screen.queryByText(/^Completed/)).toBeNull();
   });
 
   it("say that a machine which is away was last heard running, and cannot be changed", async () => {
@@ -95,18 +100,19 @@ describe("a machine's automations on the page", () => {
     act(() => machine.connect("reconnecting"));
     expect(screen.getAllByText("Was running").length).toBeGreaterThan(0);
     expect(screen.getByText(/Last heard from build-box .* It goes on there\./)).toBeTruthy();
-    for (const name of ["Run now", "Edit", "Delete"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Actions for Tickets" })).toBeNull();
     fireEvent.click(screen.getByText("Tickets"));
-    expect(screen.getByText(/build-box is not connected\./)).toBeTruthy();
+    expect(screen.getByText("build-box is not connected")).toBeTruthy();
     expect(screen.getByText("Its runs show once build-box is connected.")).toBeTruthy();
     expect(screen.getByText(/What shows here is from the last connection/)).toBeTruthy();
+    for (const name of ["Run now", "Edit"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("switch", { name: "Disable automation" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
 describe("choosing where an automation runs", () => {
   const newOnTheBox = async () => {
-    fireEvent.click(screen.getAllByRole("button", { name: /New/ })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     pick("Runs on", "build-box");
     pick("Project", "api");
     pick("Automation trigger", "GitHub issues");
@@ -204,7 +210,7 @@ describe("choosing where an automation runs", () => {
 
   it("lets one that was saved in Trial merge once its project has left, by a person's click", async () => {
     await show((it) => { it.automations = [wireAutomation("a1", { pipeline: { autoMerge: false, resolveConflicts: true, trial: true } })]; });
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await editFromList();
     const note = screen.getByRole("note", { name: "Saved in Trial" });
     fireEvent.click(within(note).getByRole("button", { name: "Merge when green" }));
     expect(screen.queryByRole("note", { name: "Saved in Trial" })).toBeNull();
@@ -215,7 +221,7 @@ describe("choosing where an automation runs", () => {
 
   it("offers a machine that is away or older with the reason, and not to be chosen", async () => {
     await show(undefined, ["machine/1", "agents/1"]);
-    fireEvent.click(screen.getAllByRole("button", { name: /New/ })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     fireEvent.click(screen.getByRole("combobox", { name: "Runs on" }));
     const option = screen.getByRole("option", { name: /build-box/ });
     expect(option.getAttribute("aria-disabled")).toBe("true");
@@ -225,7 +231,7 @@ describe("choosing where an automation runs", () => {
 
   it("keeps a saved one where it is, and changes it from the state it was opened at", async () => {
     await show();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await editFromList();
     expect((screen.getByRole("combobox", { name: "Runs on" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Renamed" } });
     await waitFor(() => expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false));
@@ -237,7 +243,7 @@ describe("choosing where an automation runs", () => {
   it("checks this computer the same way, by its own background service", async () => {
     mocks.invoke.mockImplementation(async (command: string) => (command === "automation_readiness" ? notReady : Promise.reject(new Error(command))));
     await show();
-    fireEvent.click(screen.getAllByRole("button", { name: /New/ })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     expect(await screen.findByText(/is not ready for this yet/, undefined, { timeout: 3000 })).toBeTruthy();
     expect(machine.asked("automations.readiness")).toEqual([]);
   });

@@ -1,7 +1,7 @@
 /**
  * PRO-635: Floating Review Comments Batch Bar (Superdesign 35.01).
  *
- * Displays `Review Comments (N)` + file count + "Send all to agent" CTA.
+ * Displays `Review comments (N)` + file count + "Send all to agent" CTA.
  */
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { MessageSquare, Sparkles } from "lucide-react-native";
@@ -47,7 +47,7 @@ export function ReviewBatchBar({
         </View>
         <View style={styles.copy}>
           <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>
-            Review Comments ({pendingCount})
+            Review comments ({pendingCount})
           </Text>
           <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
             {fileCount} {fileCount === 1 ? "file" : "files"} · synced with desktop
@@ -56,7 +56,7 @@ export function ReviewBatchBar({
       </View>
 
       {canDrive ? (
-        <Pressable
+        <Pressable hitSlop={2}
           accessibilityRole="button"
           accessibilityLabel={`Send all ${pendingCount} review comments to agent`}
           disabled={submitting}
@@ -69,7 +69,7 @@ export function ReviewBatchBar({
           </Text>
         </Pressable>
       ) : (
-        <View style={[styles.viewerPill, { backgroundColor: palette.raised }]}>
+        <View style={[styles.viewerPill]}>
           <Text style={[styles.viewerText, { color: palette.muted }]}>View only</Text>
         </View>
       )}
@@ -83,7 +83,7 @@ const styles = StyleSheet.create({
     marginVertical: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     flexDirection: "row",
     alignItems: "center",
@@ -105,18 +105,18 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   copy: { flex: 1, minWidth: 0 },
-  title: { fontSize: 13, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  subtitle: { fontSize: 11, marginTop: 1 },
+  title: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  subtitle: { fontSize: 12, marginTop: 1 },
   ctaBtn: {
     minHeight: 40,
     paddingHorizontal: 13,
-    borderRadius: 11,
+    borderRadius: 12,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  ctaText: { fontSize: 12.5, fontWeight: "700" },
-  viewerPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9 },
-  viewerText: { fontSize: 11.5, fontWeight: "600" },
+  ctaText: { fontSize: 13, fontWeight: "600" },
+  viewerPill: {  },
+  viewerText: { fontSize: 12, fontWeight: "600" },
 });

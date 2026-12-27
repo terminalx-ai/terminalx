@@ -121,7 +121,7 @@ export function EditorOpenStatus({ state, onCancel }: { state: EditorOpenState |
 
 export function EditorButtonNote({ editor }: { editor: SshEditor }) {
   return SSH_EDITORS.find((entry) => entry.id === editor)?.needsForwarding
-    ? <span className="text-2xs text-muted-foreground">Experimental</span>
+    ? <span className="text-xs text-muted-foreground">Experimental</span>
     : null;
 }
 
@@ -169,7 +169,7 @@ function CloudEditorOpenDialog({ target, onClose }: { target: EditorOpenTarget &
       <DialogContent width="max-w-md">
         <DialogHeader>
           <DialogTitle>Open {target.name} in an editor</DialogTitle>
-          <DialogDescription>Over SSH, through this workspace's own host alias.</DialogDescription>
+          <DialogDescription>Over SSH, through this VM's own host alias.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-3 gap-2">

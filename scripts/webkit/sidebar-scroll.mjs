@@ -2,7 +2,8 @@
 // WebKit layout check (PRO-61): in a short window the sidebar's list of
 // conversations is one scroll container between the fixed top (the titlebar
 // and the destinations) and the fixed account row, and its last row can be
-// scrolled into view. Runs the built app (`pnpm build`) in Playwright's WebKit
+// scrolled into view. The bar of picked sessions, while there is one, stands
+// between the list and that row and does not scroll either. Runs the built app (`pnpm build`) in Playwright's WebKit
 // with a Tauri bridge stub, in the project view (signed in) and in the flat
 // chat list (signed out).
 //
@@ -42,13 +43,10 @@ for (const { name, fixture, last, folds = false, extra = "" } of fixtures) {
     });
   const layout = await list.evaluate((element) => {
     const style = getComputedStyle(element);
-    // Between the list and the footer row is one bar, Select sessions (061563f54), which does not scroll either.
-    const barEl = element.nextElementSibling;
-    const footerEl = barEl.nextElementSibling;
-    const bar = barEl.getBoundingClientRect();
+    const footerEl = element.nextElementSibling;
     const footer = footerEl.getBoundingClientRect();
     const box = element.getBoundingClientRect();
-    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, barTop: bar.top, barBottom: bar.bottom, barSelects: barEl.innerText.trim() === "Select sessions", footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer" || (footerEl.hasAttribute("data-sidebar-footer-frame") && footerEl.firstElementChild?.dataset.testid === "sidebar-footer"), viewport: innerHeight };
+    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer" || (footerEl.hasAttribute("data-sidebar-footer-frame") && footerEl.firstElementChild?.dataset.testid === "sidebar-footer"), viewport: innerHeight };
   });
   const before = await frame();
   const scrolled = await list.evaluate((element) => {
@@ -66,19 +64,32 @@ for (const { name, fixture, last, folds = false, extra = "" } of fixtures) {
   const lastVisible = await lastRow.evaluate((row, listBottom) => {
     const box = row.getBoundingClientRect();
     return box.top >= 0 && box.bottom <= listBottom + 0.5;
-  }, layout.barTop);
+  }, layout.footerTop);
+  // View → Select sessions brings the bar, which takes its height from the list and nothing from the rows' reach.
+  await rail.getByTestId("sidebar-filter").click();
+  await page.getByTestId("view-select-sessions").click();
+  const picking = rail.getByTestId("sidebar-bulk-bar");
+  await picking.waitFor();
+  await lastRow.scrollIntoViewIfNeeded();
+  const withBar = await list.evaluate((element) => {
+    const bar = element.nextElementSibling.getBoundingClientRect();
+    return { bottom: element.getBoundingClientRect().bottom, barTop: bar.top, barBottom: bar.bottom, footerTop: element.nextElementSibling.nextElementSibling.getBoundingClientRect().top };
+  });
+  const lastVisibleWithBar = await lastRow.evaluate((row, bottom) => row.getBoundingClientRect().bottom <= bottom + 0.5, withBar.barTop);
   failed += report(
     name,
     {
       "the list scrolls (overflow-y auto)": layout.overflowY === "auto",
       "its content overflows it": layout.scrollHeight > layout.clientHeight,
-      "the list ends at the Select sessions bar, and that at the footer row, inside the window": layout.footerIsSidebarFooter && layout.barSelects && Math.abs(layout.bottom - layout.barTop) < 1 && Math.abs(layout.barBottom - layout.footerTop) < 1 && layout.footerTop < layout.viewport,
+      "the list ends at the footer row, inside the window": layout.footerIsSidebarFooter && Math.abs(layout.bottom - layout.footerTop) < 1 && layout.footerTop < layout.viewport,
       "setting scrollTop moves it": scrolled > 0,
       "the titlebar, the destinations and the footer row stay put while it scrolls": JSON.stringify(whileScrolled) === JSON.stringify(before),
       "the wheel over the list moves it": wheeled > 0,
-      "the last row scrolls into view above the bar": lastVisible,
+      "the last row scrolls into view above the footer row": lastVisible,
+      "while sessions are picked the bar stands between the list and the footer row": Math.abs(withBar.bottom - withBar.barTop) < 1 && Math.abs(withBar.barBottom - withBar.footerTop) < 1,
+      "and the last row still scrolls into view, above the bar": lastVisibleWithBar,
     },
-    { layout, before, whileScrolled, scrolled, wheeled },
+    { layout, before, whileScrolled, scrolled, wheeled, withBar },
   );
   await page.close();
 }

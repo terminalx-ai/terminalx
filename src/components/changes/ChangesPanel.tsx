@@ -8,10 +8,11 @@ import { changeRange, type ChangeRange } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
-import { Segmented } from "@/components/ui/controls";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { useBranchStepView } from "@/lib/branchStepView";
+import { MergePath } from "./MergePath";
 import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
-import { ArrowDown, ArrowLeft, CheckCircle2, CircleDot, DiffMultiple, DiffSingle, GitCommitHorizontal, Layers, MessageSquare, Search, X } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { ArrowDown, ArrowLeft, CheckCircle2, ChevronRight, CircleDot, EllipsisVertical, GitCommitHorizontal, Layers, Maximize2, MessageSquare, Search, X } from "@/icons";
 import type { AgentEvent } from "@/types/events";
 import type { BranchInfo, ChangedFile, UnfinishedMerge, WorkStatus } from "@/types/session";
 import { CombinedDiffView } from "./CombinedDiffView";
@@ -32,6 +33,7 @@ import { focusAdjacentComment, onUncommittedScope, startOnDemandReview } from "@
 import { matchesShortcut } from "@/lib/shortcuts";
 import { onStackChangesScope } from "@/lib/stackScope";
 import { onTurnReview, takePendingTurnReview, type TurnReviewRequest } from "@/lib/turnReviewScope";
+import { showPanelTab } from "@/lib/panelTab";
 import { useViewedChanges } from "@/lib/viewedChanges";
 import { useSessionStore } from "@/lib/sessions";
 import type { InlineDiffComment } from "@/lib/diffReview";
@@ -50,6 +52,8 @@ export const ChangesPanel = memo(function ChangesPanel(props: {
   reviewTabId?: string | null;
   /** Optional override when sending inline diff comments from CombinedDiffView to chat. */
   onSendCommentsToChat?: (prompt: string, comments: readonly InlineDiffComment[]) => void;
+  /** Sends review notes to a cloud or machine session's agent; a local session's is reached without it. */
+  onSendNotes?: (prompt: string) => Promise<{ queued: boolean }>;
   /** Optional override when sending image region annotations from FileDiff to chat. */
   onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
   /** Supplied by the workspace host only when file access is available. */
@@ -73,7 +77,7 @@ export const ChangesPanel = memo(function ChangesPanel(props: {
   // Respect explicit `null` (e.g. read-only mode); fall back to the session's active chat tab only when omitted.
   const effectiveReviewTabId = props.reviewTabId === undefined ? fallbackTabId : props.reviewTabId;
   const panel = <ScopedChanges key={source.key} {...props} reviewTabId={effectiveReviewTabId} source={source} sessionId={props.sessionId} editor={root ? { root, sessionId: props.sessionId ?? `checkout:${root}` } : undefined} />;
-  return effectiveReviewTabId ? <ReviewCommentsProvider key={source.key} source={source} active={props.active} tabId={effectiveReviewTabId}>{panel}</ReviewCommentsProvider> : panel;
+  return effectiveReviewTabId ? <ReviewCommentsProvider key={source.key} source={source} active={props.active} tabId={effectiveReviewTabId} sendRemote={props.onSendNotes}>{panel}</ReviewCommentsProvider> : panel;
 });
 
 function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId, reviewTabId, onSendCommentsToChat, onSendImageAnnotationsToChat, selectedFileRequest }: {
@@ -378,6 +382,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     // The check took a while: the target joins the choice as it is now, keeping a scope picked during it.
     choose({ ...latestChoice.current, target });
   };
+  const branchStep = useBranchStepView(sessionId);
   const editorsState = useEditors();
   const hasOpenReviewStack = Boolean(
     editor &&
@@ -472,7 +477,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     }
     choose({ ...choice, scope: "all" });
   };
-  const backButton = <Button size="sm" variant="outline" className="border" onClick={back}><ArrowLeft /> Back to all changes</Button>;
+  const backButton = <Button size="sm" variant="secondary" onClick={back}><ArrowLeft /> Back to all changes</Button>;
   const commitSubject = choice.scope === "commit" && result?.target ? result.target.split(" · ").slice(1).join(" · ") : "";
   const emptyState = turnReview
     ? <EmptyState icon={<MessageSquare />} title="No changes in the selected turn" actions={backButton}>The agent didn't change any files in this turn.</EmptyState>
@@ -484,14 +489,14 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       ? <EmptyState icon={<CircleDot />} title="No uncommitted changes" actions={backButton}>Everything in this workspace is committed.</EmptyState>
       : choice.scope === "commit"
         ? <EmptyState icon={<GitCommitHorizontal />} title={`No file changes in ${choice.commit?.slice(0, 7) ?? "this commit"}`}
-          actions={<>{backButton}<Button size="sm" variant="outline" className="border" onClick={() => setScopeOpen(true)}><GitCommitHorizontal /> Pick another commit</Button></>}>
+          actions={<>{backButton}<Button size="sm" variant="secondary" onClick={() => setScopeOpen(true)}><GitCommitHorizontal /> Pick another commit</Button></>}>
           {commitSubject && <p className="font-mono text-muted-foreground">{commitSubject}</p>}
           <p>{/^Merge /.test(commitSubject) ? "A merge with no conflicts adds no changes of its own." : "This commit doesn't change any files."}</p>
         </EmptyState>
         : <EmptyState icon={<MessageSquare />} title="No changes in the selected turn" actions={backButton}>The agent didn't change any files in this turn.</EmptyState>;
   const unavailable = loading ? null : choice.scope === "commit" && !choice.commit
-    ? <EmptyState icon={<GitCommitHorizontal />} title="Choose a commit" actions={<Button size="sm" variant="outline" className="border" onClick={() => setScopeOpen(true)}><GitCommitHorizontal /> Pick a commit</Button>}>Choose a commit to review its changes.</EmptyState>
-    : <EmptyState role="note" icon={choice.scope === "turn" || choice.scope === "checkpoint" ? <MessageSquare /> : <Layers />} title="Changes unavailable" actions={<><Button size="sm" variant="outline" className="border" onClick={() => setTick((t) => t + 1)}>Retry</Button>{choice.scope !== "all" ? backButton : null}</>}><p role="alert">{error ?? "Changes unavailable."}</p></EmptyState>;
+    ? <EmptyState icon={<GitCommitHorizontal />} title="Choose a commit" actions={<Button size="sm" variant="secondary" onClick={() => setScopeOpen(true)}><GitCommitHorizontal /> Pick a commit</Button>}>Choose a commit to review its changes.</EmptyState>
+    : <EmptyState role="note" icon={choice.scope === "turn" || choice.scope === "checkpoint" ? <MessageSquare /> : <Layers />} title="Changes unavailable" actions={<><Button size="sm" variant="secondary" onClick={() => setTick((t) => t + 1)}>Retry</Button>{choice.scope !== "all" ? backButton : null}</>}><p role="alert">{error ?? "Changes unavailable."}</p></EmptyState>;
   useEffect(() => {
     if (!active || !source.workStatus) return;
     let cancelled = false;
@@ -599,24 +604,55 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       compact
       open={railOpen}
       onToggle={toggleAgentEditsRail}
-      label={turnReview ? "Agent Edits" : "changed files"}
+      label={turnReview ? "Agent edits" : "changed files"}
       data-testid="toggle-agent-edits-rail"
     />
   );
 
+  const hasFiles = (result?.files.length ?? 0) > 0;
+  const listable = hasFiles && !mergeOnly && !repo;
+  const openInTab = editor && result?.range && listable ? () => {
+    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? result.files[0]!.path, {
+      scope: choice.scope === "turn" ? "turn" : "all",
+      range: { base: result.range.base, head: result.range.head },
+      target: choice.target,
+      uncommitted: choice.scope === "uncommitted",
+    });
+  } : null;
+  // How the changes are shown is chosen now and then: one menu, in words, in place of a row of icons.
+  const viewMenu = listable && (!turnReview || openInTab) && (
+    <DropdownMenu>
+      <WithTooltip label="View">
+        <DropdownMenuTrigger asChild>
+          <Button size="icon-xs" variant="ghost" aria-label="Changes view" data-testid="changes-view-menu"><EllipsisVertical /></Button>
+        </DropdownMenuTrigger>
+      </WithTooltip>
+      <DropdownMenuContent align="end" className="w-56">
+        {!turnReview && <>
+          <DropdownMenuLabel>Show</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={diffViewMode} onValueChange={(next) => setDiffViewMode(next as "single" | "combined")}>
+            <DropdownMenuRadioItem value="single">List of files</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="combined">Every diff, one after another</DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </>}
+        {!turnReview && openInTab && <DropdownMenuSeparator />}
+        {openInTab && <DropdownMenuItem onSelect={openInTab}><Maximize2 />Open in its own tab</DropdownMenuItem>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
     <div ref={panelRef} className="@container flex h-full min-h-0 flex-col">
+      {!turnReview && !mergeOnly && <MergePath sessionId={sessionId} />}
       {turnReview ? (
         <div
           data-testid="turn-review-header"
           className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2 py-1.5"
         >
           <div className="flex min-w-36 flex-1 items-center gap-1.5">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-hairline bg-well/75 px-1.5 py-0.5 text-xs">
-              <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-2xs font-medium text-foreground">
-                For Turn
-              </span>
-              <span className="min-w-0 truncate text-foreground/90" title={turnReview.promptLabel}>
+            <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-xs">
+              <span className="shrink-0 text-muted-foreground">One turn</span>
+              <span className="min-w-0 truncate text-foreground" title={turnReview.promptLabel}>
                 {turnReview.promptLabel}
               </span>
               <button
@@ -630,7 +666,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               </button>
             </div>
             {turnSearchOpen && (
-              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 rounded-full border border-hairline bg-well/60 px-2 py-0.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
+              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 rounded-[8px] border border-hairline bg-well/60 px-2 py-0.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
                 <Search aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                 <input
                   type="text"
@@ -646,7 +682,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                     type="button"
                     aria-label="Clear file filter"
                     onClick={() => setTurnSearchQuery("")}
-                    className="grid size-4 shrink-0 place-items-center rounded-full text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+                    className="grid size-4 shrink-0 place-items-center rounded-[8px] text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
                     <X aria-hidden className="size-3" />
                   </button>
@@ -655,28 +691,6 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             )}
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
-              <WithTooltip label="Open full Review tab">
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="Open full Review tab"
-                  onClick={() => {
-                    const first = result.files[0];
-                    if (!first) return;
-                    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
-                      scope: choice.scope === "turn" ? "turn" : "all",
-                      range: { base: result.range.base, head: result.range.head },
-                      target: choice.target,
-                      uncommitted: choice.scope === "uncommitted",
-                    });
-                  }}
-                >
-                  <Layers className="size-3.5" />
-                </Button>
-              </WithTooltip>
-            )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
             <WithTooltip label="Filter changed files">
               <Button
@@ -694,94 +708,44 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                 <Search className="size-3.5" />
               </Button>
             </WithTooltip>
+            {viewMenu}
             {railToggle}
           </div>
         </div>
       ) : (
         <div data-testid="changes-header" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
           <div className="flex min-w-[11.5rem] flex-1 items-center gap-1.5">
+            {listable && diffViewMode === "combined" && (
+              <WithTooltip label="Back to the file list">
+                <Button size="icon-xs" variant="ghost" aria-label="Back to the file list" onClick={() => setDiffViewMode("single")}><ArrowLeft /></Button>
+              </WithTooltip>
+            )}
             <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
               currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
             {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
               branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && (
-              <Segmented<"single" | "combined">
-                aria-label="Diff view mode"
-                value={diffViewMode}
-                onChange={setDiffViewMode}
-                className="h-6 border border-hairline text-2xs"
-                options={[
-                  {
-                    value: "single",
-                    "aria-label": "Single",
-                    title: "Single-file diff view",
-                    label: (
-                      <span className="inline-flex items-center gap-1">
-                        <DiffSingle aria-hidden className="size-3" />
-                        <span className="hidden @[440px]:inline">Single</span>
-                      </span>
-                    ),
-                  },
-                  {
-                    value: "combined",
-                    "aria-label": "Combined",
-                    title: "Combined multi-file diff view",
-                    label: (
-                      <span className="inline-flex items-center gap-1">
-                        <DiffMultiple aria-hidden className="size-3" />
-                        <span className="hidden @[440px]:inline">Combined</span>
-                      </span>
-                    ),
-                  },
-                ]}
-              />
-            )}
-            {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
-              <WithTooltip label="Open full Review tab">
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="Open full Review tab"
-                  onClick={() => {
-                    const first = result.files[0];
-                    if (!first) return;
-                    openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
-                      scope: choice.scope === "turn" ? "turn" : "all",
-                      range: { base: result.range.base, head: result.range.head },
-                      target: choice.target,
-                      uncommitted: choice.scope === "uncommitted",
-                    });
-                  }}
-                >
-                  <Layers className="size-3.5" />
-                </Button>
-              </WithTooltip>
-            )}
-            {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
-            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && railToggle}
+          <div className="ms-auto flex shrink-0 items-center gap-1">
+            {sessionId && hasFiles && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+            {viewMenu}
+            {listable && diffViewMode === "combined" && railToggle}
           </div>
         </div>
       )}
-      {!turnReview && behindTotal > 0 && source.canWrite && (
-        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline bg-card/70 px-3 py-1.5 text-xs">
-          <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent/12 text-accent">
-            <ArrowDown aria-hidden className="size-3" />
-          </span>
+      {!turnReview && behindTotal > 0 && source.canWrite && branchStep?.state !== "behind" && (
+        <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
+          <ArrowDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-foreground">
             Pull latest from <span className="font-mono font-medium">{pullTargetLabel}</span>{" "}
             <span className="text-muted-foreground tabular-nums">({behindTotal} {behindTotal === 1 ? "commit" : "commits"})</span>
           </span>
-          <Button size="xs" variant="secondary" disabled={pulling} onClick={() => void handlePullLatest()}>
-            {pulling && <ProcessingMark tone="current" decorative className="size-3" />}
+          <Button size="xs" variant="secondary" busy={pulling} onClick={() => void handlePullLatest()}>
             Pull
           </Button>
         </div>
       )}
       {pullNotice && (
-        <div role="status" className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-well px-3 py-1 text-2xs text-muted-foreground">
+        <div role="status" className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">
           <CheckCircle2 aria-hidden className="size-3 shrink-0 text-add" />
           <span className="min-w-0 truncate">{pullNotice}</span>
         </div>
@@ -794,7 +758,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
       {result?.mergeError && <div role="alert" className="mx-3 mt-2 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">Whether a merge is in progress could not be read: {result.mergeError}</div>}
       {!mergeOnly && <div className="min-h-0 flex-1">
         {repo ? (
-          <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} embedded />
+          <RepoPanel openFileAction={openFileAction} onOpenDiff={onOpenDiff} source={source} active={active} revision={tick} view={repo} onViewChange={(view) => choose({ ...choice, scope: view })} onReviewCommit={(commit) => choose({ ...choice, scope: "commit", commit })} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} embedded stepAbove={!!branchStep?.action} />
         ) : diffViewMode === "combined" && result?.range && result.files.length > 0 ? (
           <CombinedDiffView
             key={`combined:${turnReview ? `turn:${turnReview.checkpointId ?? turnReview.range?.base ?? turnReview.promptLabel}` : `${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`}`}
@@ -810,7 +774,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             showAgentEditsRail={railOpen}
             forceAgentEditsRail={narrowPanel && narrowRailOpen}
             onCloseAgentEditsRail={narrowPanel ? () => setNarrowRailOpen(false) : undefined}
-            agentEditsTitle={turnReview ? "Agent Edits" : "Changed Files"}
+            agentEditsTitle={turnReview ? "Agent edits" : "Changed Files"}
             searchQuery={turnReview ? turnSearchQuery : ""}
             focusPath={focusedDiff?.path ?? turnReview?.focusPath ?? null}
             focusSeq={focusedDiff?.seq ?? 0}
@@ -834,15 +798,17 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   );
 }
 
-/** The PR's GitHub review threads at a glance (PRO-234, design 05.13): "PR #14 review threads 0 open · 1 resolved". */
+/** The pull request's GitHub review threads at a glance (PRO-234): what is still open, or that nothing is. Opens them. */
 function ReviewThreadsFooter({ view }: { view: ThreadView }) {
   const counts = threadCounts(view.snapshot?.threads ?? []);
-  return <div data-testid="changes-review-threads" className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline bg-card/70 px-3 py-1.5 text-2xs">
-    <span className="min-w-0 truncate font-medium text-muted-foreground">PR #{view.pr.number} review threads</span>
-    <span className={cn("ml-auto shrink-0 rounded px-1.5 py-0.5 tabular-nums", counts.open > 0 ? "bg-info/12 text-info" : "bg-well text-faint")}>
-      {counts.open} open · {counts.resolved} resolved
-    </span>
-  </div>;
+  if (!counts.open && !counts.resolved) return null;
+  return <button type="button" data-testid="changes-review-threads" onClick={() => showPanelTab("branch")}
+    className="flex min-w-0 shrink-0 items-center gap-2 border-t border-hairline px-3 py-2 text-start text-xs text-muted-foreground outline-none hover:bg-veil hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">
+    <MessageSquare aria-hidden className="size-3.5 shrink-0" />
+    <span className="min-w-0 truncate text-foreground">{counts.open ? `${counts.open} open ${counts.open === 1 ? "thread" : "threads"} on #${view.pr.number}` : `All threads on #${view.pr.number} resolved`}</span>
+    {counts.open > 0 && counts.resolved > 0 && <span className="shrink-0 tabular-nums">{counts.resolved} resolved</span>}
+    <ChevronRight aria-hidden className="ms-auto size-3 shrink-0" />
+  </button>;
 }
 
 /**

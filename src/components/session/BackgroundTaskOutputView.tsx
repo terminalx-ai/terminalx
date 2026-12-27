@@ -456,7 +456,7 @@ export function RightPanelBackgroundTaskTab({
                 const el = scrollerRef.current;
                 if (el) el.scrollTop = el.scrollHeight;
               }}
-              className="pointer-events-auto h-6 gap-1 rounded-full border border-border-control bg-popover px-2.5 text-2xs shadow-elevated"
+              className="pointer-events-auto h-6 gap-1 rounded-[8px] border border-border-control bg-popover px-2.5 text-2xs shadow-elevated"
             >
               <ArrowDown className="size-3" aria-hidden />
               Follow output

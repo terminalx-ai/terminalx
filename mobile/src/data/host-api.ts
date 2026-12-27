@@ -428,7 +428,7 @@ export interface HostFeatures {
   multiMachineTransfer?: number;
   /** PRO-638: Full bots authoring & management (only advertised while desktop Bots setting is enabled). */
   botsManage?: number;
-  /** PRO-639: Live Swarm Board and multi-agent Orchestrator Runs (`swarm.*`, `runs.*`, coalesced invalidations). */
+  /** PRO-639: Live swarm Board and multi-agent Orchestrator Runs (`swarm.*`, `runs.*`, coalesced invalidations). */
   swarmOrchestration?: number;
   /** PRO-640: Local standalone automations and Resident Personas (`automations.*`, `residents.*`). */
   automations?: number;
@@ -456,7 +456,7 @@ export interface TabControls {
   requestedModel?: string | null;
   requestedEffort?: string | null;
   requestedPermissionMode?: string | null;
-  /** Claude Fast Mode live & pending state (`composerExtras`, PRO-630). */
+  /** Fast mode live & pending state (`composerExtras`, PRO-630). */
   fastMode?: boolean | null;
   requestedFastMode?: boolean | null;
   fastModeNotice?: string | null;
@@ -1847,7 +1847,7 @@ export class HostApi {
         requestedFastMode: typeof result.value.requestedFastMode === "boolean" ? result.value.requestedFastMode : null,
       };
     }
-    return { done: false, message: "The host did not confirm the Fast Mode change." };
+    return { done: false, message: "The host did not confirm the Fast mode change." };
   }
 
   // -------------------------------------------------------------------------
@@ -2188,7 +2188,7 @@ export class HostApi {
   }
 
   // -------------------------------------------------------------------------
-  // PRO-634 — PRs, CI Checks & Git Sync (`gitNetworkPr: 1`)
+  // PRO-634 — PRs, CI checks & Git Sync (`gitNetworkPr: 1`)
   // -------------------------------------------------------------------------
 
   prInfo(params: PrInfoParams): Promise<PrInfoResult> {
@@ -2957,7 +2957,7 @@ export class HostApi {
   }
 
   // -------------------------------------------------------------------------
-  // PRO-639 — Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
+  // PRO-639 — Live swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
   // -------------------------------------------------------------------------
 
   swarmOverview(params: SwarmOverviewParams = {}): Promise<SwarmOverviewResult> {
@@ -3669,7 +3669,7 @@ function compactParams(params: Record<string, unknown>): Record<string, unknown>
 }
 
 /** Said when the computer stopped naming `bots`: its Bots setting is off, its system has no Bots yet (Windows), or it is older. */
-export const BOTS_OFF = "Bots are off on this computer, or its system does not have them yet. Where it does, turn them on in Settings → Experimental → Bots.";
+export const BOTS_OFF = "Bots are off on this computer, or its system does not have them yet. Where it does, turn them on in Settings → Bots.";
 
 function isNewSessionOptions(value: unknown): value is NewSessionOptions {
   if (!value || typeof value !== "object") return false;

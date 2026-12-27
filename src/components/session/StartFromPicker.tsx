@@ -50,7 +50,7 @@ export function branchByline(branch: Pick<BranchInfo, "updated" | "author">, now
   return [branch.author ? initials(branch.author) : "", branch.updated ? relativeTime(branch.updated, now) : ""].filter(Boolean).join(" · ");
 }
 
-const IN_USE = "shrink-0 whitespace-nowrap rounded bg-warning/15 px-1.5 text-2xs leading-5 text-warning";
+const IN_USE = "shrink-0 whitespace-nowrap text-xs text-warning";
 const SECOND_LINE = "truncate text-2xs leading-4 text-faint";
 
 function Initials({ name }: { name: string }) {

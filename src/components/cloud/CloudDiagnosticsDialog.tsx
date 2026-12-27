@@ -37,7 +37,7 @@ export function CloudDiagnosticsDialog({ request, onClose }: { request: Diagnost
         <DialogHeader className="mb-3 pr-6">
           <DialogTitle className="truncate">Cloud diagnostics{org ? ` · ${org.name}` : ""}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            For this organization's owners and administrators.{request.workspaceId ? " The workspace you opened this from is highlighted." : ""}
+            For this organization's owners and administrators.{request.workspaceId ? " The VM you opened this from is highlighted." : ""}
           </DialogDescription>
         </DialogHeader>
         <div className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2">

@@ -1,5 +1,9 @@
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
+import { Fold } from "@/components/ui/Fold";
+import { Facts, StateWord, type Tone } from "@/components/ui/page";
+import { InlineError } from "@/components/ui/SurfaceState";
 import { errorMessage } from "@/lib/api";
 import { localVmRequest, type LinuxInstallerView, type LinuxInstallRecord } from "@/lib/localVm";
 import { computerKey, type ComputerTarget } from "@/types/computer";
@@ -55,37 +59,60 @@ export function LinuxRuntimeInstaller({ target, enabled, onEnrolled }: { target:
   const originalProfile = record && view?.profiles.some((item) => item.id === record.intent.profileId);
   const activationSupported = supported && view?.activation?.available === true && originalProfile && !!record?.intent.binding.account;
   const action = record?.status === "staging" ? "prepare" : record?.status === "prepared" ? "deliver" : record?.status === "outcomeUnknown" ? "reconcile" : null;
-  return <section aria-label="Linux runtime installer" className="space-y-2 rounded border border-border p-3">
-    <Button size="xs" variant="outline" disabled={busy} onClick={() => void run("inspect")}>Inspect runtime installation</Button>
-    {view ? <>
-      {!view.available ? <p role="status">{view.reason} Production installation is unavailable until a verified native artifact is in the trusted catalog.</p> : null}
-      {view.operations.length > 1 ? <label>Retained installation<select value={record?.requestKey ?? ""} disabled={busy} onChange={(event) => { setRecord(view.operations.find((item) => item.requestKey === event.target.value) ?? null); setConfirmed(false); }}>{view.operations.map((item) => <option key={item.requestKey} value={item.requestKey}>{item.intent.binding.environmentId} / {item.intent.binding.generation} · {item.status}</option>)}</select></label> : null}
-      {record ? <>
-        <p className="break-all">Environment {record.intent.binding.environmentId}<br />Generation {record.intent.binding.generation}<br />Request {record.requestKey}<br />Artifact {record.intent.runtimeSha256}</p>
-        <p>Guest account: {record.intent.binding.account ? `${record.intent.binding.account.name} · UID ${record.intent.binding.account.uid} · GID ${record.intent.binding.account.gid} · ${record.intent.binding.account.home}` : "Unbound legacy preparation; delivery is unavailable."}</p>
-        <p role="status">{record.status === "installed" ? "Runtime files installed and installer completion confirmed. Guest runtime activation, Codex authorization and task readiness are still separate steps." : record.status === "outcomeUnknown" ? "Installation outcome is unknown. Keep this reservation and inspect the original guest receipt; do not reinstall." : record.detail ?? "Verified artifact prepared. Review this exact account and target before delivery."}</p>
-      </> : <>
-        <label>Trusted runtime profile<select value={profile} disabled={busy || !supported} onChange={(event) => { setProfile(event.target.value); key.current = null; setConfirmed(false); }}>{view.profiles.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.architecture}</option>)}</select></label>
-      </>}
-      {(!record || action) ? <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy || !supported} onChange={(event) => setConfirmed(event.target.checked)} />{action === "reconcile" ? "Verify only the original guest receipt and release its reservation if completion is proven. Never replay the installation." : action === "deliver" ? "Install the displayed verified artifact in this exact dedicated account. Keep runtime activation and provider authorization separate." : "Inspect the dedicated guest account and prepare this verified profile for the selected container."}</label> : null}
-      {!record ? <Button size="xs" disabled={busy || !supported || !confirmed || !profile} onClick={() => void run("prepare")}>Prepare verified Linux runtime</Button> : action ? <Button size="xs" disabled={busy || !supported || !originalProfile || !record.intent.binding.account || !confirmed} onClick={() => void run(action)}>{action === "prepare" ? "Finish verified artifact staging" : action === "deliver" ? "Install prepared runtime" : "Reconcile original installation"}</Button> : null}
-    </> : null}
-    {record?.status === "installed" ? <div className="space-y-2" aria-label="Linux runtime activation">
-      <p>Installation is complete. Next verify the original serving runtime, then authorize Codex inside the guest and check task readiness.</p>
-      {!activationSupported ? <p role="status">{view?.activation?.reason ?? "Runtime activation awaits verified native artifacts and live supervision acceptance."}</p> : null}
-      {record.activation ? <p className="break-all">Activation {record.activation.id} · {record.activation.status}<br />{record.activation.detail}</p> : null}
-      {record.enrollment ? <p role="status">Serving account and artifact verified. Continue with guest-owned Codex authorization and readiness checks; enrollment alone is not Ready.</p>
-        : record.activation?.status === "stopped" ? <p role="status">The original activation stopped. Its receipt is retained; automatic replacement is unavailable.</p>
-        : <>
-          <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy || !activationSupported} onChange={(event) => setConfirmed(event.target.checked)} />Continue only with this installation, container, account and original activation. Provider login requires your separate authorization inside the guest.</label>
-          {!record.activation ? <Button size="xs" disabled={busy || !activationSupported || !originalProfile || !confirmed} onClick={() => void run("activate")}>Activate installed runtime</Button> : <>
-            <p>Reconciliation observes the original runtime. An unknown start is never repeated.</p>
-            <Button size="xs" disabled={busy || !activationSupported || !confirmed} onClick={() => void run("recoverActivation")}>Reconcile original activation</Button>
-            {record.activation.status === "owned" ? <Button size="xs" disabled={busy || !activationSupported || !confirmed} onClick={() => void run("enroll")}>Verify serving runtime and continue</Button> : null}
-            <Button size="xs" variant="outline" disabled={busy || !activationSupported || !confirmed} onClick={() => void run("cancelActivation")}>Request original activation cancellation</Button>
-          </>}
-        </>}
+  const account = record?.intent.binding.account;
+  const installed = record?.status === "installed";
+  const activation = record?.activation;
+  const state: { tone: Tone; word: string; text: string } | null = !record ? null
+    : record.enrollment ? { tone: "done", word: "Running", text: "The tools and the account are verified. Next, sign in to Codex inside the container, then check it is ready for tasks." }
+    : activation?.status === "stopped" ? { tone: "failed", word: "Stopped", text: "The tools stopped after they were started. The record is kept; they are not started again by themselves." }
+    : activation?.status === "outcomeUnknown" ? { tone: "attention", word: "Not known", text: "It is not known whether the tools started. Check the original start; nothing is started twice." }
+    : activation ? { tone: "working", word: "Started", text: "The tools started. Verify them to go on." }
+    : installed ? { tone: "done", word: "Installed", text: "Still to do, each on its own: start the tools, sign in to Codex, and check it is ready for tasks." }
+    : record.status === "outcomeUnknown" ? { tone: "attention", word: "Not known", text: "It is not known whether the installation finished. Check the original one; don’t install again." }
+    : record.status === "staging" ? { tone: "working", word: "Preparing", text: record.detail ?? "Not all of it is ready yet." }
+    : { tone: "neutral", word: "Prepared", text: record.detail ?? "Ready to install. Look over the account below first." };
+  const consent = (text: string, off: boolean) => <Checkbox checked={confirmed} disabled={busy || off} onChange={setConfirmed} label={text} className="shrink items-start [&>span:first-child]:mt-0.5">{text}</Checkbox>;
+  return <section aria-label="Linux tools" className="space-y-3">
+    {state ? <div role="status" className="space-y-1">
+      <StateWord tone={state.tone}>{state.word}</StateWord>
+      <p className="text-muted-foreground">{state.text}</p>
     </div> : null}
-    {error ? <p role="alert">{error}</p> : null}
+    {view ? <>
+      {!view.available ? <p role="status" className="text-muted-foreground">{view.reason} It can’t be installed until a verified build for this container is available.</p> : null}
+      {view.operations.length > 1 ? <label className="block space-y-1 text-muted-foreground"><span>Installation</span><select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-sm text-foreground outline-none" value={record?.requestKey ?? ""} disabled={busy} onChange={(event) => { setRecord(view.operations.find((item) => item.requestKey === event.target.value) ?? null); setConfirmed(false); }}>{view.operations.map((item) => <option key={item.requestKey} value={item.requestKey}>{item.intent.binding.environmentId} / {item.intent.binding.generation} · {item.status}</option>)}</select></label> : null}
+      {record ? <>
+        <Facts className="text-xs" facts={[{ label: "Account", value: account ? `${account.name} · UID ${account.uid} · GID ${account.gid} · ${account.home}` : "None. An older preparation without an account can’t be installed." }]} />
+        <Fold label="Details">
+          <Facts className="pt-1 text-xs [&_dd]:break-all [&_dd]:font-mono" facts={[
+            { label: "Environment", value: record.intent.binding.environmentId }, { label: "Generation", value: record.intent.binding.generation },
+            { label: "Request", value: record.requestKey }, { label: "Build", value: record.intent.runtimeSha256 },
+            activation && { label: "Start", value: `${activation.id} · ${activation.status}` },
+          ]} />
+        </Fold>
+        {activation?.detail ? <p className="text-muted-foreground">{activation.detail}</p> : null}
+      </> : view.profiles.length > 0 ? (
+        <label className="block space-y-1 text-muted-foreground"><span>Build</span><select className="tx-field h-8 w-full rounded-[10px] bg-background px-2.5 text-sm text-foreground outline-none" value={profile} disabled={busy || !supported} onChange={(event) => { setProfile(event.target.value); key.current = null; setConfirmed(false); }}>{view.profiles.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.architecture}</option>)}</select></label>
+      ) : null}
+      {!record || action ? consent(action === "reconcile" ? "Only look at the original installation, and let go of it if it finished. Install nothing again."
+        : action === "deliver" ? "Install this build in this one account. Starting it and signing in stay separate."
+        : "Look at the container’s own account and prepare this build for it.", !supported) : null}
+      {!record ? <Button size="sm" busy={busy && confirmed} disabled={busy || !supported || !confirmed || !profile} onClick={() => void run("prepare")}>Prepare Linux tools</Button>
+        : action ? <Button size="sm" disabled={busy || !supported || !originalProfile || !account || !confirmed} onClick={() => void run(action)}>{action === "prepare" ? "Finish preparing" : action === "deliver" ? "Install Linux tools" : "Check the original installation"}</Button> : null}
+    </> : null}
+    {installed ? <div className="space-y-2" role="group" aria-label="Start the Linux tools">
+      {!activationSupported ? <p role="status" className="text-muted-foreground">{view?.activation?.reason ?? "They can’t be started here yet."}</p> : null}
+      {record.enrollment || activation?.status === "stopped" ? null : <>
+        {consent("Go on with this installation, container and account only. You sign in yourself, inside the container.", !activationSupported)}
+        <div className="flex flex-wrap gap-2">
+          {!activation ? <Button size="sm" disabled={busy || !activationSupported || !originalProfile || !confirmed} onClick={() => void run("activate")}>Start Linux tools</Button> : <>
+            {activation.status === "owned" ? <Button size="sm" disabled={busy || !activationSupported || !confirmed} onClick={() => void run("enroll")}>Verify and continue</Button> : null}
+            <Button size="sm" variant={activation.status === "owned" ? "secondary" : "default"} disabled={busy || !activationSupported || !confirmed} onClick={() => void run("recoverActivation")}>Check the original start</Button>
+            <Button size="sm" variant="ghost" disabled={busy || !activationSupported || !confirmed} onClick={() => void run("cancelActivation")}>Cancel the start</Button>
+          </>}
+        </div>
+      </>}
+    </div> : null}
+    <div><Button size="sm" variant={view ? "ghost" : "secondary"} className={view ? "-ms-2.5" : undefined} disabled={busy} onClick={() => void run("inspect")}>{view ? "Check again" : "Check the installation"}</Button></div>
+    {error ? <InlineError>{error}</InlineError> : null}
   </section>;
 }

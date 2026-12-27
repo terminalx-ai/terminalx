@@ -134,7 +134,7 @@ describe("the providers the server offers", () => {
       "Agent37, Not connected, Full virtual machines with Docker in the US, France and India. Sleeps when idle., Per minute from your Agent37 wallet; only disk bills while asleep",
       "Hetzner, Not connected, Dedicated machines in Germany and Finland., Per hour, billed by Hetzner",
     ]);
-    expect(text()).toContain("Cloud workspaces run on machines in a provider account. Connecting checks and stores a key; it creates no machine and spends nothing.");
+    expect(text()).toContain("Cloud VMs run on machines in a provider account. Connecting checks and stores a key; it creates no machine and spends nothing.");
     expect(page.byId("header")!.textContent).toBe("ComputeNorthwind");
     // Nothing is connected yet: no word on how many are needed.
     expect(text()).not.toContain("One provider is enough");
@@ -144,7 +144,7 @@ describe("the providers the server offers", () => {
     serve({ "GET /cloud-providers": listing(provider(TX, "available"), provider(BOAT, "available", { connection: stored() }), provider(A37, "not-connected")) });
     await show("list");
     expect(page.byId("provider-box")!.getAttribute("aria-label")).toContain("Boat, Connected");
-    expect(text()).toContain("One provider is enough. A workspace picks its provider when it is launched.");
+    expect(text()).toContain("One provider is enough. A VM picks its provider when it is launched.");
     await page.press(page.byId("provider-agent37"));
     expect(mocks.push).toHaveBeenCalledExactlyOnceWith({ pathname: "/cloud/provider", params: { orgId: "org-1", providerId: "agent37" } });
   });
@@ -459,7 +459,7 @@ describe("a provider with a key stored", () => {
     serve({ "GET /cloud-providers": listing(provider(BOAT, "attention-required", { connection: stored({ state: "attention-required" }) })) });
     await show("provider", "box");
     expect(text()).toContain("Needs attention");
-    expect(page.byId("provider-attention")!.textContent).toBe("Boat rejected the stored key on its last check. Replace the key to continue. Workspaces on it cannot be started until then.");
+    expect(page.byId("provider-attention")!.textContent).toBe("Boat rejected the stored key on its last check. Replace the key to continue. VMs on it cannot be started until then.");
     const replace = page.styleOf(page.byId("provider-replace"));
     const disconnect = page.styleOf(page.byId("provider-disconnect"));
     expect(replace.backgroundColor).not.toBe(disconnect.backgroundColor);
@@ -502,7 +502,7 @@ describe("a provider with a key stored", () => {
     const alert = await alertMock();
     await page.press(page.byId("provider-disconnect"));
     expect(requests("POST", "/cloud-providers/box/disconnect")).toHaveLength(0);
-    expect(alert).toHaveBeenCalledExactlyOnceWith("Disconnect Boat?", "Existing workspaces keep running. New ones cannot be launched on Boat until a key is connected again.", [
+    expect(alert).toHaveBeenCalledExactlyOnceWith("Disconnect Boat?", "Existing VMs keep running. New ones cannot be launched on Boat until a key is connected again.", [
       { text: "Cancel", style: "cancel" },
       expect.objectContaining({ text: "Disconnect", style: "destructive" }),
     ]);
@@ -521,7 +521,7 @@ describe("a provider with a key stored", () => {
     await page.press(page.byId("provider-disconnect"));
     await act(async () => { alert.mock.calls[0]![2][1].onPress(); });
     await settle();
-    expect(alert).toHaveBeenLastCalledWith("Boat still holds workspaces", "Delete this organization’s workspaces on Boat first, then disconnect. Nothing was changed.", [{ text: "OK" }]);
+    expect(alert).toHaveBeenLastCalledWith("Boat still holds VMs", "Delete this organization’s VMs on Boat first, then disconnect. Nothing was changed.", [{ text: "OK" }]);
     expect(mocks.back).not.toHaveBeenCalled();
     expect(page.byId("provider-stored")).not.toBeNull();
     expect(page.byId("provider-disconnect-failure")).toBeNull();

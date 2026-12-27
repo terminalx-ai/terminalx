@@ -209,7 +209,7 @@ const CLOUD_STARTING_STATES = new Set([
 ]);
 
 /**
- * Pure predicate: whether a Cloud Workspace's state is stopped/dormant.
+ * Pure predicate: whether a Cloud workspace's state is stopped/dormant.
  * Unified dashboard NEVER calls wake/resume/session on stopped workspaces.
  */
 export function isCloudWorkspaceStopped(state: string | null | undefined): boolean {
@@ -276,7 +276,7 @@ export function classifyHostSessionLane(
 }
 
 /**
- * Classify a Cloud Workspace snapshot item into one of the 4 Agent Dashboard lanes
+ * Classify a Cloud workspace snapshot item into one of the 4 Agent Dashboard lanes
  * purely from list metadata — NEVER wakes or attaches to stopped compute.
  */
 export function classifyCloudWorkspaceLane(item: CloudWorkspaceItem): {
@@ -351,14 +351,14 @@ export function classifyCloudWorkspaceLane(item: CloudWorkspaceItem): {
     return {
       lane: "working",
       urgency: 1,
-      statusLabel: "Starting…",
+      statusLabel: state === "resuming" || state === "waking" ? "Waking…" : "Starting…",
       mark: "working",
       needsYou: false,
       isStopped: false,
     };
   }
 
-  // 3. Done / Idle: running idle or stopped/suspended cloud workspace.
+  // 3. Done / idle: running idle or stopped/suspended cloud workspace.
   if (state === "running") {
     return {
       lane: "done",
@@ -708,7 +708,7 @@ function buildMachineSections(items: readonly UnifiedDashboardItem[]): UnifiedDa
       const existing = groups.get(key) ?? {
         key,
         title: item.origin.orgName,
-        subtitle: "Cloud Workspaces",
+        subtitle: "Cloud VMs",
         originKind: "cloud" as const,
         orgId: item.origin.orgId,
         isForeground: false,

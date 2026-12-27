@@ -283,7 +283,7 @@ describe("the Branch tab", () => {
     expect(await screen.findByTestId("branch-local-only", {}, WAIT)).toBeTruthy();
     const step = screen.getByTestId("next-step");
     expect(step.textContent).toContain("Commit your changes");
-    fireEvent.click(within(step).getByRole("button", { name: "Review & commit" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Review and commit" }));
     expect(shown).toHaveBeenCalledWith("changes");
     off();
     expect(screen.queryByText("the pull request")).toBeNull();

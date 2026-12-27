@@ -69,7 +69,7 @@ function resolveSlotAt(
 
 /**
  * Resolve the effective Slot 1 default across all three desktop slot stores:
- * 1. Settings › Default models (`prefs.favouriteModelSlots[0]`)
+ * 1. Settings → Default models (`prefs.favouriteModelSlots[0]`)
  * 2. Equipped shared team slots (`prefs.favouriteSlots[0]`)
  * 3. In-composer Quick Slots (`modelLoadouts` Slot 1)
  */

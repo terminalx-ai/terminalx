@@ -595,7 +595,7 @@ describe("a cloud session's row (#1325)", () => {
   });
 
   it("goes back to a tab the runtime would not close", async () => {
-    remote.close.mockRejectedValueOnce(new Error("Agent tabs close once the workspace is connected."));
+    remote.close.mockRejectedValueOnce(new Error("Agent tabs close once the VM is connected."));
     await expect(actions.closeRemoteTab(cloudRow(), cloudRow().tabs[0], { kind: "agent", id: "t-1" })).rejects.toThrow("connected");
     expect(remote.open.mock.calls.map(([tab]) => tab.key)).toEqual(["terminal:sh-1", "agent:t-1"]);
   });

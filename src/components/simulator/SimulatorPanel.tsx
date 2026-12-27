@@ -2,13 +2,10 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   PictureInPicture2,
-  Play,
-  Plus,
   Power,
   RefreshCw,
   Smartphone,
 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import {
@@ -110,27 +107,23 @@ export function SimulatorPanel({ active }: { active: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="simulator-panel">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 py-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-          <Smartphone className="size-3.5 text-muted-foreground" />
-          <span>iOS &amp; Android Simulators</span>
-        </div>
-        <Button
-          size="xs"
+        <h2 className="text-sm font-medium text-foreground">Simulators</h2>
+        <WithTooltip label="Refresh simulators"><Button
+          size="icon-xs"
           variant="ghost"
-          disabled={loading}
+          busy={loading}
           onClick={() => void refreshSimulators()}
           aria-label="Refresh simulators"
         >
-          {loading ? <ProcessingMark tone="current" decorative className="size-3" /> : <RefreshCw className="size-3" />}
-          Refresh
-        </Button>
+          <RefreshCw />
+        </Button></WithTooltip>
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 scrollbar-thin">
         {(error || actionError) && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            className="flex items-start gap-2 text-xs text-destructive"
           >
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{actionError ?? error}</span>
@@ -138,9 +131,10 @@ export function SimulatorPanel({ active }: { active: boolean }) {
         )}
 
         <PlatformSection
-          title="iOS Simulators"
+          title="iPhone and iPad"
           available={status?.ios.available ?? true}
           reason={status?.ios.reason}
+          empty="No simulators yet. Add one in Xcode, under Window, Devices and Simulators."
           devices={iosDevices}
           bootingKey={bootingKey}
           canDuo={Boolean(floating.open && floating.primary)}
@@ -149,9 +143,10 @@ export function SimulatorPanel({ active }: { active: boolean }) {
         />
 
         <PlatformSection
-          title="Android Emulators & Devices"
+          title="Android"
           available={status?.android.available ?? true}
           reason={status?.android.reason}
+          empty="No emulators yet. Create one in Android Studio’s Device Manager, or connect a phone with USB debugging on."
           devices={androidDevices}
           bootingKey={bootingKey}
           canDuo={Boolean(floating.open && floating.primary)}
@@ -167,6 +162,7 @@ function PlatformSection({
   title,
   available,
   reason,
+  empty,
   devices,
   bootingKey,
   canDuo,
@@ -176,6 +172,8 @@ function PlatformSection({
   title: string;
   available: boolean;
   reason?: string;
+  /** What to do when there is no device yet. */
+  empty: string;
   devices: SimulatorDevice[];
   bootingKey: string | null;
   canDuo: boolean;
@@ -185,23 +183,22 @@ function PlatformSection({
   return (
     <section className="space-y-1.5">
       <div className="flex items-center justify-between px-1">
-        <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">{title}</h3>
-        <span className="text-2xs text-faint tabular-nums">{devices.length}</span>
+        <h3 className="text-sm font-medium text-foreground">{title}</h3>
       </div>
 
       {!available && reason && (
-        <p className="rounded-lg border border-hairline bg-card/40 px-3 py-2 text-xs text-muted-foreground">
+        <p className="px-1 text-xs text-muted-foreground">
           {reason}
         </p>
       )}
 
       {available && devices.length === 0 && (
-        <p className="rounded-lg border border-hairline bg-card/40 px-3 py-2 text-xs text-muted-foreground">
-          No devices found.
+        <p className="px-1 text-xs text-muted-foreground">
+          {empty}
         </p>
       )}
 
-      <div className="space-y-1">
+      <div>
         {devices.map((device) => {
           const key = `${device.platform}:${device.id}`;
           const isBooting = bootingKey === key;
@@ -209,18 +206,18 @@ function PlatformSection({
             <div
               key={key}
               data-testid={`simulator-row-${device.id}`}
-              className="flex items-center gap-2 rounded-lg border border-hairline bg-card/40 px-2.5 py-2 text-xs transition-colors hover:border-hairline-strong hover:bg-card/80"
+              className="flex items-center gap-2 -mx-1 rounded-lg px-2 py-2 text-xs hover:bg-veil"
             >
               <span
                 className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  device.booted ? "bg-add" : "bg-faint/40",
+                  "size-1.5 shrink-0 rounded-full",
+                  device.booted ? "bg-success" : "bg-faint",
                 )}
-                title={device.booted ? "Booted" : "Shutdown"}
+                title={device.booted ? "Running" : "Off"}
               />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium text-foreground">{device.name}</div>
-                <div className="truncate text-2xs text-muted-foreground">
+                <div className="truncate text-xs text-muted-foreground">
                   {device.osVersion}
                   {device.booted ? " · Running" : ""}
                 </div>
@@ -229,12 +226,12 @@ function PlatformSection({
                 <Button
                   size="xs"
                   variant="secondary"
+                  busy={isBooting}
                   disabled={Boolean(bootingKey)}
                   onClick={() => onLaunch(device, "floating", "primary")}
-                  title="Open in bottom-right floating simulator"
+                  title="Open floating over the app"
                 >
-                  {isBooting ? <ProcessingMark tone="current" decorative className="size-3" /> : <Play className="size-3" />}
-                  {device.booted ? "Float" : "Boot"}
+                  {device.booted ? "Open" : "Start"}
                 </Button>
                 {canDuo && (
                   <Button
@@ -242,10 +239,9 @@ function PlatformSection({
                     variant="ghost"
                     disabled={Boolean(bootingKey)}
                     onClick={() => onLaunch(device, "floating", "secondary")}
-                    title="Open side-by-side (Duo)"
+                    title="Open next to the one that floats now"
                   >
-                    <Plus className="size-3" />
-                    Duo
+                    Beside it
                   </Button>
                 )}
                 <Button
@@ -253,9 +249,9 @@ function PlatformSection({
                   variant="ghost"
                   disabled={Boolean(bootingKey)}
                   onClick={() => onLaunch(device, "panel", "primary")}
-                  title="Open docked in Right Panel"
+                  title="Open in this panel"
                 >
-                  Dock
+                  In panel
                 </Button>
                 {device.booted && !device.physical && (
                   <WithTooltip label="Power off simulator">

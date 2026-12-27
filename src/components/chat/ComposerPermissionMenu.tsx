@@ -104,12 +104,12 @@ export function ComposerPermissionMenu({
           data-plan-active={planActive ? "true" : "false"}
           data-bypass-active={bypassActive ? "true" : "false"}
           className={cn(
-            "h-7 shrink-0 gap-1.5 rounded-full border px-2 text-xs transition-colors",
+            "h-8 shrink-0 gap-1.5 border px-2",
             planActive
               ? "border-info/35 bg-info/10 text-info hover:bg-info/15 hover:text-info"
               : triggerBypass
-                ? "border-transparent text-foreground/90 hover:bg-veil-raised hover:text-foreground"
-                : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                ? "border-transparent text-foreground/90 hover:bg-(--control) hover:text-foreground"
+                : "border-transparent text-muted-foreground hover:bg-(--control) hover:text-foreground",
           )}
         >
           <TriggerIcon
@@ -133,7 +133,7 @@ export function ComposerPermissionMenu({
         align="end"
         side="top"
         sideOffset={8}
-        className="w-[292px] max-w-[calc(100vw-1rem)] rounded-2xl border-border/80 p-1.5 shadow-2xl"
+        className="w-[292px] max-w-[calc(100vw-1rem)] p-1.5"
       >
         <div className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">
           {heading}
@@ -177,7 +177,7 @@ export function ComposerPermissionMenu({
                   <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
                     <span>{m.label}</span>
                     {fromSettings && (
-                      <span className="rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
+                      <span className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
                         From settings
                       </span>
                     )}
@@ -188,7 +188,7 @@ export function ComposerPermissionMenu({
                       <MenuShortcut keys={planShortcut} />
                     )}
                   </span>
-                  {m.hint && <span className="text-2xs leading-snug text-faint">{m.hint}</span>}
+                  {m.hint && <span className="text-2xs leading-snug text-muted-foreground">{m.hint}</span>}
                 </span>
               </DropdownMenuRadioItem>
             );

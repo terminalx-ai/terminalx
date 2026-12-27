@@ -24,18 +24,32 @@ function card(column: DashboardState) {
   return render(<AgentCard session={session} column={column} agentName="Claude Code" focused={false} onFocus={() => {}} />);
 }
 
-describe("an agent card's status", () => {
-  it("draws a working card's status as the working pinwheel, once, and nothing on the card pulses", () => {
+describe("an agent card", () => {
+  it("says nothing twice: under Working it does not say Working, and nothing empty has a line", () => {
     const { container } = card("working");
-    expect(container.querySelectorAll('[data-status-pinwheel="working"]')).toHaveLength(1);
-    expect(container.querySelector("[class*='animate-pulse']")).toBeNull();
+    expect(container.querySelector("article")!.textContent).toBe("Fix login3moapi".replace("3mo", container.querySelector("article span.tabular-nums")!.textContent!));
+    expect(container.textContent).not.toContain("—");
   });
 
-  it("keeps every column's leading stripe still", () => {
-    for (const column of ["needs", "working", "done", "not-started"] as const) {
-      const { container, unmount } = card(column);
-      expect(container.querySelector("[class*='animate-pulse']"), column).toBeNull();
+  it("names the state where it says more than the column, with one mark for it", () => {
+    const { container } = render(<AgentCard session={{ ...session, rowStatus: { tabs: [{ status: "in_progress", activity: "setting_up" }] } }} column="working" agentName="Claude Code" focused={false} onFocus={() => {}} />);
+    expect(container.textContent).toContain("Setting up");
+    expect(container.querySelectorAll(".tx-breathe")).toHaveLength(1);
+  });
+
+  it("keeps still what does not work", () => {
+    for (const column of ["needs", "done", "not-started"] as const) {
+      const status = column === "needs" ? "waiting" : column === "done" ? "completed" : "idle";
+      const { container, unmount } = render(<AgentCard session={{ ...session, tabs: [{ ...session.tabs[0]!, status }] }} column={column} agentName="Claude Code" focused={false} onFocus={() => {}} />);
+      expect(container.querySelector(".tx-breathe, [class*='animate-']"), column).toBeNull();
       unmount();
     }
+  });
+
+  it("names a branch only where the session has one of its own", () => {
+    const own = render(<AgentCard session={{ ...session, cwd: "/repos/api/.raccoon/worktrees/fix-login", worktreeName: "fix-login" }} column="working" agentName="Claude Code" focused={false} onFocus={() => {}} />);
+    expect(own.container.textContent).toContain("fix-login");
+    own.unmount();
+    expect(render(<AgentCard session={{ ...session, branch: "main" }} column="working" agentName="Claude Code" focused={false} onFocus={() => {}} />).container.textContent).not.toContain("main");
   });
 });

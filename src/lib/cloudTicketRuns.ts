@@ -55,8 +55,8 @@ export const TICKET_LABEL_RULE = "An open issue with this label starts a run, an
 /** What a ticket's agent gets its hands on, whoever merges. `isProtected` is undefined while the server has not said. */
 export function ticketReachLines(isProtected: boolean | null | undefined): string[] {
   return [
-    "It writes to this repository alone, and can read the workspace's others.",
-    "It can use the workspace's secrets, except GitHub tokens and private keys that TerminalX recognizes.",
+    "It writes to this repository alone, and can read the VM's others.",
+    "It can use the VM's secrets, except GitHub tokens and private keys that TerminalX recognizes.",
     ...(isProtected === undefined ? ["It can push to the default branch, whoever merges. Only branch protection on GitHub prevents that."] : []),
   ];
 }
@@ -219,8 +219,8 @@ export function providerUnknown(provider: Billing): string | null {
 export const TICKET_CLEANUP = { archiveOnPrMerge: true, archiveAfterDays: "3" } as const;
 export function ticketCleanupLines(archiveOnPrMerge: boolean, archiveAfterDays: string): string[] {
   const days = Number(archiveAfterDays);
-  const later = days >= 1 ? `kept ${days} ${days === 1 ? "day" : "days"}, then archived; deleted after the workspace's own time, 30 days unless somebody chose another.` : null;
-  if (!archiveOnPrMerge && !later) return ["Nothing is archived by itself. Every ticket then leaves a VM that keeps its disk and counts among the organization's workspaces until somebody archives it."];
+  const later = days >= 1 ? `kept ${days} ${days === 1 ? "day" : "days"}, then archived; deleted after the VM's own time, 30 days unless somebody chose another.` : null;
+  if (!archiveOnPrMerge && !later) return ["Nothing is archived by itself. Every ticket then leaves a VM that keeps its disk and counts among the organization's VMs until somebody archives it."];
   return [
     ...(archiveOnPrMerge ? ["Merged or closed: archived at once, and its disk is deleted after 7 days."] : []),
     later ? `${archiveOnPrMerge ? "Everything else" : "Every ticket"}: ${later}` : "Everything else stays until somebody archives it.",

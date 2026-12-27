@@ -51,7 +51,7 @@ it("marks a value that stops a launch in the danger colour, in dark and in light
   await page.show(<PickRow label="Agent" value="Claude Code" onPress={() => undefined} bad />);
   const light = page.styleOf(page.byText("Claude Code")).color;
   // Dark uses bright danger; light uses WCAG AA darker danger.
-  expect(dark).toBe("#db695f");
+  expect(dark).toBe("#ff7a7a");
   expect(light).toBe("#991b1b");
   expect(page.styleOf(page.byText("Agent")).color).not.toBe("#991b1b");
 });

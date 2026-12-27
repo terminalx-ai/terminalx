@@ -97,7 +97,7 @@ const QUOTE = {
 /** Show the price, then create: the form creates nothing before its price is on screen. */
 async function create() {
   fireEvent.click(screen.getByRole("button", { name: /Show price/ }));
-  fireEvent.click(await screen.findByRole("button", { name: /Create workspace/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Create VM/ }));
 }
 
 const timings = { requestedAt: 1000, bootingAt: null, authenticatingAt: null, syncingAt: null, startingAgentAt: null, runningAt: null, failedAt: null };
@@ -164,6 +164,8 @@ async function fill() {
   await selectOnyxOption(screen.getByRole("combobox", { name: "Additional repository" }), "acme/lib");
   fireEvent.change(screen.getByLabelText("Base branch of acme/app"), { target: { value: "feature/login" } });
   fireEvent.change(screen.getByLabelText("Initial prompt"), { target: { value: "Fix the login" } });
+  // Name, machine and access have good answers already, so they are folded.
+  fireEvent.click(screen.getByRole("button", { name: /^Machine and access/ }));
   fireEvent.click(screen.getByRole("radio", { name: "Organization" }));
 }
 
@@ -196,7 +198,7 @@ describe("CloudCreateWorkspace", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Additional repository" }));
     expect((await screen.findByRole("option", { name: /acme\/gone/ })).getAttribute("aria-disabled")).toBe("true");
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
-    expect((screen.getByLabelText("Workspace name") as HTMLInputElement).value).toBe("app");
+    expect((screen.getByLabelText("VM name") as HTMLInputElement).value).toBe("app");
     const branchInput = screen.getByLabelText("Base branch of acme/lib") as HTMLInputElement;
     expect(branchInput.placeholder).toBe("trunk");
     expect(branchInput.className).toContain("text-xs");
@@ -228,7 +230,7 @@ describe("CloudCreateWorkspace", () => {
   it("shows the price before anything is created, and asks for it again after a change", async () => {
     mocked.cloudWorkspaceCreate.mockResolvedValue(snapshot("allocating"));
     await fill();
-    expect(screen.queryByRole("button", { name: /Create workspace/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Create VM/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Show price/ }));
     const price = await screen.findByTestId("cloud-create-quote-price");
     expect(price.textContent).toBe("$0.12 an hour while it runs (estimate), about $3.00 a month while stopped. It stops itself after 10 idle minutes.");
@@ -274,7 +276,7 @@ describe("CloudCreateWorkspace", () => {
     const options = await screen.findAllByRole("option");
     expect(options.map((option) => option.textContent)).toEqual(["5 minutes", "10 minutes"]);
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
-    expect(screen.getByTestId("cloud-create-idle-cap").textContent).toBe("Your organization stops idle workspaces after at most 12 minutes, so Never is not offered.");
+    expect(screen.getByTestId("cloud-create-idle-cap").textContent).toBe("Your organization stops idle VMs after at most 12 minutes, so Never is not offered.");
     fireEvent.click(screen.getByRole("button", { name: /Show price/ }));
     await screen.findByTestId("cloud-create-quote-price");
     expect(mocked.cloudWorkspaceQuote).toHaveBeenCalledWith(expect.objectContaining({ idleSuspendMinutes: 10 }), null);
@@ -293,7 +295,7 @@ describe("CloudCreateWorkspace", () => {
     await fill();
     await create();
     const alert = await screen.findByTestId("cloud-create-error");
-    expect(alert.textContent).toMatch(/workspace limit/);
+    expect(alert.textContent).toMatch(/VM limit/);
     expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
   });
 
@@ -480,7 +482,7 @@ describe("CloudCreateWorkspace in an organization whose provider was connected i
     mocked.cloudProviderSetCreationEnabled.mockResolvedValue(boat("disabled-for-create"));
     await fill();
     fireEvent.click(screen.getByRole("button", { name: "Allow new machines" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("New machines are allowed for this organization, but Boat isn't offered for new workspaces right now. Try again later.");
+    expect((await screen.findByRole("alert")).textContent).toBe("New machines are allowed for this organization, but Boat isn't offered for new VMs right now. Try again later.");
     expect(mocked.cloudProviderSetCreationEnabled).toHaveBeenCalledWith("box", "rev-1", true);
   });
 
@@ -629,7 +631,7 @@ describe("CloudCreateWorkspace launch settings", () => {
     await fill();
     expect(pill("Permissions")).toBe("Ask every time");
 
-    await choose("Permissions", /^Bypass permissions/);
+    await choose("Permissions", /^Full access/);
     const dialog = await screen.findByRole("dialog", { name: "Let Claude Code run without asking?" });
     // Nothing changes until it is agreed to.
     expect(pill("Permissions")).toBe("Ask every time");
@@ -637,9 +639,9 @@ describe("CloudCreateWorkspace launch settings", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(pill("Permissions")).toBe("Ask every time");
 
-    await choose("Permissions", /^Bypass permissions/);
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Bypass permissions" }));
-    await waitFor(() => expect(pill("Permissions")).toBe("Bypass permissions"));
+    await choose("Permissions", /^Full access/);
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Full access" }));
+    await waitFor(() => expect(pill("Permissions")).toBe("Full access"));
 
     expect((await createdLaunch()).mode).toBe("bypassPermissions");
     expect(getPrefs().lastMode).toBe("manual");
@@ -648,8 +650,8 @@ describe("CloudCreateWorkspace launch settings", () => {
   it("takes bypass at once after the reader said not to ask again", async () => {
     setPrefs({ lastMode: "manual", bypassConfirmed: true });
     await fill();
-    await choose("Permissions", /^Bypass permissions/);
-    expect(pill("Permissions")).toBe("Bypass permissions");
+    await choose("Permissions", /^Full access/);
+    expect(pill("Permissions")).toBe("Full access");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect((await createdLaunch()).mode).toBe("bypassPermissions");
   });
@@ -666,14 +668,14 @@ describe("CloudCreateWorkspace providers that fail to load (3.7)", () => {
     expect(form.className).not.toContain("flex-1");
     expect(scrollArea.className).toContain("flex-auto");
     expect(scrollArea.className).not.toContain("flex-1");
-    const alert = (await screen.findByText(/Cloud workspaces are unavailable/)).closest("[role=alert]") as HTMLElement;
+    const alert = (await screen.findByText(/Cloud VMs are unavailable/)).closest("[role=alert]") as HTMLElement;
     expect(alert.textContent).toContain("cloud_unreachable");
     const providersBefore = mocked.cloudProviders.mock.calls.length;
     const reposBefore = mocked.cloudWorkspaceRepositories.mock.calls.length;
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(mocked.cloudProviders.mock.calls.length).toBeGreaterThan(providersBefore));
     await waitFor(() => expect(mocked.cloudWorkspaceRepositories.mock.calls.length).toBeGreaterThan(reposBefore));
-    await waitFor(() => expect(screen.queryByText(/Cloud workspaces are unavailable/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Cloud VMs are unavailable/)).toBeNull());
   });
 
   it("threads organizationId into setup, repositories, quote and create on multi-org servers and keeps footer pinned", async () => {

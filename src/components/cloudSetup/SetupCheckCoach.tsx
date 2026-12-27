@@ -49,17 +49,12 @@ export function SetupCheckCoach({ tabId, children }: { tabId: string; children: 
           onEscapeKeyDown={coach.dismiss}
           onInteractOutside={(event) => event.preventDefault()}
           data-testid="setup-check-coach"
-          className="z-(--z-menu) w-[270px] rounded-xl bg-raised p-3 text-foreground shadow-surface hairline outline-none"
+          className="z-(--z-menu) w-72 rounded-xl bg-popover p-3.5 text-popover-foreground tx-elevated outline-none"
         >
-          <div className="text-xs font-semibold">Send this to check your new computer</div>
-          <p className="mt-1.5 text-xs leading-[17px] text-muted-foreground">The agent installs what's missing and runs each repo's tests. Edit the message first if you like.</p>
-          <div className="mt-3 flex items-center justify-between">
-            <span className="text-xs text-faint">1 of 1</span>
-            <Button size="sm" onClick={coach.dismiss}>
-              Got it
-            </Button>
-          </div>
-          <PopoverPrimitive.Arrow className="fill-raised" />
+          <div className="text-sm font-medium">Send this to check your new computer</div>
+          <p className="mt-0.5 text-xs text-muted-foreground">The agent installs what's missing and runs each repo's tests. Edit the message first if you like.</p>
+          <Button size="sm" variant="secondary" className="mt-2.5" onClick={coach.dismiss}>Got it</Button>
+          <PopoverPrimitive.Arrow className="fill-popover" />
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>

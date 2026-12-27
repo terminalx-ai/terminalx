@@ -62,8 +62,20 @@ describe("PRO-138 ShortcutCheatSheet", () => {
     fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
-    // Footer link opens Settings › Keyboard shortcuts.
+    // Footer link opens Settings → Keyboard shortcuts.
     fireEvent.click(within(dialog).getByRole("button", { name: /Change any of these in Settings/ }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists what has keys, and what has none only when asked or searched for", () => {
+    setPrefs({ shortcuts: { "app.toggleSidebar": [] } });
+    render(<ShortcutCheatSheet open onOpenChange={vi.fn()} onOpenSettings={vi.fn()} />);
+    const row = () => screen.getByTestId("shortcut-cheat-sheet").querySelector('[data-cheatsheet-shortcut="app.toggleSidebar"]');
+    expect(row()).toBeNull();
+    fireEvent.change(screen.getByLabelText("Filter shortcuts"), { target: { value: "toggle sidebar" } });
+    expect(row()!.textContent).toContain("Not set");
+    fireEvent.change(screen.getByLabelText("Filter shortcuts"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Show \d+ without a shortcut$/ }));
+    expect(row()).not.toBeNull();
   });
 });

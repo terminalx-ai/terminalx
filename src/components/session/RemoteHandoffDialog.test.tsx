@@ -10,7 +10,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ harnesses: [{ id: "claude", name: "Claude Code", available: false }, { id: "codex", name: "Codex", available: false }] }) }));
 vi.mock("@/lib/cloudModels", () => ({ useRuntimeModels: () => calls.models.reading }));
-vi.mock("@/components/session/HandoffScene", () => ({ HandoffScene: () => null }));
 // The pills are New Session's own; here they report what the dialog asked of them.
 vi.mock("@/components/session/SessionAgentControls", () => ({ SessionAgentControls: () => <div data-testid="agent-controls" /> }));
 vi.mock("@/lib/useSessionAgent", () => ({
@@ -79,7 +78,7 @@ describe("a handoff on a remote session (#1327)", () => {
     expect(handoff.open).toHaveBeenCalledExactlyOnceWith({ agent: "claude", model: "opus", effort: "high", mode: "acceptEdits", prompt: "Run the tests", requestId: expect.stringMatching(/^handoff-/) });
     expect(screen.getByText("The new chat is open; it says what went wrong.")).toBeTruthy();
     // Nothing offers to make it again.
-    expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalled();
     expect(handoff.open).toHaveBeenCalledOnce();
@@ -89,7 +88,7 @@ describe("a handoff on a remote session (#1327)", () => {
     { failure: "a dropped connection", error: new Error("Workspace connection dropped"), same: true },
     { failure: "an unknown outcome", error: new WorkspaceRpcError("outcome_unknown", "The workspace connection changed.", "session.handoff"), same: true },
     { failure: "a refusal", error: new WorkspaceRpcError("invalid_params", "agent codex is not offered", "session.handoff"), same: false },
-  ])("Try Again after $failure is the same request only while the first may have made a tab", async ({ error, same }) => {
+  ])("Try again after $failure is the same request only while the first may have made a tab", async ({ error, same }) => {
     let fail = true;
     const handoff = actions(async () => {
       if (fail) throw error;
@@ -99,7 +98,7 @@ describe("a handoff on a remote session (#1327)", () => {
     render(<RemoteHandoffDialog handoff={handoff} source={source} agent="codex" modelClient={client} purpose={{ kind: "review", prompt: "Review" }} where="the workspace" onClose={onClose} />);
     expect((await screen.findByRole("alert")).textContent).toBe(error.message);
     fail = false;
-    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     const ids = handoff.open.mock.calls.map(([params]) => (params as { requestId: string }).requestId);
     expect(ids).toHaveLength(2);

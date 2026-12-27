@@ -281,7 +281,7 @@ describe("waiting for a workspace that is slow to start", () => {
       expect(woke()).toBe(true);
       failed("op-1");
       await vi.advanceTimersByTimeAsync(0);
-      expect([seen.outcome, terminal.outcome]).toEqual(Array(2).fill("The cloud workspace did not start. Try again."));
+      expect([seen.outcome, terminal.outcome]).toEqual(Array(2).fill("The cloud VM did not start. Try again."));
       expect(woke()).toBe(false);
     });
 
@@ -294,7 +294,7 @@ describe("waiting for a workspace that is slow to start", () => {
       expect(woke()).toBe(true);
       failed("op-new");
       await vi.advanceTimersByTimeAsync(0);
-      expect(seen.outcome).toBe("The cloud workspace did not start. Try again.");
+      expect(seen.outcome).toBe("The cloud VM did not start. Try again.");
     });
 
     it("is told when the server takes up the same start again and it fails again", async () => {
@@ -303,7 +303,7 @@ describe("waiting for a workspace that is slow to start", () => {
       failed(null, true);
       failed("op-1");
       await vi.advanceTimersByTimeAsync(0);
-      expect(seen.outcome).toBe("The cloud workspace did not start. Try again.");
+      expect(seen.outcome).toBe("The cloud VM did not start. Try again.");
     });
 
     it("is over once the machine runs or starts again, whoever started it", async () => {

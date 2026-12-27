@@ -65,6 +65,7 @@ import {
   triggerBadgeMeta,
   type TriggerBadgeIcon,
 } from "@mobile/components/automations/automation-format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 /** How often tickets on screen are read again while one is at work, may come, or a VM is still on. */
 const TICKETS_REFRESH_MS = 30_000;
@@ -418,8 +419,8 @@ export function AutomationDetailView({
             : "Existing session"
           : orgAuto
             ? orgAuto.workspaceMode === "fresh"
-              ? ofTickets ? "A VM per ticket" : "Fresh workspace"
-              : "Existing workspace"
+              ? ofTickets ? "A VM per ticket" : "Fresh VM"
+              : "Existing VM"
             : null,
         maxRunsPerDay && !ofTickets ? `Max ${maxRunsPerDay}/day` : null,
       ]
@@ -430,19 +431,26 @@ export function AutomationDetailView({
   // The limits of a timer's runs say nothing about tickets, whose own are set on a computer.
   const timeoutLabel = ofTickets ? null : localAuto
     ? localAuto.runTimeoutMinutes
-      ? `Timeout: ${localAuto.runTimeoutMinutes}m`
-      : "Timeout: None"
+      ? `Stops after ${localAuto.runTimeoutMinutes} min`
+      : "No time limit"
     : orgAuto
-      ? `Max run: ${orgAuto.maxRunMinutes}m`
+      ? `Stops after ${orgAuto.maxRunMinutes} min`
       : null;
 
   const graceLabel = ofTickets ? null : localAuto
     ? localAuto.missedRunGraceMinutes > 0
-      ? `Grace: ${localAuto.missedRunGraceMinutes}m`
-      : "Missed: Skip"
+      ? `Up to ${localAuto.missedRunGraceMinutes} min late`
+      : "Skips a missed run"
     : orgAuto
-      ? `Missed: ${orgAuto.missedRunPolicy}`
+      ? orgAuto.missedRunPolicy === "skip" ? "Skips a missed run" : `Missed runs: ${orgAuto.missedRunPolicy}`
       : null;
+  const rules = [
+    localAuto?.precheck ? "Checks first" : null,
+    timeoutLabel,
+    graceLabel,
+    localAuto?.keepLatestRunVisible ? "Keeps its latest run open" : null,
+    orgAuto?.completionPolicy && !ofTickets ? (orgAuto.completionPolicy === "suspend" ? "Stops the VM after" : `After a run: ${orgAuto.completionPolicy}`) : null,
+  ].filter(Boolean);
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
@@ -496,7 +504,7 @@ export function AutomationDetailView({
         </View>
 
         {automation && canMutate && editable ? (
-          <Pressable
+          <Pressable hitSlop={3}
             testID="detail-edit-button"
             accessibilityRole="button"
             accessibilityLabel="Edit automation"
@@ -550,11 +558,11 @@ export function AutomationDetailView({
               <Notice
                 testID="detail-readonly-notice"
                 tone="info"
-                title="View-only access"
+                title="View only"
                 text={
                   automation.source === "local"
-                    ? "Connect as a Driver device to toggle, edit, run, or delete local automations."
-                    : "Organization owner or admin permissions are required to modify cloud schedules."
+                    ? "This phone may look, not change. Pair it again with full use to run or change it."
+                    : "Only an owner or an admin of the organization can change this."
                 }
                 icon={(color) => <Lock size={16} color={color} />}
               />
@@ -581,7 +589,6 @@ export function AutomationDetailView({
                       <View
                         style={[
                           styles.badgePill,
-                          { backgroundColor: badgeColors.bg, borderColor: badgeColors.border },
                         ]}
                       >
                         {renderTriggerIcon(badge.icon, badge.icon === "cron" ? palette.accent : badgeColors.fg)}
@@ -596,7 +603,7 @@ export function AutomationDetailView({
                         </Text>
                       </View>
                       {badge.detail ? (
-                        <View style={[styles.detailChip, { backgroundColor: palette.raised }]}>
+                        <View style={[styles.detailChip]}>
                           <Text numberOfLines={1} style={[styles.detailChipText, { color: palette.muted }]}>
                             {badge.detail}
                           </Text>
@@ -622,7 +629,7 @@ export function AutomationDetailView({
                   value={automation.enabled}
                   disabled={!canMutate || state.mutating}
                   onValueChange={(next) => void handleToggle(next)}
-                  trackColor={{ false: palette.selected, true: palette.accent }}
+                  {...switchColors(palette, automation.enabled)}
                 />
               </View>
 
@@ -633,88 +640,26 @@ export function AutomationDetailView({
                 </Text>
               ) : null}
 
-              {/* Run Now Primary Action. Without a ticket there is nothing for a ticket automation to run on. */}
+              {/* Run now Primary Action. Without a ticket there is nothing for a ticket automation to run on. */}
               {ofTickets ? null : (
                 <Button
                   testID="detail-run-now-button"
-                  label={state.mutating ? "Starting…" : "Run Now"}
+                  label={state.mutating ? "Starting…" : "Run now"}
                   disabled={!canMutate || state.mutating}
                   icon={(color) => <Play size={16} color={color} />}
                   onPress={() => void handleRunNow()}
                 />
               )}
 
-              {/* Policy Summary Pills */}
-              <View style={styles.policyRow}>
-                {localAuto?.precheck ? (
-                  <View
-                    style={[
-                      styles.policyPill,
-                      { backgroundColor: palette.raised, borderColor: palette.border },
-                    ]}
-                  >
-                    <Terminal size={11} color={palette.accent} />
-                    <Text style={[styles.policyPillMono, { color: palette.muted }]}>
-                      Precheck: {localAuto.precheck.timeoutSeconds}s
-                    </Text>
-                  </View>
-                ) : null}
-                {timeoutLabel ? (
-                  <View
-                    style={[
-                      styles.policyPill,
-                      { backgroundColor: palette.raised, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text style={[styles.policyPillText, { color: palette.muted }]}>
-                      {timeoutLabel}
-                    </Text>
-                  </View>
-                ) : null}
-                {graceLabel ? (
-                  <View
-                    style={[
-                      styles.policyPill,
-                      { backgroundColor: palette.raised, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text style={[styles.policyPillText, { color: palette.muted }]}>
-                      {graceLabel}
-                    </Text>
-                  </View>
-                ) : null}
-                {localAuto?.keepLatestRunVisible ? (
-                  <View
-                    style={[
-                      styles.policyPill,
-                      { backgroundColor: palette.raised, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text style={[styles.policyPillText, { color: palette.muted }]}>
-                      Keep latest visible
-                    </Text>
-                  </View>
-                ) : null}
-                {orgAuto?.completionPolicy && !ofTickets ? (
-                  <View
-                    style={[
-                      styles.policyPill,
-                      { backgroundColor: palette.raised, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text style={[styles.policyPillText, { color: palette.muted }]}>
-                      After run: {orgAuto.completionPolicy}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+              {/* The rules it runs by, on one quiet line. */}
+              {rules.length ? <Text testID="detail-rules" style={[styles.agentLine, { color: palette.muted }]}>{rules.join(" · ")}</Text> : null}
             </Card>
 
             {/* Prompt Preview & Precheck Command Card */}
             <Card testID="automation-prompt-card" style={styles.promptCard}>
               <View style={styles.promptHeader}>
                 <Text style={[styles.cardSectionLabel, { color: palette.muted }]}>
-                  PROMPT &amp; PRECHECK
+                  What it does
                 </Text>
                 {localAuto && localAuto.prompt.length > 140 ? (
                   <Pressable
@@ -738,8 +683,8 @@ export function AutomationDetailView({
               ) : orgAuto ? (
                 <Text style={[styles.promptText, { color: palette.muted }]}>
                   {orgAuto.promptBytes > 0
-                    ? `Encrypted cloud prompt (${orgAuto.promptBytes} bytes).${editable ? " Edit to replace the prompt." : ""}`
-                    : "Cloud prompt configured on TerminalX Cloud."}
+                    ? `Kept encrypted, so it is not shown here.${editable ? " Edit to write a new one." : ""}`
+                    : "Set on TerminalX Cloud."}
                 </Text>
               ) : null}
 
@@ -765,7 +710,6 @@ export function AutomationDetailView({
                     <View
                       style={[
                         styles.reportTag,
-                        { backgroundColor: toneColors(palette, "success").bg },
                       ]}
                     >
                       <Text style={[styles.reportTagText, { color: palette.success }]}>
@@ -774,7 +718,7 @@ export function AutomationDetailView({
                     </View>
                   ) : null}
                   {localAuto.eventTrigger.source.report.moveToStateName ? (
-                    <View style={[styles.reportTag, { backgroundColor: palette.raised }]}>
+                    <View style={[styles.reportTag]}>
                       <Text style={[styles.reportTagText, { color: palette.muted }]}>
                         Move → {localAuto.eventTrigger.source.report.moveToStateName}
                       </Text>
@@ -789,7 +733,6 @@ export function AutomationDetailView({
                     <View
                       style={[
                         styles.reportTag,
-                        { backgroundColor: toneColors(palette, "success").bg },
                       ]}
                     >
                       <Text style={[styles.reportTagText, { color: palette.success }]}>
@@ -798,7 +741,7 @@ export function AutomationDetailView({
                     </View>
                   ) : null}
                   {localAuto.issueTrigger.report.openPr ? (
-                    <View style={[styles.reportTag, { backgroundColor: palette.raised }]}>
+                    <View style={[styles.reportTag]}>
                       <Text style={[styles.reportTagText, { color: palette.muted }]}>
                         Open PR
                       </Text>
@@ -811,11 +754,8 @@ export function AutomationDetailView({
             {/* Run History List */}
             <View testID="run-history-section" style={styles.section}>
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                  {ofTickets ? `TICKETS · ${runs.length}` : `RUN HISTORY · ${runs.length} ${runs.length === 1 ? "RUN" : "RUNS"}`}
-                </Text>
-                <Text style={[styles.sectionMeta, { color: palette.muted }]}>
-                  {ofTickets ? "" : "Tap to open transcript"}
+                <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                  {ofTickets ? "Tickets" : "Runs"}
                 </Text>
               </View>
 
@@ -834,7 +774,7 @@ export function AutomationDetailView({
               ) : runs.length === 0 ? (
                 <Card testID="run-history-empty" style={styles.emptyRunsCard}>
                   <Text style={[styles.emptyRunsText, { color: palette.muted }]}>
-                    {ofTickets ? "No ticket has started yet." : "No runs recorded yet. Tap Run Now to test this automation."}
+                    {ofTickets ? "No ticket has started yet." : "It has not run yet. Run it once to see what it does."}
                   </Text>
                 </Card>
               ) : (
@@ -921,7 +861,7 @@ export function AutomationDetailView({
                             >
                               {title}
                             </Text>
-                            <View style={[styles.runStatusPill, { backgroundColor: sColors.bg }]}>
+                            <View style={[styles.runStatusPill]}>
                               <Text style={[styles.runStatusPillText, { color: sColors.fg }]}>
                                 {status.label}
                               </Text>
@@ -989,7 +929,7 @@ export function AutomationDetailView({
             {canMutate ? (
               <Button
                 testID="detail-delete-button"
-                label="Delete Automation"
+                label="Delete automation"
                 kind="danger"
                 disabled={state.mutating}
                 icon={(color) => <Trash2 size={16} color={color} />}
@@ -1025,19 +965,19 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   headerSub: {
-    fontSize: 12.5,
+    fontSize: 13,
     marginTop: 2,
   },
   editPill: {
     minHeight: 38,
     paddingHorizontal: 14,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
   editPillText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   scroll: {
@@ -1067,64 +1007,30 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  badgePill: {
-    flexDirection: "row",
+  badgePill: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 7,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+    gap: 5 },
   badgePillText: {
     fontSize: 12,
     fontWeight: "600",
   },
   monoText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
   },
-  detailChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 7,
-    maxWidth: 180,
-  },
+  detailChip: { maxWidth: 180 },
   detailChipText: {
     fontSize: 12,
     fontWeight: "500",
   },
   scheduleLine: {
-    fontSize: 13.5,
+    fontSize: 13,
     marginTop: 8,
     fontVariant: ["tabular-nums"],
   },
   agentLine: {
-    fontSize: 12.5,
+    fontSize: 13,
     marginTop: 2,
-  },
-  policyRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-    paddingTop: 2,
-  },
-  policyPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  policyPillMono: {
-    fontFamily: MONO,
-    fontSize: 11.5,
-  },
-  policyPillText: {
-    fontSize: 11.5,
-    fontWeight: "500",
   },
   promptCard: {
     padding: 14,
@@ -1136,16 +1042,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   cardSectionLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.7,
   },
   expandLink: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   promptText: {
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 20,
   },
   precheckBox: {
@@ -1159,7 +1064,7 @@ const styles = StyleSheet.create({
   },
   precheckCommand: {
     fontFamily: MONO,
-    fontSize: 12.5,
+    fontSize: 13,
     flex: 1,
   },
   reportingRow: {
@@ -1168,13 +1073,9 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingTop: 2,
   },
-  reportTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
+  reportTag: {  },
   reportTagText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
   section: {
@@ -1187,18 +1088,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
-  },
-  sectionMeta: {
-    fontSize: 12,
   },
   emptyRunsCard: {
     padding: 16,
   },
   emptyRunsText: {
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 19,
   },
   runRow: {
@@ -1221,21 +1118,17 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   runTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
     flexShrink: 1,
   },
-  runStatusPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  runStatusPill: {  },
   runStatusPillText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   runMeta: {
-    fontSize: 12.5,
+    fontSize: 13,
     marginTop: 2,
     fontVariant: ["tabular-nums"],
   },

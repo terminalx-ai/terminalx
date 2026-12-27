@@ -62,7 +62,7 @@ export async function askToDeleteMachineSession(row: MachineSessionRow): Promise
   const place = machineName(row.machineId);
   const working = agentAtWork(row);
   const yes = await confirmInApp({
-    title: `Delete "${row.title}"?`,
+    title: `Delete “${row.title}”?`,
     body: `${working && `${working}\n\n`}This permanently deletes the chat history on ${place}.${row.worktreeName ? WORKTREE_GOES_TOO : ""} This cannot be undone.`,
     action: "Delete",
     destructive: true,
@@ -76,7 +76,7 @@ export async function askToDeleteMachineSession(row: MachineSessionRow): Promise
     if (!reason.includes(NEEDS_SECOND_CONFIRMATION)) throw refused;
     const stillWorking = agentAtWork(row);
     const sure = await confirmInApp({
-      title: `Delete "${row.title}" and its worktree anyway?`,
+      title: `Delete “${row.title}” and its worktree anyway?`,
       body: `${reason}${stillWorking && `\n\n${stillWorking}`}\n\nNothing was deleted.`,
       action: "Delete anyway",
       destructive: true,

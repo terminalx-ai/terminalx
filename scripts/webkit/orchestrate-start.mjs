@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PRO-337 in WebKit, light and dark: Orchestrate beside Start session on a
+// PRO-337 in WebKit, light and dark: Plan a run in Start session's options on a
 // GitHub and a Linear issue (with Settings → Experimental → Orchestration runs
 // on, and none with it off), the session it starts (marked to ask first, its
 // first prompt ending with the plan-a-run request, open on its Run tab), and
@@ -141,33 +141,38 @@ try {
       const start = row.getByRole("button", { name: "Start session", exact: true });
       await start.waitFor();
       // The switch is read once the app starts; give it the moment it takes.
-      if (enabled) await row.getByRole("button", { name: "Orchestrate", exact: true }).waitFor();
-      const layout = await row.evaluate((node) => {
+      // It is with the start's other options, folded behind the button beside Start session that says how it is set up.
+      await row.getByRole("button", { name: /^Session options: / }).click();
+      const options = page.getByTestId("issue-start-options");
+      await options.getByRole("switch", { name: "Start issue in a new worktree" }).waitFor();
+      if (enabled) await options.getByRole("button", { name: "Plan a run", exact: true }).waitFor();
+      await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime)).map((a) => a.finished.catch(() => null))));
+      const layout = await page.getByTestId("issue-start-card").evaluate((node) => {
         const bounds = node.getBoundingClientRect();
         const buttons = [...node.querySelectorAll("button")];
         const boxes = buttons.map((button) => button.getBoundingClientRect());
         const byName = (name) => buttons.find((button) => button.textContent.trim() === name);
-        const orchestrate = byName("Orchestrate");
+        const orchestrate = byName("Plan a run");
         const startButton = byName("Start session");
         return {
           orchestrate: !!orchestrate,
-          sameLook: !orchestrate || (orchestrate.className === startButton.className && Math.round(orchestrate.getBoundingClientRect().height) === Math.round(startButton.getBoundingClientRect().height)),
-          beside: !orchestrate || orchestrate.nextElementSibling === startButton || orchestrate.parentElement.nextElementSibling === startButton,
+          sameSize: !orchestrate || (Math.round(orchestrate.getBoundingClientRect().height) === Math.round(startButton.getBoundingClientRect().height)),
+          shown: !orchestrate || (orchestrate.contains(document.elementFromPoint(orchestrate.getBoundingClientRect().left + 8, orchestrate.getBoundingClientRect().top + 8)) && orchestrate.getBoundingClientRect().top >= startButton.getBoundingClientRect().bottom),
           inside: boxes.every((box) => box.left >= bounds.left - 1 && box.right <= bounds.right + 1),
           overlaps: boxes.some((box, index) => boxes.slice(index + 1).some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top)),
           scrolls: node.scrollWidth > node.clientWidth,
         };
       });
       failed += report(at, {
-        [enabled ? "Orchestrate sits beside Start session" : "no Orchestrate with the switch off"]: layout.orchestrate === enabled && layout.beside,
-        "it is the same size and style as Start session": layout.sameLook,
-        "the start row fits without overlaps": layout.inside && !layout.overlaps && !layout.scrolls,
+        [enabled ? "Plan a run is in Start session's options, under it" : "no Plan a run with the switch off"]: layout.orchestrate === enabled && layout.shown,
+        "it is the same size as Start session": layout.sameSize,
+        "the start card fits without overlaps": layout.inside && !layout.overlaps && !layout.scrolls,
         "no browser errors": errors.length === 0,
       }, { layout, errors });
       if (shots) await page.screenshot({ path: join(shots, `issue-${enabled ? "on" : "off"}-${provider}-${colorScheme}-${width}.png`) });
 
       if (enabled && width === 1100) {
-        await row.getByRole("button", { name: "Orchestrate", exact: true }).click();
+        await options.getByRole("button", { name: "Plan a run", exact: true }).click();
         const notice = page.getByRole("status").filter({ hasText: "Session started" });
         await notice.waitFor();
         const noticeStack = page.locator("[data-notice-stack]");
@@ -184,7 +189,7 @@ try {
           "the session is created as an issue start, in the issue's worktree, marked to ask first": req.orchestrate === true && req.useWorktree === true && req.worktreeName.startsWith(provider === "github" ? "42-move-settings" : "demo-42-move-settings"),
           "its one first prompt is the issue, then the plan-a-run request last": prompt.startsWith(`Work on ${provider === "github" ? "GitHub" : "Linear"} issue `) && prompt.indexOf("Synthetic issue:") < prompt.indexOf("\n\nPlan an orchestration run") && prompt.endsWith(PLAN_A_RUN_END),
           "the session opens on its Run tab": await page.getByTestId("run-view").isVisible(),
-          "its Run tab says a run waits for approval, though the project asks for none": (await page.getByTestId("run-limits").textContent()).startsWith("Waits for your approvalOn"),
+          "its Run tab says a run waits for approval, though the project asks for none": (await page.getByTestId("run-limits").textContent()).startsWith("StartsOnce you approve the plan"),
           "no browser errors after the start": errors.length === 0,
         }, { req, prompt, errors });
         if (shots) await page.screenshot({ path: join(shots, `issue-orchestrated-${provider}-${colorScheme}.png`) });

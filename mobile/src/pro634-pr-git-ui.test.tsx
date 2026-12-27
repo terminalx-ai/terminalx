@@ -513,7 +513,7 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
     await vi.waitFor(() => {
       expect(container.textContent).toContain("feat(mobile): PR status, CI checks & git sync");
       expect(container.textContent).toContain("GitHub #417");
-      expect(container.textContent).toContain("GRAPHITE STACK");
+      expect(container.textContent).toContain("Graphite stack");
       expect(container.textContent).toContain("mobile / vitest + tsc");
     });
 
@@ -661,7 +661,7 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
     );
   });
 
-  it("supports Create PR sheet, Draft Mark Ready, Merge PR strategy & Autopilot, and ConflictBanner", async () => {
+  it("supports Create PR sheet, Draft Mark ready, Merge PR strategy & Autopilot, and ConflictBanner", async () => {
     // 1. Create PR sheet (no PR on branch)
     const client = makeWorkspaceClient("feat/new-branch");
     const noPrHost = makeMockHostApi({
@@ -726,7 +726,7 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
       }),
     );
 
-    // 2. Draft PR -> Mark Ready
+    // 2. Draft PR -> Mark ready
     const draftHost = makeMockHostApi({ pr: makeSamplePr({ isDraft: true }) });
     await act(async () => {
       root.render(
@@ -770,11 +770,11 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
     });
     await act(async () => button("Open merge PR sheet")!.click());
     await act(async () => button("Rebase and merge")!.click());
-    await act(async () => button("Toggle Merge Autopilot")!.click());
+    await act(async () => button("Toggle merge Autopilot")!.click());
     expect(openHost.prSetAutopilot).toHaveBeenCalledWith(
       expect.objectContaining({ number: 417, enable: true, method: "rebase" }),
     );
-    await act(async () => button("Confirm Rebase & Merge")!.click());
+    await act(async () => button("Confirm rebase & merge")!.click());
     expect(openHost.prMerge).toHaveBeenCalledWith(
       expect.objectContaining({ number: 417, strategy: "rebase" }),
     );

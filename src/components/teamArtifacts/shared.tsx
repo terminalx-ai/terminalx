@@ -2,8 +2,8 @@ import { useState } from "react";
 import { File, FileCode, FileText, LayoutTemplate } from "@/icons";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/controls";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox, TextField } from "@/components/ui/controls";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PersonFace } from "@/components/dashboard/OverviewToolbar";
 import { useAccount } from "@/lib/account";
 import { useOrganizationRoster } from "@/lib/organizationRoster";
@@ -178,17 +178,16 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent width="max-w-[24rem]" data-testid="team-artifact-publish">
-        <DialogTitle className="text-sm font-semibold">Publish to {org.name}</DialogTitle>
-        <DialogDescription className="text-xs text-muted-foreground">Everyone at {org.name} can open it from the overview.</DialogDescription>
-        <div className="mt-3 flex flex-col gap-3 text-xs">
+        <DialogHeader><DialogTitle>Publish to {org.name}</DialogTitle>
+        <DialogDescription>Everyone at {org.name} can open it from the overview.</DialogDescription></DialogHeader>
+        <div className="flex flex-col gap-4 text-xs">
           <div className="flex items-center gap-2">
             <Button variant="secondary" size="sm" onClick={pick} disabled={busy}>Choose file…</Button>
             <span className="min-w-0 truncate text-muted-foreground" data-testid="team-artifact-publish-file">{file?.name ?? "Markdown, HTML or text, up to 1 MB"}</span>
           </div>
-          <label className="flex flex-col gap-1">
-            <span className="text-muted-foreground">Title</span>
-            <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} spellCheck={false}
-              className="h-8 rounded-xl border border-hairline bg-well px-3 text-xs text-foreground outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-ring/20" />
+          <label className="flex flex-col gap-1.5">
+            <span className="font-medium text-foreground">Title</span>
+            <TextField value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} spellCheck={false} />
           </label>
           <Checkbox
             checked={template}
@@ -199,9 +198,9 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
             <span>Template for new sessions</span>
           </Checkbox>
           {template && (
-            <label className="flex flex-col gap-1">
-              <span className="text-muted-foreground">Inserted as</span>
-              <span className="flex h-8 items-center rounded-xl border border-hairline bg-well px-3 font-mono transition-colors focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-foreground">Inserted as</span>
+              <span className="tx-field flex h-9 items-center rounded-[11px] px-3 font-mono text-sm font-normal">
                 <span className="text-faint">@</span>
                 <input value={slug} placeholder={slugify(title)} onChange={(event) => { setSlug(event.target.value.toLowerCase()); setAsVersion(false); }} maxLength={64} spellCheck={false}
                   aria-label="Template slug" className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-faint" />
@@ -209,7 +208,7 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
             </label>
           )}
           {taken && (
-            <div className="rounded-xl border border-hairline bg-well/60 px-3 py-2.5" data-testid="team-artifact-slug-taken">
+            <div className="tx-notice rounded-xl px-4 py-3" data-testid="team-artifact-slug-taken">
               <p className="text-foreground">@{taken.slug} is already “{taken.title}”.</p>
               {taken.canDelete ? (
                 <Checkbox
@@ -228,10 +227,10 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
           )}
           {error && <p role="alert" className="text-destructive">{error}</p>}
         </div>
-        <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button size="sm" onClick={publish} disabled={!ready || busy}>{busy ? "Publishing…" : addsVersion ? `Publish v${(taken?.version ?? 0) + 1}` : "Publish"}</Button>
-        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button onClick={publish} disabled={!ready || busy}>{busy ? "Publishing…" : addsVersion ? `Publish v${(taken?.version ?? 0) + 1}` : "Publish"}</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

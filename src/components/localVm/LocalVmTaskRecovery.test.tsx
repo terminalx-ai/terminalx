@@ -18,7 +18,7 @@ function confirmRecovery() {
   fireEvent.click(screen.getByRole("button", { name: "Resolve interrupted task…" }));
   const dialog = screen.getByRole("dialog");
   fireEvent.change(within(dialog).getByLabelText("New recovery instructions"), { target: { value: newInstructions } });
-  fireEvent.click(within(dialog).getByLabelText(/I inspected the previous effects/));
+  fireEvent.click(within(dialog).getByLabelText(/I looked at what it already did/));
   fireEvent.click(within(dialog).getByRole("button", { name: "Confirm recovery instructions" }));
   return dialog;
 }
@@ -32,8 +32,8 @@ describe("explicit interrupted task recovery", () => {
     const record = interrupted(); mount(record);
     fireEvent.click(screen.getByRole("button", { name: "Resolve interrupted task…" }));
     const dialog = screen.getByRole("dialog");
-    expect(dialog.textContent).toContain("Recovery never replays the original prompt");
-    expect(dialog.textContent).toContain("guest OS must restart first");
+    expect(dialog.textContent).toContain("Its first message is never sent again");
+    expect(dialog.textContent).toContain("the guest OS has to start again first");
     expect(dialog.textContent).toContain("retained-provider-conversation");
     expect(dialog.textContent).toContain("codex · gpt-6 · high · bypassPermissions");
     const instructions = within(dialog).getByLabelText("New recovery instructions") as HTMLTextAreaElement;
@@ -42,7 +42,7 @@ describe("explicit interrupted task recovery", () => {
     const confirm = within(dialog).getByRole("button", { name: "Confirm recovery instructions" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
     expect(mocks.invoke).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByLabelText(/I inspected the previous effects/));
+    fireEvent.click(within(dialog).getByLabelText(/I looked at what it already did/));
     fireEvent.click(confirm);
     await waitFor(() => expect(recoverCalls()).toHaveLength(1));
     const saved = loadRecovery(record.target)!;
@@ -73,7 +73,7 @@ describe("explicit interrupted task recovery", () => {
     expect(instructions.disabled).toBe(true);
     const retry = within(dialog).getByRole("button", { name: "Retry same recovery request" }) as HTMLButtonElement;
     expect(retry.disabled).toBe(true);
-    fireEvent.click(within(dialog).getByLabelText(/I inspected the previous effects/));
+    fireEvent.click(within(dialog).getByLabelText(/I looked at what it already did/));
     fireEvent.click(retry);
     await waitFor(() => expect(recoverCalls()).toHaveLength(2));
     expect(recoverCalls()[1][1].params).toEqual(saved.request);
@@ -110,7 +110,7 @@ describe("explicit interrupted task recovery", () => {
     const record = interrupted(); mount(record);
     fireEvent.click(screen.getByRole("button", { name: "Resolve interrupted task…" }));
     const dialog = screen.getByRole("dialog");
-    fireEvent.click(within(dialog).getByLabelText(/I inspected the previous effects/));
+    fireEvent.click(within(dialog).getByLabelText(/I looked at what it already did/));
     const instructions = within(dialog).getByLabelText("New recovery instructions");
     fireEvent.change(instructions, { target: { value: record.input.prompt } });
     expect(within(dialog).getByRole("alert").textContent).toContain("Recovery cannot replay the original prompt");

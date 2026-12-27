@@ -4,6 +4,7 @@ import { Eye, GitBranch, GitMerge, GitPullRequestCreate, X, type LucideIcon } fr
 import type { AutoPrChoice, AutoPrView } from "@mobile/data/host-api";
 import { autoPrPromise } from "@terminalx/portable/pipelineSummary";
 import { useTheme } from "@mobile/ui/theme";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 /** Whether the mode is at work here, for the button's colour and its name to assistive technology. */
 export const autoPrActive = (view: AutoPrView | null): boolean => !!view && view.on && !view.unavailable;
@@ -40,7 +41,7 @@ function Step({ icon: Icon, label, about, on, always, locked, disabled, onChange
       </View>
       {always
         ? <Text style={[styles.about, { color: palette.muted }]}>{on ? "Always" : "Off"}</Text>
-        : <Switch accessibilityLabel={label} value={on} disabled={disabled || !!locked} onValueChange={onChange} trackColor={{ true: palette.accent }} />}
+        : <Switch accessibilityLabel={label} value={on} disabled={disabled || !!locked} onValueChange={onChange} {...switchColors(palette, on)} />}
     </View>
   );
 }
@@ -69,7 +70,7 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
               {unavailable ?? (view.on ? view.note ?? autoPrPromise(view.autoMerge && !view.mergeLocked, from) : ((!view.running || view.note?.startsWith(STOPPED_FOR_OUTSIDE_CODE)) && view.note) || "Off. The agent works, and the pull request is yours to open.")}
             </Text>
           </View>
-          <Switch accessibilityLabel="Auto PR" value={on} disabled={fixed || !!unavailable} onValueChange={(next) => onChange({ on: next })} trackColor={{ true: palette.accent }} />
+          <Switch accessibilityLabel="Auto PR" value={on} disabled={fixed || !!unavailable} onValueChange={(next) => onChange({ on: next })} {...switchColors(palette, on)} />
           <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={10} onPress={onClose}><X size={20} color={palette.muted} /></Pressable>
         </View>
         {error ? <Text accessibilityRole="alert" style={[styles.about, { color: palette.danger }]}>{error}</Text> : null}
@@ -88,9 +89,9 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
 const styles = StyleSheet.create({
   dimmed: { opacity: 0.45 },
   chip: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 4 },
-  chipName: { fontSize: 14 },
+  chipName: { fontSize: 15 },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.35)" },
-  sheet: { maxHeight: "88%", borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
+  sheet: { maxHeight: "88%", borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
   // At the largest text sizes the steps are taller than the screen.
   steps: { flexGrow: 0, flexShrink: 1 },
   stepsContent: { gap: 14 },

@@ -36,8 +36,9 @@ try {
     });
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "General", exact: true }).click();
+    await page.getByRole("button", { name: "Settings file", exact: true }).click();
     const editor = page.locator('[data-setting-id="general.layeredConfiguration"]');
-    await editor.getByLabel("Repository", { exact: true }).selectOption("/repos/p0");
+    await editor.getByLabel("Project", { exact: true }).selectOption("/repos/p0");
     // PRO-374 (design 09.23): the prefix is a radio choice with a next-branch preview.
     await editor.getByRole("radiogroup", { name: "Branch prefix" }).waitFor();
     await page.waitForFunction(() => document.querySelector('[aria-label="Layered configuration"] input[aria-label="Custom prefix"]')?.value === "team/");
@@ -47,9 +48,9 @@ try {
       "previews the next branch": (await editor.getByText(/^Next branch:/).textContent()) === "Next branch: team/fix-login-bug",
       "shows managed environment lock without revealing values": await editor.getByRole("table").getByText("Locked", { exact: true }).count() === 1,
     };
-    await editor.getByRole("button", { name: "Review repository trust" }).click();
-    await editor.getByText("Not trusted. Nothing was started.").waitFor();
-    checks["declining leaves trust required"] = await editor.getByRole("button", { name: "Review repository trust" }).isVisible();
+    await editor.getByRole("button", { name: "Review settings" }).click();
+    await editor.getByText("Not allowed. Nothing was started.").waitFor();
+    checks["declining leaves trust required"] = await editor.getByRole("button", { name: "Review settings" }).isVisible();
     await editor.getByLabel("Save to", { exact: true }).selectOption("repositoryLocal");
     await editor.getByLabel("Custom prefix", { exact: true }).fill("mine/");
     await editor.getByLabel("Custom prefix", { exact: true }).press("Enter");
@@ -60,7 +61,7 @@ try {
     await page.evaluate(() => window.__PW_CONFIG_CHANGE__());
     await page.waitForFunction(() => document.querySelector('[aria-label="Layered configuration"] input[aria-label="Custom prefix"]')?.value === "admin/");
     checks["watched policy change refreshes and locks the editor"] = await editor.getByLabel("Custom prefix", { exact: true }).isDisabled() && await editor.getByRole("radio", { name: "None" }).isDisabled();
-    checks["labels are 12px like the rows around them"] = await editor.getByText("Repository", { exact: true }).evaluate((element) => getComputedStyle(element).fontSize === "12px");
+    checks["labels are 13px like the rows around them"] = await editor.getByText("Project", { exact: true }).evaluate((element) => getComputedStyle(element).fontSize === "13px");
     if (shots) await editor.screenshot({ path: join(shots, `configuration-${mode}.png`) });
     failed += report(`configuration ${mode}`, checks);
     await page.close();

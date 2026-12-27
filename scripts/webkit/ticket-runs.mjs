@@ -133,8 +133,8 @@ const unreadable = (root) => {
     const behind = backdrop(element);
     const [one, other] = [light(over(rgba(getComputedStyle(element).color), behind)), light(behind)].sort((a, b) => b - a);
     const ratio = (one + 0.05) / (other + 0.05);
-    // The app's own pills, its red buttons and the "Cloud" badge have one colour everywhere, set in the theme and not here.
-    const house = element.closest(".tx-status-pill, button.text-destructive, .bg-accent\\/10");
+    // The app's red buttons and the "Cloud" badge have one colour everywhere, set in the theme and not here.
+    const house = element.closest("button.text-destructive, .bg-accent\\/10");
     if (ratio < 4.5 && !house) faint.push(`${ratio.toFixed(2)} ${own.slice(0, 60)}`);
     if (element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX !== "visible" && !element.title && !element.closest("summary, table")) cut.push(own.slice(0, 60));
   }
@@ -192,8 +192,10 @@ try {
     assert.deepEqual(order.slice(-2), ["automation-run-r-merged", "automation-run-r-failed"], `${name}: what is over is last`);
     assert.equal(await dialog.getByText(/Storage and model usage are not included/).count(), 1, `${name}: what a cost leaves out is said once`);
     await look(page, dialog, "tickets", { tall: true });
+    // What a task may do and cost waits behind its own row.
+    await dialog.getByRole("button", { name: "Take tickets that are ready", exact: true }).click();
     const limits = dialog.getByTestId("ticket-limits");
-    await limits.locator("summary").focus();
+    await limits.getByRole("button", { name: "Limits" }).focus();
     await page.keyboard.press("Enter");
     await limits.getByText(/One ticket: at most 240 minutes/).waitFor();
     // Stop from the keyboard alone: reached by Tab, pressed, answered.

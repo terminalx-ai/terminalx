@@ -17,10 +17,10 @@ export function LoginsStep({ organization, record, onRecord, contextRevision, on
   const usable = (logins ?? []).filter((login) => agentLoginUsable(login)).map((login) => NAMES[login.provider] ?? login.provider);
   const go = () => {
     onRecord({ ...record, logins: usable.length ? "connected" : "later" });
-    onContinue();
+    onContinue({ later: usable.length === 0 });
   };
   return (
-    <StepPage title="Agent logins" description="Cloud workspaces run agents on logins the organization stores. Members use them; they don't sign in themselves.">
+    <StepPage title="Which accounts do agents use?" description="Agents on cloud VMs sign in with what you connect here, so nobody else has to. One is enough to start.">
       <div data-testid="cloud-setup-logins">
         <OrganizationAgentLogins contextRevision={contextRevision} organizationId={organization.id} organizationName={organization.name} reveal={false} onLogins={setLogins} />
       </div>
@@ -29,11 +29,11 @@ export function LoginsStep({ organization, record, onRecord, contextRevision, on
           logins === null
             ? undefined
             : usable.length
-              ? `${usable.join(" and ")} ${usable.length === 1 ? "is" : "are"} ready for ${organization.name}'s workspaces`
-              : "No login yet. You can add them later on the organization's page"
+              ? `${usable.join(" and ")} ${usable.length === 1 ? "is" : "are"} ready for ${organization.name}`
+              : "Until one is connected, agents can't answer on cloud VMs"
         }
       >
-        <PrimaryButton onClick={go}>{usable.length ? "Continue" : "Set up later"}</PrimaryButton>
+        <PrimaryButton onClick={go}>{usable.length ? "Continue" : "Do this later"}</PrimaryButton>
       </StepActions>
     </StepPage>
   );

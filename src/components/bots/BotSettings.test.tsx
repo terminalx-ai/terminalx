@@ -117,7 +117,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     }
     // Choosing one asks where; with no workspace yet it says how to get one, and nothing moves.
     fireEvent.click(page.getByTestId("bot-runs-on-cloud"));
-    expect((await screen.findByTestId("bot-move-none")).textContent).toContain("no cloud workspace yet");
+    expect((await screen.findByTestId("bot-move-none")).textContent).toContain("no cloud VM yet");
     expect((screen.getByTestId("bot-move-confirm") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
@@ -350,7 +350,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     });
     render(<TooltipProvider><main><BotsView /></main></TooltipProvider>);
     act(() => showBotsTeam());
-    expect(await screen.findByTestId("bot-setup-open")).toBeTruthy();
+    expect(await screen.findByTestId("bot-card")).toBeTruthy();
     act(() => showBotSettings("b1"));
     expect(getBotsPage()).toEqual({ page: "settings", botId: "b1" });
     expect(await screen.findByTestId("bot-settings")).toBeTruthy();
@@ -462,7 +462,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
 
   it("a bot that is not in the list says why", async () => {
     const page = await open([bot("b1", "Sentry")], "gone");
-    expect(page.getByTestId("bot-settings-missing").textContent).toBe("This bot is no longer here.");
+    expect(page.getByTestId("bot-settings-missing").textContent).toContain("This bot is no longer here.");
     fireEvent.click(page.getByTestId("bot-settings-back"));
     expect(getBotsPage().page).toBe("team");
   });

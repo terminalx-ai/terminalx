@@ -36,7 +36,7 @@ export function FoldBody({ open, children, className, testId, lazy = false }: { 
  * A titled fold: a chevron button that turns as its `FoldBody` eases open and
  * shut below it.
  */
-export function Fold({ label, children, defaultOpen = false, className, testId }: { label: ReactNode; children: ReactNode; defaultOpen?: boolean; className?: string; testId?: string }) {
+export function Fold({ label, children, defaultOpen = false, lazy, className, testId }: { label: ReactNode; children: ReactNode; defaultOpen?: boolean; lazy?: boolean; className?: string; testId?: string }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className={className} data-state={open ? "open" : "closed"} data-testid={testId}>
@@ -48,7 +48,7 @@ export function Fold({ label, children, defaultOpen = false, className, testId }
       >
         <ChevronRight className={cn("size-3 transition-transform duration-200", open && "rotate-90")} aria-hidden /> {label}
       </button>
-      <FoldBody open={open}>{children}</FoldBody>
+      <FoldBody open={open} lazy={lazy}>{children}</FoldBody>
     </div>
   );
 }

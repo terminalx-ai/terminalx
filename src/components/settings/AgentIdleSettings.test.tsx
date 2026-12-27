@@ -30,30 +30,33 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-const choice = (name: string) => screen.getByRole("radio", { name });
+const limit = () => screen.getByRole("combobox", { name: "Stop idle agents after" }) as HTMLSelectElement;
+const shown = () => limit().selectedOptions[0].textContent;
 
 describe("idle agent settings", () => {
   it("shows the limit the runtime reads, and saves another one", async () => {
     render(<AgentIdleSettings />);
-    await waitFor(() => expect(choice("1 hour").getAttribute("aria-checked")).toBe("true"));
-    expect(screen.getAllByRole("radio").map((radio) => radio.textContent)).toEqual(["Never", "30 min", "1 hour", "2 hours", "4 hours", "8 hours", "1 day"]);
+    await waitFor(() => expect(limit().disabled).toBe(false));
+    expect(shown()).toBe("1 hour");
+    expect(Array.from(limit().options, (option) => option.textContent)).toEqual(["Never", "30 min", "1 hour", "2 hours", "4 hours", "8 hours", "1 day"]);
 
-    fireEvent.click(choice("4 hours"));
+    fireEvent.change(limit(), { target: { value: "240" } });
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_agent_idle_stop_minutes", { minutes: 240 }));
-    await waitFor(() => expect(choice("4 hours").getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(shown()).toBe("4 hours"));
 
-    fireEvent.click(choice("Never"));
+    fireEvent.change(limit(), { target: { value: "0" } });
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_agent_idle_stop_minutes", { minutes: 0 }));
     expect(saved).toBe(0);
   });
 
   it("goes back to what was saved when the change is refused, and says why", async () => {
     render(<AgentIdleSettings />);
-    await waitFor(() => expect(choice("1 hour").getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(limit().disabled).toBe(false));
+    expect(shown()).toBe("1 hour");
     refuse = "The settings file could not be written.";
-    fireEvent.click(choice("30 min"));
+    fireEvent.change(limit(), { target: { value: "30" } });
     expect((await screen.findByRole("alert")).textContent).toBe("The settings file could not be written.");
-    expect(choice("1 hour").getAttribute("aria-checked")).toBe("true");
+    expect(shown()).toBe("1 hour");
     expect(saved).toBe(60);
   });
 

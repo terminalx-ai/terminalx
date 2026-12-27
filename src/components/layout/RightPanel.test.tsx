@@ -232,7 +232,7 @@ it("opens on the + Hub without mounting Git panels or resolving branch labels fo
   expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, isGit: false }));
   expect(gitPanelMounted).not.toHaveBeenCalled();
   expect(workStatus).not.toHaveBeenCalled();
-  expect((screen.getByTestId("hub-open-changes") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByTestId("hub-open-changes")).toBeNull();
 
   fireEvent.click(screen.getByTestId("hub-open-files"));
   expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
@@ -832,9 +832,9 @@ it("opens files from FileTree directly as top-level RightPanel tabs without crea
 });
 
 it("spawns direct multi-tab top-level terminals from the + Hub with no splash screen or nested tab bar", async () => {
-  // Without terminals support, the Hub Terminal action is cleanly disabled.
+  // Without terminals support, the Hub lists no Terminal.
   const disabledView = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-no-term" />);
-  expect((screen.getByTestId("hub-open-terminal") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByTestId("hub-open-terminal")).toBeNull();
   disabledView.unmount();
 
   render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-terms" />);
@@ -1568,7 +1568,7 @@ it("scopes right-panel swarm indicator and hub subagents strictly to the running
   // Switching in-place to Session B clears Session A's swarm workers and indicator immediately.
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-b" />);
   await waitFor(() => {
-    expect(screen.getByTestId("hub-section-subagents").textContent).not.toContain("worker-only-in-a");
+    expect(screen.queryByTestId("hub-section-subagents")?.textContent ?? "").not.toContain("worker-only-in-a");
   });
   expect(screen.queryByTestId("hub-dot-swarm")).toBeNull();
 

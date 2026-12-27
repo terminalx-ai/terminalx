@@ -26,10 +26,10 @@ describe("the setup steps", () => {
     const view = setupView(owner, false, undefined);
     expect(states(view)).toEqual(["next", "waiting", "waiting", "waiting"]);
     expect(opens(view)).toEqual([true, false, false, false]);
-    expect(view.steps[0]!.detail).toBe("Workspaces belong to an organization. Yours is Personal (alex@example.com).");
-    expect(view.steps.slice(1).map((step) => step.detail)).toEqual(["The provider account your workspaces run on.", "What Codex, Claude Code, Antigravity and Cursor sign in with there.", "Pick a size, see the price, start working."]);
+    expect(view.steps[0]!.detail).toBe("VMs belong to an organization. Yours is Personal (alex@example.com).");
+    expect(view.steps.slice(1).map((step) => step.detail)).toEqual(["The provider account your VMs run on.", "What Codex, Claude Code, Antigravity and Cursor sign in with there.", "Pick a size, see the price, start working."]);
     expect(view.action).toEqual({ step: "organization", label: "Start setup" });
-    expect(setupView(null, false, undefined).steps[0]!.detail).toBe("Workspaces belong to an organization.");
+    expect(setupView(null, false, undefined).steps[0]!.detail).toBe("VMs belong to an organization.");
   });
 
   it("says nothing of a step before its list was read", () => {
@@ -57,7 +57,7 @@ describe("the setup steps", () => {
     const ready = setupView(owner, true, setup(ok([provider("Boat")]), ok([login("claude"), login("codex"), login("cursor", "revoked")])));
     expect(states(ready)).toEqual(["done", "done", "done", "next"]);
     expect(ready.steps[2]!.detail).toBe("Codex, Claude Code · connected");
-    expect(ready.action).toEqual({ step: "launch", label: "Launch a workspace" });
+    expect(ready.action).toEqual({ step: "launch", label: "Launch a VM" });
     expect(ready.canLaunch).toBe(true);
   });
 
@@ -65,7 +65,7 @@ describe("the setup steps", () => {
     const view = setupView(owner, true, setup(ok([provider("TerminalX compute", { source: "platform", state: null }), offered("Boat")]), ok([login("codex")])));
     expect(states(view)).toEqual(["done", "done", "done", "next"]);
     expect(view.steps[1]!.detail).toBe("TerminalX compute · ready");
-    expect(view.action).toEqual({ step: "launch", label: "Launch a workspace" });
+    expect(view.action).toEqual({ step: "launch", label: "Launch a VM" });
     expect(view.canLaunch).toBe(true);
     expect(connectedCompute([provider("TerminalX compute", { source: "platform", state: null })])).toEqual({ connected: [], ready: ["TerminalX compute"], attention: [] });
 
@@ -120,7 +120,7 @@ describe("the setup steps", () => {
     expect(connected.noCompute).toBe(false);
     expect(states(connected)).toEqual(["done", "done", "waiting", "next"]);
     expect(opens(connected)).toEqual([true, false, false, true]);
-    expect(connected.action).toEqual({ step: "launch", label: "Launch a workspace" });
+    expect(connected.action).toEqual({ step: "launch", label: "Launch a VM" });
     expect(connected.canLaunch).toBe(true);
 
     // An owner being refused the logins is a failure to read them, not a rule.

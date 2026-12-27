@@ -114,7 +114,7 @@ try {
   const boxRect = await rect(box);
   assert.ok(boxRect.width >= 680 && boxRect.width <= 780, `the box is within the composer width (${boxRect.width})`);
   assert.ok(boxRect.bottom <= HEIGHT && boxRect.y > 0,`the box sits inside the viewport (${boxRect.y}..${boxRect.bottom})`);
-  assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "12px");
+  assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "13px", "the project is in the size of what explains (text-xs)");
   assert.equal(await page.getByTestId("base-branch-chip").textContent(), "from main");
   for (const chip of ["project-chip", "base-branch-chip"]) assert.ok(within(await rect(page.getByTestId(chip)), await rect(header)), `${chip} sits in the header`);
   const create = page.getByTestId("create-button");
@@ -132,7 +132,9 @@ try {
   const plus = await openPlus();
   assert.ok(await plus.getByTestId("issue-chip").isVisible(), "Issue entry lives in + popover");
   assert.ok(await plus.getByTestId("start-from-menu-item").isVisible(), "Start from entry lives in + popover");
-  assert.ok(await plus.getByTestId("agent-mode").isVisible(), "Permissions radio group lives in + popover");
+  // Permissions have their own button in the row, and are in one place only.
+  assert.equal(await plus.getByRole("radiogroup").count(), 0, "no permissions in the + popover");
+  assert.ok(await page.getByTestId("new-session-permission-mode").isVisible(), "Permissions have a button of their own");
   await page.keyboard.press("Escape");
   await plus.waitFor({ state: "detached" });
 
@@ -171,7 +173,7 @@ try {
   const issueChip = page.getByTestId("picked-issue");
   await issueChip.waitFor();
   assert.equal(await issueChip.textContent(), "#42 Fix issue parser");
-  // There is no Issue chip left in the header for it to replace (the way in is "Start from issue…" in `+`):
+  // There is no Issue chip left in the header for it to replace (the way in is "Start from an issue…" in `+`):
   // the pick itself is the header's chip.
   assert.ok(within(await rect(issueChip), await rect(header)), "the picked issue sits in the header");
   assert.equal(await header.getByTestId("issue-chip").count(), 0, "the header holds the pick, not a second Issue entry");

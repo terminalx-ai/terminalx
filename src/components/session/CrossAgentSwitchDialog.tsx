@@ -75,9 +75,9 @@ export function CrossAgentSwitchDialog({
   const unavailableDescription =
     handoffOffMessage?.trim() ||
     (handoffOffReason === "old-runtime"
-      ? `This workspace's runtime is too old to carry context to ${toAgent}. Update or restart the workspace, or start a new empty ${toAgent} chat instead.`
+      ? `This VM's runtime is too old to carry context to ${toAgent}. Update or restart the VM, or start a new empty ${toAgent} chat instead.`
       : handoffOffReason === "need-admin"
-        ? `Only a workspace admin can carry context to ${toAgent} here.`
+        ? `Only a VM admin can carry context to ${toAgent} here.`
         : `This chat's context can't be carried to ${toAgent} here. Start a new empty ${toAgent} chat instead.`);
 
   return (
@@ -99,14 +99,14 @@ export function CrossAgentSwitchDialog({
         {(fromProvider || toProvider) && (
           <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground" data-testid="cross-agent-logos">
             {fromProvider && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2 py-0.5 text-foreground/90">
+              <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2 py-0.5 text-foreground/90">
                 <AgentMark id={fromProvider} className="size-3.5 shrink-0" decorative brand />
                 <span>{fromAgent}</span>
               </span>
             )}
             {fromProvider && toProvider && <ArrowRight className="size-3 shrink-0 text-faint" aria-hidden />}
             {toProvider && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2 py-0.5 font-medium text-foreground">
+              <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2 py-0.5 font-medium text-foreground">
                 <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />
                 <span>{toAgent}</span>
               </span>
@@ -163,7 +163,7 @@ export function CrossAgentSwitchDialog({
         )}
 
         {error && (
-          <p role="alert" className="mt-3 rounded-md bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">
+          <p role="alert" className="mt-3 rounded-md px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">
             {error}
           </p>
         )}
@@ -199,7 +199,7 @@ export function CrossAgentSwitchDialog({
               )}
               <span className="min-w-0 truncate">
                 {wakingContinue
-                  ? "Waking the workspace…"
+                  ? "Waking the VM…"
                   : isBusy && busyAction !== "new-tab"
                     ? `Continuing in ${targetLabel}…`
                     : `Continue this chat in ${targetLabel}`}
@@ -222,7 +222,7 @@ export function CrossAgentSwitchDialog({
             )}
             <span className="min-w-0 truncate">
               {wakingNewTab
-                ? "Waking the workspace…"
+                ? "Waking the VM…"
                 : error && !canContinue
                   ? `Retry new empty ${toAgent} chat`
                   : `New empty ${toAgent} chat`}

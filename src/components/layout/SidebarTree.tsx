@@ -18,6 +18,7 @@ import {
   PictureInPicture2,
   Pin,
   Plus,
+  Share2,
   Terminal,
   Trash2,
   X,
@@ -57,6 +58,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  MenuItemText,
 } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { QuickChatMenuItems, RenameSessionItem } from "@/components/session/QuickChatMenuItems";
@@ -503,11 +505,11 @@ function SessionMenu({ session }: { session: SessionEntry }) {
     <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>
       <RenameSessionItem session={session} />
       <DropdownMenuItem onSelect={() => void showFloatingWindow(session.id, session.activeTab)}>
-        <PictureInPicture2 /> Open in floating window
+        <PictureInPicture2 /> Open in a floating window
       </DropdownMenuItem>
       <QuickChatMenuItems session={session} />
       <MoveToLocalSectionItems sessionIds={[session.id]} />
-      <DropdownMenuItem onSelect={() => openSessionShare(session.id)}>Share session…</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => openSessionShare(session.id)}><Share2 /> Share…</DropdownMenuItem>
       <IssueLinkMenuItems session={session} />
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={() => pinSession(session.id, !session.pinned)}>
@@ -517,11 +519,11 @@ function SessionMenu({ session }: { session: SessionEntry }) {
         <Archive /> {session.archived ? "Unarchive" : "Archive"}
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => void forkSession(session.id, session.activeTab ?? session.tabs[0]?.id ?? "")} disabled={!session.tabs.length}>
-        <GitFork /> Fork session
+        <GitFork /> Fork into a new session
       </DropdownMenuItem>
       {session.worktreeName && !session.worktreeRemoved ? (
         <DropdownMenuItem onSelect={() => openSettle(session)}>
-          <X /> Remove workspace, keep conversations…
+          <X /> <MenuItemText label="Remove workspace…" hint="The conversations are kept" />
         </DropdownMenuItem>
       ) : null}
       <DropdownMenuSeparator />

@@ -5,7 +5,7 @@ import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { MachineUpdateStatus, PairedMachine } from "@/types/machines";
 import { UpdateButton, progressText, updateFailureText, useUpdateAction } from "./MachineUpdate";
 import { OldServerCopy } from "./MachineOldCopy";
-import { pageCard, pageHeading } from "./MachinePageAgents";
+import { pageHeading } from "./MachinePageAgents";
 
 /** Where a server stands with its version, in one sentence. */
 export function keepUpToDateText(name: string, status: MachineUpdateStatus): string {
@@ -42,9 +42,9 @@ export function MachineKeepUpToDate({ machineId, view }: { machineId: string; vi
   // The version banner above has the button when it shows.
   const offersUpdate = !view.gap && !view.newer && !!status.available;
   return (
-    <section className="grid gap-2.5" data-testid="machine-keep-up-to-date" aria-label="Updates">
+    <section className="grid gap-1" data-testid="machine-keep-up-to-date" aria-label="Updates">
       <h3 className={pageHeading}>Updates</h3>
-      <div className={`${pageCard} grid gap-3 px-3.5 py-3 text-xs`}>
+      <div className="grid min-w-0 gap-3 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           <p role="status" className="min-w-0 flex-1 text-foreground">{keepUpToDateText(name, status)}</p>
           {offersUpdate && <UpdateButton action={action} variant="outline" />}
@@ -55,7 +55,7 @@ export function MachineKeepUpToDate({ machineId, view }: { machineId: string; vi
           </ul>
         )}
         {status.method === "installer" && status.auto === "neverAsked" && mayChange && (
-          <div role="group" aria-label={`Should ${name} keep itself up to date?`} className="grid gap-2 border-t border-hairline pt-3">
+          <div role="group" aria-label={`Should ${name} keep itself up to date?`} className="grid gap-2 pt-1">
             <div>
               <div className="font-medium text-foreground">Should {name} keep itself up to date?</div>
               <p className="mt-0.5 text-muted-foreground">{explained}</p>
@@ -67,7 +67,7 @@ export function MachineKeepUpToDate({ machineId, view }: { machineId: string; vi
           </div>
         )}
         {status.method === "installer" && status.auto !== "neverAsked" && (
-          <div className="flex items-center gap-3 border-t border-hairline pt-3">
+          <div className="flex items-center gap-3 pt-1">
             <div className="min-w-0 flex-1">
               <div className="font-medium text-foreground">Keep itself up to date{mayChange ? "" : status.auto === "on" ? ": on" : ": off"}</div>
               <p className="mt-0.5 text-muted-foreground">{explained}</p>
@@ -84,9 +84,9 @@ export function MachineKeepUpToDate({ machineId, view }: { machineId: string; vi
 /** The same place for a server an earlier version of the app set up: it cannot update itself, and is asked about. */
 export function MachineOldCopy({ machine, client }: { machine: PairedMachine; client: WorkspaceRpcClient | null }) {
   return (
-    <section className="grid gap-2.5" data-testid="machine-old-copy" aria-label="Updates">
+    <section className="grid gap-1" data-testid="machine-old-copy" aria-label="Updates">
       <h3 className={pageHeading}>Updates</h3>
-      <div className={`${pageCard} px-3.5 py-3`}>
+      <div className="min-w-0 py-3">
         <OldServerCopy machine={machine} client={async () => client} />
       </div>
     </section>

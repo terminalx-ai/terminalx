@@ -1,5 +1,6 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Hourglass, ScanSearch, SkipForward, Sparkles, Square } from "@/icons";
 import { WorkingIcon, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
+import { StateWord, type Tone } from "@/components/ui/page";
 import { cn } from "@/lib/cn";
 import { PIECE_STATE_LABEL, type ShownPieceState } from "@/lib/orchestration";
 import type { PieceState } from "@/types/orchestration";
@@ -55,14 +56,15 @@ function toneOf(state: ShownPieceState, toLead: boolean): string {
   return pieceGlyph(state, toLead)?.className ?? PIECE_STATE_STYLE[state].className;
 }
 
-/** A piece's state as the Run view labels it: its mark and its name. */
-export function PieceStateMark({ state, toLead = false }: { state: ShownPieceState; /** Blocked, and the run gives it to the lead by itself. */ toLead?: boolean }) {
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", toneOf(state, toLead))}>
-      <Glyph state={state} toLead={toLead} />
-      {PIECE_STATE_LABEL[state]}
-    </span>
-  );
+const TONE: Record<ShownPieceState, Tone> = {
+  queued: "neutral", waiting: "neutral", running: "working", verifying: "working", lead: "working", stalled: "attention",
+  done: "done", blocked: "failed", failed: "failed", stopped: "neutral", skipped: "neutral",
+};
+
+/** A piece's state in a word, as every row, card and panel of the Run view says it. */
+export function PieceStateWord({ state, toLead = false }: { state: ShownPieceState; /** Stuck, and the run gives it to the main agent by itself: nothing waits on the person. */ toLead?: boolean }) {
+  if (state === "blocked" && toLead) return <StateWord tone="neutral">Going to the main agent</StateWord>;
+  return <StateWord tone={TONE[state]} live={TONE[state] === "working"}>{PIECE_STATE_LABEL[state]}</StateWord>;
 }
 
 /** The mark alone, as a worker row leads with it; the state is its name. */

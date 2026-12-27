@@ -142,10 +142,11 @@ vi.mock("@mobile/ui/primitives", () => ({
       {children}
     </main>
   ),
-  EmptyState: ({ title, detail }: any) => (
+  EmptyState: ({ action, title, detail }: any) => (
     <section>
       <h2>{title}</h2>
       <p>{detail}</p>
+      {action}
     </section>
   ),
 }));
@@ -678,7 +679,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     container.remove();
   });
 
-  it("shows Hire Bot, Resume all, fleet status strip, and quick manage sheet on Bots tab for Driver hosts", async () => {
+  it("shows New bot, Resume all, fleet status strip, and quick manage sheet on Bots tab for Driver hosts", async () => {
     const { api, calls } = makeHostApi(defaultRpcHandler());
     mocks.app.api = api;
 
@@ -687,13 +688,13 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     });
 
     expect(byTestId("hire-bot-button")).toBeTruthy();
-    expect(byTestId("resume-all-bots")).toBeTruthy();
     expect(byTestId("fleet-status-strip")?.textContent).toContain("1 active · 1 paused");
     expect(byTestId("fleet-status-strip")?.textContent).toContain("$6.25");
 
     await clickTestId("hire-bot-button");
     expect(mocks.push).toHaveBeenCalledWith("/bot/new");
 
+    await clickTestId("bots-menu");
     await clickTestId("resume-all-bots");
     expect(calls.some((c) => c.method === "bots.resumeAll")).toBe(true);
 
@@ -713,7 +714,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await act(async () => {
       root.render(<BotsScreen />);
     });
-    expect(container.textContent).not.toContain("Hire one on your");
+    expect(container.textContent).not.toContain("Add one on your");
     expect(byTestId("empty-hire-bot-button")).toBeTruthy();
 
     // Older host without botsManage
@@ -727,7 +728,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
       root.render(<BotsScreen />);
     });
     expect(byTestId("hire-bot-button")).toBeNull();
-    expect(container.textContent).toContain("Hire one on your");
+    expect(container.textContent).toContain("Add one on your");
   });
 
   it("supports editable Role, Team Brief, and Memory editors with Edit/Preview toggle and conflict Reload/Overwrite", async () => {
@@ -751,8 +752,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     });
 
     // Open Inspector -> Setup -> Role subsection — desktop-only notice must be gone.
-    await clickTestId("bot-inspector-button");
-    await clickTestId("inspector-tab-setup");
+    await clickTestId("quick-open-setup");
     await clickTestId("setup-section-role");
     expect(container.textContent).not.toContain("The role is edited on");
     expect(byTestId("role-editor")).toBeTruthy();
@@ -796,11 +796,10 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
       root.render(<BotScreen />);
     });
 
-    await clickTestId("bot-inspector-button");
-    await clickTestId("inspector-tab-duties");
+    await clickTestId("quick-open-duties");
     expect(container.textContent).not.toContain("Duties are added and changed on");
 
-    // + New Duty -> /bot/duty
+    // + New duty -> /bot/duty
     await clickTestId("new-duty-button");
     expect(mocks.push).toHaveBeenCalledWith({
       pathname: "/bot/duty",
@@ -848,7 +847,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     expect(byTestId("bot-header-spend")?.textContent).toContain("$4.82");
 
     // Open Inspector -> Work tab (default)
-    await clickTestId("bot-inspector-button");
+    await clickTestId("quick-open-work");
     expect(byTestId("bot-inspector-sheet")).toBeTruthy();
 
     // Give work item
@@ -881,10 +880,6 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await clickTestId("item-reopen-39");
     expect(calls.some((c) => c.method === "bots.itemReopen" && c.params?.number === 39)).toBe(true);
 
-    // Setup -> Settings tab: Handoffs, Spend, Quiet Hours, Chat Apps, Edit/Move/Delete
-    await clickTestId("inspector-tab-setup");
-    await clickTestId("setup-section-settings");
-
     // Handoff inspect, stop & undelivered resend
     await clickTestId("handoff-inspect-14");
     expect(byTestId("handoff-detail-14")?.textContent).toContain("Confirm zero token exposure");
@@ -896,6 +891,10 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     expect(
       calls.some((c) => c.method === "bots.handoffAction" && c.params?.action === "resend" && c.params?.message === "msg-99"),
     ).toBe(true);
+
+    // Settings tab: Spend, Quiet Hours, Chat Apps, Edit/Move/Delete
+    await clickTestId("inspector-tab-setup");
+    await clickTestId("setup-section-settings");
 
     // Spend summary
     expect(byTestId("bot-spend-today")?.textContent).toBe("$4.82");
@@ -971,7 +970,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     });
   });
 
-  it("creates and updates duties with Preset, Custom Cron, and GitHub/Linear Event triggers (/bot/duty)", async () => {
+  it("creates and updates duties with Preset, Custom cron, and GitHub/Linear Event triggers (/bot/duty)", async () => {
     const { api, calls } = makeHostApi(defaultRpcHandler());
     mocks.app.api = api;
     mocks.params = { botId: "b1", botName: "Atlas" };
@@ -995,7 +994,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     });
     expect(mocks.back).toHaveBeenCalled();
 
-    // Edit existing duty with Custom Cron -> update
+    // Edit existing duty with Custom cron -> update
     mocks.back.mockReset();
     mocks.params = {
       botId: "b1",
@@ -1029,7 +1028,10 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
       root.render(<BotsScreen />);
     });
     expect(byTestId("hire-bot-button")).toBeNull();
+    await clickTestId("bots-menu");
+    expect(byTestId("bots-group-by-status")).toBeTruthy();
     expect(byTestId("resume-all-bots")).toBeNull();
+    expect(byTestId("pause-all-bots")).toBeNull();
     expect(byTestId("manage-bot-b1")).toBeNull();
 
     // Conflict reload flow on Driver device
@@ -1083,8 +1085,7 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await act(async () => {
       root.render(<BotScreen />);
     });
-    await clickTestId("bot-inspector-button");
-    await clickTestId("inspector-tab-setup");
+    await clickTestId("quick-open-setup");
     await clickTestId("setup-section-role");
     await typeTestId("role-input", "# Atlas local edit");
     await clickTestId("role-save");
@@ -1164,9 +1165,10 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     expect(byTestId("bot-inline-needs-you")?.textContent).toContain(
       "Enable chunking for all paired phones?",
     );
-    expect(byTestId("bot-header-session")?.textContent).toContain("Home chat");
+    expect(byTestId("bot-header-session")?.textContent).toContain("Needs you");
+    expect(byTestId("bot-conversations")?.textContent).toContain("Home chat");
     expect(byTestId("bot-header-spend")?.textContent).toContain("$4.82");
-    expect(byTestId("bot-suggestions-teaser")?.textContent).toContain("2 Look around suggestions");
+    expect(byTestId("bot-suggestions-teaser")?.textContent).toContain("2 to review");
 
     // Open Inspector via the Look around teaser -> surfaces Suggestions with 1-tap Start and Dismiss
     await clickTestId("bot-suggestions-teaser");

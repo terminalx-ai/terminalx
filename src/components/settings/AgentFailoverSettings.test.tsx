@@ -81,7 +81,7 @@ describe("AgentFailoverSettings", () => {
     mocks.setFailover.mockImplementation(async (failover) => baseSettings(failover));
 
     render(<AgentFailoverSettings />);
-    const toggle = (await screen.findByRole("switch", { name: "Automatic agent failover on quota limit" })) as HTMLButtonElement;
+    const toggle = (await screen.findByRole("switch", { name: "Switch agent when one runs out" })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
 
     fireEvent.click(toggle);

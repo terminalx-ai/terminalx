@@ -223,7 +223,7 @@ export function CommitLogView({
       ) : null}
 
       <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionEyebrow, { color: palette.muted }]}>COMMIT HISTORY</Text>
+        <Text style={[styles.sectionEyebrow, { color: palette.ink }]}>Commit history</Text>
         <Text style={[styles.repoMono, { color: palette.faint }]}>{repoLabel}</Text>
       </View>
 
@@ -265,7 +265,7 @@ export function CommitLogView({
                 >
                   <View style={styles.commitTopRow}>
                     <View style={styles.commitMetaLeft}>
-                      <View style={[styles.shaPill, { backgroundColor: palette.raised }]}>
+                      <View style={[styles.shaPill]}>
                         <Text style={[styles.shaText, { color: palette.accent }]}>{commit.shortSha}</Text>
                       </View>
                       <Text numberOfLines={1} style={[styles.authorMeta, { color: palette.muted }]}>
@@ -323,7 +323,7 @@ export function CommitLogView({
                                 {statusLetter(file.status)}  {file.path}
                               </Text>
                               {isImg ? (
-                                <View style={[styles.imageTag, { backgroundColor: tint(palette.warning, "26") }]}>
+                                <View style={[styles.imageTag]}>
                                   <Text style={[styles.imageTagText, { color: palette.warning }]}>Image</Text>
                                 </View>
                               ) : (
@@ -335,7 +335,7 @@ export function CommitLogView({
                             </Pressable>
                           );
                         })}
-                        <Pressable
+                        <Pressable hitSlop={3}
                           accessibilityRole="button"
                           accessibilityLabel={`Inspect commit diff ${commit.shortSha}`}
                           onPress={() => onInspectCommit(commit)}
@@ -355,7 +355,7 @@ export function CommitLogView({
           })}
 
           {canLoadMore && onLoadMore ? (
-            <Pressable
+            <Pressable hitSlop={2}
               accessibilityRole="button"
               accessibilityLabel="Load more commits"
               disabled={loadingMore}
@@ -391,39 +391,39 @@ const styles = StyleSheet.create({
   summaryLeft: { flexDirection: "row", alignItems: "center", gap: 9, flex: 1, minWidth: 0 },
   summaryTextWrap: { flex: 1, minWidth: 0 },
   summaryTitle: { fontSize: 13, fontWeight: "600" },
-  summarySubtitle: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
+  summarySubtitle: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"], marginTop: 1 },
   statBadges: { flexDirection: "row", alignItems: "center", gap: 5 },
   statPill: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: MONO_FONT,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 5,
+    borderRadius: 8,
     overflow: "hidden",
   },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 },
-  sectionEyebrow: { fontSize: 11.5, fontWeight: "600", letterSpacing: 0.7 },
-  repoMono: { fontSize: 11.5, fontFamily: MONO_FONT },
+  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
+  repoMono: { fontSize: 12, fontFamily: MONO_FONT },
   list: { gap: 10 },
-  commitCard: { borderRadius: 16, borderWidth: 1, overflow: "hidden" },
+  commitCard: { borderRadius: 14, borderWidth: 1, overflow: "hidden" },
   commitHeaderPress: { padding: 14, gap: 6 },
   commitTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   commitMetaLeft: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
-  shaPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
-  shaText: { fontSize: 11.5, fontFamily: MONO_FONT, fontWeight: "600" },
+  shaPill: {  },
+  shaText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
   authorMeta: { fontSize: 12, flexShrink: 1 },
-  commitSubject: { fontSize: 14, fontWeight: "600", lineHeight: 20 },
+  commitSubject: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   commitStatsRow: { flexDirection: "row", alignItems: "center", gap: 7, marginTop: 2 },
-  commitFileCount: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  commitFileCount: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   expandedBody: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 8,
   },
-  detailState: { fontSize: 12.5 },
+  detailState: { fontSize: 13 },
   commitFileRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -432,9 +432,9 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   commitFilePath: { flex: 1, fontSize: 12, fontFamily: MONO_FONT },
-  commitFileStats: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
-  imageTag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  imageTagText: { fontSize: 11, fontWeight: "600" },
+  commitFileStats: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  imageTag: {  },
+  imageTagText: { fontSize: 12, fontWeight: "600" },
   inspectButton: {
     marginTop: 4,
     minHeight: 38,
@@ -455,5 +455,5 @@ const styles = StyleSheet.create({
   },
   loadMoreText: { fontSize: 13, fontWeight: "600" },
   stateBox: { padding: 24, alignItems: "center", gap: 8 },
-  stateText: { fontSize: 14, textAlign: "center" },
+  stateText: { fontSize: 15, textAlign: "center" },
 });

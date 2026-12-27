@@ -1,7 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes, type HTMLAttributes } from "react";
 import { cn } from "@/lib/cn";
 
-const chipClass = "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-card-edge bg-well px-2.5 py-0.5 text-xs font-medium text-foreground";
+const chipClass = "inline-flex min-w-0 max-w-full items-center gap-1 rounded-[7px] bg-(--control) px-2 py-0.5 text-xs font-medium text-foreground";
 
 /** A label only: plans and access descriptions confer no authority. Keep state in words. */
 export function Chip({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {
@@ -10,6 +10,6 @@ export function Chip({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {
 
 /** A chip with native button semantics; usable asChild with PopoverTrigger. */
 export const ChipButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>(({ className, type = "button", ...props }, ref) => (
-  <button ref={ref} type={type} {...props} className={cn(chipClass, "min-h-6 cursor-default hover:bg-veil-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50 disabled:cursor-default", className)} />
+  <button ref={ref} type={type} {...props} className={cn(chipClass, "min-h-6 cursor-default hover:bg-(--control-hover) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50 disabled:cursor-default", className)} />
 ));
 ChipButton.displayName = "ChipButton";

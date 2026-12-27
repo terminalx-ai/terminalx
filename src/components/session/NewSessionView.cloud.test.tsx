@@ -180,7 +180,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByTestId("cloud-runs-in").textContent?.trim()).toBe("Acme cloud");
     expect(screen.getByText("acme/api", { selector: "span" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("new-session-add-context"));
-    expect(screen.getByRole("switch", { name: "New worktree on the cloud workspace" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("switch", { name: "New worktree on the cloud VM" }).getAttribute("aria-checked")).toBe("true");
     // An agent not installed here still runs there.
     expect(screen.queryByText(/isn't installed/)).toBeNull();
     expect(invoke.mock.calls.map(([command]) => command).filter((command) => !APP_WIDE_READS.has(command))).toEqual(["transcription_personalization_load"]);
@@ -206,7 +206,7 @@ describe("new session in a cloud project", () => {
     // and the button claims no version for it.
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("new-session-add-context"));
-    expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
+    expect(screen.getByTestId("new-session-permission-mode").textContent).toContain("Full access");
     expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true }, { signal: expect.any(AbortSignal), onConnected: expect.any(Function), select: expect.any(Function) });
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
     // No workspace command runs on this computer. The app's own plugin list is read app-wide (and read again after
@@ -242,7 +242,7 @@ describe("new session in a cloud project", () => {
     expect(modelConnection.targets).toHaveBeenLastCalledWith(null);
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("new-session-add-context"));
-    expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
+    expect(screen.getByTestId("new-session-permission-mode").textContent).toContain("Full access");
   });
 
   describe("while a stopped workspace resumes", () => {
@@ -325,7 +325,7 @@ describe("new session in a cloud project", () => {
       const held = wait();
       await start(252_000);
       await act(async () => held.reject(new Error("cloud_workspace_still_starting")));
-      expect((await screen.findByRole("alert")).textContent).toContain("is still starting. Your message is kept here: send it again when the workspace is ready.");
+      expect((await screen.findByRole("alert")).textContent).toContain("is still starting. Your message is kept here: send it again when the VM is ready.");
       expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Fix the login redirect");
     });
   });
@@ -349,8 +349,8 @@ describe("new session in a cloud project", () => {
     // The new workspace stops itself after the provider's default idle window unless another is chosen (PRO-410).
     expect(flow.prepareCloudCreate.mock.calls[0][1]).toMatchObject({ idleSuspendMinutes: 30 });
     expect(screen.queryByTestId("cloud-create-confirm")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Create workspace and start" })).toBeNull();
-    await waitFor(() => expect(screen.getByTestId("cloud-start-status").textContent).toContain("Starting the workspace"));
+    expect(screen.queryByRole("button", { name: "Create VM and start" })).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("cloud-start-status").textContent).toContain("Starting the VM"));
     expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(true);
 
     // Where the start is comes from the catalog.
@@ -401,10 +401,10 @@ describe("new session in a cloud project", () => {
     const view = render(form());
     type("Start the API");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    await waitFor(() => expect(screen.getByTestId("cloud-start-status").textContent).toContain("Starting the workspace"));
+    await waitFor(() => expect(screen.getByTestId("cloud-start-status").textContent).toContain("Starting the VM"));
     catalog.value = listed({ phase: "failed", state: "failed", category: "payload-invalid" });
     view.rerender(form());
-    expect(await screen.findByText(/The launch settings were not accepted by the workspace\./)).toBeTruthy();
+    expect(await screen.findByText(/The launch settings were not accepted by the VM\./)).toBeTruthy();
     expect(screen.queryByTestId("cloud-start-status")).toBeNull();
   });
 
@@ -463,7 +463,7 @@ describe("new session in a cloud project", () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     type("One more");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText(/at its cloud workspace limit/)).toBeTruthy();
+    expect(await screen.findByText(/at its cloud VM limit/)).toBeTruthy();
     expect(flow.confirmCloudCreate).not.toHaveBeenCalled();
   });
 });
@@ -502,7 +502,7 @@ describe("a start refused for lack of role (a demoted admin with the form still 
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     type("Fix the login redirect");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText("The cloud workspace did not come up in time. Try again.")).toBeTruthy();
+    expect(await screen.findByText("The cloud VM did not come up in time. Try again.")).toBeTruthy();
     expect(refresh).not.toHaveBeenCalled();
     roles.registerAccountRoles(null);
   });
@@ -512,11 +512,11 @@ describe("a start the workspace's runtime refused", () => {
   it("shows the runtime's reason, never a create failure", async () => {
     const { WorkspaceRpcError } = await import("@terminalx/portable/workspace");
     flow.planCloudStart.mockReturnValue({ kind: "wake", node });
-    flow.startInWorkspace.mockRejectedValue(new WorkspaceRpcError("unavailable", "Claude Code is not installed in this workspace", "session.create"));
+    flow.startInWorkspace.mockRejectedValue(new WorkspaceRpcError("unavailable", "Claude Code is not installed in this VM", "session.create"));
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     type("Fix the login redirect");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText("Claude Code is not installed in this workspace")).toBeTruthy();
+    expect(await screen.findByText("Claude Code is not installed in this VM")).toBeTruthy();
     expect(screen.queryByText(/could not be created|unavailable/)).toBeNull();
   });
 
@@ -532,7 +532,7 @@ describe("a start the workspace's runtime refused", () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     type("Fix the login redirect");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText("The workspace could not be created (unavailable).")).toBeTruthy();
+    expect(await screen.findByText("The VM could not be created (unavailable).")).toBeTruthy();
   });
 
   it("keeps a long runtime message to 300 characters", async () => {
@@ -553,7 +553,7 @@ describe("the running limit (saas PRO-76)", () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     type("Fix the login redirect");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText(/running as many cloud workspaces as its limit allows\. Stop one to start another\./)).toBeTruthy();
+    expect(await screen.findByText(/running as many cloud VMs as its limit allows\. Stop one to start another\./)).toBeTruthy();
     expect(screen.getByTestId("running-limit-notice").textContent).toBe("org-a");
     expect(screen.queryByText(/outcome|may have created/i)).toBeNull();
   });
@@ -576,7 +576,7 @@ describe("the running limit (saas PRO-76)", () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     type("One more");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText(/paused new cloud workspaces/)).toBeTruthy();
+    expect(await screen.findByText(/paused new cloud VMs/)).toBeTruthy();
     expect(screen.queryByTestId("running-limit-notice")).toBeNull();
   });
 });
@@ -693,20 +693,20 @@ describe("the composer's pickers", () => {
   // hidden: an open modal menu hides the rest of the page from the accessibility tree.
   const picker = (name: RegExp) => screen.getByRole("button", { name, hidden: true });
 
-  it("project, and agent with model, each open on a real mouse click, and permissions live inside the + popover", async () => {
+  it("project, and agent with model, each open on a real mouse click, and the + popover offers what a cloud draft can take", async () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
-    for (const [name, label] of [[/acme\/api/, "Acme cloud"], [/^Opus/, "Favourites"], [/^Opus/, "Star a model to pin it here"]] as const) {
+    for (const [name, content] of [[/acme\/api/, (menu: HTMLElement) => within(menu).getByText("Acme cloud")], [/^Opus/, (menu: HTMLElement) => within(menu).getByRole("menuitemradio", { name: /^Opus/, checked: true })]] as const) {
       mouseClick(picker(name));
       const menu = await screen.findByRole("menu");
-      expect(within(menu).getByText(label)).toBeTruthy();
+      expect(content(menu)).toBeTruthy();
       expect(picker(name).getAttribute("aria-expanded")).toBe("true");
       mouseClick(picker(name));
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     }
     fireEvent.click(screen.getByTestId("new-session-add-context"));
-    expect((await screen.findByTestId("agent-mode")).textContent).toContain("Permissions");
-    // A cloud draft has a prompt to dictate into too; local file actions stay local.
-    expect(screen.getByTestId("new-session-dictate-action").textContent).toBe("Dictate");
+    await screen.findByTestId("new-session-plus-popover");
+    // Local file actions stay local.
+    expect(screen.getByTestId("new-session-slash-trigger")).toBeTruthy();
     expect(screen.queryByTestId("new-session-attach-action")).toBeNull();
   });
 
@@ -868,7 +868,7 @@ describe("ready organization session placement", () => {
     catalog.value = { orgs: { "org-a": { quota: { running: { used: 3, limit: 3 } } } } };
     const view = render(<NewSessionView />);
     type("Keep this draft");
-    expect(await screen.findByText("Your organization is running 3 of 3 cloud workspaces. Stop one to start another.")).toBeTruthy();
+    expect(await screen.findByText("Your organization is running 3 of 3 cloud VMs. Stop one to start another.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create in cloud" }).hasAttribute("disabled")).toBe(true);
     await accessibilityPress(screen.getByTestId("cloud-runs-in"));
     fireEvent.click(screen.getByTestId("where-this-mac"));
@@ -882,7 +882,7 @@ describe("ready organization session placement", () => {
     catalog.value = { orgs: { "org-a": { quota: { used: 1, limit: 3, running: { used: 1, limit: 3 }, total: { used: 5, limit: 5 } } } } };
     render(<NewSessionView />);
     type("Wait for a workspace slot");
-    expect(await screen.findByText("The organization has reached its cloud workspace limit.")).toBeTruthy();
+    expect(await screen.findByText("The organization has reached its cloud VM limit.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create in cloud" }).hasAttribute("disabled")).toBe(true);
     await accessibilityPress(screen.getByTestId("cloud-runs-in"));
     expect(screen.getByTestId("where-cloud-org-a-box").getAttribute("aria-disabled")).toBe("true");

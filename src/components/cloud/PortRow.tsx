@@ -211,7 +211,7 @@ export function PortRow({
 /** A section's small capitals: FORWARDED, NOT FORWARDED, PORTS DETECTED. */
 export function PortSection({ children, trailing }: { children: string; trailing?: ReactNode }) {
   return (
-    <div className="flex items-center px-3.5 pt-3 pb-0.5 text-xs uppercase tracking-[.08em] text-faint">
+    <div className="flex items-center px-3.5 pt-3 pb-0.5 text-xs text-faint">
       {children}
       {trailing && <span className="ml-auto flex items-center gap-1 normal-case tracking-normal text-muted-foreground">{trailing}</span>}
     </div>

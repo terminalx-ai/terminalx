@@ -50,19 +50,16 @@ function open(onOpenChange = vi.fn(), onPaired = vi.fn()) {
 const paste = (dialog: HTMLElement, text = CODE) => fireEvent.change(within(dialog).getByLabelText("Pairing code"), { target: { value: text } });
 
 describe("Add a machine (screen 21.04)", () => {
-  it("has On your account, Pairing code and Headless server tabs; Pairing code is empty at first, with a route hint per owner decision 4", () => {
+  it("has On your account, Pairing code and Headless server tabs; Pairing code asks for the code and nothing else at first", () => {
     const { dialog } = open();
-    expect(within(dialog).getByText("Operate another computer that runs TerminalX")).toBeTruthy();
+    expect(within(dialog).getByText("Work on another computer that runs TerminalX.")).toBeTruthy();
     const tabs = within(within(dialog).getByRole("tablist")).getAllByRole("tab");
     expect(tabs.map((tab) => [tab.textContent, tab.getAttribute("aria-selected")])).toEqual([["On your account", "false"], ["Pairing code", "true"], ["Headless server", "false"]]);
     // No stray source text (a leftover `return (` once rendered as a text node).
     expect(dialog.textContent).not.toMatch(/return \(|=>|\{\s*\}/);
     expect(within(dialog).getByText("On the other computer, open Settings → Machines and choose Create pairing code.")).toBeTruthy();
-    expect(within(dialog).getByText("The fingerprint shows here once a code is pasted.")).toBeTruthy();
-    expect(within(dialog).getByRole("radio", { name: "Relay and nearby" }).getAttribute("aria-checked")).toBe("true");
-    const hint = dialog.textContent ?? "";
-    expect(hint).toContain("directly on this network or Tailscale first");
-    expect(hint).toContain("TerminalX Relay is used once this computer and the machine are signed in to the same account");
+    // Only the first step: nothing about a fingerprint or a route before there is a code.
+    expect(within(dialog).queryByTestId("machine-fingerprint")).toBeNull();
     expect(mocks.invoke.mock.calls.filter(([command]) => command !== "machines_account_list")).toEqual([]);
   });
 
@@ -93,9 +90,8 @@ describe("Add a machine (screen 21.04)", () => {
     const fingerprint = within(dialog).getByLabelText("Fingerprint CEF4·2468·FE26·9E4B");
     expect([...fingerprint.children].map((line) => line.textContent)).toEqual(["CEF4·2468", "FE26·9E4B"]);
     expect(fingerprint.className).toContain("font-mono");
-    expect(within(dialog).getByText("Mac mini shows the same one")).toBeTruthy();
-    expect(within(dialog).getByText("Compare this fingerprint with the one on Mac mini.")).toBeTruthy();
-    expect(within(dialog).getByText("Choose Allow there.")).toBeTruthy();
+    expect(within(dialog).getByText("Does Mac mini show these same characters?")).toBeTruthy();
+    expect(within(dialog).getByText("If they match, choose Allow on Mac mini. If they differ, cancel: another computer answered.")).toBeTruthy();
     expect(within(dialog).getByText(/^The code expires in 4:1\d and works once\.$/)).toBeTruthy();
     expect((within(dialog).getByLabelText("Pairing code") as HTMLTextAreaElement).readOnly).toBe(true);
   });
@@ -104,6 +100,10 @@ describe("Add a machine (screen 21.04)", () => {
     const { dialog, onPaired } = open();
     paste(dialog);
     await within(dialog).findByText("Waiting for approval on Mac mini…");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Connection/ }));
+    // The hint per owner decision 4.
+    expect(within(dialog).getByRole("radio", { name: "Relay and nearby" }).getAttribute("aria-checked")).toBe("true");
+    expect(dialog.textContent).toContain("Tries Mac mini directly on this network or Tailscale first. TerminalX Relay is used once this computer and Mac mini are signed in to the same account.");
     fireEvent.click(within(dialog).getByRole("radio", { name: "Only this network" }));
     expect(dialog.textContent).toContain("Reaches Mac mini only on this network or through Tailscale.");
 
@@ -207,11 +207,11 @@ describe("Add a machine (screen 21.04)", () => {
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("machines_cancel_pairing"));
   });
 
-  it("opens the Open SSH Host modal in one click and returns to Add a machine on close", async () => {
+  it("opens the Open SSH host modal in one click and returns to Add a machine on close", async () => {
     const { dialog } = open();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open SSH Host" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open SSH host" }));
 
-    const sshDialog = await screen.findByRole("dialog", { name: "Open SSH Host" });
+    const sshDialog = await screen.findByRole("dialog", { name: "Open SSH host" });
     expect(within(sshDialog).getByPlaceholderText("user@host:port")).toBeTruthy();
 
     fireEvent.click(within(sshDialog).getByRole("button", { name: "Close" }));

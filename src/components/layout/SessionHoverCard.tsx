@@ -1,11 +1,8 @@
 import { useRef, useState, type ReactElement, type Ref } from "react";
-import { Clock, Folder, GitBranch, Laptop, Sparkles } from "@/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { conversationTime } from "@/lib/messageActivity";
 import { modelLabel } from "@/lib/models";
-import { ThisComputer } from "@/lib/platform";
 import { ago } from "@/lib/time";
-import { isLocalKey } from "@/types/target";
 import type { CloudSessionRow } from "@/lib/cloudSessions";
 import type { SessionEntry } from "@/types/session";
 import { besideSidebar } from "./RunRows";
@@ -17,16 +14,8 @@ export interface SessionCardFact {
   value: string;
 }
 
-const FACT_ICONS: Record<SessionCardFact["key"], typeof Folder> = {
-  project: Folder,
-  runs: Laptop,
-  branch: GitBranch,
-  agent: Sparkles,
-  status: Clock,
-};
-
 /**
- * What a session's hover card says, from the data the session has: its project, where it runs, its branch, its
+ * What a session's hover card says, from the data the session has: its project, its branch, its
  * agent and model, and its status with its last activity. A line whose data is missing is left out, never guessed.
  */
 export function sessionCardFacts(
@@ -43,8 +32,6 @@ export function sessionCardFacts(
 ): SessionCardFact[] {
   const facts: SessionCardFact[] = [];
   if (link?.name) facts.push({ key: "project", label: "Project", value: link.name });
-  // Only a session of this computer is known to run here; elsewhere the row does not say where.
-  if (isLocalKey(session.id)) facts.push({ key: "runs", label: "Runs on", value: ThisComputer });
   const branch = link?.branch ?? session.branch ?? null;
   if (branch) facts.push({ key: "branch", label: "Branch", value: branch });
   const tab = session.tabs.find((entry) => entry.id === session.activeTab) ?? session.tabs[0];
@@ -83,7 +70,7 @@ export function cloudSessionCardFacts(
   },
 ): SessionCardFact[] {
   const facts: SessionCardFact[] = [];
-  if (workspace) facts.push({ key: "runs", label: "Runs on", value: `Cloud workspace ${workspace}` });
+  if (workspace) facts.push({ key: "runs", label: "Runs on", value: `Cloud VM ${workspace}` });
   const branch = row.branch ?? row.rowStatus?.branch ?? null;
   if (branch) facts.push({ key: "branch", label: "Branch", value: branch });
   const tab = row.tabs.find((entry) => entry.tabId === frontTabId) ?? row.tabs[0];
@@ -93,29 +80,29 @@ export function cloudSessionCardFacts(
   return facts;
 }
 
-/** The card's content: the full title, wrapped; a line per fact; any notes; how to act on the row. */
+/** The card's content: the full title, wrapped, and how it stands; then a line per fact, and any notes. */
 export function SessionCardBody({ title, facts, notes = [] }: { title: string; facts: SessionCardFact[]; notes?: string[] }) {
-  return <>
-    <div className="border-b border-hairline px-3 pt-2.5 pb-2">
-      <span className="block min-w-0 break-words font-medium">{title}</span>
+  const status = facts.find((fact) => fact.key === "status");
+  const rest = facts.filter((fact) => fact !== status);
+  return (
+    <div className="flex flex-col gap-2.5 p-3">
+      <div>
+        <span className="block min-w-0 break-words text-sm font-medium">{title}</span>
+        {status && <span data-card-fact="status" className="mt-0.5 block text-muted-foreground">{status.value}</span>}
+      </div>
+      {rest.length > 0 && (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+          {rest.map((fact) => (
+            <div key={fact.key} data-card-fact={fact.key} className="contents">
+              <dt className="text-faint">{fact.label}</dt>
+              <dd className="min-w-0 truncate text-foreground">{fact.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {notes.map((note) => <p key={note} className="break-words text-muted-foreground">{note}</p>)}
     </div>
-    {(facts.length > 0 || notes.length > 0) && (
-      <ul className="flex flex-col gap-1.5 px-3 py-2">
-        {facts.map((fact) => {
-          const Icon = FACT_ICONS[fact.key];
-          return (
-            <li key={fact.key} data-card-fact={fact.key} className="flex min-w-0 items-center gap-2 text-muted-foreground">
-              <Icon aria-hidden className="size-3.5 shrink-0 text-faint" />
-              <span className="shrink-0">{fact.label}</span>
-              <span className="ml-auto min-w-0 truncate text-right text-foreground">{fact.value}</span>
-            </li>
-          );
-        })}
-        {notes.map((note) => <li key={note} className="break-words text-muted-foreground">{note}</li>)}
-      </ul>
-    )}
-    <div className="flex h-8 items-center border-t border-hairline px-3 text-xs text-faint">Click to open · ⋮ for more actions</div>
-  </>;
+  );
 }
 
 /** Rendered only while the card is open, so a row's render never reads its facts. */

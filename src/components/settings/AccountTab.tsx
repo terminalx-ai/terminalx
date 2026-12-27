@@ -1,9 +1,10 @@
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { ThisComputer, profile, thisComputer } from "@/lib/platform";
 import { DataPrivacySettings } from "./DataPrivacySettings";
+import { SettingsLinkRow } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, LogOut, RefreshCw } from "@/icons";
+import { ChevronRight, AlertTriangle, LogOut, RefreshCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineNameSettings } from "./MachineNameSettings";
 import { WorkStatusSettings } from "./WorkStatusSettings";
@@ -12,13 +13,11 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import * as accountStore from "@/lib/account";
 import { PasteSignInLink } from "@/components/account/PasteSignInLink";
 import { usePairing } from "@/lib/pairing";
-import { openOrganizationSettings } from "@/lib/settingsLinks";
-import { api, gh, type AccountGithubIdentity, type AccountIdentity } from "@/lib/api";
+import { openOrganizationSettings, openSettingRow } from "@/lib/settingsLinks";
+import { api, gh, type AccountIdentity } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type { AccountListing } from "@/types/pairing";
 import { AccountDisplayName } from "./AccountDisplayName";
-import { GitHubSignInSheet } from "./GitHubSignInSheet";
-import { LinearAccountRow } from "./LinearManageDialog";
 
 /** Up to two initials from the person's name, else the first letter of their email. */
 export function accountInitials(identity: AccountIdentity): string {
@@ -48,7 +47,7 @@ function IdentityHeader({
         <div className="flex min-w-0 items-center gap-2">
           <span className={cn("truncate text-sm font-medium", saved && "rounded bg-add/10 px-1 ring-1 ring-inset ring-add/30")}>{identity.name ?? identity.email}</span>
           {identity.organization && (
-            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent" title="Active organization">{identity.organization}</span>
+            <span className="max-w-48 shrink-0 truncate rounded-md bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent" title="Active organization">{identity.organization}</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
@@ -69,52 +68,6 @@ function IdentityHeader({
 
 const CARD_HEADING = "mb-2 text-xs font-medium text-foreground";
 const CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40";
-
-/** GitHub row on Settings › Account (09.06, 09.07, 09.41): shows active GitHub account and opens Manage sheet. */
-function AccountGitHubRow({
-  identity,
-  activeOrganizationId,
-  onIdentityChanged,
-}: {
-  identity: AccountGithubIdentity | null;
-  activeOrganizationId?: string | null;
-  onIdentityChanged: () => Promise<void>;
-}) {
-  const [manageOpen, setManageOpen] = useState(false);
-  const connected = !!identity?.login;
-  const methodLabel = identity?.source === "pat" ? "personal access token" : "GitHub CLI";
-  return (
-    <div className="px-4 py-3.5" data-testid="account-github-row">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <span>GitHub</span>
-            {connected && (
-              <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
-                <Check className="size-3" /> {identity.login}
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-            {connected
-              ? `Signed in as ${identity.login} via ${methodLabel}${identity.scopes.length ? ` · scopes ${identity.scopes.join(", ")}` : ""}.`
-              : "Choose how TerminalX signs in to GitHub for pull requests, pushes and issues."}
-          </p>
-        </div>
-        <Button size="sm" variant="outline" className="shrink-0" onClick={() => setManageOpen(true)}>
-          Manage
-        </Button>
-      </div>
-      <GitHubSignInSheet
-        open={manageOpen}
-        identity={identity}
-        activeOrganizationId={activeOrganizationId}
-        onClose={() => setManageOpen(false)}
-        onIdentityChanged={onIdentityChanged}
-      />
-    </div>
-  );
-}
 
 /**
  * Whether this computer is on the account's machine list, where the account's other computers find it in
@@ -139,6 +92,15 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
   );
 }
 
+/** GitHub, Linear and the rest have their own sign-ins and their own page; they work signed out of TerminalX too. */
+function ConnectionsLink() {
+  return (
+    <section aria-label="Connections" className={CARD_CLASS}>
+      <SettingsLinkRow label="GitHub, Linear and other services" description="Signed in to on their own page." action="Open connections" onOpen={() => openSettingRow("integrations.github")} />
+    </section>
+  );
+}
+
 export function AccountTab() {
   const privacy = useDataPrivacy();
   const account = accountStore.useAccount();
@@ -156,19 +118,12 @@ export function AccountTab() {
     }
   }, [retrying]);
   const [canEditName, setCanEditName] = useState(false);
-  const [githubIdentity, setGithubIdentity] = useState<AccountGithubIdentity | null>(null);
-  const loadGithubIdentity = useCallback(async (refresh = false) => {
-    try {
-      const next = await gh.accountIdentity(refresh);
-      if (next && typeof next === "object") setGithubIdentity(next);
-    } catch {
-      // Ignore when offline or in minimal test harnesses.
-    }
-  }, []);
+  const [githubLogin, setGithubLogin] = useState<string | null>(null);
   useEffect(() => {
     if (privacy.enabled) return;
-    void loadGithubIdentity(false);
-  }, [privacy.enabled, loadGithubIdentity]);
+    // Beside the name only. Offline, or without GitHub, the account is still itself.
+    Promise.resolve().then(() => gh.accountIdentity(false)).then((next) => setGithubLogin(next?.login ?? null)).catch(() => {});
+  }, [privacy.enabled]);
   const revision = status.state === "signed-in" && status.context?.account ? status.context.revision : undefined;
   useEffect(() => {
     if (!revision || privacy.enabled) return;
@@ -218,9 +173,9 @@ export function AccountTab() {
         <RegisteredSetting setting="account.identity"><div>
           {canEditName && revision ? (
             <AccountDisplayName key={revision} identity={identity} revision={revision}>
-              {(action, saved) => <IdentityHeader identity={identity} githubLogin={githubIdentity?.login} action={action} saved={saved} />}
+              {(action, saved) => <IdentityHeader identity={identity} githubLogin={githubLogin} action={action} saved={saved} />}
             </AccountDisplayName>
-          ) : <IdentityHeader identity={identity} githubLogin={githubIdentity?.login} />}
+          ) : <IdentityHeader identity={identity} githubLogin={githubLogin} />}
         </div></RegisteredSetting>
         {status.lastError && (
           <div
@@ -231,7 +186,7 @@ export function AccountTab() {
             <div className="flex min-w-0 items-start gap-2">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
               <div className="min-w-0">
-                <p className="font-medium text-foreground">Session attention needed</p>
+                <p className="font-medium text-foreground">Your sign-in needs attention</p>
                 <p className="mt-0.5 leading-relaxed text-muted-foreground">{status.lastError}</p>
               </div>
             </div>
@@ -248,24 +203,8 @@ export function AccountTab() {
           </div>
         )}
         <div className="mt-2 flex flex-col gap-6">
-          <section aria-label="Connected Accounts">
-            <h3 className={CARD_HEADING}>Connected Accounts</h3>
-            <div className={CARD_CLASS}>
-              <RegisteredSetting setting="account.github"><div>
-                <AccountGitHubRow
-                  identity={githubIdentity}
-                  activeOrganizationId={activeId}
-                  onIdentityChanged={() => loadGithubIdentity(true)}
-                />
-              </div></RegisteredSetting>
-              <RegisteredSetting setting="account.linear"><div>
-                <LinearAccountRow variant="account" />
-              </div></RegisteredSetting>
-            </div>
-          </section>
-
           <section aria-label={`${ThisComputer} and Team`}>
-            <h3 className={CARD_HEADING}>{ThisComputer} &amp; Team</h3>
+            <h3 className={CARD_HEADING}>{ThisComputer} and your team</h3>
             <div className={CARD_CLASS}>
               <MachineNameSettings />
               <AccountListingRow listing={pairing.status.accountListing} email={identity.email} />
@@ -276,40 +215,41 @@ export function AccountTab() {
                   <div className="min-w-0">
                     <div className="truncate text-sm font-medium text-foreground">{identity.organization} settings</div>
                     <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                      Members, compute, agent logins, GitHub and the other settings of {identity.organization} are on its own page in Settings → Organizations, with each organization you belong to.
+                      Members, billing, agent logins and cloud VMs.
                     </p>
                   </div>
-                  <Button size="sm" variant="outline" className="shrink-0" onClick={() => openOrganizationSettings(activeId)}>
-                    Open
+                  <Button size="sm" variant="ghost" className="shrink-0" onClick={() => openOrganizationSettings(activeId)}>
+                    Open<ChevronRight aria-hidden />
                   </Button>
                 </div></RegisteredSetting>
               )}
             </div>
           </section>
 
-          <section aria-label="Privacy and Session">
-            <h3 className={CARD_HEADING}>Privacy &amp; Session</h3>
+          <ConnectionsLink />
+
+          <section aria-label="Privacy and signing out">
+            <h3 className={CARD_HEADING}>Privacy and signing out</h3>
             <div className={CARD_CLASS}>
               <DataPrivacySettings inCard />
               {pairing.status.host && (
                 <RegisteredSetting setting="account.sharing"><details className="px-4 py-3.5">
-                  <summary className="cursor-pointer text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
-                  <div className="mt-3 text-xs font-medium">What {thisComputer} shares</div>
-                  <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-                    The account directory receives exactly the seven binding fields below so your signed-in phone can find {thisComputer}. Sessions, projects, worktrees, transcripts, paths, scrollback, and device credentials never leave through account binding. The work status above names, for each session linked to an issue, only the issue, the session’s title and branch, its state and when it was last active.
+                  <summary className="cursor-pointer text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">What {thisComputer} shares with your account</summary>
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    Only the seven things below, so that your phone can find {thisComputer}. Never your sessions, projects, files, chats or device passwords. If you show your team what you are working on, they get the issue, the session’s title and branch, its state and when it was last active.
                   </p>
-                  <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-2xs">
+                  <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
                     <dt className="text-faint">Host ID</dt><dd className="truncate font-mono">{pairing.status.host.hostId}</dd>
                     <dt className="text-faint">Public key</dt><dd className="truncate font-mono">{pairing.status.host.publicKey}</dd>
-                    <dt className="text-faint">Generation</dt><dd>{pairing.status.host.bindingGeneration}</dd>
+                    <dt className="text-faint">Pairing number</dt><dd>{pairing.status.host.bindingGeneration}</dd>
                     <dt className="text-faint">Display name</dt>
                     <dd className="truncate">{pairing.status.host.displayName}</dd>
                     <dt className="text-faint">Platform</dt><dd>{pairing.status.host.platform}</dd>
                     <dt className="text-faint">Environment</dt><dd>{pairing.status.host.environmentKind}</dd>
-                    <dt className="text-faint">Capability</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
+                    <dt className="text-faint">Can do</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
                   </dl>
-                  <p className="mt-3 text-2xs leading-relaxed text-faint">
-                    Relay proof also sends app version {pairing.status.host.appVersion}; the directory derives liveness from the last heartbeat{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
+                  <p className="mt-3 text-xs leading-relaxed text-faint">
+                    The relay is also told the app’s version, {pairing.status.host.appVersion}, and when it was last here{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
                   </p>
                 </details></RegisteredSetting>
               )}
@@ -318,7 +258,7 @@ export function AccountTab() {
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Sign out</div>
                     <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                      Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud workspaces and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
+                      Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud VMs and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
                     </p>
                   </div>
                   <Button variant="outline" size="sm" className="shrink-0" disabled={account.busy} onClick={() => setConfirmingSignOut(true)}>
@@ -400,7 +340,7 @@ export function AccountTab() {
           )}
           <div>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              Sign in through TerminalX to find and pair your devices; every local workspace and agent continues to work without an account.
+              With an account you can reach your phone and other computers, and work in the cloud with your team. Everything on this computer works without one.
             </p>
           </div>
           {signingIn && (
@@ -418,23 +358,8 @@ export function AccountTab() {
           </div>
         </>
       )}
-      {/* Design 09.41: GitHub and Linear rows stay visible and connected even while signed out of TerminalX. */}
       <div className="mt-2 flex flex-col gap-6">
-        <section aria-label="Connected Accounts">
-          <h3 className={CARD_HEADING}>Connected Accounts</h3>
-          <div className={CARD_CLASS}>
-            <RegisteredSetting setting="account.github"><div>
-              <AccountGitHubRow
-                identity={githubIdentity}
-                activeOrganizationId={null}
-                onIdentityChanged={() => loadGithubIdentity(true)}
-              />
-            </div></RegisteredSetting>
-            <RegisteredSetting setting="account.linear"><div>
-              <LinearAccountRow variant="account" />
-            </div></RegisteredSetting>
-          </div>
-        </section>
+        <ConnectionsLink />
         {/* Data privacy mode works without an account. */}
         <section aria-label="Privacy">
           <h3 className={CARD_HEADING}>Privacy</h3>

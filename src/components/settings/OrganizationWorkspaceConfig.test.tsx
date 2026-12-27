@@ -75,7 +75,7 @@ afterEach(cleanup);
 it("explains precedence, restart impact and that nothing needs a rebuild", async () => {
   render(<OrganizationWorkspaceConfig contextRevision="account-1" />);
   const precedence = await screen.findByLabelText("Configuration precedence");
-  expect(precedence.textContent).toContain("the organization, then the repository, then the workspace");
+  expect(precedence.textContent).toContain("the organization, then the repository, then the VM");
   expect(precedence.textContent).toContain("nothing needs a rebuild");
   const impactList = screen.getByLabelText("Change impact");
   expect(impactList.textContent).toContain("Variables: running sessions need a restart");
@@ -156,7 +156,7 @@ it("shows secrets masked, saves a value write-only and clears the field", async 
   const item = within(stored).getByRole("listitem", { name: "NPM_TOKEN" });
   expect(item.textContent).toContain("NPM_TOKEN = ********");
   expect(item.textContent).toContain("github.com/acme/app → NPM_TOKEN");
-  expect(item.textContent).toContain("private workspaces only");
+  expect(item.textContent).toContain("private VMs only");
   const value = screen.getByLabelText("Secret value") as HTMLInputElement;
   expect(value.type).toBe("password");
   fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "deploy_token" } });
@@ -181,7 +181,7 @@ it("binds and unbinds secrets", async () => {
   expect(api.unbindSecret).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole("button", { name: "Unbind" }));
   await waitFor(() => expect(api.unbindSecret).toHaveBeenCalledWith("binding_1", "rev-1"));
-  expect(await screen.findByText("Not bound to any workspace.")).toBeTruthy();
+  expect(await screen.findByText("Not bound to any VM.")).toBeTruthy();
 });
 
 it("reports a refused override and reloads", async () => {
@@ -196,7 +196,7 @@ it("shows members a read-only summary without edit controls", async () => {
   api.organization.mockResolvedValue(view({ canEdit: false }));
   api.secrets.mockResolvedValue(vault({ canEdit: false }));
   render(<OrganizationWorkspaceConfig contextRevision="account-1" />);
-  expect(await screen.findByText(/Only owners and admins can change workspace configuration/)).toBeTruthy();
+  expect(await screen.findByText(/Only owners and admins can change VM configuration/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save organization defaults" })).toBeNull();
   expect(screen.queryByLabelText("Secret value")).toBeNull();
   expect(screen.queryByRole("button", { name: /Unbind/ })).toBeNull();

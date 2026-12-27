@@ -19,7 +19,7 @@ const { invoke, sessions, patchTab } = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@/lib/sessions", async (original) => ({ ...(await original<typeof import("@/lib/sessions")>()), useSessionStore: () => ({ sessions: sessions.value }), patchTab }));
-vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/ui/tooltip", () => ({ TooltipProvider: ({ children }: { children: React.ReactNode }) => children, WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("./DiffPane", () => ({ DiffPane: ({ path, before, after }: { path: string; before: string; after: string }) => <pre data-testid="diff">{`${path}:${before}->${after}`}</pre> }));
 
 const { ChangesPanel } = await import("./ChangesPanel");
@@ -595,7 +595,7 @@ it("refreshes viewed identities in Uncommitted after a terminal edit", async () 
   await waitFor(() => expect(source.changesBetween).toHaveBeenCalledWith("work-head", "snapshot", false));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   fireEvent(window, new Event("focus"));
-  await screen.findByText("Changed since viewed");
+  await screen.findByText("Changed");
   expect(screen.getByLabelText("Viewed dirty.ts")).toHaveProperty("checked", false);
 });
 
@@ -765,12 +765,12 @@ it("opens a turn-scoped Review view with For Turn header and Agent Edits rail, a
   render(<ChangesPanel source={source} sessionId="s-turn" events={events} version={2} active live={false} />);
 
   const header = await screen.findByTestId("turn-review-header");
-  expect(header.textContent).toContain("For Turn");
+  expect(header.textContent).toContain("One turn");
   expect(header.textContent).toContain("yes go ahead and fix it");
 
   await waitFor(() => expect(source.changesBetween).toHaveBeenCalledWith("turn-base", "turn-head", false));
   const rail = await screen.findByTestId("agent-edits-rail");
-  expect(rail.textContent).toContain("Agent Edits");
+  expect(rail.textContent).toContain("Agent edits");
   expect(rail.textContent).toContain("session.rs");
   expect(rail.textContent).toContain("TurnBlock.tsx");
 
@@ -890,12 +890,12 @@ it("gives the turn review's Agent Edits rail one Show/Hide toggle, last in its b
   const toggles = within(header).getAllByRole("button", { name: /^(Show|Hide|Toggle) .*(Agent Edits|changed files)/i });
   expect(toggles).toHaveLength(1);
   const toggle = toggles[0]!;
-  expect(toggle.getAttribute("aria-label")).toBe("Hide Agent Edits");
+  expect(toggle.getAttribute("aria-label")).toBe("Hide Agent edits");
   expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right-filled");
   expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
 
   fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-label")).toBe("Show Agent Edits");
+  expect(toggle.getAttribute("aria-label")).toBe("Show Agent edits");
   expect(toggle.querySelector("svg")?.getAttribute("data-icon")).toBe("panel-right");
 });
 

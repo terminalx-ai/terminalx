@@ -148,7 +148,7 @@ export function dateText(at: number): string {
 }
 
 const CLEANUP_KINDS: Record<string, string> = {
-  "runtime-credentials": "Workspace credentials",
+  "runtime-credentials": "VM credentials",
   "client-attachments": "Device connections",
   "provider-compute": "Machine",
   "provider-storage": "Disk and snapshots",
@@ -192,7 +192,7 @@ export function checkpointText(checkpoint: CloudWorkspaceOperation["checkpoint"]
     case "timed-out":
       return "The runtime did not finish saving within a minute; the disk was still kept.";
     case "skipped":
-      return "The workspace was not running, so there was nothing more to save.";
+      return "The VM was not running, so there was nothing more to save.";
     case null:
     case undefined:
       return null;
@@ -231,46 +231,46 @@ export function dateTimeText(at: number): string {
  * is the provider's display name; `null` is a server that does not say.
  */
 export function resumeBehaviourText(name: string, preservesProcesses: boolean | null | undefined): string {
-  if (preservesProcesses === true) return `Resume at any time. ${name} freezes the machine as it is: programs and terminals that are running continue where they were.`;
+  if (preservesProcesses === true) return `Wake at any time. ${name} freezes the machine as it is: programs and terminals that are running continue where they were.`;
   if (preservesProcesses === false)
-    return `Resume at any time. ${name} starts the machine again (a cold boot): the files in the workspace come back, and its saved conversations are shown as before; programs and terminals that are running now do not, and what was installed or written outside the workspace may not.`;
-  return "Resume at any time. The files in the workspace come back, and its saved conversations are shown as before; programs and terminals that are running now may not.";
+    return `Wake at any time. ${name} starts the machine again (a cold boot): the files in the VM come back, and its saved conversations are shown as before; programs and terminals that are running now do not, and what was installed or written outside the VM may not.`;
+  return "Wake at any time. The files in the VM come back, and its saved conversations are shown as before; programs and terminals that are running now may not.";
 }
 
 const MESSAGES: Record<string, string> = {
   COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
   compute_suspended: "TerminalX compute is suspended for this organization. Contact TerminalX support or connect your own cloud provider.",
-  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.",
-  cloud_workspace_active_work: "An agent is still working in this workspace.",
-  cloud_workspace_archived: "This workspace is archived. Unarchive it first.",
-  cloud_teardown_in_progress: "Your organization is shutting down its cloud workspaces; this cannot change now.",
-  cloud_workspace_operation_in_progress: "Another action on this workspace is still running. Try again when it finishes.",
+  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud VMs as its limit allows. Stop one to start another.",
+  cloud_workspace_active_work: "An agent is still working in this VM.",
+  cloud_workspace_archived: "This VM is archived. Unarchive it first.",
+  cloud_teardown_in_progress: "Your organization is shutting down its cloud VMs; this cannot change now.",
+  cloud_workspace_operation_in_progress: "Another action on this VM is still running. Try again when it finishes.",
   cloud_provider_connection_attention_required: "The provider connection needs attention (it is being disconnected or its credential failed).",
   cloud_provider_credential_invalid: "The provider credential is no longer valid. An admin can repair it, then retry.",
   cloud_provider_permission_denied: "The provider refused this action, though its credential is still valid. Retry, or check the key's permissions at the provider.",
-  cloud_workspace_runtime_bootstrap_failed: "The workspace's runtime could not be set up on its machine. Retry; the provider credential is fine.",
+  cloud_workspace_runtime_bootstrap_failed: "The VM's runtime could not be set up on its machine. Retry; the provider credential is fine.",
   [PROVISIONING_TIMEOUT_CODE]: PROVISIONING_TIMEOUT_MESSAGE,
   cloud_provider_state_conflict: "The provider reports this resource in a state that does not allow the action yet. Retry in a moment; if it keeps failing, check the resource in the provider's console.",
   cloud_provider_unavailable: "The provider did not answer. Retry resumes where it stopped.",
   cloud_provider_rate_limited: "The provider is rate limiting. Retry resumes where it stopped.",
-  provider_permanent_delete_unavailable: "This provider connection cannot delete workspaces permanently.",
+  provider_permanent_delete_unavailable: "This provider connection cannot delete VMs permanently.",
   provider_cleanup_pending: "The provider is still removing resources.",
   cloud_workspace_request_outcome_unknown: "No answer arrived. The action may have been applied; the list below is the source of truth.",
-  cloud_workspace_not_found: "This workspace no longer exists.",
+  cloud_workspace_not_found: "This VM no longer exists.",
   // A provider the organization cannot use, or a machine the provider no longer has. Since #1589 the
   // server says which with `detailCode: "machine_missing"`; from an older server a failed resume that
   // ends with it is read as the machine gone (`machineGone`, @terminalx/portable/cloudMachineGone).
-  cloud_provider_not_found: "The provider could not find what this action needs: this organization cannot use it, or it no longer has this workspace's machine.",
+  cloud_provider_not_found: "The provider could not find what this action needs: this organization cannot use it, or it no longer has this VM's machine.",
   // PRO-73: a workspace is managed by its creator and by owners and admins. Offered because the app
   // thought this person was one of them: the role, or the list, changed since.
-  cloud_workspace_manager_required: managerRefusedMessage("stop, resume, archive or delete it"),
+  cloud_workspace_manager_required: managerRefusedMessage("stop, wake, archive or delete it"),
   // PRO-410: a change of the idle window the organization's cap does not admit, or one on a preparation workspace.
   cloud_workspace_policy_denied: "Your organization's compute policy does not allow that. Settings → Organizations, under Cloud compute, shows its limits.",
-  cloud_preparation_workspace_restricted: "A preparation workspace keeps the settings it was created with.",
-  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud workspaces running as your organization allows one person. Stop one of yours to start another.",
+  cloud_preparation_workspace_restricted: "A preparation VM keeps the settings it was created with.",
+  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud VMs running as your organization allows one person. Stop one of yours to start another.",
   // A server from before PRO-73 keeps these for owners and admins.
-  organization_admin_required: roleRefusedMessage("stop, resume, archive or delete a cloud workspace"),
-  forbidden: roleRefusedMessage("stop, resume, archive or delete a cloud workspace"),
+  organization_admin_required: roleRefusedMessage("stop, wake, archive or delete a cloud VM"),
+  forbidden: roleRefusedMessage("stop, wake, archive or delete a cloud VM"),
 };
 
 export function lifecycleErrorMessage(code: string): string {
@@ -324,7 +324,7 @@ export function deleteFailure(
   if (provider === BOAT && operation.errorCode === "cloud_provider_permission_denied") {
     return {
       // Boat's own code when it sent one; never a made-up one in its place.
-      text: `Boat refused to delete this workspace${operation.providerErrorCode ? ` (${operation.providerErrorCode})` : ""}: the connected key is not allowed to read or delete it. An owner or admin can connect a key with ${BOAT_DELETE_SCOPES} that covers all sandboxes in Settings, then press ${RETRY_DELETE}.`,
+      text: `Boat refused to delete this VM${operation.providerErrorCode ? ` (${operation.providerErrorCode})` : ""}: the connected key is not allowed to read or delete it. An owner or admin can connect a key with ${BOAT_DELETE_SCOPES} that covers all sandboxes in Settings, then press ${RETRY_DELETE}.`,
       retry: true,
     };
   }
@@ -463,7 +463,7 @@ export async function pushRepository(workspace: CloudWorkspace, repo: string, wi
     try {
       client = await waitCloudConnected(lease, withinMs, { stoppedIsError: true });
     } catch {
-      throw new Error("Couldn't reach the workspace to push. Open it and push from its Git view.");
+      throw new Error("Couldn't reach the VM to push. Open it and push from its Git view.");
     }
     try {
       await new RemoteGit(client, repo).push();
@@ -581,7 +581,7 @@ export function resetPurged(): void {
 }
 
 export function purgeNoticeTitle(notice: PurgeNotice): string {
-  const what = notice.name ? `“${notice.name}”` : "A cloud workspace";
+  const what = notice.name ? `“${notice.name}”` : "A cloud VM";
   return `${what} was permanently deleted`;
 }
 

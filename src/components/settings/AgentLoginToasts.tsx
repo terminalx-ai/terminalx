@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Download, KeyRound, RotateCw, UserRound, X } from "@/icons";
+import { Download, KeyRound, RotateCw, UserRound } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/cn";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { dismissAgentLoginNotice, restartAgentTabs, useAgentLoginNotices, type AgentLoginNotice } from "@/lib/agentLogins";
 import { errorMessage } from "@/lib/api";
 
@@ -27,21 +27,22 @@ function AgentLoginToast({ notice }: { notice: AgentLoginNotice }) {
       setRestarting(false);
     }
   };
-  return <div role="status" aria-label={notice.title} className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-popover p-3 text-sm text-card-foreground shadow-surface hairline animate-fade-in">
-    <Icon className={cn("mt-0.5 size-4 shrink-0", notice.kind === "removed" ? "text-muted-foreground" : "text-add")} />
-    <div className="min-w-0 flex-1">
-      <div className="font-medium">{notice.title}</div>
-      <div className="mt-0.5 text-xs text-muted-foreground">{notice.body}</div>
-      {count > 0 && <div className="mt-2.5 flex gap-2">
-        <Button size="xs" variant="outline" className="shrink-0 whitespace-nowrap" disabled={restarting} onClick={() => void restart()}>
+  return (
+    <CornerNotice
+      label={notice.title}
+      icon={Icon}
+      tone={notice.kind === "removed" ? "neutral" : "done"}
+      title={notice.title}
+      error={error}
+      busy={restarting}
+      onDismiss={() => dismissAgentLoginNotice(notice.id)}
+      actions={count > 0 && (
+        <Button size="sm" variant="secondary" disabled={restarting} onClick={() => void restart()}>
           {restarting ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />} Restart {count} {count === 1 ? "tab" : "tabs"}
         </Button>
-      </div>}
-      {error && <p role="alert" className="mt-1.5 text-xs text-destructive">{error}</p>}
-    </div>
-    <button type="button" aria-label="Dismiss" onClick={() => dismissAgentLoginNotice(notice.id)}
-      className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground">
-      <X className="size-3.5" />
-    </button>
-  </div>;
+      )}
+    >
+      {notice.body}
+    </CornerNotice>
+  );
 }

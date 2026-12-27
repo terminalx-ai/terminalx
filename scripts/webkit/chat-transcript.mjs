@@ -102,25 +102,37 @@ try {
     await chat.getByTestId('turn-fold').first().waitFor({ timeout: 120_000 });
     await page.evaluate(() => document.fonts.ready);
 
-    // The folded header shows a calm "Worked for <duration>" toggle with trailing chevron above the reply.
+    // The folded header shows a calm "Worked for <duration>" toggle, with what the turn did beside it and a trailing chevron above the reply.
     const fold = chat.getByTestId('turn-fold').first();
-    assert.equal((await fold.innerText()).trim(), 'Worked for 1m 12s', 'calm Worked for <duration> label');
+    assert.equal((await fold.innerText()).replace(/\s+/g, ' ').trim(), 'Worked for 1m 12s 2 files edited, 1 command', 'calm Worked for <duration> label, then what it did');
     assert.equal(await fold.locator('svg').last().evaluate((el) => el === el.parentElement.lastElementChild), true, 'chevron trails the label');
 
-    // The reader's bubble: hairline border, right-aligned, about 560 wide at most, its time inside.
+    // The reader's bubble: hairline border, right-aligned, about 560 wide at most; its time comes under it with the pointer.
     const bubble = chat.getByTestId('reader-message').first().locator('> div').first();
     const box = await bubble.boundingBox();
     const column = await chat.locator('> div').boundingBox();
     assert.ok(box.width <= 561 && Math.abs(box.x + box.width - (column.x + column.width - 24)) < 2, `bubble right-aligned and ≤ 560: ${JSON.stringify(box)}`);
     assert.notEqual(await bubble.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px');
-    assert.equal(await bubble.locator('time').count(), 1, 'time inside the bubble');
+    assert.equal(await bubble.locator('time').count(), 0, 'no time inside the bubble');
+    await bubble.hover();
+    const sentAt = chat.getByTestId('reader-message').first().getByTestId('prompt-relative-time');
+    await page.waitForFunction((el) => getComputedStyle(el.closest('[data-testid=prompt-hover-actions]')).opacity === '1', await sentAt.elementHandle());
+    assert.ok((await sentAt.innerText()).trim() && /\d{1,2}:\d{2}/.test(await sentAt.getAttribute('title')), 'the time under the bubble, in full in its tooltip');
+    const timeBox = await sentAt.boundingBox();
+    assert.ok(timeBox.y >= box.y + box.height - 1 && timeBox.x + timeBox.width <= box.x + box.width + 1, `the time stands under the bubble: ${JSON.stringify({ timeBox, box })}`);
     assert.equal(await chat.getByTestId('turn-divider').count(), 0, 'no day divider');
 
-    // The footer: quiet timestamp (without repeating Worked/duration), cache hit, tokens/s, copy and Second opinion.
+    // The footer: quiet timestamp (without repeating Worked/duration), copy and Second opinion. Cache hit and speed are a press on the time away.
     const footer = chat.getByTestId('turn-footer').first();
     const footerText = await footer.innerText();
     assert.ok(!footerText.includes('Worked'), 'no duplicate Worked label in footer');
-    assert.match(footerText, /cache hit 72%.*1[45] tok\/s.*Second opinion/s);
+    assert.match(footerText, /\d{1,2}:\d{2}.*Second opinion/s);
+    await footer.getByRole('button', { name: /^Turn details/ }).click();
+    const details = page.getByRole('dialog', { name: 'Turn details' });
+    await details.waitFor();
+    assert.match(await details.innerText(), /72%\s*cache hit\s*1[45]\/s\s*output tokens/);
+    await page.keyboard.press('Escape');
+    await details.waitFor({ state: 'detached' });
 
     // One error card with Retry for the failed turn; its error said once.
     assert.equal(await chat.getByText('Anthropic error: overloaded (529)', { exact: true }).count(), 1, 'error said once');
@@ -165,7 +177,7 @@ try {
     const fullTurnText = await chat.innerText();
     assert.ok(fullTurnText.indexOf("I'll read the card list") < fullTurnText.indexOf('Read'), 'intro stays above the steps');
     assert.match(order, /AskCards\.tsx\s*· 301 lines/);
-    assert.match(order, /Searched\s*\/tool_use_id\/\s*in src-tauri\/src\s*6 matches in 3 files/);
+    assert.match(order, /Searched\s*tool_use_id\s*in\s*src-tauri\/src\s*·\s*6 matches in 3 files/);
     assert.ok(!order.includes('Done. Permission cards'), 'the answer stays after the fold');
     for (const row of await body.getByTestId('tool-row').all()) {
       const r = await row.boundingBox();
@@ -176,7 +188,7 @@ try {
     assert.equal(await target.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'no chip behind the target');
     const counts = body.getByTestId('edit-counts');
     assert.deepEqual(await counts.allInnerTexts(), ['+3 −1', '+36']);
-    assert.equal(await counts.first().evaluate((el) => getComputedStyle(el).fontSize), '12px');
+    assert.equal(await counts.first().evaluate((el) => getComputedStyle(el).fontSize), '13px');
 
     // The edit's diff stays hidden behind a quiet "Show diff" toggle until clicked; once expanded, numbered, removed line first, no path header and no "ok".
     await body.getByTestId('tool-row').filter({ hasText: 'Edited' }).click();
@@ -226,8 +238,8 @@ try {
     // The reset dialog confirms undo and offers to revert file changes.
     await page.evaluate(() => window.draw({ reset: true }));
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('heading', { name: 'Confirm Undo' }).waitFor();
-    assert.match(await dialog.innerText(), /Confirming this undo action will make the following changes:/);
+    await dialog.getByRole('heading', { name: 'Undo this turn?' }).waitFor();
+    assert.match(await dialog.innerText(), /The chat goes back to this message, and these files with it:/);
     assert.match(await dialog.innerText(), /Revert file changes/);
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(shots, `${theme}-reset.png`), fullPage: false });

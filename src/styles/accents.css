@@ -6,6 +6,12 @@
  * Selecting "default" removes `data-accent`, letting each theme's own palette win.
  */
 
+/* A chosen accent also colours the main button; without one, that button is ink. */
+[data-theme][data-mode][data-accent] {
+  --primary: var(--accent);
+  --primary-foreground: var(--accent-fg);
+}
+
 [data-theme][data-mode="dark"][data-accent="amber"] {
   --accent: oklch(0.78 0.13 70);
   --accent-fg: oklch(0.2 0.03 70);

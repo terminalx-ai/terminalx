@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
@@ -7,25 +7,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { useRouter } from "expo-router";
 import {
-  Camera,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  ClipboardPaste,
   FileText,
   GitBranch,
   GitCommitVertical,
   GitPullRequest,
-  ImagePlus,
   Mic,
-  Paperclip,
   Square,
   X,
-  GitPullRequestCreate,
 } from "lucide-react-native";
-import { AutoPrSheet, autoPrActive, autoPrLabel } from "@mobile/ui/composer/AutoPrSheet";
+import { AutoPrSheet, autoPrActive } from "@mobile/ui/composer/AutoPrSheet";
 import type { AutoPrChoice, AutoPrView, AttachmentInput, NewSessionOptions, NewSessionProject } from "@mobile/data/host-api";
-import { autoPrPromise } from "@terminalx/portable/pipelineSummary";
+import { EFFORT_LABEL, PERMISSION_MODES } from "@terminalx/portable/agentSettings";
 import {
   agentDefaults,
   ALLOWED_NEW_SESSION_IMAGE_TYPES,
@@ -50,7 +42,10 @@ import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { BranchPrPickerSheet, type StartTargetTab } from "@mobile/ui/lifecycle/BranchPrPickerSheet";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { ProjectGlyph } from "@mobile/ui/ProjectGlyph";
-import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
+import { AgentMark } from "@mobile/ui/AgentMark";
+import { MenuSheet, type MenuItem } from "@mobile/ui/page";
+import { PickRow } from "@mobile/ui/PickRow";
+import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 import { useDictation } from "@mobile/ui/useDictation";
 import { Waveform } from "@mobile/ui/Waveform";
@@ -59,6 +54,9 @@ import { addPasteImageListener, type PastedImage } from "../../modules/paste-ima
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
 export interface StartedSession { sessionId: string; tabId: string; hostId: string; title: string }
+
+/** The rows of the form that open a sheet of choices. */
+type NewSessionPick = "project" | "workspace" | "start" | "agent" | "model" | "effort" | "permissions";
 
 interface InitialAttachmentItem extends AttachmentInput {
   id: string;
@@ -96,7 +94,13 @@ function projectHasGitTargets(project: NewSessionProject | null): boolean {
   return Boolean(project.defaultBranch || project.branches?.length || project.openPrs?.length);
 }
 
-/** Start a session on the Mac, opened over the page that asked for it. */
+/** A mode by the name every screen gives it; an older computer sends its own words for one. */
+const modeWords = (mode: { id: string; label: string } | undefined) => PERMISSION_MODES.find((known) => known.id === mode?.id)?.label ?? mode?.label ?? "";
+
+/**
+ * Start a session on the Mac, opened over the page that asked for it. What it should do comes first; where it runs
+ * and with what are rows under it, already set to what was used last, each opening its choices.
+ */
 export default function NewSessionScreen() {
   const router = useRouter();
   return <NewSessionForm onStarted={(params) => router.replace({ pathname: "/session/[sessionId]", params: { ...params } })} />;
@@ -115,7 +119,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   const [choices, setChoices] = useState<NewSessionChoices | null>(null);
   const [lifecycleSupported, setLifecycleSupported] = useState(false);
   const [loadingProjectTargets, setLoadingProjectTargets] = useState(false);
-  const [startTargetExpanded, setStartTargetExpanded] = useState(false);
+  const [pick, setPick] = useState<NewSessionPick | null>(null);
   const [pickerTab, setPickerTab] = useState<StartTargetTab | null>(null);
   const [attachedItems, setAttachedItems] = useState<InitialAttachmentItem[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -128,7 +132,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   const messageFocused = useRef(false);
   const beforeDictation = useRef("");
 
-  // OS Speech-to-Text Dictation (`useDictation` + `Waveform`) directly on the New Session form (PRO-629).
+  // OS speech-to-Text Dictation (`useDictation` + `Waveform`) directly on the New Session form (PRO-629).
   const dictation = useDictation((said) => {
     setChoices((prev) => {
       if (!prev) return prev;
@@ -529,257 +533,84 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
       return matched ? `PR #${matched.number} · ${matched.title}` : `Checkout PR #${startTarget.checkoutPr}`;
     }
     if (startTarget.kind === "branch") {
-      return `Branch: ${startTarget.checkoutBranch}`;
+      return startTarget.checkoutBranch ?? "An existing branch";
     }
     if (startTarget.kind === "baseRef") {
-      return `Base ref: ${startTarget.baseRef}`;
+      return startTarget.baseRef ?? "Another base";
     }
-    return project?.defaultBranch ? `New worktree from ${project.defaultBranch}` : "New worktree from default branch";
+    return project?.defaultBranch ?? "The default branch";
   })();
 
-  const startTargetDetail = (() => {
-    if (startTarget.kind === "pr") return "Checks out pull request into a new worktree";
-    if (startTarget.kind === "branch") return "Checks out existing branch into a new worktree";
-    if (startTarget.kind === "baseRef") return "Branches a new worktree from this ref";
-    return "Tap to choose base ref, existing branch, or open PR";
-  })();
+  const startButtonLabel = startTarget.kind === "pr" ? `Start session on PR #${startTarget.checkoutPr}` : "Start session";
 
-  const startButtonLabel = busy
-    ? "Starting…"
-    : startTarget.kind === "pr"
-      ? `Start session on PR #${startTarget.checkoutPr}`
-      : "Start session";
+  const accentSoft = palette.selected;
+  const accentBorder = palette.border;
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.selected;
-  const accentBorder = paletteTint(palette.accent, "57") ?? palette.border;
-
-  const choice = (key: string, label: string, selected: boolean, onPress: () => void, detail?: string, disabled?: boolean, leading?: ReactNode) => (
-    <Pressable
-      key={key}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityHint={detail}
-      accessibilityState={{ selected, disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={[styles.choice, { backgroundColor: selected ? palette.selected : palette.raised, opacity: disabled ? 0.5 : 1 }]}
-    >
-      {leading}
-      <View style={styles.flex}>
-        <Text style={[styles.choiceLabel, { color: palette.ink }]}>{label}</Text>
-        {detail ? <Text style={[styles.detail, { color: palette.muted }]}>{detail}</Text> : null}
-      </View>
-      {selected ? <Check size={17} color={palette.accent} /> : null}
-    </Pressable>
-  );
+  const where1 = where && "projectId" in where ? where : null;
+  const starting = choices.where && "projectId" in choices.where && choices.where.useWorktree;
+  const modeName = modeWords(options.modes.find((mode) => mode.id === choices.mode));
+  // One sheet at a time, each the choices of the row that opened it.
+  const sheets: Record<NewSessionPick, { title: string; items: MenuItem[] }> = {
+    project: {
+      title: "Project",
+      items: [
+        ...options.projects.map((candidate): MenuItem => ({
+          id: candidate.id,
+          label: candidate.name,
+          detail: candidate.git ? undefined : "Folder",
+          selected: project?.id === candidate.id,
+          icon: () => <ProjectGlyph project={candidate} />,
+          onPress: () => selectWhere({ projectId: candidate.id, useWorktree: candidate.git }),
+        })),
+        { id: "quick", label: "Quick chat", detail: "No project", selected: !!where && "quick" in where, onPress: () => selectWhere({ quick: true }) },
+      ],
+    },
+    workspace: {
+      title: "Works in",
+      items: where1 ? [
+        { id: "worktree", label: "New worktree", detail: "A branch of its own", selected: where1.useWorktree, onPress: () => selectWhere({ ...where1, useWorktree: true }) },
+        { id: "main", label: "On the checkout", detail: "Works in the project's folder", selected: !where1.useWorktree, onPress: () => selectWhere({ ...where1, useWorktree: false }) },
+      ] : [],
+    },
+    start: {
+      title: "Starts from",
+      items: [
+        { id: "default", testID: "reset-start-target", label: "The default branch", selected: startTarget.kind === "default", onPress: () => selectStartTarget({ kind: "default" }) },
+        { id: "base", testID: "pick-base-ref", label: "Another base", detail: "A new branch from a branch, tag or commit", selected: startTarget.kind === "baseRef", icon: (color) => <GitCommitVertical size={18} color={color} />, onPress: () => setPickerTab("baseRef") },
+        { id: "branch", testID: "pick-existing-branch", label: "An existing branch", detail: "Continues on it", selected: startTarget.kind === "branch", icon: (color) => <GitBranch size={18} color={color} />, onPress: () => setPickerTab("branch") },
+        { id: "pr", testID: "pick-checkout-pr", label: "A pull request", detail: "Continues on its branch", selected: startTarget.kind === "pr", icon: (color) => <GitPullRequest size={18} color={color} />, onPress: () => setPickerTab("pr") },
+      ],
+    },
+    agent: {
+      title: "Agent",
+      items: options.agents.map((candidate) => ({
+        id: candidate.id,
+        label: candidate.name,
+        detail: candidate.available ? undefined : `Not installed · ${candidate.installHint || "install it with its setup guide"}`,
+        disabled: !candidate.available,
+        selected: candidate.id === choices.agent,
+        icon: (color) => <AgentMark id={candidate.id} size={18} color={color} />,
+        onPress: () => change(agentDefaults(candidate)),
+      })),
+    },
+    model: {
+      title: "Model",
+      items: (agent?.models ?? []).map((candidate) => ({ id: candidate.id, label: candidate.label, selected: candidate.id === choices.model, onPress: () => { if (agent) setChoices(chooseModel(choices, agent, candidate.id)); } })),
+    },
+    effort: {
+      title: "Effort",
+      items: (model?.efforts ?? []).map((effort) => ({ id: effort, label: EFFORT_LABEL[effort] ?? effort, selected: effort === choices.effort, onPress: () => change({ effort }) })),
+    },
+    permissions: {
+      title: "Permissions",
+      items: options.modes.map((mode) => ({ id: mode.id, label: modeWords(mode), detail: PERMISSION_MODES.find((known) => known.id === mode.id)?.hint, selected: mode.id === choices.mode, onPress: () => change({ mode: mode.id }) })),
+    },
+  };
 
   return (
     <KeyboardAvoidingView style={[styles.flex, { backgroundColor: palette.page }]} behavior={keyboardAvoidingBehavior()} keyboardVerticalOffset={title ? 0 : insets.top + 44}>
       <Screen title={title}>
-        <SectionTitle>Where</SectionTitle>
-        <Card style={styles.group}>
-          {options.projects.map((candidate) =>
-            choice(
-              candidate.id,
-              candidate.name,
-              project?.id === candidate.id,
-              () => selectWhere({ projectId: candidate.id, useWorktree: candidate.git }),
-              candidate.git ? undefined : "Folder",
-              undefined,
-              <ProjectGlyph project={candidate} />,
-            ),
-          )}
-          {choice("quick", "Quick chat", !!where && "quick" in where, () => selectWhere({ quick: true }), "No project")}
-        </Card>
-        {project?.git && where && "projectId" in where ? (
-          <Card style={styles.group}>
-            {choice("worktree", "New worktree", where.useWorktree, () => selectWhere({ ...where, useWorktree: true }), "A branch of its own")}
-            {choice("main", "On the checkout", !where.useWorktree, () => selectWhere({ ...where, useWorktree: false }), "Works in the project's folder")}
-          </Card>
-        ) : null}
-        {autoPrView && project?.git ? (
-          <Card style={styles.group}>
-            <Pressable testID="new-session-auto-pr" accessibilityRole="button" accessibilityLabel={autoPrLabel(autoPrView)} onPress={() => setAutoPrOpen(true)} style={styles.autoPr}>
-              <GitPullRequestCreate size={18} color={autoPrActive(autoPrView) ? palette.accent : palette.muted} />
-              <View style={styles.autoPrWords}>
-                <Text style={[styles.autoPrName, { color: palette.ink }]}>Auto PR</Text>
-                <Text style={[styles.autoPrAbout, { color: palette.muted }]}>{autoPrView.unavailable ?? autoPrPromise(autoPrView.autoMerge && !autoPrView.mergeLocked, "button")}</Text>
-              </View>
-              <Text style={[styles.autoPrAbout, { color: palette.muted }]}>{autoPrActive(autoPrView) ? "On" : "Off"}</Text>
-            </Pressable>
-          </Card>
-        ) : null}
-        <AutoPrSheet visible={autoPrOpen} view={autoPrView} canChange from="firstCommit" onChange={(set) => setAutoPrChoice((was) => ({ ...was, ...set }))} onClose={() => setAutoPrOpen(false)} />
-
-        {/* Collapsible Git Starting Point picker (PRO-629, 29.04) */}
-        {showStartTarget && project ? (
-          <>
-            <SectionTitle>Start target</SectionTitle>
-            <Card testID="start-target-card" style={styles.group}>
-              <Pressable
-                testID="start-target-toggle"
-                accessibilityRole="button"
-                accessibilityLabel="Start target"
-                accessibilityState={{ expanded: startTargetExpanded }}
-                onPress={() => setStartTargetExpanded((prev) => !prev)}
-                style={[styles.choice, { backgroundColor: startTarget.kind !== "default" ? palette.selected : palette.raised }]}
-              >
-                {startTarget.kind === "pr" ? (
-                  <GitPullRequest size={17} color={palette.success} />
-                ) : startTarget.kind === "branch" ? (
-                  <GitBranch size={17} color={palette.info} />
-                ) : (
-                  <GitCommitVertical size={17} color={palette.accent} />
-                )}
-                <View style={styles.flex}>
-                  <Text numberOfLines={1} style={[styles.choiceLabel, { color: palette.ink }]}>
-                    {startTargetLabel}
-                  </Text>
-                  <Text numberOfLines={1} style={[styles.detail, { color: palette.muted }]}>
-                    {startTargetDetail}
-                  </Text>
-                </View>
-                {startTargetExpanded ? (
-                  <ChevronUp size={17} color={palette.muted} />
-                ) : (
-                  <ChevronDown size={17} color={palette.muted} />
-                )}
-              </Pressable>
-
-              {startTargetExpanded ? (
-                <View testID="start-target-options" style={styles.targetActions}>
-                  <Pressable
-                    testID="pick-base-ref"
-                    accessibilityRole="button"
-                    accessibilityLabel="New worktree from base ref"
-                    onPress={() => setPickerTab("baseRef")}
-                    style={[
-                      styles.targetPill,
-                      {
-                        backgroundColor: startTarget.kind === "baseRef" ? palette.selected : palette.raised,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                  >
-                    <GitCommitVertical size={14} color={palette.accent} />
-                    <Text style={[styles.targetPillText, { color: palette.ink }]}>New worktree from base ref</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="pick-existing-branch"
-                    accessibilityRole="button"
-                    accessibilityLabel="Existing branch"
-                    onPress={() => setPickerTab("branch")}
-                    style={[
-                      styles.targetPill,
-                      {
-                        backgroundColor: startTarget.kind === "branch" ? palette.selected : palette.raised,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                  >
-                    <GitBranch size={14} color={palette.info} />
-                    <Text style={[styles.targetPillText, { color: palette.ink }]}>Existing branch</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="pick-checkout-pr"
-                    accessibilityRole="button"
-                    accessibilityLabel="Checkout PR"
-                    onPress={() => setPickerTab("pr")}
-                    style={[
-                      styles.targetPill,
-                      {
-                        backgroundColor: startTarget.kind === "pr" ? palette.selected : palette.raised,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                  >
-                    <GitPullRequest size={14} color={palette.success} />
-                    <Text style={[styles.targetPillText, { color: palette.ink }]}>Checkout PR</Text>
-                  </Pressable>
-                  {startTarget.kind !== "default" ? (
-                    <Pressable
-                      testID="reset-start-target"
-                      accessibilityRole="button"
-                      accessibilityLabel="Reset start target"
-                      onPress={() => selectStartTarget({ kind: "default" })}
-                      style={[styles.targetPill, { backgroundColor: palette.raised, borderColor: palette.border }]}
-                    >
-                      <X size={13} color={palette.muted} />
-                      <Text style={[styles.targetPillText, { color: palette.muted }]}>Reset</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              ) : null}
-            </Card>
-          </>
-        ) : null}
-
-        <SectionTitle>Agent</SectionTitle>
-        <Card style={styles.group}>
-          {options.agents.map((candidate) =>
-            choice(
-              candidate.id,
-              candidate.name,
-              candidate.id === choices.agent,
-              () => change(agentDefaults(candidate)),
-              candidate.available ? undefined : `Not installed · ${candidate.installHint || "install it with its setup guide"}`,
-              !candidate.available,
-            ),
-          )}
-        </Card>
-        {agent && agent.models.length ? (
-          <>
-            <SectionTitle>Model</SectionTitle>
-            <Card style={styles.group}>
-              {agent.models.map((candidate) =>
-                choice(candidate.id, candidate.label, candidate.id === choices.model, () => setChoices(chooseModel(choices, agent, candidate.id))),
-              )}
-            </Card>
-          </>
-        ) : null}
-        <AccountChoices agent={agent} choices={choices} onChange={change} />
-        {agent?.effort && model && model.efforts.length ? (
-          <>
-            <SectionTitle>Effort</SectionTitle>
-            <Card style={styles.row}>
-              {model.efforts.map((effort) => (
-                <Pressable
-                  key={effort}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: effort === choices.effort }}
-                  onPress={() => change({ effort })}
-                  style={[styles.pill, { backgroundColor: effort === choices.effort ? palette.selected : palette.raised }]}
-                >
-                  <Text style={[styles.choiceLabel, { color: palette.ink }]}>{effort}</Text>
-                </Pressable>
-              ))}
-            </Card>
-          </>
-        ) : null}
-        {agent?.permissionModes !== false ? (
-          <>
-            <SectionTitle>Permissions</SectionTitle>
-            <Card style={styles.group}>
-              {options.modes.map((mode) => choice(mode.id, mode.label, mode.id === choices.mode, () => change({ mode: mode.id })))}
-            </Card>
-          </>
-        ) : null}
-        {agent?.id === "codex" && options.nativeCodex ? (
-          <Text style={[styles.detail, styles.note, { color: palette.muted }]}>
-            Native Codex is on for {words.this}: unless you choose Ask every time, the session connects to Codex directly.
-          </Text>
-        ) : null}
-
-        <SectionTitle>First message</SectionTitle>
         <Card style={styles.block}>
-          <TextInput
-            accessibilityLabel="Session title"
-            value={choices.title}
-            onChangeText={(nextTitle) => change({ title: nextTitle })}
-            placeholder="Title (optional)"
-            placeholderTextColor={palette.faint}
-            style={[styles.input, { color: palette.ink, borderColor: palette.border }]}
-          />
           <TextInput
             accessibilityLabel="First message"
             value={choices.text}
@@ -792,7 +623,16 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
             placeholder={dictation.listening ? "Listening…" : "What should the agent do?"}
             placeholderTextColor={palette.faint}
             multiline
-            style={[styles.input, styles.message, { color: palette.ink, borderColor: palette.border }]}
+            style={[styles.input, styles.message, { color: palette.ink }]}
+          />
+
+          <TextInput
+            accessibilityLabel="Session title"
+            value={choices.title}
+            onChangeText={(nextTitle) => change({ title: nextTitle })}
+            placeholder="Name it (optional)"
+            placeholderTextColor={palette.faint}
+            style={[styles.input, { color: palette.ink }]}
           />
 
           {/* Attached initial photos & files strip (PRO-629, 29.04) */}
@@ -802,7 +642,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
                 <View
                   key={item.id}
                   testID={`attachment-chip-${item.id}`}
-                  style={[styles.attachmentChip, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                  style={[styles.attachmentChip]}
                 >
                   {item.kind === "image" && item.uri ? (
                     <Image source={{ uri: item.uri }} accessibilityLabel={item.name ?? "Attached photo"} style={styles.attachmentThumb} />
@@ -854,7 +694,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
                 {dictation.error}
               </Text>
               {/settings|microphone|permission/i.test(dictation.error) ? (
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="new-session-dictation-settings"
                   accessibilityRole="button"
                   accessibilityLabel="Open Settings"
@@ -878,19 +718,19 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
           {/* Initial Attachments & Live OS Dictation Bar (PRO-629 / PRO-642 · 42.02b) */}
           {dictation.listening ? (
             <View testID="new-session-dictation-bar" style={[styles.toolbar, { borderTopColor: palette.border }]}>
-              <Pressable
+              <Pressable hitSlop={5}
                 accessibilityRole="button"
                 accessibilityLabel="Cancel dictation"
                 onPress={cancelDictation}
-                style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: "transparent" }]}
               >
                 <X size={16} color={palette.ink} />
               </Pressable>
-              <View style={[styles.liveDictationBadge, { backgroundColor: paletteTint(palette.danger, "24") ?? palette.raised }]}>
+              <View style={[styles.liveDictationBadge]}>
                 <Text style={[styles.liveDictationText, { color: palette.danger }]}>Listening</Text>
               </View>
               <Waveform levels={dictation.levels} height={26} />
-              <Pressable
+              <Pressable hitSlop={5}
                 accessibilityRole="button"
                 accessibilityLabel="Stop dictation"
                 onPress={dictation.stop}
@@ -903,53 +743,49 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
           ) : (
             <View testID="new-session-composer-bar" style={[styles.toolbar, { borderTopColor: palette.border }]}>
               <View style={styles.attachButtons}>
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="attach-photo-library"
                   accessibilityRole="button"
-                  accessibilityLabel="Photo Library"
+                  accessibilityLabel="Photo library"
                   disabled={busy}
                   onPress={() => { void pickPhotoLibrary(); }}
-                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: "transparent" }]}
                 >
-                  <ImagePlus size={14} color={palette.muted} />
                   <Text style={[styles.toolLabel, { color: palette.ink }]}>Photo</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="attach-take-photo"
                   accessibilityRole="button"
-                  accessibilityLabel="Take Photo"
+                  accessibilityLabel="Take photo"
                   disabled={busy}
                   onPress={() => { void takePhoto(); }}
-                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: "transparent" }]}
                 >
-                  <Camera size={14} color={palette.muted} />
                   <Text style={[styles.toolLabel, { color: palette.ink }]}>Camera</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="attach-choose-file"
                   accessibilityRole="button"
-                  accessibilityLabel="Choose File"
+                  accessibilityLabel="Choose file"
                   disabled={busy}
                   onPress={() => { void pickFiles(); }}
-                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: "transparent" }]}
                 >
-                  <Paperclip size={14} color={palette.muted} />
                   <Text style={[styles.toolLabel, { color: palette.ink }]}>File</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="attach-paste-image"
                   accessibilityRole="button"
-                  accessibilityLabel="Paste Image"
+                  accessibilityLabel="Paste image"
                   disabled={busy}
                   onPress={() => { void pasteClipboard(); }}
-                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                  style={[styles.toolBtn, { backgroundColor: palette.raised, borderColor: "transparent" }]}
                 >
-                  <ClipboardPaste size={14} color={palette.muted} />
                   <Text style={[styles.toolLabel, { color: palette.ink }]}>Paste</Text>
                 </Pressable>
               </View>
               {dictation.available ? (
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="new-session-dictate"
                   accessibilityRole="button"
                   accessibilityLabel="Dictate"
@@ -957,16 +793,37 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
                   onPress={() => { void beginDictation(); }}
                   style={[styles.dictatePill, { backgroundColor: accentSoft, borderColor: accentBorder }]}
                 >
-                  <Mic size={14} color={palette.accent} />
-                  <Text style={[styles.dictateLabel, { color: palette.accent }]}>Dictate</Text>
+                  <Mic size={16} color={palette.ink} />
                 </Pressable>
               ) : null}
             </View>
           )}
         </Card>
 
+        <Card>
+          <PickRow first testID="new-session-project" label="Project" value={project?.name ?? "Quick chat"} onPress={() => setPick("project")} />
+          {project?.git && where1 ? <PickRow testID="new-session-workspace" label="Works in" value={where1.useWorktree ? "New worktree" : "On the checkout"} onPress={() => setPick("workspace")} /> : null}
+          {showStartTarget && project && starting ? <PickRow testID="start-target-toggle" label="Starts from" value={startTargetLabel} onPress={() => setPick("start")} /> : null}
+          {autoPrView && project?.git ? <PickRow testID="new-session-auto-pr" label="Auto PR" value={autoPrActive(autoPrView) ? "On" : "Off"} onPress={() => setAutoPrOpen(true)} /> : null}
+        </Card>
+        <AutoPrSheet visible={autoPrOpen} view={autoPrView} canChange from="firstCommit" onChange={(set) => setAutoPrChoice((was) => ({ ...was, ...set }))} onClose={() => setAutoPrOpen(false)} />
+
+        <Card>
+          <PickRow first testID="new-session-agent" label="Agent" value={agent?.name ?? "Choose"} onPress={() => setPick("agent")} />
+          {agent?.models.length ? <PickRow testID="new-session-model" label="Model" value={model?.label ?? "Default"} onPress={() => setPick("model")} /> : null}
+          {agent?.effort && model?.efforts.length ? <PickRow testID="new-session-effort" label="Effort" value={choices.effort ? EFFORT_LABEL[choices.effort] ?? choices.effort : "Default"} onPress={() => setPick("effort")} /> : null}
+          {agent?.permissionModes !== false ? <PickRow testID="new-session-permissions" label="Permissions" value={modeName} onPress={() => setPick("permissions")} /> : null}
+        </Card>
+        <AccountChoices agent={agent} choices={choices} onChange={change} />
+        {agent?.id === "codex" && options.nativeCodex ? (
+          <Text style={[styles.detail, styles.note, { color: palette.muted }]}>
+            Native Codex is on for {words.this}: unless you choose Ask every time, the session connects to Codex directly.
+          </Text>
+        ) : null}
+        <MenuSheet testID="new-session-pick" visible={pick !== null} title={pick ? sheets[pick].title : ""} groups={pick ? [{ id: pick, items: sheets[pick].items }] : []} onClose={() => setPick(null)} />
+
         {error ? <Text accessibilityRole="alert" style={[styles.detail, styles.note, { color: palette.danger }]}>{error}</Text> : null}
-        <Button label={startButtonLabel} disabled={!!reason || busy} onPress={() => void start()} />
+        <Button label={startButtonLabel} busy={busy} disabled={!!reason} onPress={() => void start()} />
         {reason && choices.text.trim() ? <Text style={[styles.detail, styles.note, { color: palette.muted }]}>{reason}</Text> : null}
       </Screen>
 
@@ -990,50 +847,22 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
 }
 
 const styles = StyleSheet.create({
-  autoPr: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
-  autoPrWords: { flex: 1, gap: 2 },
-  autoPrName: { fontSize: 15, fontWeight: "600" },
-  autoPrAbout: { fontSize: 13 },
   flex: { flex: 1 },
-  group: { padding: 6, gap: 4 },
-  row: { padding: 8, flexDirection: "row", flexWrap: "wrap", gap: 8 },
   block: { padding: 12, gap: 10 },
-  choice: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 10 },
-  choiceLabel: { fontSize: 15, fontWeight: "600" },
-  pill: { minHeight: 44, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, justifyContent: "center" },
   detail: { fontSize: 13, lineHeight: 18 },
   note: { paddingHorizontal: 4 },
-  input: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, fontSize: 16 },
-  message: { minHeight: 120, paddingTop: 10, textAlignVertical: "top" },
-  targetActions: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 4, paddingTop: 4, paddingBottom: 2 },
-  targetPill: {
-    minHeight: 34,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 9,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  targetPillText: { fontSize: 12.5, fontWeight: "600" },
+  input: { minHeight: 40, paddingHorizontal: 2, fontSize: 16 },
+  message: { minHeight: 112, paddingTop: 6, textAlignVertical: "top" },
   attachmentsStrip: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  attachmentChip: {
-    flexDirection: "row",
+  attachmentChip: { flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingLeft: 6,
-    paddingRight: 8,
-    paddingVertical: 6,
-    borderRadius: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: "100%",
-  },
-  attachmentThumb: { width: 32, height: 32, borderRadius: 7 },
-  attachmentIconBox: { width: 32, height: 32, borderRadius: 7, alignItems: "center", justifyContent: "center" },
+    maxWidth: "100%" },
+  attachmentThumb: { width: 32, height: 32, borderRadius: 8 },
+  attachmentIconBox: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
   attachmentCopy: { maxWidth: 130, gap: 1 },
   attachmentName: { fontSize: 12, fontWeight: "600" },
-  attachmentSize: { fontSize: 10.5, fontVariant: ["tabular-nums"] },
+  attachmentSize: { fontSize: 12, fontVariant: ["tabular-nums"] },
   mono: { fontFamily: MONO },
   removeChip: { width: 20, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   toolbar: {
@@ -1050,24 +879,23 @@ const styles = StyleSheet.create({
     minHeight: 34,
     paddingHorizontal: 9,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
-  toolLabel: { fontSize: 12.5, fontWeight: "500" },
+  toolLabel: { fontSize: 13, fontWeight: "500" },
   dictatePill: {
     minHeight: 34,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
   },
-  dictateLabel: { fontSize: 12.5, fontWeight: "600" },
   dictationErrorRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1077,10 +905,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  liveDictationBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  liveDictationText: { fontSize: 11, fontWeight: "700" },
+  liveDictationBadge: {  },
+  liveDictationText: { fontSize: 12, fontWeight: "600" },
 });

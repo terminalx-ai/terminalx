@@ -20,7 +20,7 @@ beforeEach(() => { vi.clearAllMocks(); m.client = {}; m.generation = 1; m.status
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 it("hides the production entrypoint under the native activation hold", async () => {
   render(<CloudWorkspaceDetails item={item} />);
-  expect(screen.queryByRole("button", { name: "Workspace details" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "VM details" })).toBeNull();
   expect(m.details).not.toHaveBeenCalled(); expect(m.resources).not.toHaveBeenCalled();
 });
 it("renders original pinned metadata and unavailable CPU/disk, and safely falls back when clipboard fails", async () => {
@@ -34,7 +34,7 @@ it("renders original pinned metadata and unavailable CPU/disk, and safely falls 
   fireEvent.click(screen.getByRole("button", { name: "Copy machine ID" }));
   expect(await screen.findByLabelText("Text to copy")).toHaveProperty("value", "machine");
   expect(screen.queryByText("Copied machine ID")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Copy workspace info" }));
+  fireEvent.click(screen.getByRole("button", { name: "Copy VM info" }));
   await waitFor(() => expect((screen.getByLabelText("Text to copy") as HTMLTextAreaElement).value).toContain("Runtime SHA256: artifact-sha"));
   expect(m.copy).toHaveBeenCalledTimes(2);
 });
@@ -183,7 +183,7 @@ it.each([false, true])("uses the real native-first clipboard helper with browser
 it("mounts metadata/resources only while the fixture-enabled popover is open", async () => {
   m.status.phase2Readiness = { org: ["cloud.workspaces.restart-details.v1"] };
   render(<CloudWorkspaceDetails item={item} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Workspace details" }));
+  fireEvent.click(await screen.findByRole("button", { name: "VM details" }));
   await screen.findByText("artifact-sha");
   expect(m.details).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(m.resources).toHaveBeenCalledTimes(1));

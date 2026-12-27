@@ -177,22 +177,22 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
-    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="group/tray mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
+    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="group/tray mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs" data-held-tray="">
     <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="shrink-0 text-xs font-medium text-foreground/90">Queued Messages</span>
+        <span className="shrink-0 text-xs font-medium text-foreground/90">Queued messages</span>
         <span
           data-testid="held-count"
-          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-veil-strong px-1.5 text-2xs font-medium tabular-nums text-muted-foreground"
+          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-[8px] bg-veil-strong px-1.5 text-2xs font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
         {queue.paused ? (
           <span
-            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-pill-waiting-bg px-2 text-2xs font-medium text-pill-waiting-fg"
+            className="inline-flex h-5 shrink-0 items-center gap-1 text-xs text-warning"
             data-testid="held-paused"
           >
-            <Pause aria-hidden className="size-2.5" />Paused
+            <Pause aria-hidden className="size-3" />Paused
           </span>
         ) : (
           <span className="min-w-0 truncate text-xs text-muted-foreground/80">
@@ -281,7 +281,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             {attachment.image ? <Image aria-hidden className="size-3 shrink-0" /> : <FileText aria-hidden className="size-3 shrink-0" />}
             <span className="truncate">{attachment.name}</span>
           </span>)}
-          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-pill-waiting-bg px-1.5 text-2xs text-pill-waiting-fg" data-testid="held-moved-back">
+          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-pill-waiting-bg px-1.5 text-2xs text-pill-waiting-fg" data-testid="held-moved-back">
             <Undo2 aria-hidden className="size-2.5" />moved back
           </span>}
           <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">

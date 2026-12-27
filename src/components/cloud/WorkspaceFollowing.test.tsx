@@ -26,7 +26,7 @@ beforeEach(() => {
   incoming.notices = [];
   f.rosterState = { roster: null, loading: false, error: null };
   f.status = { state: "signed-in", context: { account: "account", scope: "org", revision: "1" }, identity: { name: "Me", email: "me@example.test", organization: "Team", organizationId: "org" }, organizations: [{ id: "org", name: "Team", role: "admin" }] } as AccountStatus;
-  item = { workspace: { id: "workspace", orgId: "org", name: "Workspace", createdBy: "me", state: "suspended", accessMode: "organization" }, latestOperation: null, following: false } as CloudWorkspaceListItem;
+  item = { workspace: { id: "workspace", orgId: "org", name: "VM", createdBy: "me", state: "suspended", accessMode: "organization" }, latestOperation: null, following: false } as CloudWorkspaceListItem;
   f.catalog = { viewerUserId: "me", orgs: { org: { source: "live", error: null, workspaces: [item] } } } as unknown as CloudCatalogState;
   f.status.phase2Readiness = { org: ["team.follow-reassign.v1"] };
   f.roster.mockResolvedValue([{ userId: "me", displayName: "Me", email: "me@example.test", role: "admin" }, { userId: "target", displayName: "Target", email: "target@example.test", role: "member" }]);
@@ -101,7 +101,7 @@ describe("Follow in a workspace's menu", () => {
     const view = render(menu());
     fireEvent.click(screen.getByRole("menuitem", { name: "Follow" }));
     view.unmount();
-    await waitFor(() => expect(getErrorToasts().map((toast) => [toast.title, toast.action])).toEqual([["Couldn't follow the workspace", "Workspace preferences are currently unavailable"]]));
+    await waitFor(() => expect(getErrorToasts().map((toast) => [toast.title, toast.action])).toEqual([["Couldn't follow the VM", "VM preferences are currently unavailable"]]));
   });
 
   it("is not offered while the feature is held, or where the list is not live", () => {
@@ -179,12 +179,12 @@ it("does not offer the picker when the readiness key belongs to another organiza
 
 it("renders authorized incoming notices with Events enabled and Follow/Reassign held", () => {
   f.status.phase2Readiness = { org: ["team.events.v1"], other: ["team.follow-reassign.v1"] };
-  incoming.notices = [{ id: "1", organizationId: "org", workspaceId: "workspace", name: "Workspace", actorId: "sender", previousOwnerId: "sender", note: "Away until Monday" }];
+  incoming.notices = [{ id: "1", organizationId: "org", workspaceId: "workspace", name: "VM", actorId: "sender", previousOwnerId: "sender", note: "Away until Monday" }];
   const view = render(<WorkspaceReassignedNotices />);
 
-  expect(screen.getByRole("status").textContent).toContain("Sender reassigned to you Workspace");
+  expect(screen.getByRole("status").textContent).toContain("Sender reassigned to you VM");
   expect(screen.getByText("Away until Monday")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Open workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open VM" }));
   expect(incoming.open).toHaveBeenCalledWith("cloud:org:workspace");
   fireEvent.click(screen.getByRole("button", { name: "Dismiss reassignment" }));
   expect(incoming.dismiss).toHaveBeenCalledWith("1");

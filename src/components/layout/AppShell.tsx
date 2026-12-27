@@ -36,7 +36,7 @@ import { closeQuickSetup, openQuickSetup, useQuickSetupOpen } from "@/lib/quickS
 
 const NewSessionView = lazy(() => import("@/components/session/NewSessionView").then((m) => ({ default: m.NewSessionView })));
 const IntroScreen = lazy(() => import("@/components/start/IntroScreen").then((m) => ({ default: m.IntroScreen })));
-const QuickSetupFlow = lazy(() => import("@/components/start/QuickSetupFlow").then((m) => ({ default: m.QuickSetupFlow })));
+const SetupGuideDialog = lazy(() => import("@/components/start/SetupGuide").then((m) => ({ default: m.SetupGuideDialog })));
 const PlansView = lazy(() => import("@/components/account/PlansView").then((m) => ({ default: m.PlansView })));
 import { cn } from "@/lib/cn";
 import { isCloudKey, isLocalKey, isMachineKey, machineKeyKind } from "@/types/target";
@@ -63,6 +63,7 @@ import { MergedCleanupNotices } from "@/components/ui/MergedCleanupNotices";
 import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { Toasts } from "@/components/ui/Toasts";
 import { NoticeColumn } from "@/components/ui/NoticeColumn";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { InviteWelcome } from "@/components/invites/InviteWelcome";
 import { InviteNotices } from "@/components/invites/InviteNotices";
 import { openInvite, registerInviteLeaveGuard, useInvites, watchInvites } from "@/lib/myInvites";
@@ -93,7 +94,7 @@ import { bootBotPause, noteBotsForPause, noteSessionsForPause, shutBotPause } fr
 import { bootBotItems, noteBotSessions, shutBotItems } from "@/lib/botItems";
 import { botViewFor } from "@/lib/botChats";
 import { useStayOnBot } from "@/components/bots/useStayOnBot";
-import { closeNewBotModal, setGlobalNewBotModalHost, showBotsTeam, showHireBot, useLeaveBotsWhenOff, useNewBotModal } from "@/lib/botsPage";
+import { closeNewBotModal, setGlobalNewBotModalHost, showBotsTeam, useLeaveBotsWhenOff, useNewBotModal } from "@/lib/botsPage";
 import { bootIssuePipelines } from "@/lib/issuePipeline";
 import { PanelPresence } from "./PanelPresence";
 import { bootAccount } from "@/lib/account";
@@ -130,7 +131,7 @@ import { useNavigationShortcuts } from "@/lib/useNavigationShortcuts";
 import { isMac } from "@/lib/platform";
 // Loaded with the shell, not lazily: a lazy bar would hold its row while it loads, then drop it when it has nothing to show,
 // moving the sidebar footer and every column's bottom edge.
-import { StatusBar } from "@/components/layout/StatusBar";
+import { SidebarStatus, StatusBar } from "@/components/layout/StatusBar";
 
 const CloudWorkspaceMain = lazy(() => import("@/components/cloud/CloudWorkspaceMain").then((module) => ({ default: module.CloudWorkspaceMain })));
 const CloudVmsView = lazy(() => import("@/components/cloud/CloudVmsView").then((module) => ({ default: module.CloudVmsView })));
@@ -178,8 +179,8 @@ const ImageViewerHost = lazy(() => import("@/components/ui/ImageViewer").then((m
 const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 bg-transparent" />;
-const viewFallback = <div className="flex min-h-0 flex-1 select-none items-center justify-center text-xs tracking-tight text-faint">Loading view…</div>;
-const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim) text-xs tracking-tight text-faint">Loading view…</div>;
+const viewFallback = <div className="tx-late flex min-h-0 flex-1 select-none items-center justify-center text-xs text-faint">Loading…</div>;
+const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-(--scrim)"><span className="tx-late text-xs text-faint">Loading…</span></div>;
 
 /**
  * The main slot: as tall as the window row it sits in and never taller. What
@@ -339,9 +340,9 @@ export function AppShell() {
     setSettingsOpen(true);
     setSettingsRequest((count) => count + 1);
   }), [canLeave]);
-  // "Add your own templates in Settings › Project templates", from Create a project.
+  // "Add your own templates in Settings → Project templates", from Create a project.
   useEffect(() => onTemplateSettingsRequest(() => openSettings("projects.templates")), [openSettings]);
-  // The empty model picker's way out: Settings › Agents, where the agent's sign-in is checked.
+  // The empty model picker's way out: Settings → Agents, where the agent's sign-in is checked.
   useEffect(() => onAgentSettingsRequest(() => openSettings("agents")), [openSettings]);
   const openAccountSettings = useCallback(() => {
     if (!canLeave()) return;
@@ -452,7 +453,7 @@ export function AppShell() {
   // Every paired machine stays attached while the window is open (PRO-345). With none paired this reads
   // the empty list and connects to nothing (PRO-360).
   const experimentalSwitches = useExperimentalSettings();
-  // Bots (PRO-466) are read and listened for only while Settings → Experimental → Bots is on.
+  // Bots (PRO-466) are read and listened for only while Settings → Bots is on.
   const newBotModal = useNewBotModal();
   useEffect(() => {
     setGlobalNewBotModalHost(true);
@@ -643,6 +644,8 @@ export function AppShell() {
                   onOpenPortfolio={showPortfolio}
                   onOpenAutomations={showAutomations}
                   onOpenSkills={showSkills}
+                  // Usage and resources live in the sidebar's foot; the bar along the window's edge is for when it is closed.
+                  footerStatus={statusBarVisible || runtimeSwitch ? <Suspense fallback={null}><SidebarStatus onOpenAgentSettings={openAgentSettings} onOpenUsageDetails={showStats} /></Suspense> : null}
                   onSearch={openPalette}
                 />
               </ErrorBoundary>
@@ -707,7 +710,7 @@ export function AppShell() {
                 </Suspense>
               </main>
             ) : cloudWorkspace ? (
-              <ErrorBoundary key={cloudWorkspace} label="the cloud workspace">
+              <ErrorBoundary key={cloudWorkspace} label="the cloud VM">
                 <Suspense fallback={viewFallback}>
                   {isMachineKey(cloudWorkspace) ? (
                     <MachineMain machineKey={cloudWorkspace} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
@@ -778,7 +781,7 @@ export function AppShell() {
       </div>
 
       <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
-        {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
+        {((statusBarVisible && !zenMode && !sidebarOpen) || (runtimeSwitch && !sidebarOpen)) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
               <Suspense fallback={statusBarFallback}>
@@ -821,15 +824,14 @@ export function AppShell() {
                 closeNewBotModal();
                 openSettings("repositories");
               }}
-              onOpenTemplatesPage={(roleId) => showHireBot(roleId ?? null)}
             />
           </Suspense>
         </ErrorBoundary>
       ) : null}
       {quickSetupOpen ? (
-        <ErrorBoundary label="quick setup" fallback={null}>
+        <ErrorBoundary label="the setup guide" fallback={null}>
           <Suspense fallback={null}>
-            <QuickSetupFlow
+            <SetupGuideDialog
               open
               onOpenChange={(next) => {
                 if (next) openQuickSetup();
@@ -995,9 +997,9 @@ function UnselectedWorkspace({
                 />
               </Suspense>
             ) : startScreen ? (
-              <StartScreen onOpenSettings={onOpenSettings} />
+              <StartScreen onOpenSettings={onOpenSettings} hasCloud={hasCloudOrgs} />
             ) : view === "welcome" ? (
-              <WelcomeScreen onOpenQuickSetup={openQuickSetup} onOpenSettings={onOpenSettings} />
+              <WelcomeScreen onOpenSettings={onOpenSettings} />
             ) : (
               <Suspense fallback={viewFallback}>
                 <NewSessionView onCreated={onCreated} useWorktree={useWorktree} onUseWorktreeChange={setUseWorktree} />
@@ -1033,10 +1035,5 @@ function UnselectedWorkspace({
 function UnknownSettingLinkToast() {
   const notice = useUnknownSettingLink();
   if (!notice) return null;
-  return <div role="status" aria-label={notice.message} className="pointer-events-auto flex min-h-10 items-center gap-2.5 rounded-panel bg-popover px-3.5 py-2.5 text-xs text-card-foreground shadow-elevated hairline animate-fade-in">
-    <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-full bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border">
-      <AlertCircle className="size-3.5" />
-    </span>
-    <span className="min-w-0">{notice.message}</span>
-  </div>;
+  return <CornerNotice compact label={notice.message} icon={AlertCircle} tone="attention" title={notice.message} />;
 }

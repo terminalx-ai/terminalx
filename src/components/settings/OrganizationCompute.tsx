@@ -284,11 +284,11 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" aria-label="Billing responsibility">
-        Cloud workspaces run on the provider account this organization connected. That provider bills the account directly for compute and storage,
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground" aria-label="Billing responsibility">
+        Cloud VMs run on the provider account this organization connected. That provider bills the account directly for compute and storage,
         separately from agent usage and from any TerminalX plan. {spend
-          ? "These limits stop new workspaces from starting. Only the caps for ticket automations are about money."
-          : "These limits stop new workspaces from starting; they are not a spending cap."}{" "}
+          ? "These limits stop new VMs from starting. Only the caps for ticket automations are about money."
+          : "These limits stop new VMs from starting; they are not a spending cap."}{" "}
         Provider
         billing can arrive late, and stopped disks, archives and snapshots keep charging until they are deleted.
         {platformProviders.map((item) => (
@@ -300,16 +300,16 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
       </p>
 
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Compute status">
-        <span>Workspaces {usageText(counts.workspaces, effectiveWorkspaceLimit(view))}</span>
+        <span>VMs {usageText(counts.workspaces, effectiveWorkspaceLimit(view))}</span>
         <span>Running {usageText(counts.running, effectiveRunningLimit(view))}</span>
       </div>
       {policy.provisioningPaused && (
-        <p className="mt-2 rounded-md border border-warning/30 bg-warning/5 p-2 text-2xs" role="status">
-          New workspaces are paused{policy.pausedReason ? `: ${policy.pausedReason}` : ""}. Existing workspaces keep running and billing.
+        <p className="mt-2 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs" role="status">
+          New VMs are paused{policy.pausedReason ? `: ${policy.pausedReason}` : ""}. Existing VMs keep running and billing.
         </p>
       )}
       {(policy.computeSuspendedReason || usage?.managedCompute?.computeSuspendedReason) && (
-        <p className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-2xs text-destructive" role="alert" data-testid="compute-suspended-banner">
+        <p className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive" role="alert" data-testid="compute-suspended-banner">
           TerminalX compute is suspended for this organization: {policy.computeSuspendedReason || usage?.managedCompute?.computeSuspendedReason}
         </p>
       )}
@@ -319,7 +319,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
           {alerts.map((alert, index) => (
             <li
               key={`${alert.code}:${alert.provider ?? ""}:${alert.workspaceId ?? ""}:${index}`}
-              className={`text-2xs ${alert.severity === "info" ? "text-muted-foreground" : "text-warning"}`}
+              className={`text-xs ${alert.severity === "info" ? "text-muted-foreground" : "text-warning"}`}
             >
               {alertMessage(alert)}
             </li>
@@ -330,7 +330,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
       {canEdit ? (
         <>
           <div className="mt-3 flex flex-col gap-1.5">
-            <div className="text-xs font-medium text-muted-foreground">New workspaces</div>
+            <div className="text-xs font-medium text-muted-foreground">New VMs</div>
             <div className="flex gap-2">
               {!policy.provisioningPaused && (
                 <input
@@ -344,7 +344,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                 />
               )}
               <Button size="sm" className="h-7" variant={policy.provisioningPaused ? "default" : "outline"} disabled={Boolean(busy)} onClick={togglePause}>
-                {busy === "pause" ? <ProcessingMark size="icon" tone="current" decorative /> : policy.provisioningPaused ? "Allow new workspaces" : "Pause new workspaces"}
+                {busy === "pause" ? <ProcessingMark size="icon" tone="current" decorative /> : policy.provisioningPaused ? "Allow new VMs" : "Pause new VMs"}
               </Button>
             </div>
           </div>
@@ -359,10 +359,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
           >
             <div className="text-xs font-medium text-muted-foreground">Limits</div>
             <div className="grid grid-cols-3 gap-2">
-              <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                Workspaces
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                VMs
                 <input
-                  aria-label="Maximum workspaces"
+                  aria-label="Maximum VMs"
                   inputMode="numeric"
                   // A server before PRO-371 needs a number here, so nothing is promised for an empty field.
                   placeholder={view.workspaceCeiling === null ? NO_LIMIT : undefined}
@@ -373,10 +373,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                   onChange={(event) => change({ ...draft, maxWorkspaces: event.target.value })}
                 />
               </label>
-              <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
                 Running at once
                 <input
-                  aria-label="Maximum running workspaces"
+                  aria-label="Maximum running VMs"
                   inputMode="numeric"
                   placeholder={blankMeans(blankRunningLimit)}
                   className={inputClass}
@@ -387,10 +387,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                 />
               </label>
               {hasPerMember && (
-                <label className="flex flex-col gap-1 text-2xs text-muted-foreground" title="How many running workspaces one person's own creations may hold. Blank: no limit per person; the organization's limit, if it has one, applies.">
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground" title="How many running VMs one person's own creations may hold. Blank: no limit per person; the organization's limit, if it has one, applies.">
                   Running per person
                   <input
-                    aria-label="Maximum running workspaces per person"
+                    aria-label="Maximum running VMs per person"
                     inputMode="numeric"
                     placeholder={NO_LIMIT}
                     className={inputClass}
@@ -403,10 +403,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
               )}
               {hasCreateBudget && (
                 <>
-                  <label className="flex flex-col gap-1 text-2xs text-muted-foreground" title="How many workspaces one person may create in an hour, whatever became of them. Blank: this TerminalX service's default, or no limit where it has none.">
+                  <label className="flex flex-col gap-1 text-xs text-muted-foreground" title="How many VMs one person may create in an hour, whatever became of them. Blank: this TerminalX service's default, or no limit where it has none.">
                     New per person, per hour
                     <input
-                      aria-label="Maximum workspaces one person may create per hour"
+                      aria-label="Maximum VMs one person may create per hour"
                       inputMode="numeric"
                       placeholder={blankBudget(budgetDefaults?.perHour)}
                       className={inputClass}
@@ -416,10 +416,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                       onChange={(event) => change({ ...draft, createsPerHour: event.target.value })}
                     />
                   </label>
-                  <label className="flex flex-col gap-1 text-2xs text-muted-foreground" title="How many workspaces one person may create in a day, whatever became of them. Blank: this TerminalX service's default, or no limit where it has none.">
+                  <label className="flex flex-col gap-1 text-xs text-muted-foreground" title="How many VMs one person may create in a day, whatever became of them. Blank: this TerminalX service's default, or no limit where it has none.">
                     New per person, per day
                     <input
-                      aria-label="Maximum workspaces one person may create per day"
+                      aria-label="Maximum VMs one person may create per day"
                       inputMode="numeric"
                       placeholder={blankBudget(budgetDefaults?.perDay)}
                       className={inputClass}
@@ -431,7 +431,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                   </label>
                 </>
               )}
-              <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
                 Idle suspend at most
                 <select
                   aria-label="Maximum idle suspend"
@@ -450,19 +450,19 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
               </label>
             </div>
             {check.problems.map((problem) => (
-              <p key={problem.message} role="alert" className="text-2xs text-destructive">
+              <p key={problem.message} role="alert" className="text-xs text-destructive">
                 {problem.message}
               </p>
             ))}
             {spend && (
               <fieldset aria-label="Spending caps of ticket automations" className="flex min-w-0 flex-col gap-1.5 rounded-md bg-well p-2.5">
                 <div className="text-xs font-medium text-muted-foreground">Ticket automations</div>
-                <p className="text-2xs leading-relaxed text-muted-foreground" data-testid="automation-spend">
+                <p className="text-xs leading-relaxed text-muted-foreground" data-testid="automation-spend">
                   {spendMoney(spend.last24hMicros, spend)} in the last 24 hours, {spendMoney(spend.monthMicros, spend)} this month, for all of them together{spend.mixed ? `, ${MIXED_CURRENCY}` : ""}. {COMPUTE_ONLY}
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   {([["dailySpend", "Spend per day", dailyCap], ["monthlySpend", "Spend per month", monthlyCap]] as const).map(([field, label, cap]) => (
-                    <label key={field} className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                    <label key={field} className="flex flex-col gap-1 text-xs text-muted-foreground">
                       {label} ({spend.mixed ? "USD and EUR" : spend.currency})
                       <input
                         aria-label={`${label} of all ticket automations`}
@@ -477,16 +477,16 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                     </label>
                   ))}
                 </div>
-                {capsInvalid && <p role="alert" className="text-2xs text-destructive">{CAP_PROBLEM}</p>}
-                <p className="text-2xs leading-relaxed text-muted-foreground">
+                {capsInvalid && <p role="alert" className="text-xs text-destructive">{CAP_PROBLEM}</p>}
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   At a cap no new ticket starts and no sleeping VM is woken by itself. A VM at work finishes its turn, and is put to sleep at about 110% of the cap. A cap below the price of one machine hour lets nothing start.
                 </p>
               </fieldset>
             )}
-            <div className="text-2xs text-muted-foreground">Allowed sizes and regions (comma-separated IDs; blank allows any)</div>
+            <div className="text-xs text-muted-foreground">Allowed sizes and regions (comma-separated IDs; blank allows any)</div>
             {shownProviders(view.policy, described).map((provider) => (
               <div key={provider} className="grid grid-cols-[5rem_1fr_1fr] items-center gap-2">
-                <span className="text-2xs">{providerLabel(provider)}</span>
+                <span className="text-xs">{providerLabel(provider)}</span>
                 <input
                   aria-label={`Allowed sizes for ${providerLabel(provider)}`}
                   placeholder="Any size"
@@ -509,16 +509,16 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
               <Button size="sm" className="h-7" type="submit" disabled={Boolean(busy) || limitsInvalid}>
                 {busy === "limits" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save limits"}
               </Button>
-              <p className="text-2xs text-faint">Lowering a limit never stops running workspaces; it refuses new ones until usage drops.</p>
+              <p className="text-xs text-faint">Lowering a limit never stops running VMs; it refuses new ones until usage drops.</p>
             </div>
           </form>
         </>
       ) : (
-        <div className="mt-3 text-2xs leading-relaxed text-muted-foreground" aria-label="Compute limits">
+        <div className="mt-3 text-xs leading-relaxed text-muted-foreground" aria-label="Compute limits">
           <p>Only owners and admins can change compute limits.</p>
           {policy.maxRunningWorkspacesPerMember != null && (
             <p>
-              Each person can have {policy.maxRunningWorkspacesPerMember} of their own workspace{policy.maxRunningWorkspacesPerMember === 1 ? "" : "s"} running at once.
+              Each person can have {policy.maxRunningWorkspacesPerMember} of their own VM{policy.maxRunningWorkspacesPerMember === 1 ? "" : "s"} running at once.
             </p>
           )}
           {budgetSentence && <p>{budgetSentence}</p>}
@@ -532,7 +532,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
               . {COMPUTE_ONLY}
             </p>
           )}
-          {policy.maxIdleSuspendMinutes !== null && <p>Workspaces must suspend after at most {policy.maxIdleSuspendMinutes} idle minutes.</p>}
+          {policy.maxIdleSuspendMinutes !== null && <p>VMs must suspend after at most {policy.maxIdleSuspendMinutes} idle minutes.</p>}
           {[...new Set([...Object.keys(policy.allowedMachineClasses), ...Object.keys(policy.allowedLocations)])].sort().map((provider) => (
             <p key={provider}>
               {providerLabel(provider)}: sizes {policy.allowedMachineClasses[provider]?.join(", ") ?? "any"}; regions{" "}
@@ -552,10 +552,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
 function ManagedComputePanel({ summary, organizationId }: { summary: ManagedComputeUsageSummary; organizationId: string | null }) {
   const runningShare = summary.runningHoursIncluded > 0 ? Math.min(100, Math.round((summary.runningHoursUsed / summary.runningHoursIncluded) * 100)) : 100;
   return (
-    <div className="rounded-md border border-hairline bg-well p-2.5 text-2xs" aria-label="TerminalX compute Hour Pool" data-testid="managed-compute-usage">
+    <div className="rounded-md border border-hairline bg-well p-2.5 text-xs" aria-label="TerminalX compute hour pool" data-testid="managed-compute-usage">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-foreground">TerminalX compute</span>
-        <span className="rounded bg-add/15 px-1.5 py-0.5 text-2xs text-add">Managed · No cloud account needed</span>
+        <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs text-add">Managed · No cloud account needed</span>
       </div>
       <dl className="mt-1.5 grid grid-cols-[8.5rem_1fr] gap-x-2 gap-y-1">
         <dt className="text-muted-foreground">Running hours</dt>
@@ -568,13 +568,13 @@ function ManagedComputePanel({ summary, organizationId }: { summary: ManagedComp
           {summary.stoppedDiskGiBHoursUsed} / {summary.stoppedDiskGiBHoursIncluded} GB-h{" "}
           <span className="text-faint">({summary.stoppedDiskGiBHoursRemaining} GB-h remaining)</span>
         </dd>
-        <dt className="text-muted-foreground">Concurrent workspaces</dt>
+        <dt className="text-muted-foreground">Concurrent VMs</dt>
         <dd className="tabular-nums">
           {summary.activeWorkspaces} / {summary.concurrentLimit}
         </dd>
       </dl>
-      <div className="mt-2 h-1 overflow-hidden rounded-full bg-veil-strong" aria-hidden>
-        <div className={summary.quotaExceeded ? "h-full rounded-full bg-warning" : "h-full rounded-full bg-accent"} style={{ width: `${runningShare}%` }} />
+      <div className="mt-2 h-1 overflow-hidden rounded-[6px] bg-veil-strong" aria-hidden>
+        <div className={summary.quotaExceeded ? "h-full rounded-[6px] bg-warning" : "h-full rounded-[6px] bg-accent"} style={{ width: `${runningShare}%` }} />
       </div>
       {summary.quotaExceeded && (
         <div className="mt-2">
@@ -590,16 +590,16 @@ function UsageReport({ usage, organizationId }: { usage: ComputeUsageReport; org
     <div className="mt-3 flex flex-col gap-2" aria-label="Provider usage">
       <div className="text-xs font-medium text-muted-foreground">Usage since {new Date(usage.period.start).toLocaleDateString()}</div>
       {usage.managedCompute && <ManagedComputePanel summary={usage.managedCompute} organizationId={organizationId} />}
-      {usage.providers.length === 0 && !usage.managedCompute && <p className="text-2xs text-muted-foreground">No cloud workspaces yet.</p>}
+      {usage.providers.length === 0 && !usage.managedCompute && <p className="text-xs text-muted-foreground">No cloud VMs yet.</p>}
       {usage.providers.map((provider) => (
         <ProviderUsage key={provider.provider} usage={provider} />
       ))}
       {usage.retained.length > 0 && (
         <>
-          <div className="text-2xs font-medium text-muted-foreground">Storage that may keep charging</div>
+          <div className="text-xs font-medium text-muted-foreground">Storage that may keep charging</div>
           <ul aria-label="Retained storage" className="flex flex-col divide-y divide-hairline">
             {usage.retained.map((item) => (
-              <li key={item.workspaceId} className="flex items-center gap-2 py-1.5 text-2xs" aria-label={item.name}>
+              <li key={item.workspaceId} className="flex items-center gap-2 py-1.5 text-xs" aria-label={item.name}>
                 <span className="min-w-0 flex-1 truncate">
                   {item.name} · {providerLabel(item.provider)}
                 </span>
@@ -621,7 +621,7 @@ function UsageReport({ usage, organizationId }: { usage: ComputeUsageReport; org
 function ProviderUsage({ usage }: { usage: ComputeProviderUsage }) {
   const reported = usage.providerReported;
   return (
-    <div className="rounded-md bg-well p-2 text-2xs" aria-label={`${providerLabel(usage.provider)} usage`}>
+    <div className="rounded-md bg-well p-2 text-xs" aria-label={`${providerLabel(usage.provider)} usage`}>
       <div className="font-medium">{providerLabel(usage.provider)}</div>
       <dl className="mt-1 grid grid-cols-[7.5rem_1fr] gap-x-2 gap-y-0.5">
         <dt className="text-muted-foreground">Measured runtime</dt>

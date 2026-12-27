@@ -314,7 +314,7 @@ export function SimulatorScreen({
           <span
             key={tapRipple.id}
             style={{ left: `${tapRipple.x * 100}%`, top: `${tapRipple.y * 100}%` }}
-            className="pointer-events-none absolute -ml-3 -mt-3 size-6 animate-ping rounded-full border border-white/80 bg-white/30"
+            className="pointer-events-none absolute -ml-3 -mt-3 size-6 animate-ping rounded-[8px] border border-white/80 bg-white/30"
           />
         )}
 
@@ -322,14 +322,14 @@ export function SimulatorScreen({
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/90 px-4 text-center text-xs text-muted-foreground">
             <ProcessingMark decorative className="size-5" />
             <span className="font-medium text-foreground/90">{target.name}</span>
-            <span className="text-2xs text-muted-foreground">Connecting live display…</span>
+            <span className="text-xs text-muted-foreground">Connecting live display…</span>
           </div>
         )}
 
         {streamState?.state === "error" && !hasFrame && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/95 px-4 text-center text-xs text-destructive">
             <span className="font-medium">{target.name}</span>
-            <span className="text-2xs text-muted-foreground">{streamState.message ?? "Display unavailable"}</span>
+            <span className="text-xs text-muted-foreground">{streamState.message ?? "Display unavailable"}</span>
           </div>
         )}
       </div>
@@ -349,11 +349,11 @@ export function SimulatorScreen({
             onChange={(e) => setUrlDraft(e.target.value)}
             placeholder="https://... or myapp://..."
             autoFocus
-            className="min-w-0 flex-1 bg-transparent px-1.5 text-2xs text-white placeholder:text-white/45 focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent px-1.5 text-xs text-white placeholder:text-white/45 focus:outline-none"
           />
           <button
             type="submit"
-            className="rounded bg-white/15 px-2 py-0.5 text-2xs font-medium text-white hover:bg-white/25"
+            className="rounded bg-white/15 px-2 py-0.5 text-xs font-medium text-white hover:bg-white/25"
           >
             Go
           </button>
@@ -372,7 +372,7 @@ export function SimulatorScreen({
         <div
           role={inputError ? "alert" : "status"}
           className={cn(
-            "pointer-events-none absolute inset-x-2.5 bottom-3 z-30 truncate rounded-md px-2 py-1 text-center text-2xs backdrop-blur-md",
+            "pointer-events-none absolute inset-x-2.5 bottom-3 z-30 truncate rounded-md px-2 py-1 text-center text-xs backdrop-blur-md",
             inputError ? "bg-destructive/90 text-white" : "bg-black/80 text-white/95",
           )}
         >
@@ -401,7 +401,7 @@ export function SimulatorScreen({
           e.preventDefault();
           e.stopPropagation();
         }}
-        className="mb-1.5 flex w-full shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/85 px-2.5 py-0.5 text-2xs text-white shadow-lg backdrop-blur-md"
+        className="mb-1.5 flex w-full shrink-0 items-center gap-1 rounded-[6px] border border-white/15 bg-black/85 px-2.5 py-0.5 text-xs text-white shadow-lg backdrop-blur-md"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {streamState?.state === "live" || streamState?.state === "error" ? <span
@@ -428,12 +428,12 @@ export function SimulatorScreen({
 
         <div className="flex shrink-0 items-center gap-0.5">
           {variant === "floating" && onDock && (
-            <WithTooltip label="Open in Right Panel">
+            <WithTooltip label="Open in right panel">
               <button
                 type="button"
                 onClick={onDock}
-                aria-label="Open in Right Panel"
-                className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+                aria-label="Open in right panel"
+                className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
               >
                 <PanelRight className="size-3.5" />
               </button>
@@ -445,7 +445,7 @@ export function SimulatorScreen({
               onClick={onFloat}
               title="Float bottom-right"
               aria-label="Float bottom-right"
-              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+              className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
             >
               <PictureInPicture2 className="size-3.5" />
             </button>
@@ -456,7 +456,7 @@ export function SimulatorScreen({
               onClick={onPowerOff}
               title="Power off simulator"
               aria-label="Power off simulator"
-              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-destructive/80 hover:text-white"
+              className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-destructive/80 hover:text-white"
             >
               <Power className="size-3.5" />
             </button>
@@ -467,7 +467,7 @@ export function SimulatorScreen({
               onClick={onClose}
               title="Hide simulator"
               aria-label="Hide simulator"
-              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+              className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
             >
               <X className="size-3.5" />
             </button>
@@ -500,7 +500,7 @@ export function SimulatorScreen({
             e.preventDefault();
             e.stopPropagation();
           }}
-          className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/80 px-1.5 py-0.5 shadow-lg backdrop-blur-md"
+          className="pointer-events-auto inline-flex items-center gap-0.5 rounded-[6px] border border-white/15 bg-black/80 px-1.5 py-0.5 shadow-lg backdrop-blur-md"
         >
           {target.platform === "android" && (
             <button
@@ -508,7 +508,7 @@ export function SimulatorScreen({
               onClick={() => pressButton("back")}
               title="Back"
               aria-label="Back"
-              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+              className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
             >
               <ArrowLeft className="size-3" />
             </button>
@@ -518,7 +518,7 @@ export function SimulatorScreen({
             onClick={() => pressButton("home")}
             title="Home"
             aria-label="Home"
-            className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
           >
             <Circle className="size-3" />
           </button>
@@ -528,7 +528,7 @@ export function SimulatorScreen({
               onClick={() => pressButton("recents")}
               title="Recents"
               aria-label="Recents"
-              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+              className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
             >
               <Square className="size-2.5" />
             </button>
@@ -539,16 +539,16 @@ export function SimulatorScreen({
             onClick={handleRotate}
             title="Rotate"
             aria-label="Rotate"
-            className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
           >
             <RotateCw className="size-3" />
           </button>
           <button
             type="button"
             onClick={handleToggleAppearance}
-            title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
             aria-label="Toggle appearance"
-            className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
           >
             {darkMode ? <Sun className="size-3" /> : <Moon className="size-3" />}
           </button>
@@ -557,7 +557,7 @@ export function SimulatorScreen({
             onClick={handleScreenshot}
             title="Capture screenshot"
             aria-label="Capture screenshot"
-            className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
           >
             <Camera className="size-3" />
           </button>
@@ -566,7 +566,7 @@ export function SimulatorScreen({
             onClick={() => setUrlOpen((v) => !v)}
             title="Open URL or deep link"
             aria-label="Open URL"
-            className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            className="grid size-6 place-items-center rounded-[8px] text-white/80 hover:bg-white/15 hover:text-white"
           >
             <ExternalLink className="size-3" />
           </button>

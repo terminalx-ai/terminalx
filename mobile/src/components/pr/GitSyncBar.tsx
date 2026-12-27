@@ -158,18 +158,18 @@ export function GitSyncBar({
             {branch ?? "detached HEAD"}
           </Text>
           {protectedTarget ? (
-            <View style={[styles.protectedBadge, { backgroundColor: tint(palette.warning, "22") }]}>
+            <View style={[styles.protectedBadge]}>
               <Lock size={10} color={palette.warning} />
               <Text style={[styles.protectedText, { color: palette.warning }]}>Protected</Text>
             </View>
           ) : null}
         </View>
         <View style={styles.countsRow}>
-          <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+          <View style={[styles.countPill]}>
             <ArrowUp size={11} color={ahead > 0 ? palette.accent : palette.muted} />
             <Text style={[styles.countText, { color: ahead > 0 ? palette.ink : palette.muted }]}>{ahead}</Text>
           </View>
-          <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+          <View style={[styles.countPill]}>
             <ArrowDown size={11} color={behind > 0 ? palette.info : palette.muted} />
             <Text style={[styles.countText, { color: behind > 0 ? palette.ink : palette.muted }]}>{behind}</Text>
           </View>
@@ -179,7 +179,7 @@ export function GitSyncBar({
       {canMutate ? (
         <>
           <View style={styles.syncActionsRow}>
-            <Pressable
+            <Pressable hitSlop={3}
               accessibilityRole="button"
               accessibilityLabel={`Push branch${ahead > 0 ? `, ${ahead} ahead` : ""}`}
               disabled={busy || forceBlocked}
@@ -199,7 +199,7 @@ export function GitSyncBar({
               </Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={3}
               accessibilityRole="button"
               accessibilityLabel={`Pull branch${behind > 0 ? `, ${behind} behind` : ""}`}
               disabled={busy}
@@ -215,7 +215,7 @@ export function GitSyncBar({
               </Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={3}
               accessibilityRole="button"
               accessibilityLabel="Fetch remote"
               disabled={busy}
@@ -318,7 +318,7 @@ export function GitSyncBar({
 
           {panel === "switch" ? (
             <View style={[styles.subPanel, { backgroundColor: palette.page, borderColor: palette.border }]}>
-              <Text style={[styles.subPanelLabel, { color: palette.muted }]}>SWITCH OR CREATE BRANCH</Text>
+              <Text style={[styles.subPanelLabel, { color: palette.muted }]}>Switch or create branch</Text>
               <View style={styles.inputRow}>
                 <TextInput
                   accessibilityLabel="Branch name to checkout"
@@ -330,7 +330,7 @@ export function GitSyncBar({
                   autoCorrect={false}
                   style={[styles.input, { backgroundColor: palette.card, borderColor: palette.border, color: palette.ink }]}
                 />
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel={createNewBranch ? "Create and checkout branch" : "Checkout branch"}
                   disabled={busy || !branchInput.trim()}
@@ -395,7 +395,7 @@ export function GitSyncBar({
 
           {panel === "rename" ? (
             <View style={[styles.subPanel, { backgroundColor: palette.page, borderColor: palette.border }]}>
-              <Text style={[styles.subPanelLabel, { color: palette.muted }]}>RENAME CURRENT BRANCH</Text>
+              <Text style={[styles.subPanelLabel, { color: palette.muted }]}>Rename current branch</Text>
               <View style={styles.inputRow}>
                 <TextInput
                   accessibilityLabel="New branch name"
@@ -407,7 +407,7 @@ export function GitSyncBar({
                   autoCorrect={false}
                   style={[styles.input, { backgroundColor: palette.card, borderColor: palette.border, color: palette.ink }]}
                 />
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Save branch name"
                   disabled={busy || !renameInput.trim() || renameInput.trim() === branch}
@@ -439,7 +439,7 @@ export function GitSyncBar({
                 Reverts modified files and removes untracked files in this repository. This cannot be undone.
               </Text>
               <View style={styles.inputRow}>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Cancel discard changes"
                   onPress={() => setPanel(null)}
@@ -447,14 +447,14 @@ export function GitSyncBar({
                 >
                   <Text style={[styles.syncBtnText, { color: palette.ink }]}>Cancel</Text>
                 </Pressable>
-                <Pressable
+                <Pressable hitSlop={3}
                   accessibilityRole="button"
                   accessibilityLabel="Confirm discard changes"
                   disabled={busy}
                   onPress={() => void handleDiscard()}
                   style={[styles.dangerConfirmBtn, { backgroundColor: palette.danger, opacity: busy ? 0.6 : 1 }]}
                 >
-                  <Trash2 size={13} color="#ffffff" />
+                  <Trash2 size={13} color={palette.page} />
                   <Text style={styles.dangerConfirmText}>Discard all</Text>
                 </Pressable>
               </View>
@@ -465,7 +465,7 @@ export function GitSyncBar({
         <View style={[styles.viewerBar, { backgroundColor: palette.raised, borderColor: palette.border }]}>
           <Lock size={13} color={palette.muted} />
           <Text style={[styles.viewerText, { color: palette.muted }]}>
-            Viewer device · Push, Pull, Fetch, Switch, Rename &amp; Discard require Driver scope.
+            Viewer device · Push, pull, fetch, switch, rename and discard require Driver scope.
           </Text>
         </View>
       )}
@@ -479,7 +479,7 @@ export function GitSyncBar({
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 13,
     gap: 10,
@@ -498,21 +498,16 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   branchName: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
     fontFamily: MONO_FONT,
     flexShrink: 1,
   },
-  protectedBadge: {
-    flexDirection: "row",
+  protectedBadge: { flexDirection: "row",
     alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+    gap: 3 },
   protectedText: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: "600",
   },
   countsRow: {
@@ -520,16 +515,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  countPill: {
-    flexDirection: "row",
+  countPill: { flexDirection: "row",
     alignItems: "center",
-    gap: 2,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
+    gap: 2 },
   countText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
@@ -566,7 +556,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   syncBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -585,7 +575,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   chipText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   warningBox: {
@@ -609,9 +599,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   subPanelLabel: {
-    fontSize: 10.5,
-    fontWeight: "700",
-    letterSpacing: 0.6,
+    fontSize: 12,
+    fontWeight: "600",
   },
   inputRow: {
     flexDirection: "row",
@@ -623,20 +612,20 @@ const styles = StyleSheet.create({
     minHeight: 38,
     paddingHorizontal: 10,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     fontFamily: MONO_FONT,
-    fontSize: 12.5,
+    fontSize: 13,
   },
   applyBtn: {
     minHeight: 38,
     paddingHorizontal: 14,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   applyBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   toggleLine: {
@@ -674,7 +663,7 @@ const styles = StyleSheet.create({
   },
   discardTitle: {
     fontSize: 13,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   discardBody: {
     fontSize: 12,
@@ -691,7 +680,7 @@ const styles = StyleSheet.create({
   },
   dangerConfirmText: {
     color: "#ffffff",
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   viewerBar: {
@@ -705,11 +694,11 @@ const styles = StyleSheet.create({
   },
   viewerText: {
     flex: 1,
-    fontSize: 11.5,
+    fontSize: 12,
     lineHeight: 16,
   },
   statusNote: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
 });

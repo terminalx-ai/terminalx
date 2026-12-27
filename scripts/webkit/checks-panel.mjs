@@ -140,19 +140,23 @@ try {
     // 05.02: a failing PR.
     await page.getByText("2 of 7 checks failed", { exact: true }).waitFor();
     await page.getByTestId("panel-checks-failing").waitFor();
-    await panel.getByRole("button", { name: /Fix errors/ }).first().waitFor();
+    await panel.getByRole("button", { name: /^Fix 2 failing checks/ }).first().waitFor();
     const tabs = await panel.locator('[role="tablist"][aria-label="Panel views"] button[data-testid^="panel-core-tab-"]').evaluateAll((buttons) => buttons.map((button) => button.textContent));
-    const rows = await panel.locator('[data-testid="pr-checks"] li').evaluateAll((items) => items.map((item) => ({ text: item.textContent, height: item.getBoundingClientRect().height })));
+    // What failed or runs is listed; the rest is one line until it is asked for.
+    const listedFirst = await panel.locator('[data-testid="pr-checks"] li[aria-label]').count();
+    await panel.getByTestId("pr-checks").getByRole("button", { name: "Show", exact: true }).click();
+    const rows = await panel.locator('[data-testid="pr-checks"] li[aria-label]').evaluateAll((items) => items.map((item) => ({ text: item.textContent, height: item.getBoundingClientRect().height })));
     const running = await panel.getByLabel("Running", { exact: true }).first().evaluate((node) => getComputedStyle(node).color);
     const warning = await page.evaluate(() => { const probe = document.createElement("span"); probe.className = "text-warning"; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
     const failingLayout = await panel.locator("[data-right-panel-sheet]").evaluate((root, small) => ({ small: eval(small)(root), scroll: [...root.querySelectorAll("*")].some((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === "visible" && node.clientWidth > 0) }), smallText.toString());
     failed += report(`${colorScheme}: failing checks (05.02)`, {
       "dynamic panel tabs show Checks and Changes N": tabs.includes("Checks") && tabs.includes("Changes14"),
-      "failing checks banner offers Fix errors": true,
+      "failing checks banner offers to fix them": true,
       "PR header has its pill, number, branch line and reviewers": (await panel.getByTestId("pr-state").textContent()) === "Open"
         && (await panel.getByTestId("pr-branch-line").textContent()).includes("raccoon/project-scripts → main · 6 commits · +612 −88")
         && (await panel.getByTestId("pr-review-line").textContent()).includes("Review requested: SR") && (await panel.getByTestId("pr-review-line").textContent()).includes("3 threads"),
-      "every check is listed, two lines each, with its time": rows.length === 7 && rows[0].text.includes("Failed after 3m 12s · 2 tests failing") && rows[3].text.includes("Passed in 2m 48s") && rows.every((row) => row.height >= 44),
+      "what needs someone first, then every check with its time": listedFirst === 3 && rows.length === 7 && rows[0].text.includes("Failed after 3m 12s · 2 tests failing") && rows[3].text.includes("Passed in 2m 48s") && rows.every((row) => row.height >= 44),
+      "a failed check says what failed": rows[0].text.includes("stops Run when the worktree is archived"),
       "only required checks carry the chip": rows.filter((row) => row.text.includes("required")).length === 5,
       "skipped checks say Skipped": rows[6].text.includes("Skipped"),
       "running icon is amber": running === warning,
@@ -164,7 +168,7 @@ try {
     // 05.09: the log in a tab of the side panel. The check rows are behind it, on the Checks tab.
     await panel.getByRole("button", { name: "View logs for test / macos-14", exact: true }).click();
     const logTab = page.getByTestId("check-log-tab").filter({ visible: true });
-    await logTab.getByText("2 fail", { exact: false }).waitFor();
+    await logTab.getByTestId("check-log-body").getByText("2 fail", { exact: false }).waitFor();
     const details = await logTab.getByTestId("check-log-details").textContent();
     await logTab.getByLabel("Find in log").fill("Expected");
     const found = await logTab.locator("mark").count();
@@ -183,8 +187,8 @@ try {
 
     // 05.17: a refused re-run and a failed Fix errors are toasts with GitHub's reason. Fix errors first, from the log's
     // hand-off bar (05.09; the band offers it while an agent tab is shown): the toasts lie over that corner of the panel.
-    await logTab.getByTestId("check-log-handoff").getByRole("button", { name: /Fix errors/ }).click();
-    await page.getByText("Couldn't start Fix errors", { exact: true }).waitFor();
+    await logTab.getByTestId("check-log-handoff").getByRole("button", { name: /^Fix 2 failing checks/ }).click();
+    await page.getByText("Couldn't start fixing the checks", { exact: true }).waitFor();
     await checksTab.click();
     await panel.getByRole("button", { name: "Re-run test / macos-14", exact: true }).click();
     await page.getByText("Couldn't re-run checks on #781", { exact: true }).waitFor();

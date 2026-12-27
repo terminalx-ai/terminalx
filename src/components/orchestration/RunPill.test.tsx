@@ -14,17 +14,17 @@ const run = (state: Run["state"], pieces: RunPiece[], extra: Partial<Run> = {}):
 
 describe("the title bar's run pill (18.01, 18.03)", () => {
   it("says Needs you for a blocked piece, a plan to approve or a paused run, else how many workers run", () => {
-    expect(runPillOf(run("running", [piece("a", "done"), piece("b", "blocked")]))).toMatchObject({ kind: "needs", text: "Needs you", why: "Piece b is blocked" });
+    expect(runPillOf(run("running", [piece("a", "done"), piece("b", "blocked")]))).toMatchObject({ kind: "needs", text: "Needs you", why: "Piece b is stuck" });
     expect(runPillOf(run("awaitingApproval", [piece("a", "queued")]))).toMatchObject({ kind: "approval", text: "Needs you" });
     expect(runPillOf(run("needsYou", [piece("a", "running")], { pause: { kind: "dollars", message: "Past $15.00." } }))).toMatchObject({ kind: "needs", why: "Past $15.00." });
-    expect(runPillOf(run("running", [piece("a", "running"), piece("b", "running"), piece("c", "verifying")], { inTurn: 2 }))).toMatchObject({ kind: "running", text: "2 workers running" });
-    expect(runPillOf(run("running", [piece("a", "running")]))?.text).toBe("1 worker running");
+    expect(runPillOf(run("running", [piece("a", "running"), piece("b", "running"), piece("c", "verifying")], { inTurn: 2 }))).toMatchObject({ kind: "running", text: "2 agents working" });
+    expect(runPillOf(run("running", [piece("a", "running")]))?.text).toBe("1 agent working");
   });
 
   it("asks nothing of the person for what the run decides on its own (#1004)", () => {
     // A blocked piece the run hands to the lead by itself.
     const toLead = { ...piece("b", "blocked"), toLead: { for: "noModelAbove" as const, stuck: "no model is left above it" } };
-    expect(runPillOf(run("running", [piece("a", "running"), toLead], { inTurn: 1 }))).toMatchObject({ kind: "running", text: "1 worker running" });
+    expect(runPillOf(run("running", [piece("a", "running"), toLead], { inTurn: 1 }))).toMatchObject({ kind: "running", text: "1 agent working" });
     // Paused on its own points, it goes on by itself at the reset: said, not asked.
     const resumeAt = new Date(2026, 10, 15, 16, 10).getTime();
     const pill = runPillOf(run("needsYou", [piece("a", "queued")], { pause: { kind: "points", message: "Past its 25 points.", resumeAt, byItself: true } }));
@@ -54,10 +54,10 @@ describe("the Run view's keys in the title bar (18.01, PRO-362)", () => {
     // jsdom is not a Mac: the main modifier is Ctrl.
     setPrefs({ shortcuts: {} });
     const { rerender } = render(<RunViewHint />);
-    expect(screen.getByTestId("run-view-hint").textContent).toBe("Ctrl+Shift+Orun view");
+    expect(screen.getByTestId("run-view-hint").textContent).toBe("Ctrl+Shift+Orun");
     setPrefs({ shortcuts: { "app.runView": ["mod+alt+o"] } });
     rerender(<RunViewHint />);
-    expect(screen.getByTestId("run-view-hint").textContent).toBe("Ctrl+Alt+Orun view");
+    expect(screen.getByTestId("run-view-hint").textContent).toBe("Ctrl+Alt+Orun");
     setPrefs({ shortcuts: { "app.runView": [] } });
     rerender(<RunViewHint />);
     expect(screen.queryByTestId("run-view-hint")).toBeNull();

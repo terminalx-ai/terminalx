@@ -54,9 +54,9 @@ export interface RunActionsSetupSheetProps {
 }
 
 /**
- * Self-contained bottom sheet modal for Session Run Actions & Setup Script status (41.03b).
+ * Self-contained bottom sheet modal for Session Run Actions & Setup script status (41.03b).
  * - Displays project Run Actions with live running indicators and Driver Run / Restart triggers.
- * - Displays worktree Setup Script status, exit code, log tail, Driver Rerun button,
+ * - Displays worktree Setup script status, exit code, log tail, Driver Rerun button,
  *   and "Ask agent to fix" recovery CTA when failed.
  */
 export function RunActionsSetupSheet({
@@ -239,7 +239,7 @@ export function RunActionsSetupSheet({
   const setupColors = setupMeta ? hostAdminTone(palette, setupMeta.tone) : null;
   const subtitleParts = [
     actionsResult?.projectName || sessionTitle || null,
-    canDrive ? "Driver" : "View-only",
+    canDrive ? null : "View only",
   ].filter(Boolean);
 
   return (
@@ -252,7 +252,7 @@ export function RunActionsSetupSheet({
       <View style={styles.scrim} testID="run-actions-setup-sheet">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Dismiss Run Actions sheet"
+          accessibilityLabel="Dismiss run actions sheet"
           style={styles.backdrop}
           onPress={onClose}
         />
@@ -273,14 +273,14 @@ export function RunActionsSetupSheet({
           <View style={styles.header}>
             <View style={styles.flex}>
               <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
-                Run Actions &amp; Setup
+                Run actions &amp; setup
               </Text>
               <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
                 {subtitleParts.join(" · ")}
               </Text>
             </View>
 
-            <Pressable
+            <Pressable hitSlop={5}
               testID="run-actions-refresh-button"
               accessibilityRole="button"
               accessibilityLabel="Refresh run actions"
@@ -291,10 +291,10 @@ export function RunActionsSetupSheet({
               <RefreshCw size={16} color={palette.muted} />
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={5}
               testID="run-actions-close-button"
               accessibilityRole="button"
-              accessibilityLabel="Close Run Actions sheet"
+              accessibilityLabel="Close run actions sheet"
               onPress={onClose}
               style={[styles.iconButton, { backgroundColor: palette.raised }]}
             >
@@ -330,8 +330,8 @@ export function RunActionsSetupSheet({
             {supported !== false ? (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
-                  <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                    RUN ACTIONS · {visibleActions.length}
+                  <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+                    Run actions · {visibleActions.length}
                   </Text>
                   {runningCount > 0 ? (
                     <Text style={[styles.sectionCount, { color: palette.success }]}>
@@ -410,7 +410,7 @@ export function RunActionsSetupSheet({
                             )}
                           </View>
 
-                          <Pressable
+                          <Pressable hitSlop={5}
                             testID={`run-action-trigger-${action.id}`}
                             accessibilityRole="button"
                             accessibilityLabel={`${isRunning ? "Restart" : "Run"} ${action.name}`}
@@ -427,7 +427,7 @@ export function RunActionsSetupSheet({
                                     backgroundColor: palette.card,
                                     borderColor: palette.border,
                                   },
-                              { opacity: !canDrive || isBusy ? 0.45 : pressed ? 0.72 : 1 },
+                              { opacity: !canDrive || isBusy ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                             ]}
                           >
                             {isBusy ? (
@@ -454,7 +454,7 @@ export function RunActionsSetupSheet({
               </View>
             ) : null}
 
-            {/* Setup Script Section */}
+            {/* Setup script Section */}
             {supported !== false && setup && (setup.hasScript || setup.status !== "none") ? (
               <View style={styles.section} testID="setup-script-section">
                 <View style={styles.sectionHeader}>
@@ -464,7 +464,7 @@ export function RunActionsSetupSheet({
                       { color: setup.status === "failed" ? palette.danger : palette.muted },
                     ]}
                   >
-                    {(setupMeta?.heading ?? "Setup Script").toUpperCase()}
+                    {setupMeta?.heading ?? "Setup script"}
                   </Text>
                   {setup.status === "failed" && setup.exitCode !== null ? (
                     <Text style={[styles.sectionCount, { color: palette.danger }]}>
@@ -535,7 +535,7 @@ export function RunActionsSetupSheet({
                     <Pressable
                       testID="setup-rerun-button"
                       accessibilityRole="button"
-                      accessibilityLabel="Rerun Setup"
+                      accessibilityLabel="Rerun setup"
                       disabled={!canDrive || !setup.canRerun || busyKey === "setup"}
                       onPress={() => void handleRerunSetup()}
                       style={({ pressed }) => [
@@ -554,7 +554,7 @@ export function RunActionsSetupSheet({
                     >
                       <RotateCcw size={15} color={palette.ink} />
                       <Text style={[styles.setupBtnText, { color: palette.ink }]}>
-                        {busyKey === "setup" ? "Rerunning…" : "Rerun Setup"}
+                        {busyKey === "setup" ? "Rerunning…" : "Rerun setup"}
                       </Text>
                     </Pressable>
 
@@ -606,8 +606,8 @@ const styles = StyleSheet.create({
   },
   backdrop: { flex: 1 },
   sheet: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     maxHeight: "84%",
     paddingTop: 10,
@@ -626,8 +626,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  title: { fontSize: 18, fontWeight: "700", letterSpacing: -0.3 },
-  subtitle: { fontSize: 12.5, marginTop: 2 },
+  title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
+  subtitle: { fontSize: 13, marginTop: 2 },
   iconButton: {
     width: 34,
     height: 34,
@@ -645,10 +645,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 2,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7 },
+  sectionTitle: { fontSize: 15, fontWeight: "600" },
   sectionCount: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   groupCard: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -667,23 +667,23 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  actionName: { fontSize: 14.5, fontWeight: "600" },
+  actionName: { fontSize: 15, fontWeight: "600" },
   runningRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   commandPreview: { fontFamily: MONO, fontSize: 12, marginTop: 2 },
-  metaText: { fontSize: 12.5, lineHeight: 17 },
+  metaText: { fontSize: 13, lineHeight: 18 },
   actionButton: {
     minHeight: 34,
     paddingHorizontal: 11,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
-  actionButtonText: { fontSize: 12.5, fontWeight: "600" },
+  actionButtonText: { fontSize: 13, fontWeight: "600" },
   setupCard: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -697,10 +697,10 @@ const styles = StyleSheet.create({
   },
   setupTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
   setupScriptName: { fontFamily: MONO, fontSize: 13, fontWeight: "600", flex: 1 },
-  setupBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  setupBadgeText: { fontSize: 11, fontWeight: "700", color: "#ffffff", fontVariant: ["tabular-nums"] },
+  setupBadge: {  },
+  setupBadgeText: { fontSize: 12, fontWeight: "600", color: "#ffffff", fontVariant: ["tabular-nums"] },
   terminalBox: { padding: 12, gap: 4 },
-  terminalText: { fontFamily: MONO, fontSize: 11.5, lineHeight: 18, color: "#e6e6eb" },
+  terminalText: { fontFamily: MONO, fontSize: 12, lineHeight: 18, color: "#e6e6eb" },
   setupActions: {
     padding: 12,
     flexDirection: "row",
@@ -712,7 +712,7 @@ const styles = StyleSheet.create({
     minWidth: 130,
     minHeight: 44,
     paddingHorizontal: 12,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -720,5 +720,5 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   setupPrimaryBtn: { minWidth: 150 },
-  setupBtnText: { fontSize: 14, fontWeight: "600" },
+  setupBtnText: { fontSize: 15, fontWeight: "600" },
 });

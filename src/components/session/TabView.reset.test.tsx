@@ -218,7 +218,7 @@ it("inline edit with file changes opens Confirm Edit & Rewind modal, then rewind
   fireEvent.click(screen.getByTestId("inline-edit-save"));
 
   const dialog = await screen.findByRole("dialog");
-  expect(dialog.textContent).toContain("Confirm Edit & Rewind");
+  expect(dialog.textContent).toContain("Rewind to edit?");
   expect(dialog.textContent).toContain("plan.json");
   fireEvent.click(within(dialog).getByTestId("reset-confirm-button"));
 
@@ -274,7 +274,7 @@ it("Confirm Undo (beforeTurn) restores Turn N's prompt text into an empty compos
   render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
   fireEvent.click(await screen.findByTestId("prompt-undo"));
   const dialog = await screen.findByRole("dialog");
-  await waitFor(() => expect(dialog.textContent).toContain("This undo action will not make any code changes."));
+  await waitFor(() => expect(dialog.textContent).toContain("The chat goes back to this message. No file changes."));
   fireEvent.click(within(dialog).getByTestId("reset-confirm-button"));
 
   await waitFor(() =>
@@ -340,7 +340,7 @@ it("never rewinds silently when the file preview fails or files can't be reverte
     fireEvent.click(screen.getByTestId("inline-edit-save"));
 
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("Confirm Edit & Rewind");
+    expect(dialog.textContent).toContain("Rewind to edit?");
     if (failure === "preview") {
       await waitFor(() => expect(within(dialog).getByTestId("reset-preview-failed").textContent).toMatch(/couldn.t check/i));
     } else {

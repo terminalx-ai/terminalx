@@ -4,31 +4,28 @@ import {
   ArrowLeftRight,
   ArrowRight,
   CalendarClock,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Circle,
-  CircleAlert,
   Github,
   Hash,
   Home,
   MessageSquare,
+  MessageSquarePlus,
   Pause,
   Play,
-  Plus,
   Send,
   SquareKanban,
   X,
 } from "@/icons";
 import { BotDuties } from "@/components/bots/BotDuties";
-import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { StateWord } from "@/components/ui/page";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { BotRoleMemory } from "@/components/bots/BotRoleMemory";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { SessionView } from "@/components/session/SessionView";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
@@ -54,6 +51,7 @@ import {
   needsYouTrouble,
   questionKey,
   tookOpening,
+  useBotItems,
   useNeedsYou,
   useNeedsYouError,
   useOpeningItem,
@@ -61,7 +59,9 @@ import {
 import { heldLine, pausedBySentence, usePauseHeld } from "@/lib/botPause";
 import { dismissResume, resumeBot, useBotStore } from "@/lib/bots";
 import { clearBotInspectorRequest, showBotsTeam, useBotInspectorRequest, type BotInspectorTab } from "@/lib/botsPage";
+import { runQuestionsIn } from "@/lib/botRuns";
 import { cn } from "@/lib/cn";
+import { appendToDraftAndFocus } from "@/lib/drafts";
 import { goBack, goForward, useNavigationHistory } from "@/lib/navigationHistory";
 import { selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import type { Bot } from "@/types/bots";
@@ -75,7 +75,7 @@ import { BotInspectorPanel, startedRows, type InspectorDrawer } from "./BotInspe
 import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
-import { BotDetailSettings } from "@/components/settings/BotDetailSettings";
+import { BotDetailSettings, type BotSettingsPart } from "@/components/settings/BotDetailSettings";
 import { waited } from "./NeedsYou";
 
 export { startedRows };
@@ -92,10 +92,8 @@ const SOURCE_META: Record<BotSessionSource, { label: string; icon: typeof Home }
 };
 
 /**
- * Chat-First Bot Workspace (SuperDesign 45.01–45.03 & 45.05):
- * slim single-row header (`← Bots`, BotAvatar, name / session title + source pill, subtle mono metadata,
- * `+ New chat`, `Pause/Resume`, `BotMenu`, `Inspector` toggle), full-bleed chat canvas with collapsible
- * top `Needs you` bar, and toggleable 312px contextual Right Inspector (`Work` · `Duties` · `Setup`).
+ * One bot: its chat, and beside it what it works on, its chats, its apps and how it is set up. What needs the person is
+ * asked once, in a band over the chat, where they would answer anyway.
  */
 export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarInset }: {
   botId: string;
@@ -117,7 +115,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const [inspectorOpen, setInspectorOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [inspectorTab, setInspectorTab] = useState<BotInspectorTab>("home");
   const [openItem, setOpenItem] = useState<number | null>(null);
-  const [drawer, setDrawer] = useState<InspectorDrawer | null>(null);
+  const [drawer, setDrawerState] = useState<{ which: InspectorDrawer; part: BotSettingsPart } | null>(null);
+  const setDrawer = (which: InspectorDrawer | null, part: BotSettingsPart = null) => setDrawerState(which && { which, part });
   const activeBotId = useRef(botId);
   activeBotId.current = botId;
 
@@ -176,6 +175,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const needs = useNeedsYou();
   const asking = needsYouCount(needs, botId);
   const askingEntries = useMemo(() => needsYouOf(needs, botId), [needs, botId]);
+  const { list: botItems } = useBotItems(botId);
   const trouble = needsYouTrouble(needs, useNeedsYouError(), botId);
   const doing = useMemo(() => (bot?.paused ? null : botDoing(store.sessions, botId)), [bot?.paused, store.sessions, botId]);
   const working = (needs?.counts.find((count) => count.botId === botId)?.inProgress ?? 0) > 0 || doing?.state === "working";
@@ -229,6 +229,10 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   });
 
   const harnessName = store.harnesses.find((harness) => harness.id === bot.harness)?.name ?? bot.harness;
+  // A run plan drawn in this chat already asks its own question under the plan, so the band leaves it out.
+  const planned = open ? runQuestionsIn(botItems?.items ?? [], open.id, !!open.bot?.home, chats).map((item) => item.number) : [];
+  const bandEntries = askingEntries.filter((entry) => entry.kind !== "item" || !planned.includes(entry.item.number));
+  const openTab = open?.activeTab ?? open?.tabs[0]?.id ?? null;
 
   return (
     <main className="@container/bot-chat flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-chat" aria-label={`${bot.name}, ${bot.roleTitle}`}>
@@ -245,6 +249,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen((value) => !value)}
         onNewChat={newChat}
+        onError={setError}
       />
       {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="shrink-0 px-4 py-2 text-xs" />}
 
@@ -258,10 +263,10 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
               onDismiss={() => act(() => dismissResume(bot.id))}
             />
           )}
-          {askingEntries.length > 0 && (
+          {bandEntries.length > 0 && (
             <NeedsYouTopBar
               bot={bot}
-              entries={askingEntries}
+              entries={bandEntries}
               onInspectItem={(number) => {
                 setInspectorOpen(true);
                 setInspectorTab("home");
@@ -291,7 +296,7 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
                       <BotHomeEmptyState
                         bot={bot}
                         harnessName={harnessName}
-                        working={working}
+                        onStart={openTab && askingEntries.length === 0 ? (text) => appendToDraftAndFocus(openTab, text) : undefined}
                       />
                     ),
                   }}
@@ -311,22 +316,19 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
           <BotInspectorPanel
             bot={bot}
             bots={bots.bots}
-            working={working}
             tab={inspectorTab}
             onTabChange={setInspectorTab}
             onClose={() => setInspectorOpen(false)}
-            onDeleted={() => showBotsTeam(true)}
             sessions={store.sessions}
             chats={chats}
             startedBy={startedBy}
             dutyRuns={dutyRuns}
             openSessionId={open?.id ?? null}
             onOpenSession={select}
-            onSelectSessionId={(sessionId) => selectSession(sessionId)}
             onNewChat={newChat}
             busy={busy}
             onOpenItem={(number) => setOpenItem(number)}
-            onOpenDrawer={(next) => setDrawer(next)}
+            onOpenDrawer={setDrawer}
           />
         )}
       </div>
@@ -350,7 +352,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
           bot={bot}
           bots={bots.bots}
           unreadable={bots.unreadable}
-          drawer={drawer}
+          drawer={drawer.which}
+          part={drawer.part}
           onClose={() => setDrawer(null)}
           onOpenSession={(sessionId) => {
             setDrawer(null);
@@ -373,9 +376,8 @@ function TitleStrip({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: bool
 }
 
 /**
- * Single-row top header (`h-10`):
- * Left: sidebar toggle (when closed), `←` / `→` nav arrows, `[● avatar Home]` tab pill with hover info card, `+` new chat.
- * Right: right-panel toggle (with amber badge when `asking > 0`) and window controls (when sidebar closed).
+ * One row: back, whose chat this is and which one, and how the bot stands; then a new chat, the bot's menu and the
+ * panel, whose button counts what needs the person.
  */
 function BotHeader({
   bot,
@@ -390,6 +392,7 @@ function BotHeader({
   inspectorOpen,
   onToggleInspector,
   onNewChat,
+  onError,
 }: {
   bot: Bot;
   openSession: SessionEntry | null;
@@ -403,22 +406,17 @@ function BotHeader({
   inspectorOpen: boolean;
   onToggleInspector: () => void;
   onNewChat: (org?: string) => void;
+  onError: (error: string | null) => void;
 }) {
   const { status } = useAccount();
   const { canGoBack, canGoForward } = useNavigationHistory();
-  const [tabHoverOpen, setTabHoverOpen] = useState(false);
   const places = botPlaces(bot, namedOrganizations(status));
   const isHome = !openSession || !!openSession.bot?.home;
   const sessionTitle = openSession ? botChatTitle(openSession, !!openSession.bot?.home) : "Home chat";
-  const tabLabel = isHome ? "Home" : sessionTitle;
+  const tabLabel = sessionTitle;
   const sourceKind: BotSessionSource = openSession ? botSessionSource(openSession) : "home";
   const sourceMeta = SOURCE_META[sourceKind];
   const SourceIcon = sourceMeta.icon;
-  const statusDotClass = bot.paused
-    ? "bg-warning"
-    : working
-      ? "bg-info"
-      : "bg-muted-foreground/75";
 
   return (
     <header
@@ -462,96 +460,39 @@ function BotHeader({
           </WithTooltip>
         </div>
 
-        <h1 className="sr-only">{bot.name}</h1>
-
-        {/* [● avatar Home] tab pill with hover info card */}
-        <div
-          className="relative"
-          onMouseEnter={() => setTabHoverOpen(true)}
-          onMouseLeave={() => setTabHoverOpen(false)}
-          onFocus={() => setTabHoverOpen(true)}
-          onBlur={() => setTabHoverOpen(false)}
-        >
-          <button
-            type="button"
-            data-testid="bot-home-tab-pill"
-            className="flex h-7 min-w-[112px] max-w-[240px] items-center gap-2 rounded-lg bg-veil-strong px-2.5 text-left transition-colors outline-none hover:bg-veil-strong/90 focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <span aria-hidden className={cn("size-2 shrink-0 rounded-full", statusDotClass)} />
-            <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
-            <span
-              className="min-w-0 truncate text-xs font-medium text-foreground"
-              data-testid="bot-header-session"
-            >
-              {tabLabel}
-            </span>
-            {sourceKind !== "home" && (
-              <Chip className="shrink-0" data-testid="bot-header-source">
-                <SourceIcon className="size-3" />
-                <span>{sourceMeta.label}</span>
-              </Chip>
-            )}
-            {working && !bot.paused && (
-              <WorkingIndicator label="Working" data-testid="bot-header-working" />
-            )}
-          </button>
-
-          {tabHoverOpen && (
-            <div
-              role="tooltip"
-              data-testid="bot-home-tab-popover"
-              className="pointer-events-none absolute top-full left-0 z-50 mt-1.5 w-[268px] rounded-xl border border-hairline-strong bg-popover p-3.5 text-left shadow-xl"
-            >
-              <p className="text-sm font-semibold text-foreground">{tabLabel}</p>
-              <div className="mt-2.5 flex items-start gap-2">
-                <span aria-hidden className={cn("mt-1.5 size-2 shrink-0 rounded-full", statusDotClass)} />
-                <div className="mt-0.5 shrink-0">
-                  <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
-                </div>
-                <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                  {isHome
-                    ? "Home: the bot's main chat. Its memory, automations and requests from others land here."
-                    : `${bot.name}'s ${sourceMeta.label.toLowerCase()} chat.`}
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Inline '+' new chat button beside tab pill */}
-        {places.length > 1 ? (
-          <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} />
-        ) : (
-          <WithTooltip label={`New chat with ${bot.name}`}>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => onNewChat()}
-              aria-label={`New chat with ${bot.name}`}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-              data-testid="bot-new-chat"
-            >
-              <Plus className="size-3.5" />
-            </Button>
-          </WithTooltip>
+        <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} className="size-5" />
+        <h1 className="min-w-0 shrink truncate text-sm font-medium text-foreground" title={bot.name}>{bot.name}</h1>
+        {!isHome && (
+          <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-xs text-muted-foreground" title={`${sourceMeta.label}: ${tabLabel}`}>
+            <span aria-hidden className="text-faint">/</span>
+            <SourceIcon aria-label={sourceMeta.label} className="size-3.5 shrink-0" data-testid="bot-header-source" data-source={sourceKind} />
+            <span className="min-w-0 truncate" data-testid="bot-header-session">{tabLabel}</span>
+          </span>
         )}
+        {bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0">Paused</StateWord>
+          : working ? <span className="ms-1 flex shrink-0" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span> : null}
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
-        {!inspectorOpen && <BotMenu bot={bot} onDeleted={() => showBotsTeam(true)} />}
+        {places.length > 1 ? (
+          <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} />
+        ) : (
+          <WithTooltip label="New chat">
+            <Button size="icon-sm" variant="ghost" disabled={busy} onClick={() => onNewChat()} aria-label={`New chat with ${bot.name}`} data-testid="bot-new-chat"><MessageSquarePlus /></Button>
+          </WithTooltip>
+        )}
+        <BotMenu bot={bot} onError={onError} onDeleted={() => showBotsTeam(true)} />
 
         <PanelToggleButton
           side="right"
-          compact
           open={inspectorOpen}
           label="right panel"
           onToggle={onToggleInspector}
           data-testid="bot-inspector-toggle"
           badge={trouble ? (
-            <span className="rounded-full bg-destructive/15 px-1 text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
+            <span className="rounded-full bg-destructive/15 px-1 text-xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
           ) : asking > 0 ? (
-            <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
+            <span className="rounded-full bg-warning/15 px-1.5 text-xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
               {asking}
             </span>
           ) : null}
@@ -563,54 +504,30 @@ function BotHeader({
   );
 }
 
-/**
- * Centered empty state for a bot's chat before the first message:
- * illustrated character avatar, bot name, harness caption, and 3-step startup checklist card.
- */
-function BotHomeEmptyState({ bot, harnessName, working }: { bot: Bot; harnessName: string; working: boolean }) {
-  return (
-    <div
-      className="flex w-full max-w-[360px] flex-col items-center px-4 text-center"
-      data-testid="bot-home-empty-state"
-    >
-      <BotMascotAvatar
-        botId={bot.id}
-        roleTemplateId={bot.roleTemplateId}
-        size="xl"
-        className="size-[72px] rounded-2xl shadow-sm"
-      />
-      <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">{bot.name}</h2>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Your new bot · runs your {harnessName}
-      </p>
+const STARTERS = ["What can you do for me here?", "Look around and tell me what needs doing", "Every weekday at 9, send me a short status"];
 
-      <div className="mt-5 w-full rounded-xl border border-hairline bg-card/40 px-4 py-3.5 text-left">
-        <ul className="flex flex-col gap-2.5 text-xs">
-          <li className="flex items-center gap-2.5 text-foreground">
-            <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
-            <span>Create bot</span>
-          </li>
-          <li className="flex items-center gap-2.5 text-foreground">
-            <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
-            <span>Start {harnessName}</span>
-          </li>
-          <li className="flex items-center gap-2.5 text-foreground">
-            {working ? (
-              <ProcessingMark size="icon" tone="current" decorative className="size-4 shrink-0 text-muted-foreground" />
-            ) : (
-              <Circle className="size-4 shrink-0 text-muted-foreground/60" />
-            )}
-            <span>First message</span>
-          </li>
-        </ul>
-      </div>
+/**
+ * A chat with nothing in it yet: whose it is and something to begin with. A starter is put in the message box, not
+ * sent, so it can be changed first. Short on purpose: the chat gives it little height in a small window.
+ */
+function BotHomeEmptyState({ bot, harnessName, onStart }: { bot: Bot; harnessName: string; onStart?: (text: string) => void }) {
+  return (
+    <div className="flex w-full max-w-md flex-col items-center px-4 text-center" data-testid="bot-home-empty-state">
+      <BotMascotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="lg" className="mb-3 rounded-2xl [@media(max-height:600px)]:hidden" />
+      <h2 className="text-base font-medium text-foreground">Tell {bot.name} what you need</h2>
+      <p className="mt-0.5 text-xs text-muted-foreground">{bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase() ? "" : `${bot.roleTitle}, `}running on {harnessName}. It remembers what you teach it.</p>
+      {onStart && (
+        <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+          {STARTERS.map((text) => <Button key={text} variant="secondary" size="sm" onClick={() => onStart(text)} data-testid="bot-starter">{text}</Button>)}
+        </div>
+      )}
     </div>
   );
 }
 
 /**
- * Compact collapsible top `Needs you` bar above the chat canvas when `asking > 0`:
- * offers a 1-click recommended answer and `Inspect` to open the item in the Inspector/overlay.
+ * What needs the person, in a band over the chat: the question, the answer the bot recommends, and the item it is
+ * about. It can be folded to one line while they read the chat first.
  */
 function NeedsYouTopBar({
   bot,
@@ -647,11 +564,10 @@ function NeedsYouTopBar({
     if (entry.kind === "agentQuestion") {
       const prompt = entry.questions[0]?.question ?? `${bot.name} asks a question`;
       return (
-        <div key={entry.requestId} className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 truncate text-foreground" title={prompt}>{prompt}</span>
-          <span className="shrink-0 text-2xs text-faint">{waited(entry.at)}</span>
-          <Button size="xs" variant="outline" onClick={() => onOpenSessionId(entry.sessionId)}>Open session</Button>
-          {isLead && <Button size="xs" variant="ghost" onClick={onInspectWork} data-testid="bot-needs-you-inspect">Inspect</Button>}
+        <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 basis-40 truncate text-sm text-foreground" title={prompt}>{prompt}</span>
+          <span className="shrink-0 text-xs text-faint">{waited(entry.at)}</span>
+          <Button size="xs" variant={isLead ? "accent" : "secondary"} onClick={() => onOpenSessionId(entry.sessionId)}>Open session</Button>
         </div>
       );
     }
@@ -661,26 +577,21 @@ function NeedsYouTopBar({
     const recLabel = rec != null ? question?.answers[rec] : undefined;
     const key = `item-${item.number}`;
     return (
-      <div key={key} className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-        <span className="min-w-0 flex-1 truncate text-foreground" title={question?.text ?? item.title}>
-          <span className="font-medium text-warning">#{item.number}</span> {question?.text ?? item.title}
-        </span>
-        {question && <span className="shrink-0 text-2xs text-faint">{waited(question.asked)}</span>}
+      <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-sm text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
+        {question && <span className="shrink-0 text-xs text-faint">{waited(question.asked)}</span>}
         {recLabel && (
           <Button
             size="xs"
-            variant="accent"
-            disabled={busyKey === key}
+            variant={isLead ? "accent" : "secondary"}
+            busy={busyKey === key}
             onClick={() => answerRecommended(entry)}
             data-testid="bot-needs-you-quick-answer"
           >
-            {busyKey === key && <ProcessingMark size="icon" tone="current" decorative />}
-            <span className="max-w-[180px] truncate">{recLabel}</span>
+            <span className="max-w-44 truncate">{recLabel}</span>
           </Button>
         )}
-        <Button size="xs" variant="outline" onClick={() => onInspectItem(item.number)} data-testid="bot-needs-you-inspect">
-          Inspect
-        </Button>
+        <Button size="xs" variant="ghost" onClick={() => onInspectItem(item.number)} aria-label={`Open #${item.number} ${item.title}`} data-testid="bot-needs-you-inspect">Open</Button>
       </div>
     );
   };
@@ -690,15 +601,12 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="flex shrink-0 flex-col gap-1.5 border-b border-warning/30 bg-warning/[0.06] px-4 py-1.5"
+      className="flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <CircleAlert className="size-3.5 shrink-0 text-warning" />
-        <span className="shrink-0 text-xs font-medium text-warning">
-          {entries.length === 1 ? "Needs you" : `${entries.length} need you`}
-        </span>
+      <div className="flex min-w-0 items-start gap-2">
+        <span className="shrink-0 py-1"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
         {collapsed ? (
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate py-1 text-xs text-muted-foreground">
             {first.kind === "item" ? (first.item.question?.text ?? first.item.title) : (first.questions[0]?.question ?? "Waiting for your reply")}
           </span>
         ) : (
@@ -708,7 +616,7 @@ function NeedsYouTopBar({
           size="icon-xs"
           variant="ghost"
           aria-expanded={!collapsed}
-          aria-label={collapsed ? "Expand needs you bar" : "Collapse needs you bar"}
+          aria-label={collapsed ? "Show what needs you" : "Fold what needs you"}
           onClick={() => setCollapsed((v) => !v)}
           data-testid="bot-needs-you-collapse"
         >
@@ -716,16 +624,14 @@ function NeedsYouTopBar({
         </Button>
       </div>
       {!collapsed && entries.length > 1 && (
-        <div className="flex flex-col gap-1 border-t border-warning/20 pt-1.5 pl-5">
+        <div className="flex flex-col gap-1.5">
           {entries.slice(1, 3).map((entry) => renderEntryRow(entry, false))}
           {entries.length > 3 && (
-            <button type="button" onClick={onInspectWork} className="w-fit text-2xs font-medium text-warning hover:underline">
-              +{entries.length - 3} more in Inspector
-            </button>
+            <Button size="xs" variant="ghost" className="w-fit" onClick={onInspectWork}>Show {entries.length - 3} more</Button>
           )}
         </div>
       )}
-      {error && <p role="alert" className="pl-5 text-2xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }
@@ -745,27 +651,25 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
     <div
       role="status"
       className={cn(
-        "mx-4 mt-3 flex shrink-0 items-center gap-3 rounded-lg border px-3 py-2",
-        asked ? "border-warning/40 bg-warning/10" : "border-hairline-strong bg-card",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2",
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />
-      <p className="min-w-0 flex-1 text-xs text-foreground">
+      <p className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">
         {asked ? (
           <>
-            <span className="font-medium">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
+            <span className="font-medium text-foreground">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
           </>
         ) : (
           <>
-            <span className="font-medium text-muted-foreground">Paused.</span> <span data-testid="bot-paused-by">{by}</span>
+            <span className="font-medium text-foreground">Paused.</span> <span data-testid="bot-paused-by">{by}</span>
             {was && was !== "was quiet" ? ` It ${was}.` : ""}
-            {holding !== "Nothing held" ? <span data-testid="bot-paused-held"> {holding}.</span> : null} {bot.name} still answers you here, in plan mode, and
-            says it is paused: it changes nothing and starts no sessions or runs until you resume it.
+            {holding !== "Nothing held" ? <span data-testid="bot-paused-held"> {holding}.</span> : null} It still answers you here, but changes and starts nothing until you resume it.
           </>
         )}
       </p>
       {asked && <Button size="xs" variant="ghost" disabled={busy} onClick={onDismiss}>Not now</Button>}
-      <Button size="xs" variant="outline" disabled={busy} onClick={onResume}><Play /> Resume</Button>
+      <Button size="xs" variant="secondary" disabled={busy} onClick={onResume}><Play /> Resume</Button>
     </div>
   );
 }
@@ -778,13 +682,10 @@ function NewChatIn({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPlac
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="xs" aria-label={`New chat with ${bot.name}`} disabled={busy} data-testid="bot-new-chat">
-          <Plus />
-          <span className="hidden sm:inline">New chat</span>
-        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label={`New chat with ${bot.name}`} disabled={busy} data-testid="bot-new-chat"><MessageSquarePlus /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel>New session, working in</DropdownMenuLabel>
+        <DropdownMenuLabel>New chat, working in</DropdownMenuLabel>
         {places.map((place) => (
           <DropdownMenuItem key={place.key} onSelect={() => onNewChat(place.key)} data-testid="bot-new-chat-in">
             <span className="truncate" title={place.name}>{place.name}</span>
@@ -798,8 +699,8 @@ function NewChatIn({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPlac
 const DRAWER_META: Record<InspectorDrawer, { title: string; width: string }> = {
   duties: { title: "Duties", width: "max-w-[60rem]" },
   role: { title: "Role and memory", width: "max-w-[58rem]" },
-  brief: { title: "Team brief", width: "max-w-[46rem]" },
-  settings: { title: "Settings", width: "max-w-[54rem]" },
+  brief: { title: "Team brief", width: "max-w-[40rem]" },
+  settings: { title: "Settings", width: "max-w-[42rem]" },
 };
 
 function InspectorDrawerDialog({
@@ -807,6 +708,7 @@ function InspectorDrawerDialog({
   bots,
   unreadable,
   drawer,
+  part,
   onClose,
   onOpenSession,
 }: {
@@ -814,6 +716,7 @@ function InspectorDrawerDialog({
   bots: Bot[];
   unreadable: number;
   drawer: InspectorDrawer;
+  part: BotSettingsPart;
   onClose: () => void;
   onOpenSession: (sessionId: string) => void;
 }) {
@@ -828,9 +731,9 @@ function InspectorDrawerDialog({
         showClose={false}
         data-testid={`bot-drawer-${drawer}`}
       >
-        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline px-5">
-          <DialogTitle className="truncate text-sm font-semibold text-foreground">
-            {bot.name} · {meta.title}
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-5">
+          <DialogTitle className="truncate text-sm font-medium text-foreground">
+            {drawer === "brief" ? meta.title : `${bot.name} · ${meta.title}`}
           </DialogTitle>
           <DialogDescription className="sr-only">{bot.name}'s {meta.title.toLowerCase()}</DialogDescription>
           <Button variant="ghost" size="icon-xs" aria-label={`Close ${meta.title}`} onClick={onClose} data-testid="bot-drawer-close">
@@ -848,16 +751,16 @@ function InspectorDrawerDialog({
             </ErrorBoundary>
           ) : drawer === "brief" ? (
             <ErrorBoundary label="the team brief">
-              <TeamBriefEditor />
+              <TeamBriefEditor hideHeading />
             </ErrorBoundary>
           ) : (
-            <div className="px-6 py-4" data-testid="bot-view-settings">
+            <div className="px-5 pt-1 pb-4" data-testid="bot-view-settings">
               <ErrorBoundary key={bot.id} label="the settings">
                 <BotDetailSettings
                   key={bot.id}
                   bot={bot}
+                  part={part}
                   onBack={onClose}
-                  onOpenChat={() => onClose()}
                 />
               </ErrorBoundary>
             </div>

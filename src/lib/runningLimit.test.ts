@@ -13,12 +13,12 @@ const catalog = (quota: unknown, workspaces = [item("a", "ready"), item("b", "su
 describe("running limit (saas PRO-76)", () => {
   it("says how many run and to stop one, with the list's limit when it has one", () => {
     expect(runningLimitMessage("org-a", catalog({ used: 2, limit: 2, running: { used: 2, limit: 2 }, total: { used: 7, limit: 20 } }))).toBe(
-      "Your organization is running 2 of 2 cloud workspaces. Stop one to start another.",
+      "Your organization is running 2 of 2 cloud VMs. Stop one to start another.",
     );
     // The refusal is fresher than a list that still counted a free slot.
     expect(runningLimitMessage("org-a", catalog({ used: 1, limit: 3 }))).toContain("running 3 of 3");
     expect(runningLimitMessage("org-a", catalog(null))).toBe(
-      "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.",
+      "Your organization is running as many cloud VMs as its limit allows. Stop one to start another.",
     );
     expect(runningLimitMessage(null, catalog(null))).toContain("Stop one to start another.");
   });
@@ -50,9 +50,9 @@ describe("running limit (saas PRO-76)", () => {
       limit: 2,
       atLimit: true,
       label: "2 of 2 running",
-      card: "2 of 2 cloud workspaces running. Stop one to start another.\n7 of 20 workspaces in all, stopped ones included",
+      card: "2 of 2 cloud VMs running. Stop one to start another.\n7 of 20 VMs in all, stopped ones included",
     });
-    expect(workspaceUsage("org-a", catalog({ used: 1, limit: 2, running: { used: 1, limit: 2 } }))).toMatchObject({ atLimit: false, label: "1 of 2 running", card: "1 of 2 cloud workspaces running" });
+    expect(workspaceUsage("org-a", catalog({ used: 1, limit: 2, running: { used: 1, limit: 2 } }))).toMatchObject({ atLimit: false, label: "1 of 2 running", card: "1 of 2 cloud VMs running" });
     // A server before PRO-76 does not count running workspaces apart, and one before quotas sends none.
     expect(workspaceUsage("org-a", catalog({ used: 2, limit: 2 }))).toBeNull();
     expect(workspaceUsage("org-a", catalog(null))).toBeNull();
@@ -77,7 +77,7 @@ describe("running limit (saas PRO-76)", () => {
       for (const quota of [unlimited, nulls]) {
         expect(runningLimitReached("org-a", catalog(quota))).toBe(false);
         // A refusal the list cannot put a number to is said without one.
-        expect(runningLimitMessage("org-a", catalog(quota))).toBe("Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.");
+        expect(runningLimitMessage("org-a", catalog(quota))).toBe("Your organization is running as many cloud VMs as its limit allows. Stop one to start another.");
       }
     });
 
@@ -90,7 +90,7 @@ describe("running limit (saas PRO-76)", () => {
           limit: null,
           atLimit: false,
           label: "3 running",
-          card: "3 cloud workspaces running, 1 of them still starting\n60 workspaces in all, stopped ones included",
+          card: "3 cloud VMs running, 1 of them still starting\n60 VMs in all, stopped ones included",
         });
       }
     });
@@ -100,13 +100,13 @@ describe("running limit (saas PRO-76)", () => {
       expect(workspaceUsage("org-a", catalog({ used: 100, limit: 100, running: { used: 100, limit: 100 }, total: { used: 500 } }))).toMatchObject({
         atLimit: true,
         label: "100 of 100 running",
-        card: "100 of 100 cloud workspaces running, 1 of them still starting. Stop one to start another.\n500 workspaces in all, stopped ones included",
+        card: "100 of 100 cloud VMs running, 1 of them still starting. Stop one to start another.\n500 VMs in all, stopped ones included",
       });
       // The other way about.
       expect(workspaceUsage("org-a", catalog({ used: 3, running: { used: 3 }, total: { used: 60, limit: 500 } }))).toMatchObject({
         atLimit: false,
         label: "3 running",
-        card: "3 cloud workspaces running, 1 of them still starting\n60 of 500 workspaces in all, stopped ones included",
+        card: "3 cloud VMs running, 1 of them still starting\n60 of 500 VMs in all, stopped ones included",
       });
     });
   });

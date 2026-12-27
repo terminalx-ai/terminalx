@@ -4,11 +4,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { launch, serve } from "./harness.mjs";
 
-/** The overview's view is chosen in its Display menu (02.15). */
+/** List, board or table: the switch beside the search. */
 async function showView(page, name) {
-  await page.getByRole("button", { name: "Display", exact: true }).click();
-  await page.getByRole("button", { name, exact: true }).click();
-  await page.keyboard.press("Escape");
+  await page.getByRole("radio", { name, exact: true }).click();
 }
 
 const stub = `${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}\n${await readFile(new URL("./dashboard-stub.js", import.meta.url), "utf8")}`;
@@ -27,7 +25,7 @@ try {
     `);
     await page.goto(server.url, { waitUntil: "domcontentloaded", timeout: 120_000 });
     await page.getByRole("button", { name: /^Overview/ }).click();
-    const search = page.getByRole("textbox", { name: "Search sessions" });
+    const search = page.getByRole("searchbox", { name: "Search sessions" });
     await search.fill("Local working");
     await showView(page, "Table");
     const table = page.getByRole("table", { name: "Sessions", exact: true });
@@ -52,7 +50,7 @@ try {
     const first = await rows.first().boundingBox();
     const heading = await table.locator("thead").boundingBox();
     assert.ok(first.y >= heading.y + heading.height - 1, "upward navigation keeps the selected row below the sticky header");
-    await page.getByRole("button", { name: "Display", exact: true }).click();
+    await page.getByRole("button", { name: "Columns", exact: true }).click();
     await page.getByRole("menuitemcheckbox", { name: "Branch", exact: true }).click();
     await page.keyboard.press("Escape");
     assert.equal(await table.getByRole("columnheader", { name: "Branch", exact: true }).count(), 0);

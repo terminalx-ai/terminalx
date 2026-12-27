@@ -50,13 +50,13 @@ vi.mock("react-native", () => {
     Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityState }: any) => <button disabled={disabled} aria-label={accessibilityLabel} aria-pressed={accessibilityState?.selected} onClick={onPress}>{typeof children === "function" ? children({ pressed: false }) : children}</button>,
     TextInput: ({ value, onChangeText, accessibilityLabel, placeholder }: any) => <input aria-label={accessibilityLabel} placeholder={placeholder} value={value} onInput={(event) => onChangeText(event.currentTarget.value)} />,
     Switch: ({ value, onValueChange, accessibilityLabel }: any) => <input type="checkbox" role="switch" aria-label={accessibilityLabel} checked={!!value} onChange={(event) => onValueChange(event.currentTarget.checked)} />,
-    SectionList: ({ ListHeaderComponent }: any) => <div>{ListHeaderComponent}</div>,
+    SectionList: ({ sections = [], ListHeaderComponent, ListEmptyComponent }: any) => <div>{ListHeaderComponent}{sections.length ? null : ListEmptyComponent}</div>,
   };
 });
 vi.mock("@mobile/ui/primitives", () => ({
   Button: ({ label, onPress, disabled }: any) => <button disabled={disabled} onClick={onPress}>{label}</button>,
   Card: ({ children }: any) => <div>{children}</div>, Screen: ({ children }: any) => <div>{children}</div>,
-  SectionTitle: ({ children }: any) => <div>{children}</div>, EmptyState: ({ title, detail }: any) => <div>{title} {detail}</div>, StatusDot: () => null,
+  SectionTitle: ({ children }: any) => <div>{children}</div>, EmptyState: ({ title, detail, action }: any) => <div>{title} {detail}{action}</div>, StatusDot: () => null,
 }));
 
 const options = {
@@ -66,7 +66,7 @@ const options = {
     { id: "codex", name: "Codex", available: true, installHint: "", effort: true, permissionModes: true, models: [{ id: "gpt-5", label: "GPT-5", isDefault: true, efforts: ["medium", "high"], defaultEffort: "medium" }] },
     { id: "opencode", name: "OpenCode", available: false, installHint: "brew install opencode", effort: false, permissionModes: false, models: [] },
   ],
-  modes: [{ id: "plan", label: "Plan" }, { id: "manual", label: "Ask every time" }, { id: "bypassPermissions", label: "Bypass permissions" }],
+  modes: [{ id: "plan", label: "Plan" }, { id: "manual", label: "Ask every time" }, { id: "bypassPermissions", label: "Full access" }],
   defaultMode: "bypassPermissions",
   nativeCodex: true,
 };
@@ -76,6 +76,11 @@ let container: HTMLDivElement;
 const render = (screen: ReactNode) => act(async () => { root.render(screen); });
 const button = (label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === label || item.getAttribute("aria-label") === label);
 const click = async (label: string) => { expect(button(label), label).toBeDefined(); await act(async () => { button(label)!.click(); }); };
+/** A row of the form that opens its choices, and what it is set to. */
+const row = (label: string) => [...container.querySelectorAll("button")].find((item) => item.getAttribute("aria-label")?.startsWith(`${label}: `));
+const open = async (label: string) => { expect(row(label), label).toBeDefined(); await act(async () => { row(label)!.click(); }); };
+const setTo = (label: string) => row(label)?.getAttribute("aria-label")?.slice(label.length + 2);
+const choose = async (label: string, value: string) => { await open(label); await click(value); };
 const type = async (label: string, value: string) => {
   const field = container.querySelector(`input[aria-label='${label}']`) as HTMLInputElement;
   expect(field, label).not.toBeNull();
@@ -108,12 +113,9 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 describe("starting a session from the phone", () => {
   it("opens on the project last used, in a new worktree, with the first installed agent's defaults", async () => {
     await render(<NewSessionScreen />);
-    expect(button("terminalx")!.getAttribute("aria-pressed")).toBe("true");
-    expect(button("New worktree")!.getAttribute("aria-pressed")).toBe("true");
+    expect(["Project", "Works in", "Agent", "Model", "Effort", "Permissions"].map(setTo)).toEqual(["terminalx", "New worktree", "Claude Code", "Opus", "High", "Full access"]);
+    await open("Agent");
     expect(button("Claude Code")!.getAttribute("aria-pressed")).toBe("true");
-    expect(button("Opus")!.getAttribute("aria-pressed")).toBe("true");
-    expect(button("high")!.getAttribute("aria-pressed")).toBe("true");
-    expect(button("Bypass permissions")!.getAttribute("aria-pressed")).toBe("true");
     // An agent the Mac does not have cannot be chosen.
     expect(button("OpenCode")!.disabled).toBe(true);
     expect(container.textContent).toContain("Not installed · brew install opencode");
@@ -123,12 +125,12 @@ describe("starting a session from the phone", () => {
 
   it("starts what was chosen, under one draft id, and opens the new session", async () => {
     await render(<NewSessionScreen />);
-    await click("Codex");
-    expect(button("GPT-5")!.getAttribute("aria-pressed")).toBe("true");
-    expect(button("medium")!.getAttribute("aria-pressed")).toBe("true");
+    await choose("Agent", "Codex");
+    expect(setTo("Model")).toBe("GPT-5");
+    expect(setTo("Effort")).toBe("Medium");
     expect(container.textContent).toContain("Native Codex is on for this computer");
-    await click("On the checkout");
-    await click("Plan");
+    await choose("Works in", "On the checkout");
+    await choose("Permissions", "Plan");
     await type("First message", "Fix the login redirect");
     await click("Start session");
     expect(mocks.app.api.createSession).toHaveBeenCalledWith({
@@ -141,7 +143,7 @@ describe("starting a session from the phone", () => {
   it("keeps the draft id when the computer's reply is lost, so starting it again finds the first session", async () => {
     mocks.app.api.createSession.mockResolvedValueOnce({ created: false, message: "The paired-device connection or account changed." });
     await render(<NewSessionScreen />);
-    await click("Quick chat");
+    await choose("Project", "Quick chat");
     await type("First message", "What is a monad?");
     await click("Start session");
     expect(container.textContent).toContain("The paired-device connection or account changed.");
@@ -164,7 +166,7 @@ describe("starting a session from the phone", () => {
     mocks.app.api.createSession.mockResolvedValueOnce({ created: false, message: "lost" });
     await click("Start session");
     expect(mocks.app.api.createSession.mock.calls[0][0]).toMatchObject({ autoPr: {} });
-    await click("Auto PR: on");
+    await open("Auto PR");
     await act(async () => { (container.querySelector('input[aria-label="Merge pull request"]') as HTMLInputElement).click(); });
     await click("Start session");
     expect(mocks.app.api.createSession.mock.calls[1]).toEqual([expect.objectContaining({ autoPr: { autoMerge: false } }), "draft-2"]);
@@ -172,8 +174,8 @@ describe("starting a session from the phone", () => {
 
   it("does not offer a worktree for a folder project", async () => {
     await render(<NewSessionScreen />);
-    await click("notes");
-    expect(button("New worktree")).toBeUndefined();
+    await choose("Project", "notes");
+    expect(row("Works in")).toBeUndefined();
   });
 
   it("says when the computer cannot start sessions for a phone", async () => {
@@ -194,6 +196,7 @@ describe("starting a session from the phone", () => {
       ],
     });
     await render(<NewSessionScreen />);
+    await open("Project");
 
     const logoRow = button("branded")!;
     expect(logoRow.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
@@ -215,10 +218,17 @@ describe("starting a session from the phone", () => {
     expect(slateGlyph?.getAttribute("data-color")).toBe("#8a8a92");
   });
 
-  it("shows a + New session button on the sessions screen that opens the new session screen", async () => {
+  it("offers New session once on the sessions screen: in the empty list, and as the + over a list with sessions", async () => {
+    const offers = () => [...container.querySelectorAll("button")].filter((item) => item.textContent === "New session" || item.getAttribute("aria-label") === "New session");
     await render(<SessionsScreen />);
+    expect(offers()).toHaveLength(1);
+    await act(async () => { offers()[0]!.click(); });
+    expect(mocks.push).toHaveBeenCalledWith("/session/new");
+    mocks.push.mockReset();
+    mocks.app = { ...mocks.app, sessions: [{ id: "s-9", title: "Fix it", project: "p", worktree: "w", modified: "2026-11-21T09:50:00Z", tabs: [{ id: "t-9", harness: "claude", status: "idle" }] }] };
+    await render(<SessionsScreen key="listed" />);
+    expect(offers()).toHaveLength(1);
     const newSessionButton = button("New session");
-    expect(newSessionButton).toBeDefined();
     expect(newSessionButton?.querySelector("[data-lucide='Plus']")).not.toBeNull();
     await act(async () => { newSessionButton!.click(); });
     expect(mocks.push).toHaveBeenCalledWith("/session/new");

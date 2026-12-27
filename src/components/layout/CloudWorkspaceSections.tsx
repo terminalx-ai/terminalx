@@ -67,7 +67,7 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
   const builtins = [MY_WORKSPACES, SHARED_WORKSPACES].map((id) => {
     const rows = nodes.filter((node) => workspaceBuiltIn(node, viewer) === id);
     // Counts describe real ownership, even for a workspace arranged in a personal section.
-    return { section: { ...(sections.find((section) => section.id === id) ?? { id, projects: [] }), name: id === MY_WORKSPACES ? "My workspaces" : "Shared with me" }, rows: rows.filter((node) => !assigned.has(node.key)), count: viewer ? rows.length : null };
+    return { section: { ...(sections.find((section) => section.id === id) ?? { id, projects: [] }), name: id === MY_WORKSPACES ? "My VMs" : "Shared with me" }, rows: rows.filter((node) => !assigned.has(node.key)), count: viewer ? rows.length : null };
   });
   const sharedGroup = builtins.find((group) => group.section.id === SHARED_WORKSPACES);
   // Match Local PC's clean Project -> Sessions hierarchy when there are no custom sections or shared workspaces.
@@ -125,9 +125,9 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
         </WorkspaceEntry>)}
       </SortableContext>
       {!visible.length && (builtIn ? (
-        <p data-testid="cloud-section-empty" className="py-1 pl-6 pr-2 text-xs text-faint">{section.id === SHARED_WORKSPACES ? "No shared workspaces" : "No workspaces yet"}</p>
+        <p data-testid="cloud-section-empty" className="py-1 pl-6 pr-2 text-xs text-faint">{section.id === SHARED_WORKSPACES ? "No shared VMs" : "No VMs yet"}</p>
       ) : (
-        <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-faint">Drag a workspace here</p>
+        <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-faint">Drag a VM here</p>
       ))}
     </WorkspaceSection>;
   };
@@ -137,7 +137,7 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
       <span className="truncate">{draggingName}</span>
     </div>
   ) : null;
-  return <DndContext key={scope} sensors={sensors} collisionDetection={sectionCollision} accessibility={{ announcements: { onDragStart: ({ active }) => `Picked up ${active.data.current?.name ?? "workspace"}. Use arrow keys to choose a section.`, onDragOver: ({ over }) => over ? `Over ${over.data.current?.name ?? "section"}` : "Outside a section", onDragEnd: ({ over }) => over ? "Workspace layout updated" : "Move canceled", onDragCancel: () => "Move canceled" } }} onDragStart={({ active }) => {
+  return <DndContext key={scope} sensors={sensors} collisionDetection={sectionCollision} accessibility={{ announcements: { onDragStart: ({ active }) => `Picked up ${active.data.current?.name ?? "workspace"}. Use arrow keys to choose a section.`, onDragOver: ({ over }) => over ? `Over ${over.data.current?.name ?? "section"}` : "Outside a section", onDragEnd: ({ over }) => over ? "VM layout updated" : "Move canceled", onDragCancel: () => "Move canceled" } }} onDragStart={({ active }) => {
     setDraggingName(typeof active.data.current?.name === "string" ? active.data.current.name : "workspace");
   }} onDragCancel={() => {
     setDraggingName(null);
@@ -171,7 +171,7 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         {section.icon ? <span aria-hidden className="shrink-0 text-xs">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
         <span data-testid="cloud-section-name" className="min-w-0 flex-1 truncate text-xs font-medium text-faint transition-colors group-hover/row:text-muted-foreground">{section.name}</span>
-        {count !== null && <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={`${count} workspaces`}>{count}</span>}
+        {count !== null && <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={`${count} VMs`}>{count}</span>}
       </button>}
       {!renaming && <RowActions persistent open={menu.open}><DropdownMenu {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><EllipsisVertical /></Button></DropdownMenuTrigger>
@@ -210,7 +210,7 @@ function WorkspaceEntry({ node, projectKey, section, onLifecycle, children }: { 
   const drag = useSortable({ id: node.key, data: { section, workspaceId: node.item.workspace.id, name: node.item.workspace.name }, transition: !reduced ? undefined : null });
   return <div ref={drag.setNodeRef} style={{ transform: CSS.Translate.toString(drag.transform), transition: reduced ? undefined : drag.transition }} className={cn("group/entry relative flex min-w-0 items-start", drag.isDragging && "opacity-40")}>
     <div className="pointer-events-none absolute left-0 top-0 z-10 h-8 w-3.5">
-      <button ref={drag.setActivatorNodeRef} type="button" aria-label={`Move workspace ${node.item.workspace.name}`} className="pointer-events-auto absolute left-0 top-1/2 flex size-4 -translate-y-1/2 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 outline-none transition-opacity group-hover/entry:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" style={{ touchAction: "none" }} {...drag.attributes} {...drag.listeners}><GripVertical className="size-3" /></button>
+      <button ref={drag.setActivatorNodeRef} type="button" aria-label={`Move VM ${node.item.workspace.name}`} className="pointer-events-auto absolute left-0 top-1/2 flex size-4 -translate-y-1/2 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 outline-none transition-opacity group-hover/entry:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" style={{ touchAction: "none" }} {...drag.attributes} {...drag.listeners}><GripVertical className="size-3" /></button>
     </div>
     <ul className="min-w-0 flex-1"><WorkspaceRows node={node} projectKey={projectKey} named open onLifecycle={onLifecycle} extraActions={children} /></ul>
   </div>;

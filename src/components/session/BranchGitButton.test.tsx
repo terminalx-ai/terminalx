@@ -64,6 +64,12 @@ describe("header Git action", () => {
       fireEvent.change(within(dialog).getByRole("textbox", { name: action === "commitPush" ? "Commit message" : "PR title" }), { target: { value: "Add feature" } });
       fireEvent.click(within(dialog).getByRole("button", { name: label }));
     }
+    if (action === "merge") {
+      // A merge reaches everyone: it is asked first, even with publishing approved, and Cancel is a way out.
+      const dialog = await screen.findByRole("dialog", { name: /^Merge #7 into main\?$/ });
+      expect(calls()).toHaveLength(0);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Squash and merge" }));
+    }
     await waitFor(() => expect(calls()).toHaveLength(1));
     expect(calls()[0][1]).toMatchObject({ sessionId: "s1", request: { action, expected: { branch: "feature", head: "abc" }, tabId: "t1" } });
   });
@@ -199,7 +205,7 @@ describe("header Git action", () => {
     await screen.findByRole("button", { name: "Merge" });
     act(() => runShortcut("git.merge"));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("main using squash");
+    expect(dialog.textContent).toContain("All commits become one commit on main.");
     act(() => runShortcut("git.merge"));
     expect(calls()).toHaveLength(0);
   });
@@ -248,6 +254,7 @@ it("keeps the click authority through a delayed account answer and does only loc
   epoch = 2;
   const before = mocks.invoke.mock.calls.length;
   await act(async () => answer({ login: "alice", destination: "git@github.com:example/repo.git", approved: true }));
+  fireEvent.click(await screen.findByRole("button", { name: "Squash and merge" }));
   await waitFor(() => expect(calls()).toHaveLength(1));
   expect(mocks.invoke.mock.calls.slice(before).filter(([name]) => name === "branch_step_refresh").every(([, args]) => args.mode === "local")).toBe(true);
   expect(mocks.invoke.mock.calls.filter(([name]) => name === "pr_check_authority")).toHaveLength(1);

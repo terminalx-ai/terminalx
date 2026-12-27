@@ -254,7 +254,7 @@ function onConnected(target: CloudTarget, client: WorkspaceRpcClient): () => voi
     .catch((e: unknown) => {
       if (!open) return;
       if (left > 0) setTimeout(() => open && readTabs(left - 1), TABS_RETRY_MS);
-      else showError("Couldn’t read this workspace’s agent tabs", e, { key: tabsErrorKey, tone: "warning", actions: [{ label: "Try again", icon: "retry", primary: true, run: () => readTabs(0) }] });
+      else showError("Couldn’t read this VM’s agent tabs", e, { key: tabsErrorKey, tone: "warning", actions: [{ label: "Try again", icon: "retry", primary: true, run: () => readTabs(0) }] });
     });
   readTabs(3);
   let readingStatus = false;
@@ -603,7 +603,10 @@ export function updateCloudSession(row: CloudSessionRow, patch: RuntimeSessionPa
   });
 }
 
-/** How a runtime's refusal starts when a worktree is not clean and merged and needs the second confirmation. */
+/**
+ * How a runtime's refusal starts when a worktree is not clean and merged and needs the second confirmation.
+ * The engine writes it (`NEEDS_CONFIRMATION` in src-tauri `session_ops.rs`), so these are its words, not the app's.
+ */
 export const NEEDS_SECOND_CONFIRMATION = "This workspace needs a second confirmation before it is removed";
 
 /**

@@ -47,9 +47,9 @@ const AGENTS: { id: AgentLoginProvider; name: string; local: string | null; sign
 type MemberStatus = Partial<Record<AgentLoginProvider, boolean | null>>;
 
 export function memberLoginStatus(agent: string, usable: boolean | null | undefined): string {
-  if (usable === true) return `${agent}: a login your workspaces can use is connected.`;
+  if (usable === true) return `${agent}: a login your VMs can use is connected.`;
   // The service answers the same way for no login and for one limited to managers, and tells a member no more.
-  if (usable === false) return `${agent}: no login your workspaces can use. Either none is connected, or the one stored is limited to workspaces only owners and admins can drive.`;
+  if (usable === false) return `${agent}: no login your VMs can use. Either none is connected, or the one stored is limited to VMs only owners and admins can drive.`;
   return `${agent}: the service did not say.`;
 }
 
@@ -112,7 +112,7 @@ export function codexSignInLine(signIn: Pick<CodexSignIn, "state" | "credential"
   }
 }
 
-const MANAGERS_ONLY = "only workspaces that nobody but owners and admins can drive";
+const MANAGERS_ONLY = "only VMs that nobody but owners and admins can drive";
 
 /**
  * Who may use a login that is about to be stored. The page offers no choice
@@ -127,7 +127,7 @@ export function agentLoginReach(
   organization: string,
 ): { rule: "default" | "kept" | "no-wider"; lead: string; who: string; tail: string; note: string } {
   const replaced = stored && stored.state !== "disconnected" ? stored : undefined;
-  const everyone = { who: "every member's", tail: ` cloud workspaces of ${organization}` };
+  const everyone = { who: "every member's", tail: ` cloud VMs of ${organization}` };
   if (!replaced) {
     return { rule: "default", lead: "By default, agents in ", ...everyone, tail: `${everyone.tail} may run on this login.`, note: " The account service decides this, and the row above says who the login reaches once it is stored." };
   }
@@ -136,7 +136,7 @@ export function agentLoginReach(
   const rule = same ? "kept" : "no-wider";
   const keeps = same ? "This keeps who can use the login now: " : "This keeps who can use the login now, or fewer: at most ";
   const note = same ? "" : " The row above says who the login reaches once it is stored.";
-  if (replaced.sharedUse === "managers") return { rule, lead: keeps, who: same ? MANAGERS_ONLY : "workspaces that nobody but owners and admins can drive", tail: ` in ${organization}.`, note };
+  if (replaced.sharedUse === "managers") return { rule, lead: keeps, who: same ? MANAGERS_ONLY : "VMs that nobody but owners and admins can drive", tail: ` in ${organization}.`, note };
   // A server from before the scope existed says nothing, and shared every login with the organization.
   if (!replaced.sharedUse || replaced.sharedUse === "organization") return { rule, lead: `${keeps}agents in `, ...everyone, tail: `${everyone.tail}.`, note };
   return { rule, lead: "This keeps ", who: same ? "who can use the login now" : "who can use the login now, or fewer", tail: `, as the account service has it for ${organization}.`, note };
@@ -145,8 +145,8 @@ export function agentLoginReach(
 /** What the page says once a login is stored: who it reaches, from the service's own answer when there is one. */
 export function connectedNotice(agent: string, login: Pick<AgentLogin, "sharedUse"> | null | undefined): string {
   return login?.sharedUse === "managers"
-    ? `${agent} is connected for this organization's cloud workspaces: ${MANAGERS_ONLY}.`
-    : `${agent} is connected for this organization's cloud workspaces.`;
+    ? `${agent} is connected for this organization's cloud VMs: ${MANAGERS_ONLY}.`
+    : `${agent} is connected for this organization's cloud VMs.`;
 }
 
 /** What to say after trying to finish a sign-in, and whether the attempt is over. */
@@ -188,7 +188,7 @@ export function agentLoginMessage(error: unknown, agent?: AgentLoginProvider): s
       return "The login could not be checked with the provider just now. Nothing was changed; try again in a moment.";
     case "cloud_workspace_credential_in_use":
       // Refused only for a workspace whose setup names this login (the service's `remove`); a running workspace alone does not refuse.
-      return "The service did not remove this login: a workspace that was created with this very login chosen for it still exists. Delete or archive that workspace first. Nothing was changed.";
+      return "The service did not remove this login: a VM that was created with this very login chosen for it still exists. Delete or archive that VM first. Nothing was changed.";
     case "cloud_workspace_request_invalid":
       return "That is not a login this agent can use. Nothing was changed.";
     case "cloud_agent_local_login_not_found":
@@ -263,11 +263,11 @@ export function agentLoginStatus(login: AgentLogin | undefined, now = Date.now()
   const lent = lentUntil(login);
   const how = login.authKind === "api-key" ? "API key" : login.authKind === "bedrock" ? "Amazon Bedrock" : lent ? "sign-in lent from a computer" : "subscription login";
   const who = lent ? ` · ${lent.who}` : login.displayIdentity ? ` · ${login.displayIdentity}` : "";
-  if (login.state === "revoked") return { text: `Revoked (${how}${who}): workspaces no longer receive it. Replace it to use this agent again.`, warn: true };
+  if (login.state === "revoked") return { text: `Revoked (${how}${who}): VMs no longer receive it. Replace it to use this agent again.`, warn: true };
   // The provider stopped accepting it (a sign-in revoked on its side, terminalx-saas #241): stored, and of no use until signed in again.
   if (login.state === SIGN_IN_REQUIRED) {
     const fix = login.authKind === "api-key" || login.authKind === "bedrock" ? "Replace it with a working key to use this agent again." : "Sign in again to use this agent again.";
-    return { text: `Sign-in required (${how}${who}): the provider no longer accepts it, so agents in workspaces can't sign in with it. ${fix}`, warn: true };
+    return { text: `Sign-in required (${how}${who}): the provider no longer accepts it, so agents in VMs can't sign in with it. ${fix}`, warn: true };
   }
   // The service still calls an expired lend connected; the time in its name says otherwise.
   if (lent && lent.at <= now) {
@@ -336,7 +336,7 @@ export function CodexSignInDialog({
           <DialogDescription>
             {waiting
               ? `Open OpenAI's page, sign in to ChatGPT and enter this code. It works for ${Math.round(signIn.expiresInSeconds / 60)} minutes. Enter it only because you started this sign-in here; if someone else gave you a code, cancel.`
-              : `Codex's own sign-in, run on ${thisComputer} for the cloud workspaces of ${organization}.`}
+              : `Codex's own sign-in, run on ${thisComputer} for the cloud VMs of ${organization}.`}
           </DialogDescription>
         </DialogHeader>
         {waiting && (
@@ -788,9 +788,9 @@ export function OrganizationAgentLogins({
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-        What the agents in the cloud workspaces of {organization} sign in with: one login per agent, for this organization only. A login is
-        stored encrypted by the account service and is never shown again; workspace machines only ever receive short-lived access made from it
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+        What the agents in the cloud VMs of {organization} sign in with: one login per agent, for this organization only. A login is
+        stored encrypted by the account service and is never shown again; VM machines only ever receive short-lived access made from it
         {bedrockReady || logins?.some((login) => login.authKind === "bedrock") ? ", except Amazon Bedrock, whose AWS key they receive as it is." : "."}
       </p>
 
@@ -801,7 +801,7 @@ export function OrganizationAgentLogins({
       ) : adminOnly ? (
         <div className="mt-2 text-xs text-muted-foreground" data-testid="agent-logins-member">
           <p>
-            Organization owners and administrators connect agent logins. If an agent in a cloud workspace says it needs to sign in, an admin can
+            Organization owners and administrators connect agent logins. If an agent in a cloud VM says it needs to sign in, an admin can
             connect it here.
           </p>
           {memberStatus && (
@@ -846,7 +846,7 @@ export function OrganizationAgentLogins({
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {agent.signIn && (
-                        <Button size="xs" disabled={busy || !!signIn || !!codex} onClick={() => choose({ agent: agent.id, source: "sign-in" })}>
+                        <Button size="xs" variant="outline" disabled={busy || !!signIn || !!codex} onClick={() => choose({ agent: agent.id, source: "sign-in" })}>
                           {login?.state === SIGN_IN_REQUIRED ? `Sign in again with ${agent.signIn}` : stored ? `Replace by logging in with ${agent.signIn}` : `Log in with ${agent.signIn}`}
                         </Button>
                       )}
@@ -915,11 +915,11 @@ export function OrganizationAgentLogins({
                     <div className="mt-2 space-y-2 rounded-md border border-hairline bg-background p-2" data-testid="agent-login-consent">
                       <p>
                         {open.source === "sign-in" && agent.id === "codex"
-                          ? `Codex's own sign-in runs on ${thisComputer} in a separate, temporary home, so the Codex login you use here is not touched. TerminalX shows a one-time code; you sign in to ChatGPT in your browser, enter the code and approve access for ${organization}. The login Codex receives goes to the account service, which stores it encrypted and keeps it working, and the temporary home is deleted. It is your own subscription: usage in these workspaces counts against it. If you later leave the organization, the login stays until an owner or admin disconnects it.`
+                          ? `Codex's own sign-in runs on ${thisComputer} in a separate, temporary home, so the Codex login you use here is not touched. TerminalX shows a one-time code; you sign in to ChatGPT in your browser, enter the code and approve access for ${organization}. The login Codex receives goes to the account service, which stores it encrypted and keeps it working, and the temporary home is deleted. It is your own subscription: usage in these VMs counts against it. If you later leave the organization, the login stays until an owner or admin disconnects it.`
                           : open.source === "sign-in"
-                          ? `You sign in to Claude in your browser and approve access for ${organization}. The account service receives a login it can renew, stores it encrypted and keeps it working; nothing is read from ${thisComputer}. It is your own subscription: usage in these workspaces counts against it. If you later leave the organization, the login stays until an owner or admin disconnects it.`
+                          ? `You sign in to Claude in your browser and approve access for ${organization}. The account service receives a login it can renew, stores it encrypted and keeps it working; nothing is read from ${thisComputer}. It is your own subscription: usage in these VMs counts against it. If you later leave the organization, the login stays until an owner or admin disconnects it.`
                           : open.source === "local-login"
-                          ? `TerminalX will read the ${agent.name} sign-in on ${thisComputer} and lend its short-lived access token to ${organization}. The refresh token stays on ${thisComputer}, so what is uploaded cannot be renewed: it stops working when it expires, usually within hours, and has to be lent again. Before anything is sent, a confirmation from the app names the organization, the account and the expiry. It is your own subscription: usage in these workspaces counts against it.`
+                          ? `TerminalX will read the ${agent.name} sign-in on ${thisComputer} and lend its short-lived access token to ${organization}. The refresh token stays on ${thisComputer}, so what is uploaded cannot be renewed: it stops working when it expires, usually within hours, and has to be lent again. Before anything is sent, a confirmation from the app names the organization, the account and the expiry. It is your own subscription: usage in these VMs counts against it.`
                           : `A secure dialog will ask for the ${agent.name} API key for ${organization}. It is sent to the account service, which checks it with the provider and stores it encrypted.`}
                       </p>
                       {stored && (
@@ -929,7 +929,7 @@ export function OrganizationAgentLogins({
                             <strong>Replace the {storedKind} now stored for {agent.name}.</strong> The organization has one login per agent, so this removes
                             it.
                             {open.source === "local-login" &&
-                              ` When the lent sign-in expires, ${agent.name} agents in every workspace of ${organization} stop until a login is connected again.`}
+                              ` When the lent sign-in expires, ${agent.name} agents in every VM of ${organization} stop until a login is connected again.`}
                           </span>
                         </label>
                       )}
@@ -945,11 +945,11 @@ export function OrganizationAgentLogins({
                       <label className="flex items-start gap-2">
                         <input type="checkbox" checked={machines} disabled={busy} onChange={(event) => setMachines(event.target.checked)} />
                         <span>
-                          Short-lived access made from it is installed on those workspace machines, where anyone who can drive a workspace can read it.
+                          Short-lived access made from it is installed on those VM machines, where anyone who can drive a VM can read it.
                         </span>
                       </label>
                       <p className="text-muted-foreground">
-                        To end it, press Disconnect here. That reaches every workspace of {organization}, running ones included: their agents need a
+                        To end it, press Disconnect here. That reaches every VM of {organization}, running ones included: their agents need a
                         sign-in again once the access already handed to a machine runs out, which lasts until its own expiry. Disconnecting does not sign
                         you out at the provider.
                       </p>
@@ -1046,8 +1046,8 @@ export function OrganizationAgentLogins({
                     <div className="mt-2 space-y-2 rounded-md border border-destructive/25 bg-background p-2" data-testid="agent-login-disconnect">
                       <p>
                         Disconnect {agent.name} from {organization}? The stored login is removed and {agent.name} agents will need a sign-in before they
-                        can work again. This reaches every workspace of {organization}, running ones included: nothing is stopped, and access already handed to a machine
-                        lasts until its own expiry. The service refuses only while a workspace that was created with this very login chosen for it still
+                        can work again. This reaches every VM of {organization}, running ones included: nothing is stopped, and access already handed to a machine
+                        lasts until its own expiry. The service refuses only while a VM that was created with this very login chosen for it still
                         exists. Disconnecting does not sign the account out at the provider.
                       </p>
                       <div className="flex gap-1.5">

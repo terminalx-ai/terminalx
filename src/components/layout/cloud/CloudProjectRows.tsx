@@ -8,12 +8,13 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Columns2, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Rows2, Square, Trash2, X } from "@/icons";
+import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Columns2, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Lock, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Rows2, Square, Trash2, X } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { lastFinishedTurn } from "@/lib/lastFinishedTurn";
 import { reportSessionDeletion, WORKTREE_GOES_TOO } from "@/lib/worktreeConfirm";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { UnreadDot } from "@/components/ui/UnreadDot";
 import { SessionHoverCard, cloudSessionCardFacts } from "../SessionHoverCard";
@@ -138,7 +139,7 @@ const NAMED_TONES: ReadonlySet<RowTone> = new Set(["stopped", "changing", "atten
 /** The hover card of a workspace: where its sessions run. */
 export function workspaceCard(item: CloudWorkspaceListItem, activity: CloudActivity): string {
   const { workspace } = item;
-  const lines = [`Cloud workspace ${workspace.name}`, `Runs on ${workspace.provider}`, `State: ${activity.label}${activity.lastKnown ? " (last known)" : ""}`, describeWorkspace(item)];
+  const lines = [`Cloud VM ${workspace.name}`, `Runs on ${workspace.provider}`, `State: ${activity.label}${activity.lastKnown ? " (last known)" : ""}`, describeWorkspace(item)];
   const branch = workspace.launch?.workBranch;
   if (branch) lines.push(`Branch: ${branch}`);
   // How far a delete is, or why it stopped.
@@ -164,22 +165,25 @@ export function extraRepositories(item: CloudWorkspaceListItem): { label: string
 /** A small label at a row's end. */
 function Chip({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<`data-${string}`, string>) {
   return (
-    <span className={cn("max-w-24 shrink-0 truncate rounded-sm bg-veil-raised px-1 text-3xs text-faint", yieldsToRowActions, className)} {...rest}>
+    <span className={cn("max-w-24 shrink-0 truncate rounded-sm bg-veil-raised px-1 text-xs text-faint", yieldsToRowActions, className)} {...rest}>
       {children}
     </span>
   );
 }
 
-function cloudRowStatusPill(status: StatusDescription): { tone: "working" | "waiting" | "error"; label: string; className: string } | null {
+/** What the row says, in the colours every state word has. */
+const PILL_TONE = { working: "working", waiting: "attention", error: "failed" } as const;
+
+function cloudRowStatusPill(status: StatusDescription): { tone: "working" | "waiting" | "error"; label: string } | null {
   switch (status.icon) {
     case "working":
-      return { tone: "working", label: "Working", className: "tx-pill-working" };
+      return { tone: "working", label: "Working" };
     case "approval":
-      return { tone: "waiting", label: "Approval", className: "tx-pill-waiting" };
+      return { tone: "waiting", label: "Approval" };
     case "attention":
-      return { tone: "waiting", label: "Waiting", className: "tx-pill-waiting" };
+      return { tone: "waiting", label: "Waiting" };
     case "failing":
-      return { tone: "error", label: "Error", className: "tx-pill-error" };
+      return { tone: "error", label: "Error" };
     default:
       return null;
   }
@@ -301,7 +305,12 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
       <div
         data-row-selected={drafting ? "true" : undefined}
         className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-1 transition-colors duration-150", drafting ? "bg-selected" : "hover:bg-surface-hover")}
-        title={[project.blank ? `${project.fullName} · no repository` : project.identity, extra?.card].filter(Boolean).join("\n")}
+        title={[
+          project.blank ? `${project.fullName} · no repository` : project.identity,
+          !project.selected && "Not accessible: an admin has not selected this repository for cloud VMs",
+          onlyShared && only?.item.workspace.number && `VM #${only.item.workspace.number}${workspaceOwner(only.item.workspace) ? `, ${workspaceOwner(only.item.workspace)}’s` : ""}`,
+          extra?.card,
+        ].filter(Boolean).join("\n")}
         {...menu.surface}
       >
         <button
@@ -318,15 +327,13 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           {/* The project's picture stays (PRO-373); its fold is the chevron at the row's end. A project with no repository says so in its tooltip. */}
           <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-4 text-faint" /> : <FolderGit2 className="size-4 text-faint" />}</span>
           <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{project.fullName}</span>
-          {onlyShared && only?.item.workspace.number && (
-            <Chip data-testid="cloud-workspace-identity">
-              #{only.item.workspace.number}
-              {workspaceOwner(only.item.workspace) ? ` · ${workspaceOwner(only.item.workspace)}` : ""}
-            </Chip>
+          {/* The name keeps its room: only the number is beside it, and whose machine it is stands in the row's tooltip. */}
+          {project.selected && onlyShared && only?.item.workspace.number && !(onlyState && NAMED_TONES.has(onlyState.tone)) && (
+            <span data-testid="cloud-workspace-identity" className={cn("shrink-0 text-xs text-faint tabular-nums", yieldsToRowActions)}>#{only.item.workspace.number}</span>
           )}
           {project.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
-          {!project.selected && <Chip>not accessible</Chip>}
+          {!project.selected && <span role="img" aria-label="Not accessible" className={cn("flex shrink-0 text-faint", yieldsToRowActions)}><Lock aria-hidden className="size-3.5" /></span>}
           {onlyState && NAMED_TONES.has(onlyState.tone) && (
             <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", onlyState.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               <RowToneMark tone={onlyState.tone} />
@@ -367,7 +374,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
             <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-[17rem]" onCloseAutoFocus={keepFocusForNameField}>
               <DropdownMenuItem onSelect={() => startNewCloudSession(project.key)} disabled={startBlocked} title={mayStart === false ? NEW_SESSION_ADMIN_REASON : undefined}>
                 <Plus /> New session
-                {mayStart === false && <span className="ml-auto pl-3 text-2xs text-faint">admins only</span>}
+                {mayStart === false && <span className="ml-auto pl-3 text-xs text-faint">admins only</span>}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => void setCloudProjectPinned(project.orgId, project.identity, !project.pinned).catch(reportError(`Couldn't ${project.pinned ? "unpin" : "pin"} “${project.fullName}”`))}
@@ -389,7 +396,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
               {only && (
                 <>
                   <DropdownMenuSeparator />
-                  <DropdownMenuLabel className="truncate">Workspace · {only.item.workspace.name}</DropdownMenuLabel>
+                  <DropdownMenuLabel className="truncate">VM · {only.item.workspace.name}</DropdownMenuLabel>
                   <OpenDesktopItem node={only} onOpen={() => openDesktopFor(only)} />
                   <OpenWorkspaceItem node={only} />
                   <WorkspaceActionItems item={only.item} onLifecycle={onLifecycle} run={run} />
@@ -398,7 +405,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
               {grouped && (
                 <>
                   <DropdownMenuSeparator />
-                  <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
+                  <DropdownMenuLabel>VMs</DropdownMenuLabel>
                   {project.workspaces.map((node) => (
                     <DropdownMenuSub key={node.key}>
                       <DropdownMenuSubTrigger>
@@ -435,7 +442,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         </span>
       </div>
       {only && <CloudWorkspaceAttention item={only.item} input={{ agentRan: onlyAgentRan, connection: onlyConnection.state }} compact />}
-      {error && <p className="ml-8 text-2xs text-destructive">{error}</p>}
+      {error && <p className="ml-8 text-xs text-destructive">{error}</p>}
       {diagnostics && <CloudDiagnosticsDialog request={{ orgId: project.orgId, workspaceId: only?.item.workspace.id ?? null }} onClose={() => setDiagnostics(false)} />}
       {pipelineOpen && <CloudIssuePipelineSettingsDialog project={project} open onOpenChange={setPipelineOpen} />}
       <div
@@ -446,7 +453,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
       >
         <div className="min-h-0 overflow-hidden">
           <ul className="flex flex-col [--indent:10px]">
-            {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-sm text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
+            {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-sm text-faint">{project.blank ? "No sessions yet. + starts one." : "No VM yet."}</li>}
             {project.workspaces.map((node) => (
               <WorkspaceRows key={node.key} node={node} named={grouped} open={open} onLifecycle={onLifecycle} flat />
             ))}
@@ -514,8 +521,8 @@ export function workspaceOpenable(item: CloudWorkspaceListItem, tone?: RowTone):
 function OpenWorkspaceItem({ node }: { node: CloudWorkspaceNode }) {
   if (!workspaceOpenable(node.item)) return null;
   return (
-    <DropdownMenuItem onSelect={() => selectCloudWorkspace(node.key)} title="Its terminals, files, Git and ports; a stopped workspace is not started" data-testid="cloud-open-workspace">
-      <AppWindow /> Open workspace
+    <DropdownMenuItem onSelect={() => selectCloudWorkspace(node.key)} title="Its terminals, files, Git and ports; a stopped VM is not started" data-testid="cloud-open-workspace">
+      <AppWindow /> Open VM
     </DropdownMenuItem>
   );
 }
@@ -609,7 +616,7 @@ export function WorkspaceRows({ node, projectKey, named, open, onLifecycle, extr
     {rows}
     {named && (resolveCloudAttention(node.item, attentionInput) || deletionLine(node.item)) && <li data-testid="cloud-workspace-notice" data-workspace={workspace.id}>
       <CloudWorkspaceAttention item={node.item} input={attentionInput} compact />
-      {deletionLine(node.item) && <p className="ml-6 text-2xs text-faint">{deletionLine(node.item)}</p>}
+      {deletionLine(node.item) && <p className="ml-6 text-xs text-faint">{deletionLine(node.item)}</p>}
     </li>}
   </>;
   if (!named) return rows;
@@ -704,9 +711,9 @@ export function WorkspaceRows({ node, projectKey, named, open, onLifecycle, extr
         </RowActions>
       </div>
       <CloudWorkspaceAttention item={node.item} input={attentionInput} compact />
-      {error && <p className="ml-6 text-2xs text-destructive">{error}</p>}
+      {error && <p className="ml-6 text-xs text-destructive">{error}</p>}
       {deletionLine(node.item) && (
-        <p className={cn("ml-6 text-2xs", deletion(node.item) === "failed" ? "whitespace-normal break-words text-destructive" : "text-faint")} data-testid="cloud-workspace-row-deletion">
+        <p className={cn("ml-6 text-xs", deletion(node.item) === "failed" ? "whitespace-normal break-words text-destructive" : "text-faint")} data-testid="cloud-workspace-row-deletion">
           {deletionLine(node.item)}
         </p>
       )}
@@ -727,7 +734,7 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
   }, [enabled, workspace.orgId]);
   const owner = enabled && !error ? roster?.members.find((member) => member.userId === workspace.createdBy) : null;
   if (!owner) return null;
-  return <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className={cn("size-5", yieldsToRowActions)} />;
+  return <MemberProfile member={owner} title={`VM owner: ${memberName(owner)}`} aria-label={`VM owner: ${memberName(owner)}`} className={cn("size-5", yieldsToRowActions)} />;
 }
 
 // ---- sessions --------------------------------------------------------------
@@ -785,7 +792,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
     try {
       await work();
     } catch (e) {
-      setError(errorCode(e) === "cloud_workspace_stopped" ? "The workspace is stopped. Resume it to change its sessions." : errorMessage(e));
+      setError(errorCode(e) === "cloud_workspace_stopped" ? "The VM is stopped. Wake it to change its sessions." : errorMessage(e));
     }
   };
   const forkSession = () => {
@@ -831,8 +838,8 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   };
   const remove = async () => {
     const yes = await confirmInApp({
-      title: `Delete "${row.title}"?`,
-      body: `This permanently deletes the chat history on this Cloud VM.${row.worktreeName ? WORKTREE_GOES_TOO : ""} This cannot be undone.`,
+      title: `Delete “${row.title}”?`,
+      body: `This permanently deletes the chat history on this cloud VM.${row.worktreeName ? WORKTREE_GOES_TOO : ""} This cannot be undone.`,
       action: "Delete",
       destructive: true,
     });
@@ -847,7 +854,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
         const reason = errorMessage(refused);
         if (!reason.includes(NEEDS_SECOND_CONFIRMATION)) throw refused;
         const sure = await confirmInApp({
-          title: `Delete "${row.title}" and its worktree anyway?`,
+          title: `Delete “${row.title}” and its worktree anyway?`,
           body: `${reason}\n\nNothing was deleted.`,
           action: "Delete anyway",
           destructive: true,
@@ -924,7 +931,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           {unread && <UnreadDot className={yieldsToRowActions} />}
           {mentioned && (
             // 13.16: a teammate mentioned you here and it is not read yet.
-            <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
+            <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-[10px] bg-mention/15 text-mention">
               <AtSign aria-hidden className="size-2.5" />
             </span>
           )}
@@ -933,9 +940,9 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
               aria-hidden
               data-testid={statusPill.tone === "working" ? "status-working" : "row-status-pill"}
               data-status-tone={statusPill.tone}
-              className={cn("tx-status-pill shrink-0 text-xs", statusPill.className, yieldsToRowActions)}
+              className={cn("shrink-0", yieldsToRowActions)}
             >
-              {statusPill.label}
+              <StateWord tone={PILL_TONE[statusPill.tone]}>{statusPill.label}</StateWord>
             </span>
           )}
           {calmPinwheel && (
@@ -1007,15 +1014,15 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
               )}
               {canToggleUnread && (
                 <DropdownMenuItem onSelect={toggleUnread}>
-                  <Check /> {unread ? "Mark read" : "Mark unread"}
+                  <Check /> {unread ? "Mark as read" : "Mark as unread"}
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => splitSession("horizontal")}>
-                <Columns2 /> Split Right
+                <Columns2 /> Open in a split on the right
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => splitSession("vertical")}>
-                <Rows2 /> Split Down
+                <Rows2 /> Open in a split below
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => void copyText(row.title)}>
@@ -1066,15 +1073,15 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             )}
             {canToggleUnread && (
               <ContextMenuItem onSelect={toggleUnread}>
-                <Check /> {unread ? "Mark read" : "Mark unread"}
+                <Check /> {unread ? "Mark as read" : "Mark as unread"}
               </ContextMenuItem>
             )}
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={() => splitSession("horizontal")}>
-              <Columns2 /> Split Right
+              <Columns2 /> Open in a split on the right
             </ContextMenuItem>
             <ContextMenuItem onSelect={() => splitSession("vertical")}>
-              <Rows2 /> Split Down
+              <Rows2 /> Open in a split below
             </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={() => void copyText(row.title)}>
@@ -1095,7 +1102,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
       ) : (
         rowContent
       )}
-      {error && <p className="ml-2 text-2xs text-destructive">{error}</p>}
+      {error && <p className="ml-2 text-xs text-destructive">{error}</p>}
     </li>
   );
 }
@@ -1126,7 +1133,7 @@ export function archivedRowText(item: CloudWorkspaceListItem, now = Date.now()):
 /** An organization's archived workspaces, folded away at its end, each with what happens to it and its menu (Unarchive, Delete). */
 export function ArchivedWorkspaces({ orgId, nodes, onLifecycle }: { orgId: string; nodes: CloudWorkspaceNode[]; onLifecycle: OnLifecycle }) {
   const [open, toggle] = useFold(`cloud-archived:${orgId}`, false);
-  const label = `Archived workspaces (${nodes.length})`;
+  const label = `Archived VMs (${nodes.length})`;
   return (
     <div role="group" aria-label={label} className="mb-1" data-testid="cloud-node-archived">
       <button
@@ -1145,7 +1152,7 @@ export function ArchivedWorkspaces({ orgId, nodes, onLifecycle }: { orgId: strin
       </button>
       {open && (
         <div className="ml-[15px] border-l border-hairline pl-1.5">
-          <p className="px-2 pb-1 pt-0.5 text-2xs leading-snug text-faint" data-testid="cloud-archived-note">
+          <p className="px-2 pb-1 pt-0.5 text-xs leading-snug text-faint" data-testid="cloud-archived-note">
             Stopped and kept until their deadline, then deleted automatically. Storage keeps billing at the provider until then.
           </p>
           <ul className="flex flex-col gap-px">
@@ -1191,16 +1198,16 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
           <span className="flex min-w-0 items-center gap-2">
             <RowToneMark tone={state.tone} />
             <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
-            {workspaceOwner(workspace) && <span className={cn("max-w-20 shrink truncate text-2xs text-faint", yieldsToRowActions)}>{workspaceOwner(workspace)}</span>}
-            <span className={cn("shrink-0 text-2xs text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+            {workspaceOwner(workspace) && <span className={cn("max-w-20 shrink truncate text-xs text-faint", yieldsToRowActions)}>{workspaceOwner(workspace)}</span>}
+            <span className={cn("shrink-0 text-xs text-faint", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               {state.label}
             </span>
           </span>
-          <span className={cn("pl-3.5 text-2xs text-faint", text.failed ? "whitespace-normal break-words text-destructive" : "truncate")} data-testid="cloud-archive-deadline">
+          <span className={cn("pl-3.5 text-xs text-faint", text.failed ? "whitespace-normal break-words text-destructive" : "truncate")} data-testid="cloud-archive-deadline">
             {text.line}
           </span>
           {text.saved && (
-            <span className="truncate pl-3.5 text-2xs text-faint" data-testid="cloud-archive-saved">
+            <span className="truncate pl-3.5 text-xs text-faint" data-testid="cloud-archive-saved">
               {text.saved}
             </span>
           )}
@@ -1223,7 +1230,7 @@ function ArchivedWorkspaceRow({ node, onLifecycle }: { node: CloudWorkspaceNode;
           </DropdownMenu>
         </RowActions>
       </div>
-      {error && <p className="ml-6 text-2xs text-destructive">{error}</p>}
+      {error && <p className="ml-6 text-xs text-destructive">{error}</p>}
     </li>
   );
 }

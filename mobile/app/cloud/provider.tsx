@@ -189,7 +189,7 @@ export function MultiFieldProviderForm({ catalog, orgId, provider, replacing, re
         <View style={styles.aboutBody}>
           <View style={styles.aboutTitleRow}>
             {isMultiField ? (
-              <View testID="provider-multifield-badge" style={[styles.fieldCountBadge, { backgroundColor: palette.raised }]}>
+              <View testID="provider-multifield-badge" style={[styles.fieldCountBadge]}>
                 <Text style={[styles.fieldCountText, { color: palette.muted }]}>{`${credentialFields.length} fields`}</Text>
               </View>
             ) : null}
@@ -297,7 +297,7 @@ function Stored({ catalog, orgId, provider, connection, read, onReplace, onDisco
         <ProviderRow name={label} billing={descriptor.billing} icon={descriptor.icon} badge={attention ? "attention-required" : "connected"} badgeAtEnd />
         <FactRows embedded testID="provider-key" facts={key} />
       </Card>
-      {attention ? <Notice testID="provider-attention" tone="danger" text={`${label} rejected the stored key on its last check. Replace the key to continue. Workspaces on it cannot be started until then.`} /> : null}
+      {attention ? <Notice testID="provider-attention" tone="danger" text={`${label} rejected the stored key on its last check. Replace the key to continue. VMs on it cannot be started until then.`} /> : null}
       {facts.length ? <Card testID="provider-facts">
         {facts.map((fact, index) => {
           const Icon = FACT_ICONS[fact.kind];
@@ -361,10 +361,10 @@ export function DisconnectProviderSheet({
     busy
       ? "Disconnecting…"
       : selected === "archive"
-        ? `Archive ${plan.resourceCount || ""} & Disconnect`.replace(/\s+/g, " ")
+        ? `Archive ${plan.resourceCount || ""} & disconnect`.replace(/\s+/g, " ")
         : selected === "destroy"
-          ? `Destroy ${plan.resourceCount || ""} & Disconnect`.replace(/\s+/g, " ")
-          : "Keep & Disconnect";
+          ? `Destroy ${plan.resourceCount || ""} & disconnect`.replace(/\s+/g, " ")
+          : "Keep & disconnect";
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -432,7 +432,7 @@ export function DisconnectProviderSheet({
                         {option.label}
                       </Text>
                       {option.recommended ? (
-                        <View style={[styles.recommendedBadge, { backgroundColor: palette.selected }]}>
+                        <View style={[styles.recommendedBadge]}>
                           <Text style={[styles.recommendedText, { color: palette.accent }]}>Recommended</Text>
                         </View>
                       ) : null}
@@ -472,20 +472,20 @@ const styles = StyleSheet.create({
   about: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
   aboutBody: { flex: 1, minWidth: 0 },
   aboutTitleRow: { flexDirection: "row", justifyContent: "flex-end" },
-  fieldCountBadge: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 2, marginBottom: 4 },
-  fieldCountText: { fontSize: 11, fontWeight: "600" },
-  description: { fontSize: 14, lineHeight: 21 },
+  fieldCountBadge: { marginBottom: 4 },
+  fieldCountText: { fontSize: 12, fontWeight: "600" },
+  description: { fontSize: 15, lineHeight: 21 },
   billing: { fontSize: 13, lineHeight: 18, marginTop: 4 },
   fact: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
-  factText: { flex: 1, fontSize: 14, lineHeight: 20 },
+  factText: { flex: 1, fontSize: 15, lineHeight: 20 },
   sheet: { flex: 1, paddingHorizontal: 16, gap: 14 },
   sheetHeader: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  sheetTitle: { fontSize: 22, fontWeight: "700" },
+  sheetTitle: { fontSize: 20, fontWeight: "600" },
   sheetBody: { gap: 12 },
   optionRow: { flexDirection: "row", alignItems: "flex-start", gap: 12, padding: 14 },
   optionCopy: { flex: 1, minWidth: 0 },
   optionTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   optionTitle: { fontSize: 15, fontWeight: "600" },
-  recommendedBadge: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 },
-  recommendedText: { fontSize: 11, fontWeight: "600" },
+  recommendedBadge: {  },
+  recommendedText: { fontSize: 12, fontWeight: "600" },
 });

@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button";
+import { SurfaceState } from "@/components/ui/SurfaceState";
 import { useAccount } from "@/lib/account";
 import { useCloudSession } from "@/lib/cloudSession";
 import { isMultiOrg } from "@/lib/multiOrg";
@@ -19,16 +19,15 @@ export function CloudSessionHost({ sessionKey, sidebarOpen, onToggleSidebar }: {
   const left = !!orgId && isMultiOrg(status) && !(status.organizations ?? []).some((org) => org.id === orgId) && status.identity?.organizationId !== orgId;
   if (left) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-muted-foreground" data-testid="cloud-session-no-access">
-        You no longer have access to this organization.
-        <Button size="sm" variant="outline" onClick={() => selectSession(null)}>
-          Back
-        </Button>
+      <div className="grid flex-1 place-items-center" data-testid="cloud-session-no-access">
+        <SurfaceState status="no-access" title="You no longer have access to this organization." description="Ask one of its admins to invite you again. Nothing in it was changed." action={{ label: "Back", onAction: () => selectSession(null) }} />
       </div>
     );
   }
   if (!cloud) {
-    return <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">This cloud session link is not valid.</div>;
+    return <div className="grid flex-1 place-items-center">
+      <SurfaceState status="empty" title="This cloud session link is not valid." description="It may have been cut short when it was copied." action={{ label: "Back", onAction: () => selectSession(null) }} />
+    </div>;
   }
   return <SessionView session={cloud.session} cloud={cloud} sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} />;
 }

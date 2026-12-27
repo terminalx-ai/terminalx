@@ -2,7 +2,6 @@ import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronDown, CircleDot, Layers, Ticket } from "lucide-react-native";
 import type { SanitizedPipeline } from "@mobile/data/host-api";
 import { pipelineProgressSummary } from "@mobile/data/use-issues-pipeline";
-import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme } from "@mobile/ui/theme";
 import { pipelineStateTone } from "./issue-format";
 
@@ -55,8 +54,6 @@ export function LinkedIssueChip({ issueRef, pipeline, onPress }: LinkedIssueChip
           ? palette.info
           : palette.muted;
 
-  const badgeBg = paletteTint(toneColor, "26") ?? palette.raised;
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
 
   const stageSummary = progress
     ? pipeline?.state === "merged"
@@ -68,7 +65,7 @@ export function LinkedIssueChip({ issueRef, pipeline, onPress }: LinkedIssueChip
 
   return (
     <View style={styles.container}>
-      <Pressable
+      <Pressable hitSlop={2}
         accessibilityRole="button"
         accessibilityLabel={`Linked issue ${identifier}, ${stageSummary}. Open Autopilot`}
         testID="linked-issue-chip"
@@ -78,12 +75,12 @@ export function LinkedIssueChip({ issueRef, pipeline, onPress }: LinkedIssueChip
           {
             backgroundColor: palette.card,
             borderColor: palette.border,
-            opacity: pressed ? 0.78 : 1,
+            transform: [{ scale: pressed ? 0.97 : 1 }],
           },
         ]}
       >
         <View style={styles.left}>
-          <View style={[styles.idPill, { backgroundColor: accentSoft }]}>
+          <View style={[styles.idPill]}>
             <ProviderGlyph provider={pipeline?.issue?.provider} color={palette.accent} />
             <Text style={[styles.idText, { color: palette.accent }]} numberOfLines={1}>
               {identifier}
@@ -94,7 +91,7 @@ export function LinkedIssueChip({ issueRef, pipeline, onPress }: LinkedIssueChip
           </Text>
         </View>
 
-        <View style={[styles.statusPill, { backgroundColor: badgeBg }]}>
+        <View style={[styles.statusPill]}>
           <View style={[styles.dot, { backgroundColor: toneColor }]} />
           <Text style={[styles.statusText, { color: toneColor }]} numberOfLines={1}>
             {stageSummary}
@@ -129,18 +126,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  idPill: {
-    flexDirection: "row",
+  idPill: { flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 6,
-    flexShrink: 0,
-  },
+    flexShrink: 0 },
   idText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   title: {
@@ -149,22 +141,17 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "500",
   },
-  statusPill: {
-    flexDirection: "row",
+  statusPill: { flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    flexShrink: 0,
-  },
+    flexShrink: 0 },
   dot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
   statusText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },

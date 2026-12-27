@@ -1,3 +1,4 @@
+import { StateWord } from "@/components/ui/page";
 import { thisComputer } from "@/lib/platform";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -122,10 +123,9 @@ export function StatusBar({
               <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : `Keeping ${thisComputer} awake`}>
                 <span
                   data-testid="status-keeping-awake"
-                  className="tx-status-pill tx-pill-success h-5 text-xs"
+                  className="flex h-5 items-center"
                 >
-                  <span aria-hidden className="size-1.5 rounded-full bg-add" />
-                  {tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}
+                  <StateWord tone="done">{tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}</StateWord>
                 </span>
               </WithTooltip>
             ) : null}
@@ -287,22 +287,22 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
 
             <div className="mb-2.5 grid grid-cols-3 divide-x divide-hairline overflow-hidden rounded-control bg-surface-subtle ring-1 ring-inset ring-border-subtle">
               <div className="px-2.5 py-2">
-                <div className="text-3xs uppercase tracking-wider text-faint">Agents</div>
+                <div className="text-3xs text-faint">Agents</div>
                 <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{resources.agentCount}</div>
               </div>
               <WithTooltip label="CPU can exceed 100% when work spans more than one core.">
                 <div className="px-2.5 py-2">
-                  <div className="text-3xs uppercase tracking-wider text-faint">CPU</div>
+                  <div className="text-3xs text-faint">CPU</div>
                   <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatCpu(resourceSample?.totalCpuPercent ?? null)}</div>
                 </div>
               </WithTooltip>
               <div className="px-2.5 py-2">
-                <div className="text-3xs uppercase tracking-wider text-faint">Σ RSS</div>
+                <div className="text-3xs text-faint">Σ RSS</div>
                 <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatBytes(resourceSample?.totalRssBytes ?? null)}</div>
               </div>
             </div>
 
-            <div className="grid grid-cols-[1fr_48px_62px_24px] gap-2 border-b border-hairline px-2 pb-1 text-3xs uppercase tracking-wide text-faint">
+            <div className="grid grid-cols-[1fr_48px_62px_24px] gap-2 border-b border-hairline px-2 pb-1 text-3xs text-faint">
               <span>Process</span><span className="text-right">CPU</span><span className="text-right">RSS</span><span />
             </div>
             <div className="min-h-0 max-h-[420px] flex-1 overflow-y-auto py-1 scrollbar-thin">
@@ -377,7 +377,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
               </span>
               <span>{resourceSample?.host.cores ?? "—"} cores</span>
             </div>
-            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control bg-pill-error-bg px-2.5 py-1.5 text-2xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
+            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control px-2.5 py-1.5 text-2xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>
@@ -690,6 +690,24 @@ interface UsageClusterProps {
   onOpenUsageDetails?: () => void;
 }
 
+/** The status bar's content in the sidebar's footer: usage, live agents and a runtime update, each opening its own details. */
+export function SidebarStatus({ onOpenAgentSettings, onOpenUsageDetails }: { onOpenAgentSettings?: () => void; onOpenUsageDetails?: () => void }) {
+  const { settings, resources } = useStatus();
+  const keepAwake = useKeepAwake();
+  return (
+    <>
+      {settings.visible && settings.usage && <SidebarUsageButton onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} />}
+      {settings.visible && settings.resources && (resources.agentCount > 0 || resources.orphanCount > 0) && <span className="flex shrink-0 text-xs @max-[250px]/sidebar-footer:hidden"><ResourceCluster narrow /></span>}
+      <RuntimeStatus tier="icon" />
+      {settings.visible && keepAwake.holding && (
+        <WithTooltip label={keepAwake.reasons.length ? `Keeping awake: ${keepAwake.reasons.join("; ")}` : `Keeping ${thisComputer} awake`} side="top">
+          <span role="img" aria-label="Keeping awake" className="mx-1 size-1.5 shrink-0 rounded-full bg-add" />
+        </WithTooltip>
+      )}
+    </>
+  );
+}
+
 /** Compact Usage icon button for the left sidebar footer strip, opening the full Usage popover. */
 export function SidebarUsageButton({
   onOpenAgentSettings,
@@ -995,7 +1013,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                         <AgentMark id={agent} className="size-3.5 shrink-0" decorative brand />
                         <span className="text-xs font-medium text-foreground">{agentName(agent)}</span>
                         {lastKnown ? (
-                          <span className="tx-status-pill tx-pill-neutral text-2xs" title="These numbers are from the last successful refresh">
+                          <span className="text-xs text-faint" title="These numbers are from the last successful refresh">
                             Last known
                           </span>
                         ) : null}
@@ -1053,7 +1071,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
             >
               <History className="size-3.5" />
-              <span>Open Stats &amp; Usage</span>
+              <span>Open usage</span>
             </button>
             <span className="ml-auto text-2xs text-faint">Status bar</span>
             <Segmented
@@ -1097,7 +1115,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
             This uses one rate-limit reset and immediately resets every eligible Codex usage window.
           </DialogDescription>
         </DialogHeader>
-        {resetError ? <div role="alert" className="rounded-control bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
+        {resetError ? <div role="alert" className="rounded-control px-3 py-2 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setResetConfirmOpen(false)} disabled={resetting}>Cancel</Button>
           <Button onClick={() => void confirmReset()} disabled={resetting}>
@@ -1175,8 +1193,8 @@ function AgentUsageDetail({
           return (
             <div key={window.key}>
               <div className="mb-1.5 text-xs font-medium">{detailWindowLabel(window)}</div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-hairline-strong">
-                <div className={cn("h-full rounded-full", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
+              <div className="h-1.5 overflow-hidden rounded-[8px] bg-hairline-strong">
+                <div className={cn("h-full rounded-[8px]", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
               </div>
               <div className="mt-1 flex items-center justify-between gap-3 text-2xs tabular-nums text-muted-foreground">
                 <span>{shown}% {percent}{usageStale(window, now) ? " (last known)" : ""}</span>

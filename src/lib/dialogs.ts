@@ -105,7 +105,7 @@ export function closeWorkspaceRemove() {
 
 /**
  * A permission mode the reader picked, applied. Every mode but one applies
- * itself; "Bypass permissions" turns off the thing that would have asked, so
+ * itself; "Full access" turns off the thing that would have asked, so
  * it is the one choice the app asks about first — once, unless they say not
  * to be asked again.
  *

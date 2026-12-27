@@ -36,8 +36,8 @@ export function runningLimitMessage(orgId: string | null, catalog: CloudCatalogS
   // The refusal is the fresher fact: the org is at its limit whatever the last list counted.
   const limit = limitOf(quota?.running) ?? limitOf(quota);
   return limit
-    ? `Your organization is running ${limit} of ${limit} cloud workspaces. Stop one to start another.`
-    : "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.";
+    ? `Your organization is running ${limit} of ${limit} cloud VMs. Stop one to start another.`
+    : "Your organization is running as many cloud VMs as its limit allows. Stop one to start another.";
 }
 
 /** "3 of 5 things" against a limit, "3 things" where there is none. */
@@ -74,8 +74,8 @@ export function workspaceUsage(orgId: string, catalog: CloudCatalogState = getCl
   // The server's count can be older than a wake this desktop just asked for: never fewer than the list shows running.
   const running = Math.max(used - starting, Math.min(used, listed.filter((item) => !machineStarting(item)).length));
   const waking = used - running;
-  const lines = [`${counted(quota.running, "cloud workspaces running")}${waking ? `, ${waking} of them still starting` : ""}${reached ? ". Stop one to start another." : ""}`];
-  if (quota.total && Number.isFinite(quota.total.used)) lines.push(`${counted(quota.total, "workspaces in all")}, stopped ones included`);
+  const lines = [`${counted(quota.running, "cloud VMs running")}${waking ? `, ${waking} of them still starting` : ""}${reached ? ". Stop one to start another." : ""}`];
+  if (quota.total && Number.isFinite(quota.total.used)) lines.push(`${counted(quota.total, "VMs in all")}, stopped ones included`);
   return { used, running, starting, limit, atLimit: reached, label: counted(quota.running, "running"), card: lines.join("\n") };
 }
 

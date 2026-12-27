@@ -29,13 +29,15 @@ export function TicketDay({ views, unread, hidden, placeName, now, children }: {
     [merged, "merged"], [count((view) => view.column === "done") - merged, "ended without a merge"], [count((view) => view.fresh), "new since you looked"],
   ].filter(([n]) => n);
   const missing = unread.flatMap((place) => unreadText(place, placeName(place.place), now) ?? []);
+  // A day without tickets is nothing to say.
+  if (!views.length && !hidden.length && !missing.length && !children) return null;
   return (
-    <div role="group" aria-label="Tickets today" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline px-4 py-2 text-xs text-muted-foreground">
-      <span className="font-medium text-foreground">{views.length ? `${views.length} ${views.length === 1 ? "ticket" : "tickets"} today` : "No tickets today"}</span>
+    <div role="group" aria-label="Tickets today" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {(views.length > 0 || hidden.length > 0 || !!children) && <span className="font-medium text-foreground">{views.length ? `${views.length} ${views.length === 1 ? "ticket" : "tickets"} today` : "No tickets today"}</span>}
       {parts.length > 0 && <span className="tabular-nums">{parts.map(([n, words]) => `${n} ${words}`).join(" · ")}</span>}
       {hidden.length > 0 && <span className="text-faint">With {hidden.join(", ")}, hidden in the sidebar</span>}
       {missing.length > 0 && <span className="text-warning">{missing.join(" · ")}</span>}
-      {children && <span className="ml-auto">{children}</span>}
+      {children && <span className="ms-auto">{children}</span>}
     </div>
   );
 }

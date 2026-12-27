@@ -170,7 +170,7 @@ export function ShortcutsTab() {
       {/* PRO-138: filter by action/key name or press keys to find, with inline reset */}
       <div className="flex flex-col gap-2" data-testid="shortcuts-search-bar">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex h-9 min-w-44 flex-1 items-center gap-2 rounded-xl border border-hairline bg-veil-card/40 px-3 transition-colors focus-within:border-hairline-strong focus-within:ring-2 focus-within:ring-ring/30">
+          <div className="tx-field flex h-8 min-w-44 flex-1 items-center gap-2 rounded-[10px] px-3">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={searchInputRef}
@@ -215,13 +215,13 @@ export function ShortcutsTab() {
                 setKeySearchOpen(true);
               }
             }}
-            className="h-9 shrink-0 gap-1.5 rounded-xl"
+            className="h-8 shrink-0"
           >
             <Keyboard aria-hidden className="size-3.5" />
             Press keys to find
           </Button>
           <RegisteredSetting setting="shortcuts.reset">
-            <span className="flex shrink-0 items-center gap-1.5">
+            <span className="flex shrink-0 items-center gap-1.5 empty:hidden">
               {confirmAll ? (
                 <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                   Reset every shortcut?
@@ -243,9 +243,7 @@ export function ShortcutsTab() {
                   </Button>
                 </span>
               ) : (
-                <Button size="sm" variant="outline" className="h-9 shrink-0 rounded-xl" disabled={!customized} onClick={() => setConfirmAll(true)}>
-                  Reset all to defaults
-                </Button>
+                customized && <Button size="sm" variant="ghost" onClick={() => setConfirmAll(true)}>Reset all</Button>
               )}
             </span>
           </RegisteredSetting>
@@ -412,7 +410,7 @@ function ShortcutRow({
   };
 
   const oldKeysLabel = unsaved
-    ? (unsaved.previousBindings.length ? unsaved.previousBindings.map((b) => bindingText(b)).join(", ") : "Not set")
+    ? (unsaved.previousBindings.length ? unsaved.previousBindings.map((b) => bindingText(b)).join(", ") : "no keys")
     : "";
   const displayPath = file ? shownPath(file) : "settings.json";
 
@@ -426,7 +424,7 @@ function ShortcutRow({
       <div className="flex min-h-[35px] min-w-0 items-center gap-3 py-1">
         <span className="min-w-0 flex-1 text-foreground">
           {action.label}
-          {action.id === "composer.send" && <span className="ml-2 text-xs text-muted-foreground">Follows Send key in General</span>}
+          {action.id === "composer.send" && <span className="ml-2 text-xs text-muted-foreground">Follows Send key in Chats</span>}
           {action.id === "composer.dictate" && <DictationOffNote />}
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
@@ -441,9 +439,9 @@ function ShortcutRow({
                   <ChordCap key={binding} binding={binding} className="border-warning/50 text-foreground" />
                 ))
               ) : (
-                <span className="text-xs text-muted-foreground">Not set</span>
+                <span className="text-xs text-muted-foreground">No keys</span>
               )}
-              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning">
                 not saved
               </span>
             </>
@@ -488,7 +486,7 @@ function ShortcutRow({
                 </button>
               ))}
               {!bindings.length && (
-                // "Not set" and its + are one button: the whole of it sets the keys.
+                // A quiet + at the edge, where the keys of other rows are; its words come with the pointer or the keyboard.
                 <button
                   type="button"
                   data-binding
@@ -501,8 +499,8 @@ function ShortcutRow({
                     slot === 0 && "bg-selected",
                   )}
                 >
-                  <span className="grid size-4 place-items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-hover/unset:text-foreground [&_svg]:size-3.5"><Plus aria-hidden /></span>
-                  Not set
+                  <span className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">Set keys</span>
+                  <span className="grid size-4 place-items-center group-hover/unset:text-foreground [&_svg]:size-3.5"><Plus aria-hidden /></span>
                 </button>
               )}
             </>
@@ -786,7 +784,7 @@ function ShortcutEditor({
             className="accent-accent"
           />
           <span>
-            Use physical key{physicalTag ? <span className="ml-1 font-mono text-2xs text-faint">({physicalTag})</span> : null}
+            Use physical key{physicalTag ? <span className="ml-1 font-mono text-xs text-faint">({physicalTag})</span> : null}
           </span>
         </label>
       )}

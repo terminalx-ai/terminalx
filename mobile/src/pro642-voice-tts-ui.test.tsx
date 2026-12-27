@@ -680,7 +680,7 @@ describe("PRO-642: SessionScreen Full-Duplex Voice Mode & Read Aloud integration
     await waitFor(() => expect(byTestId("reading-aloud-bar")).toBeNull());
 
     // Start Full-Duplex Voice Mode
-    await click(byTestId("composer-voice-mode-button"), "Start Voice Mode");
+    await click(byTestId("composer-voice-mode-button"), "Start voice mode");
     await waitFor(() => expect(byTestId("voice-mode-bar")).not.toBeNull());
     expect(mocks.app.api.voiceStart).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: "s-voice", tabId: "t-voice", vadMode: "hands_free", bargeInEnabled: true }),
@@ -779,7 +779,7 @@ describe("PRO-642: Universal Dictation on New Session", () => {
   });
 });
 
-describe("PRO-642: Cloud Workspace Read Aloud & Universal Dictation", () => {
+describe("PRO-642: Cloud workspace Read Aloud & Universal Dictation", () => {
   it("reads assistant turns aloud with ReadingAloudBar and stops TTS cleanly when dictation begins", async () => {
     mocks.params = { workspaceId: "ws-voice", orgId: "org-voice" };
     const ws = {
@@ -822,7 +822,7 @@ describe("PRO-642: Cloud Workspace Read Aloud & Universal Dictation", () => {
           followUps: [],
           events: [
             { id: "ce1", sessionId: "cs-1", tabId: "ct-1", harness: "claude", seq: 1, ts: "2026-12-12T10:00:00Z", payload: { type: "user_message", text: "Summarize test results", queued: false } },
-            { id: "ce2", sessionId: "cs-1", tabId: "ct-1", harness: "claude", seq: 2, ts: "2026-12-12T10:01:00Z", payload: { type: "assistant_text", text: "All cloud workspace voice and dictation specs passed." } },
+            { id: "ce2", sessionId: "cs-1", tabId: "ct-1", harness: "claude", seq: 2, ts: "2026-12-12T10:01:00Z", payload: { type: "assistant_text", text: "All cloud VM voice and dictation specs passed." } },
             { id: "ce3", sessionId: "cs-1", tabId: "ct-1", harness: "claude", seq: 3, ts: "2026-12-12T10:02:00Z", payload: { type: "turn_completed", status: "ok", authFailed: false } },
           ],
           truncated: false,
@@ -880,7 +880,7 @@ describe("PRO-642: Cloud Workspace Read Aloud & Universal Dictation", () => {
     };
 
     await act(async () => { root.render(<CloudWorkspaceScreen />); });
-    await waitFor(() => expect(container.textContent).toContain("All cloud workspace voice and dictation specs passed."));
+    await waitFor(() => expect(container.textContent).toContain("All cloud VM voice and dictation specs passed."));
 
     // Trigger Read aloud on the cloud assistant turn
     const readBtn = container.querySelector('[data-testid^="read-aloud-action-"]') as HTMLElement | null;

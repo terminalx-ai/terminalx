@@ -154,7 +154,7 @@ describe("SessionView compact Sandbox pill", () => {
       expect(pill.getAttribute("data-sandbox-state")).toBe("enforced"),
     );
     expect(pill.textContent).toContain("Sandbox:");
-    expect(pill.textContent).toContain("Workspace Strict");
+    expect(pill.textContent).toContain("Workspace strict");
     expect(screen.queryByTestId("session-sandbox-pill-status")).toBeNull();
 
     fireEvent.click(pill);

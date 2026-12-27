@@ -267,7 +267,7 @@ describe("AntigravityAgent settings panel", () => {
     );
 
     await screen.findByText(/Installed · 1\.5\.22/);
-    expect(screen.getByText(/Signs in on this computer\. Cloud workspaces sign in separately\./i)).toBeTruthy();
+    expect(screen.getByText(/Signs in on this computer\. Cloud VMs sign in separately\./i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Sign in on Cloud Dev Box/i }));
     expect(openCloudSignInMock).toHaveBeenCalledWith({ orgId: "org-1", workspaceId: "ws-1", name: "Cloud Dev Box" });
   });

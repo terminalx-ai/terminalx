@@ -164,7 +164,7 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
     }),
     prScope: { kind: "local", cwd },
     prAccess: (association) => {
-      if (association.scope.kind !== "local") throw new Error("Reconnect this PR's cloud workspace to refresh it.");
+      if (association.scope.kind !== "local") throw new Error("Reconnect this PR's cloud VM to refresh it.");
       return {
         read: () => gh.details(cwd, association.number, association.url, authority),
         ready: () => gh.ready(cwd, association.number, association.url),
@@ -172,7 +172,7 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
       };
     },
     conversation: (pr, association) => {
-      if (association && association.scope.kind !== "local") throw new Error("Reconnect this PR's cloud workspace to read its conversation.");
+      if (association && association.scope.kind !== "local") throw new Error("Reconnect this PR's cloud VM to read its conversation.");
       return gh.conversation(pr.url);
     },
     createPr: ({ title, body, base, draft, sessionId }) => gh.create(cwd, title, body, base, draft, sessionId).then(() => null),
@@ -191,7 +191,7 @@ export function localGitSource(cwd: string, authority?: CheckAuthority): GitSour
 
 export class MissingIdentityError extends Error {
   constructor() {
-    super('Commits in a cloud workspace carry your Git identity. Set it on this computer with git config --global user.name "…" and user.email "…".');
+    super('Commits in a cloud VM carry your Git identity. Set it on this computer with git config --global user.name "…" and user.email "…".');
   }
 }
 

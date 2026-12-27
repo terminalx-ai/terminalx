@@ -16,7 +16,7 @@ export interface SessionSwarmRunPillsProps {
 /**
  * Compact header pills inside `mobile/app/session/[sessionId].tsx` (Superdesign 39.01):
  * renders only when `hasSwarmOrchestration` is enabled and the session has an active
- * Swarm and/or Orchestrator Run. Stays live via coalesced `swarm.changed` and `runs.changed`.
+ * Swarm and/or Orchestrator run. Stays live via coalesced `swarm.changed` and `runs.changed`.
  */
 export function SessionSwarmRunPills({
   api,
@@ -101,10 +101,10 @@ export function SessionSwarmRunPills({
       ? palette.success
       : palette.muted;
   const swarmLabel = swarmNeedsAttention
-    ? `Swarm · ${swarmLiveCount} live`
+    ? `Team · ${swarmLiveCount} live`
     : swarmWorkingCount > 0
-      ? `Swarm · ${swarmLiveCount} live`
-      : "Swarm · Idle";
+      ? `Team · ${swarmLiveCount} live`
+      : "Team · Idle";
 
   const runMeta = primaryRun ? runStateMeta(primaryRun.state) : null;
   const runTone = runMeta ? toneColors(palette, runMeta.tone) : null;
@@ -122,17 +122,17 @@ export function SessionSwarmRunPills({
   return (
     <View style={styles.container} testID="session-swarm-run-pills">
       {swarm ? (
-        <Pressable
+        <Pressable hitSlop={5}
           testID="session-swarm-pill"
           accessibilityRole="button"
-          accessibilityLabel={`Open Swarm ${swarm.title}, ${swarmLabel.replace("Swarm · ", "")}${swarmNeedsAttention ? ", attention needed" : ""}`}
+          accessibilityLabel={`Open the team ${swarm.title}, ${swarmLabel.replace("Team · ", "")}${swarmNeedsAttention ? ", attention needed" : ""}`}
           onPress={() => onOpenSwarm(swarm.swarmId)}
           style={({ pressed }) => [
             styles.pill,
             {
               backgroundColor: swarmTone.bg,
               borderColor: swarmTone.border,
-              opacity: pressed ? 0.76 : 1,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
@@ -146,17 +146,17 @@ export function SessionSwarmRunPills({
       ) : null}
 
       {primaryRun && runTone ? (
-        <Pressable
+        <Pressable hitSlop={5}
           testID="session-run-pill"
           accessibilityRole="button"
-          accessibilityLabel={`Open Orchestrator ${runSummaryText}`}
+          accessibilityLabel={`Open run ${runSummaryText}`}
           onPress={() => onOpenRun(primaryRun.id)}
           style={({ pressed }) => [
             styles.pill,
             {
               backgroundColor: runTone.bg,
               borderColor: runTone.border,
-              opacity: pressed ? 0.76 : 1,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
@@ -184,7 +184,7 @@ const styles = StyleSheet.create({
     minHeight: 34,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -197,7 +197,7 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   pillText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
     flexShrink: 1,

@@ -108,7 +108,7 @@ describe("the launch form's first task", () => {
     expect(Keyboard.dismiss).toHaveBeenCalledOnce();
     expect([...page.byId("choice-sheet")!.querySelectorAll("[data-testid^='choice-']")].map((row) => row.getAttribute("data-testid"))).toEqual(["choice-plan", "choice-manual", "choice-auto", "choice-acceptEdits"]);
     expect(page.byId("choice-sheet")!.textContent).toContain(BYPASS_NOT_FROM_PHONE);
-    expect(page.byId("choice-sheet")!.textContent).not.toContain("Bypass permissions,");
+    expect(page.byId("choice-sheet")!.textContent).not.toContain("Full access,");
     await page.press(page.byId("choice-plan"));
     expect(label("pick-permission-mode")).toBe("Permission mode: Plan");
     await toReview();
@@ -119,7 +119,7 @@ describe("the launch form's first task", () => {
   it("chooses among the ticked agents, and moves the task to the next one when its agent is unticked", async () => {
     await form();
     await page.press(page.byId("pick-agent"));
-    expect(page.byId("choice-sheet")!.textContent).toContain("The agents ticked for this workspace");
+    expect(page.byId("choice-sheet")!.textContent).toContain("The agents ticked for this VM");
     expect(label("choice-codex")).toBe("Codex, alex@example.com");
     expect(page.byId("choice-claude")).not.toBeNull();
     await page.press(page.byId("choice-claude"));
@@ -235,7 +235,7 @@ describe("the launch form's first task", () => {
     await toReview();
     expect(text("preflight-problems")).toContain("Codex: sign-in required.");
     const value = [...page.byId("pick-agent")!.querySelectorAll("*")].find((node) => node.textContent === "Codex" && node.children.length === 0)!;
-    expect(page.styleOf(value).color).toBe("#db695f");
+    expect(page.styleOf(value).color).toBe("#ff7a7a");
   });
 
   it("says the desktop's sentence when the server refuses the task's settings", async () => {
@@ -344,7 +344,7 @@ describe("a launch with a first task, in progress", () => {
   it("says why the task did not start, what it left, and sends an owner or admin to Agent logins", async () => {
     const { on } = await launched({ state: "succeeded", stage: "ready" }, { state: "ready" }, { state: "failed", category: "agent-sign-in-required", startingAgentAt: Date.now() });
     expect(text("launch-head")).toBe("The first task did not start");
-    expect(stages()[4]).toMatch(/^Starting the agent, failed: The agent has no working login in this workspace, so the first prompt was not sent\. .* An owner or admin can see which in Agent logins\.$/);
+    expect(stages()[4]).toMatch(/^Starting the agent, failed: The agent has no working login in this VM, so the first prompt was not sent\. .* An owner or admin can see which in Agent logins\.$/);
     expect(text("launch-left")).toBe(TASK_LEFT);
     await page.press(page.byId("agent-logins"));
     expect(on.onAgentLogins).toHaveBeenCalledOnce();

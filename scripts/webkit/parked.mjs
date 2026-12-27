@@ -13,10 +13,6 @@ export const parked = new Map([
     waits: "where a split view made in the header is kept: it lives in memory only, so a restart loses it, and keeping it needs a store of its own",
     fails: /waiting for .*split-pane-header-/,
   }],
-  ["bot-move-and-github-login", {
-    waits: "where a bot is moved or brought back, a listed person's GitHub login is set, and another bot is added to who can ask: only the old settings page does these, and it cannot be opened since bad3aeae5",
-    fails: /waiting for getByTestId\('bot-drawer-settings'\)\.getByTestId\('bot-runs-on-cloud'\)/,
-  }],
 ]);
 
 const WAITING = "PARKED, waiting on a product decision: ";

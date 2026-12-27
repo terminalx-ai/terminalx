@@ -13,7 +13,8 @@ export const CLOUD_CONNECT_SILENT_RETRIES = 2;
 export function stateLabel(state: string): string {
   if (state === "ready") return "Running";
   if (state === "suspended") return "Stopped";
-  if (state === "provisioning" || state === "resuming") return "Starting";
+  if (state === "provisioning") return "Starting";
+  if (state === "resuming") return "Waking";
   if (state === "suspending") return "Stopping";
   if (state === "archived") return "Archived";
   if (state === "attention-required") return "Needs attention";
@@ -54,14 +55,14 @@ export function whoCanStart(creator: string | null): string {
  */
 export function attentionDetail(code: string | null | undefined): string {
   switch (code) {
-    case "cloud_workspace_runtime_bootstrap_failed": return "The workspace’s runtime could not be set up on its machine.";
+    case "cloud_workspace_runtime_bootstrap_failed": return "The VM’s runtime could not be set up on its machine.";
     case "cloud_provider_credential_invalid": return "The provider credential is no longer valid. An admin can repair it.";
     case "cloud_provider_permission_denied": return "The provider refused the action. Check its permissions.";
     case "cloud_provider_unavailable": return "The provider did not answer.";
     case "cloud_provider_rate_limited": return "The provider is rate limiting requests.";
-    case "cloud_provider_state_conflict": return "The provider reports the workspace's machine in a state that does not allow resuming yet.";
+    case "cloud_provider_state_conflict": return "The provider reports the VM's machine in a state that does not allow resuming yet.";
     case "cloud_provider_connection_attention_required": return "The organization's provider connection needs attention. An admin can repair it.";
-    case "cloud_workspace_provisioning_timeout": return "The workspace's machine took too long to start.";
+    case "cloud_workspace_provisioning_timeout": return "The VM's machine took too long to start.";
     // A failed resume with no code, or one this app does not know: what failed is still said (#1290).
     default: return "The last resume did not finish.";
   }
@@ -86,52 +87,52 @@ export function listStatus(
   if (running && waiting > 0) return { words: waiting === 1 ? "Needs your answer" : `${waiting} waiting for an answer`, mark: "needs" };
   if (running && (workspace.runtimeActivity?.activeTurns ?? 0) > 0) return { words: "Working", mark: "working" };
   const words = stateLabel(workspace.state);
-  return { words, mark: running ? "running" : words === "Starting" || words === "Stopping" || words === "Deleting…" ? "changing" : "idle" };
+  return { words, mark: running ? "running" : words === "Starting" || words === "Waking" || words === "Stopping" || words === "Deleting…" ? "changing" : "idle" };
 }
 
 const CODES: Record<string, string> = {
-  account_signed_out: "Sign in to see your cloud workspaces.",
+  account_signed_out: "Sign in to see your cloud VMs.",
   cloud_workspace_unavailable: "The service could not be reached. What is shown may be out of date.",
   cloud_provider_unavailable: "The cloud provider is not answering right now.",
-  cloud_workspace_not_found: "This workspace is not available to you, or it has stopped.",
-  cloud_workspace_forbidden: "You do not have access to this workspace.",
-  cloud_workspace_collaboration_forbidden: "Your role in this workspace does not allow that.",
+  cloud_workspace_not_found: "This VM is not available to you, or it has stopped.",
+  cloud_workspace_forbidden: "You do not have access to this VM.",
+  cloud_workspace_collaboration_forbidden: "Your role in this VM does not allow that.",
   cloud_workspace_transcript_unreadable: "The saved conversation could not be read.",
-  cloud_workspace_invalid_response: "Update the app to use this workspace.",
-  "needs-attention": "This workspace needs attention.",
-  cloud_workspace_stopped: "This workspace has stopped.",
-  cloud_workspace_archived: "This workspace is archived.",
+  cloud_workspace_invalid_response: "Update the app to use this VM.",
+  "needs-attention": "This VM needs attention.",
+  cloud_workspace_stopped: "This VM has stopped.",
+  cloud_workspace_archived: "This VM is archived.",
   cloud_workspace_rate_limited: "Too many requests just now. Try again in a moment.",
-  cloud_workspace_agent_command_limit: "Too many messages are waiting for this workspace. Wait for the agent, or cancel one.",
+  cloud_workspace_agent_command_limit: "Too many messages are waiting for this VM. Wait for the agent, or cancel one.",
   cloud_workspace_share_redundant: "This person already has access as owner, admin or creator.",
   // The server refuses a driver while a managers-only agent login could reach the workspace.
   cloud_workspace_share_credential_restricted: "Can send is not available here while the organization has an agent login that only owners and admins may use. Share as view only, or an admin can share that login with the whole organization first.",
   // PRO-18: the creator stores their own model credential, which reaches only workspaces nobody else can drive.
-  cloud_workspace_share_personal_route: "This workspace was handed its creator's own model credential since it last started, so it can't be opened to the organization or shared with Can send yet. Share as view only, or the creator switches that agent to the organization login or a helper and then stops and resumes the workspace.",
-  cloud_workspace_share_requires_organization_access: "Make the workspace visible to the organization first.",
-  cloud_workspace_share_limit: "This workspace is already shared with the maximum number of people (64). Remove someone first.",
-  cloud_workspace_share_forbidden: "Only organization admins and the workspace's creator can change who it is shared with.",
+  cloud_workspace_share_personal_route: "This VM was handed its creator's own model credential since it last started, so it can't be opened to the organization or shared with Can send yet. Share as view only, or the creator switches that agent to the organization login or a helper and then stops and resumes the VM.",
+  cloud_workspace_share_requires_organization_access: "Make the VM visible to the organization first.",
+  cloud_workspace_share_limit: "This VM is already shared with the maximum number of people (64). Remove someone first.",
+  cloud_workspace_share_forbidden: "Only organization admins and the VM's creator can change who it is shared with.",
   // PRO-73: a workspace is managed by its creator and by organization owners and admins.
-  cloud_workspace_manager_required: "Only this workspace's creator or an organization owner or admin can do that.",
-  cloud_workspace_create_budget_exceeded: "You have created as many cloud workspaces as your organization allows one person for now. Try again later.",
-  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud workspaces running as your organization allows one person. Stop one of yours first.",
-  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows.",
+  cloud_workspace_manager_required: "Only this VM's creator or an organization owner or admin can do that.",
+  cloud_workspace_create_budget_exceeded: "You have created as many cloud VMs as your organization allows one person for now. Try again later.",
+  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud VMs running as your organization allows one person. Stop one of yours first.",
+  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud VMs as its limit allows.",
   cloud_workspace_share_not_found: "That share was already removed.",
   organization_member_not_found: "This person is no longer a member of this organization.",
   lease_cooldown: "You drove this tab moments ago; others get the first chance. Try again in two minutes.",
   lease_held: "Someone else is driving this tab.",
-  forbidden: "Your role in this workspace does not allow that.",
+  forbidden: "Your role in this VM does not allow that.",
   "tab-closed": "That agent tab was closed.",
   // The runtime's mailbox has no such tab (`cloud_agents/mailbox.rs`): it was closed after this was written (25.10).
-  "tab-unknown": "Not sent: this agent tab is no longer in the workspace.",
+  "tab-unknown": "Not sent: this agent tab is no longer in the VM.",
   "request-not-pending": "That request was already answered.",
   "lease-held": "Someone else is driving this tab. Your message was not sent.",
   "access-revoked": "Not sent: your access changed.",
-  "read-only": "You can view this workspace but not send to it.",
+  "read-only": "You can view this VM but not send to it.",
   "cannot-approve": "Only someone allowed to approve can answer this request.",
-  "no-key": "This phone has not been connected to this workspace while it was running, so it cannot send to it or read its saved conversation yet.",
-  "would-wake": "This workspace is stopped. Sending starts it.",
-  unavailable: "This workspace cannot take messages right now.",
+  "no-key": "This phone has not been connected to this VM while it was running, so it cannot send to it or read its saved conversation yet.",
+  "would-wake": "This VM is stopped. Sending wakes it.",
+  unavailable: "This VM cannot take messages right now.",
 };
 
 /** A sentence for a refusal code; the code itself is kept for anything unknown. */
@@ -161,26 +162,27 @@ export function connectionLine(
   if (listedState === "deleting" || (latestOperation?.action === "delete" && operationActive(latestOperation))) {
     return { tone: "idle", text: "Deleting…", short: "Deleting…" };
   }
-  if (listedState === "attention-required") return { tone: "warn", text: "This workspace needs attention.", short: "Needs attention" };
+  if (listedState === "attention-required") return { tone: "warn", text: "This VM needs attention.", short: "Needs attention" };
   if (connection.state === "connected") {
     if (access.checking) return { tone: "idle", text: "Checking your access…", short: "Checking access…" };
-    if (access.role === "none") return { tone: "warn", text: "No access: this workspace is not shared with you.", short: "No access" };
+    if (access.role === "none") return { tone: "warn", text: "No access: this VM is not shared with you.", short: "No access" };
     return { tone: "live", text: "Live · end-to-end encrypted", short: "Live" };
   }
-  if (connection.state === "updateRequired") return { tone: "warn", text: "Update the app to connect to this workspace.", short: "Update needed" };
+  if (connection.state === "updateRequired") return { tone: "warn", text: "Update the app to connect to this VM.", short: "Update needed" };
   if (listedState === "archived") return { tone: "idle", text: "Archived", short: "Archived" };
   // Asked to start by a message, or already starting: said as long as it lasts, so a workspace that bills is never shown as stopped.
-  if (starting || listedState === "provisioning" || listedState === "resuming") return { tone: "idle", text: "Starting the workspace…", short: "Starting…" };
+  if (listedState === "provisioning") return { tone: "idle", text: "Starting the VM…", short: "Starting…" };
+  if (starting || listedState === "resuming") return { tone: "idle", text: "Waking the VM…", short: "Waking…" };
   if (listedState === "suspending") return { tone: "idle", text: "Stopping…", short: "Stopping…" };
   if (listedState === "suspended" || connection.state === "suspended") return { tone: "idle", text: "Stopped", short: "Stopped" };
-  if (listedState === null) return { tone: "warn", text: "This workspace is no longer available to you.", short: "Unavailable" };
+  if (listedState === null) return { tone: "warn", text: "This VM is no longer available to you.", short: "Unavailable" };
   if (connection.state === "waitingForRuntime") return { tone: "idle", text: "Starting…", short: "Starting…" };
   if (connection.state === "reconnecting") {
     if (connection.attempt <= CLOUD_CONNECT_SILENT_RETRIES) return { tone: "idle", text: "Connecting…", short: "Connecting…" };
     const offline = problem?.kind === "api" && problem.unreachable;
     return { tone: "warn", text: offline ? "Offline. Reconnecting…" : "Reconnecting…", short: offline ? "Offline" : "Reconnecting…" };
   }
-  if (connection.state === "stopped") return { tone: "warn", text: problem?.kind === "gave-up" ? "Could not connect to this workspace." : problem?.kind === "api" ? openRefusalText(problem.code) : "Not connected to this workspace.", short: "Not connected" };
+  if (connection.state === "stopped") return { tone: "warn", text: problem?.kind === "gave-up" ? "Could not connect to this VM." : problem?.kind === "api" ? openRefusalText(problem.code) : "Not connected to this VM.", short: "Not connected" };
   return { tone: "idle", text: "Connecting…", short: "Connecting…" };
 }
 
@@ -188,14 +190,14 @@ export function connectionLine(
 export function openRefusalText(code: string): string {
   const known = CODES[code];
   if (known) return known;
-  return "The service would not connect this phone to the workspace.";
+  return "The service would not connect this phone to the VM.";
 }
 
 /** Why a workspace that was asked for cannot be shown, by what the list says of this person's access. */
 export function accessText(access: "not-shared" | "deleted" | "gone"): { title: string; detail: string } {
-  if (access === "not-shared") return { title: "This workspace has not been shared with you", detail: "Ask an organization admin or its creator to share it." };
-  if (access === "deleted") return { title: "This workspace was deleted", detail: "Nothing of it is kept on this phone." };
-  return { title: "This workspace is no longer shared with you", detail: "What this phone kept of it was removed. Ask an organization admin or its creator if you need it again." };
+  if (access === "not-shared") return { title: "This VM has not been shared with you", detail: "Ask an organization admin or its creator to share it." };
+  if (access === "deleted") return { title: "This VM was deleted", detail: "Nothing of it is kept on this phone." };
+  return { title: "This VM is no longer shared with you", detail: "What this phone kept of it was removed. Ask an organization admin or its creator if you need it again." };
 }
 
 type NameOf = (userId: string | null | undefined) => string;
@@ -239,13 +241,13 @@ export function outboxLine(entry: OutboxEntry, stopped = false, nameOf: NameOf =
     return { tone: "warn", text: `${typeof holder === "string" ? nameOf(holder) : "Someone else"} is driving. Your message was not sent.` };
   }
   if (entry.state === "rejected" && entry.category === "access-revoked") return { tone: "warn", text: "Not sent: your access changed." };
-  if (entry.asleep) return { tone: "warn", text: "Not started. This workspace is stopped, and sending starts it." };
-  if (entry.state === "unsent") return { tone: "warn", text: stopped ? "Not sent. This workspace is stopped, and sending starts it." : "Not delivered yet. It is sent when the phone is back online." };
-  if (entry.state === "queued") return { tone: "idle", text: entry.wake === "queued" || entry.wake === "in-progress" ? "Starting the workspace…" : entry.wake === "unavailable" ? "Waiting: the workspace could not be started." : "Sent. Waiting for the agent." };
+  if (entry.asleep) return { tone: "warn", text: "Not started. This VM is stopped, and sending wakes it." };
+  if (entry.state === "unsent") return { tone: "warn", text: stopped ? "Not sent. This VM is stopped, and sending wakes it." : "Not delivered yet. It is sent when the phone is back online." };
+  if (entry.state === "queued") return { tone: "idle", text: entry.wake === "queued" || entry.wake === "in-progress" ? "Waking the VM…" : entry.wake === "unavailable" ? "Waiting: the VM could not be started." : "Sent. Waiting for the agent." };
   if (entry.state === "leased") return { tone: "idle", text: "Delivering…" };
   if (entry.state === "cancelled") return { tone: "idle", text: "Cancelled." };
   if (entry.state === "outcome-unknown") return { tone: "warn", text: "It is not known whether this arrived." };
-  return { tone: "warn", text: codeText(entry.category) ?? "The workspace refused this." };
+  return { tone: "warn", text: codeText(entry.category) ?? "The VM refused this." };
 }
 
 const ORGANIZATION_ROLES: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };

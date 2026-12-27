@@ -36,7 +36,7 @@ export function DiffBlock({
   const foldable = lines.length > maxLines;
   const shown = foldable && !showAll ? lines.slice(0, maxLines) : lines;
   return (
-    <div className="overflow-hidden rounded-md border border-hairline bg-well" data-testid="diff-block">
+    <div className="overflow-hidden rounded-lg border border-hairline" data-testid="diff-block">
       <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => (
           <DiffRow key={i} line={start == null ? l : { ...l, oldNo: l.oldNo == null ? undefined : l.oldNo + start - 1, newNo: l.newNo == null ? undefined : l.newNo + start - 1 }} numbered={start != null} />
@@ -154,7 +154,7 @@ export function UnifiedBlock({ unified, maxLines = 60 }: { path: string; unified
   const foldable = lines.length > maxLines;
   const shown = foldable && !showAll ? lines.slice(0, maxLines) : lines;
   return (
-    <div className="overflow-hidden rounded-md border border-hairline bg-well" data-testid="diff-block">
+    <div className="overflow-hidden rounded-lg border border-hairline" data-testid="diff-block">
       <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => <DiffRow key={i} line={l} numbered={numbered} />)}
       </div>

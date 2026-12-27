@@ -124,7 +124,7 @@ fn parse_answer(answer: Value) -> Result<Value, ControlError> {
 //
 // Both are kept here, in native code, and not in the window:
 //
-// - The switch ("Let agents in local sessions control cloud workspaces") is a
+// - The switch ("Let agents in local sessions control cloud VMs") is a
 //   file under the app's home, read by the control socket itself before a
 //   `cloud.*` command reaches the window. Turning it on asks the person in a
 //   native dialog. A local process that can write files in the app's home can
@@ -341,7 +341,7 @@ pub fn disabled_error() -> ControlError {
     ControlError::new(
         "cloud_control_disabled",
         "Cloud workspaces cannot be used from the command line until that is turned on in TerminalX.",
-        Some("In TerminalX, open Settings and turn on \"Let agents in local sessions control cloud workspaces\".".to_string()),
+        Some("In TerminalX, open Settings and turn on \"Let agents in local sessions control cloud VMs\".".to_string()),
     )
 }
 

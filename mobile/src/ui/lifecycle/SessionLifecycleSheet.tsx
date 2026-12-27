@@ -37,8 +37,6 @@ export function SessionLifecycleSheet({
   const insets = useSafeAreaInsets();
   if (!row) return null;
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.selected;
-  const accentBorder = paletteTint(palette.accent, "57") ?? palette.border;
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "5c") ?? palette.border;
 
@@ -71,12 +69,12 @@ export function SessionLifecycleSheet({
                   {row.title}
                 </Text>
                 {row.pinned ? (
-                  <View style={[styles.pill, { backgroundColor: accentSoft, borderColor: accentBorder }]}>
+                  <View style={[styles.pill]}>
                     <Text style={[styles.pillText, { color: palette.accent }]}>Pinned</Text>
                   </View>
                 ) : null}
                 {row.archived ? (
-                  <View style={[styles.pill, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                  <View style={[styles.pill]}>
                     <Text style={[styles.pillText, { color: palette.muted }]}>Archived</Text>
                   </View>
                 ) : null}
@@ -85,7 +83,7 @@ export function SessionLifecycleSheet({
                 {[row.session.project, row.branch].filter(Boolean).join(" · ")}
               </Text>
             </View>
-            <Pressable
+            <Pressable hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Close sheet"
               onPress={onClose}
@@ -193,8 +191,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "86%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderRightWidth: StyleSheet.hairlineWidth,
@@ -232,18 +230,13 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     lineHeight: 22,
   },
-  pill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  pill: {  },
   pillText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   subtitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontFamily: MONO,
   },
   closeBtn: {
@@ -261,7 +254,7 @@ const styles = StyleSheet.create({
     paddingBottom: 4,
   },
   statusCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     gap: 10,
@@ -273,12 +266,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   statusHeading: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.6,
   },
   statusSync: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
   statusChips: {
@@ -301,7 +293,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   actionCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -324,7 +316,7 @@ const styles = StyleSheet.create({
     fontWeight: "500",
   },
   actionDetail: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
   actionHint: {
     fontSize: 12,

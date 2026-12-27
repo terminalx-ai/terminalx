@@ -110,7 +110,7 @@ describe("the start sheet (25.10)", () => {
     await page.press(page.byId("pick-permission-mode"));
     expect(["plan", "manual", "auto", "acceptEdits"].map((id) => !!page.byId(`choice-${id}`))).toEqual([true, true, true, true]);
     expect(page.byId("choice-bypassPermissions")).toBeNull();
-    expect(page.byText("Bypass permissions can't be chosen from a phone.")).not.toBeNull();
+    expect(page.byText("Full access can't be chosen from a phone.")).not.toBeNull();
   });
 
   it("no answer: says so, offers Try again, and asks again with the same request", async () => {

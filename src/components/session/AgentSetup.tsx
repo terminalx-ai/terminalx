@@ -112,7 +112,7 @@ function setupCommand(harness: HarnessInfo, state: AgentReadiness["state"]): str
 
 /** "Ready", as the first-run screen marks an agent that can run. */
 export function ReadyBadge() {
-  return <span className="flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-add/10 px-2 text-xs text-add"><Check aria-hidden className="size-3" />Ready</span>;
+  return <span className="flex h-6 shrink-0 items-center gap-1.5 text-xs text-add"><Check aria-hidden className="size-3" />Ready</span>;
 }
 
 /**
@@ -217,7 +217,7 @@ export function AgentSetupNotice({ harness, value, checking, onRefresh, blocking
  * A run under way, or stopped: what it is doing, why it stopped, and its terminal.
  * The first-run card says what is running in its own status line and holds Cancel.
  */
-function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo; flow: Extract<AgentSetupFlow, { phase: "running" | "checking" | "failed" }>; card?: boolean }) {
+export function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo; flow: Extract<AgentSetupFlow, { phase: "running" | "checking" | "failed" }>; card?: boolean }) {
   const pane = flow.pane;
   const host = useSetupTerminalHost(pane);
   // First run has no text under 12px (PRO-399): its buttons are a size up.

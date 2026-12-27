@@ -22,7 +22,7 @@ it("offers retry when discovery fails, including a rejected refresh", async () =
   mocks.status.lastError = "private transport detail";
   mocks.refresh.mockRejectedValueOnce(new Error("network"));
   render(<OrganizationsTabState />);
-  expect(screen.getByRole("alert").textContent).toContain("Could not refresh organizations");
+  expect(screen.getByRole("alert").textContent).toContain("Could not refresh your organizations");
   expect(screen.queryByText("private transport detail")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Refresh organizations" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Refresh organizations" }).hasAttribute("disabled")).toBe(false));

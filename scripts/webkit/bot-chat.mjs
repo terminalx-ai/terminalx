@@ -57,11 +57,11 @@ try {
         // Open the home chat the way a notification does: it opens in its bot's view.
         const view = await openSession(page, "bot-home", "Kestrel, CTO");
         const header = view.getByTestId("bot-header");
-        const pill = header.getByTestId("bot-home-tab-pill");
+        const pill = header.getByRole("heading", { level: 1 });
         const newChat = header.getByTestId("bot-new-chat");
         const toggle = header.getByTestId("bot-inspector-toggle");
         const inspector = view.getByTestId("bot-inspector-panel");
-        const tabs = inspector.getByRole("tablist", { name: "Kestrel inspector sections" });
+        const tabs = inspector.getByRole("tablist", { name: "Kestrel, more" });
         const sessions = inspector.getByTestId("inspector-sessions");
         const composer = view.locator("textarea").first();
         await composer.waitFor();
@@ -79,11 +79,11 @@ try {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
         const checks = {
           "the view fits the window": inside(viewBox, window_) && !overflow,
-          "the chat's pill, New chat and the panel's button share the single-row header, named for the bot": named === 1 && inside(pillBox, headerBox) && inside(newChatBox, headerBox) && inside(toggleBox, headerBox),
-          "New chat stands right of the pill and does not cover it": !overlaps(pillBox, newChatBox) && newChatBox.left > pillBox.right - 0.5,
+          "the bot's name, New chat and the panel's button share the single-row header": named === 1 && inside(pillBox, headerBox) && inside(newChatBox, headerBox) && inside(toggleBox, headerBox),
+          "New chat stands right of the name and does not cover it": !overlaps(pillBox, newChatBox) && newChatBox.left > pillBox.right - 0.5,
           "the panel's button sits right of New chat and inside the view": toggleBox.left >= newChatBox.right - 0.5 && inside(toggleBox, viewBox),
-          "the home chat has no source chip": homeChip === 0,
-          "the four inspector tabs, in order": JSON.stringify(tabNames) === JSON.stringify(["Home", "Connectors", "Chats", "Files"]),
+          "the home chat says no source": homeChip === 0,
+          "the four inspector tabs, in order": JSON.stringify(tabNames) === JSON.stringify(["Work", "Chats", "Apps", "Setup"]),
           "the right inspector stands right of the composer, below the header": composerBox.right <= inspectorBox.left + 0.5 && inspectorBox.top >= headerBox.bottom - 0.5,
           "the inspector sessions list has the home chat, the other chat and the session it started": rows.some((row) => row.includes("Home chat")) && rows.some((row) => row.includes("Chat with Kestrel")) && rows.some((row) => row.includes("Move the macOS jobs")),
           "the composer is inside the window": inside(composerBox, window_),
@@ -95,10 +95,9 @@ try {
           const bannerBox = await box(banner);
           checks["the banner sits between the header and the composer, left of the inspector"] = bannerBox.top >= headerBox.bottom - 0.5 && bannerBox.bottom <= composerBox.top + 0.5 && bannerBox.right <= inspectorBox.left + 0.5;
         }
-        // PRO-478: the bot's menu, beside its name at the top of the open inspector.
-        const identity = inspector.getByTestId("inspector-bot-identity");
-        const [identityBox, gearBox, menuBox] = await Promise.all([identity, identity.getByTestId("inspector-header-settings"), identity.getByTestId("bot-menu")].map(box));
-        checks["the menu follows Settings on the bot's own row, inside the inspector"] = menuBox.left >= gearBox.right - 0.5 && inside(menuBox, identityBox) && inside(menuBox, inspectorBox);
+        // PRO-478: the bot's menu, between New chat and the panel's button.
+        const menuBox = await box(header.getByTestId("bot-menu"));
+        checks["the menu stands between New chat and the panel's button, inside the header"] = menuBox.left >= newChatBox.right - 0.5 && menuBox.right <= toggleBox.left + 0.5 && inside(menuBox, headerBox);
         // Pausing one bot is in the menu of its sidebar row.
         await rail.locator("[data-testid=bot-row][data-bot=b1]").click({ button: "right" });
         const pause = page.getByTestId("bot-row-pause");
@@ -110,17 +109,17 @@ try {
         await pause.waitFor({ state: "detached" });
         failed += report(`bot chat ${name}`, checks, { viewBox, headerBox, pillBox, newChatBox, toggleBox, menuBox, pauseText, pauseBox, inspectorBox, composerBox, tabNames, rows, listed, errors });
 
-        // Another chat of the bot: its pill names where it came from, inside the header and clear of New chat.
+        // Another chat of the bot: the header says where it came from, inside the header and clear of New chat.
         await sessions.getByRole("button").filter({ hasText: "Chat with Kestrel" }).first().click();
         const chip = header.getByTestId("bot-header-source");
         await chip.waitFor();
-        const [chipBox, otherPill, otherNew] = await Promise.all([chip, pill, newChat].map(box));
+        const [chipBox, namedBox, otherNew] = await Promise.all([chip, pill, newChat].map(box));
         failed += report(`bot chat, not the home chat ${name}`, {
-          "the source chip is inside the pill, and the pill inside the header": inside(chipBox, otherPill) && inside(otherPill, headerBox),
+          "where it came from stands after the bot's name, inside the header": chipBox.left >= namedBox.right - 0.5 && inside(chipBox, headerBox),
           "it does not reach New chat": otherNew.left > chipBox.right - 0.5,
-        }, { chipBox, otherPill, otherNew });
+        }, { chipBox, namedBox, otherNew });
 
-        // PRO-478: Files tab -> Open full Settings opens the settings drawer with the bot's settings.
+        // PRO-478: the Setup tab's All settings opens the settings drawer with the bot's settings.
         await inspector.getByTestId("inspector-tab-files").click();
         await inspector.getByTestId("inspector-open-settings").click();
         const drawer = page.getByTestId("bot-drawer-settings");
@@ -141,7 +140,7 @@ try {
           return { problems, sections, sideways: document.documentElement.scrollWidth > innerWidth + 1, outer: { left: outer.left, top: outer.top, right: outer.right, bottom: outer.bottom } };
         });
         failed += report(`bot settings drawer ${name}`, {
-          "its seven sections": settings.sections === 7,
+          "its five sections": settings.sections === 5,
           "nothing leaves the panel sideways, nor the page": settings.problems.length === 0 && !settings.sideways,
           "the drawer sits inside the window": inside(drawerBox, window_),
           "no page errors": errors.length === 0,

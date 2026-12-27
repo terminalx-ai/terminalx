@@ -13,7 +13,7 @@ import { getPrefs, type FavouriteSlot, type PersonalPromptKey } from "@/lib/pref
 
 export type ActionPromptKey = PersonalPromptKey | "fixChecks";
 
-/** The six actions, in the order Settings › Prompts lists them. */
+/** The six actions, in the order Settings → Prompts lists them. */
 export const ACTION_PROMPTS: { key: ActionPromptKey; title: string; personal: string; shared: string }[] = [
   { key: "general", title: "General instructions", personal: "Sent at the start of every new session.", shared: "Sent at the start of every new session." },
   { key: "review", title: "Review", personal: "Sent when you ask for a review.", shared: "Sent when someone asks for a review." },

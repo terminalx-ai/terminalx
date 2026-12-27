@@ -178,15 +178,12 @@ export function AgentFailoverSettings() {
   };
 
   return (
-    <div
-      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_[data-setting-id]>div]:border-b-0 [&_[data-setting-id]>div]:py-3.5"
-      data-testid="agent-failover-settings"
-    >
+    <div data-testid="agent-failover-settings">
       <RegisteredSetting
         setting="agents.failover"
         control={
           <Switch
-            aria-label="Automatic agent failover on quota limit"
+            aria-label="Switch agent when one runs out"
             checked={config?.enabled ?? false}
             disabled={config === null || busy}
             onCheckedChange={toggleEnabled}
@@ -195,23 +192,23 @@ export function AgentFailoverSettings() {
       />
 
       {config?.enabled && (
-        <div className="flex flex-col gap-3 border-t border-hairline py-3.5">
+        <div className="mx-4 flex flex-col gap-3 border-t border-hairline py-3.5">
           <div>
             <div className="text-xs font-medium text-foreground" id="agent-failover-chain-heading">
-              Fallback order
+              Who takes over
             </div>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              When the current agent hits its quota limit (and no other account for that agent has room), TerminalX opens the first available agent below in the same session, hands off the conversation context, and resumes automatically.
+              The first agent here that has room, when no other account of the same agent does. It gets the chat so far and carries on in the same session.
             </p>
 
             {config.chain.length === 0 ? (
-              <p className="mt-2 rounded-md border border-dashed border-hairline px-3 py-2 text-xs text-muted-foreground">
-                Add at least two agents below (for example Claude Code, Codex, or OpenCode with a local model) to enable automatic failover.
+              <p className="mt-2 text-xs text-muted-foreground">
+                Add two agents or more, so that there is one to switch to.
               </p>
             ) : (
               <ul
                 aria-labelledby="agent-failover-chain-heading"
-                className="mt-2 rounded-md border border-hairline bg-background/40"
+                className="mt-2 border-y border-hairline"
               >
                 {config.chain.map((target, index) => {
                   const info = harnessById.get(target.harness);
@@ -232,13 +229,13 @@ export function AgentFailoverSettings() {
                   return (
                     <li
                       key={`${target.harness}:${index}`}
-                      className="flex flex-wrap items-center gap-2 border-b border-hairline px-2.5 py-2 text-xs last:border-b-0"
+                      className="flex flex-wrap items-center gap-2 border-b border-hairline py-2 text-xs last:border-b-0"
                     >
                       <span className="w-4 shrink-0 text-right tabular-nums text-faint">{index + 1}.</span>
                       <AgentMark id={target.harness} className="size-3.5 shrink-0" decorative brand />
                       <span className="min-w-[6.5rem] font-medium text-foreground">{label}</span>
                       {unavailable && (
-                        <span className="rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">
+                        <span className="text-xs text-faint">
                           Not installed
                         </span>
                       )}
@@ -259,7 +256,7 @@ export function AgentFailoverSettings() {
                             );
                             void save({ ...config, chain: nextChain });
                           }}
-                          className="min-w-[9rem] flex-1 rounded-md border border-hairline bg-background/70 px-2 py-1 text-xs text-foreground focus:border-accent focus:outline-none"
+                          className="min-w-[9rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground outline-none"
                         >
                           <option value="">Default model</option>
                           {hasCustomSaved && (
@@ -285,7 +282,7 @@ export function AgentFailoverSettings() {
                               e.currentTarget.blur();
                             }
                           }}
-                          className="min-w-[8rem] flex-1 rounded-md border border-hairline bg-background/70 px-2 py-1 text-xs text-foreground placeholder:text-faint focus:border-accent focus:outline-none"
+                          className="min-w-[8rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground placeholder:text-faint outline-none"
                         />
                       )}
                       {efforts.length > 0 && (
@@ -300,7 +297,7 @@ export function AgentFailoverSettings() {
                             );
                             void save({ ...config, chain: nextChain });
                           }}
-                          className="rounded-md border border-hairline bg-background/70 px-2 py-1 text-xs text-foreground focus:border-accent focus:outline-none"
+                          className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground outline-none"
                         >
                           <option value="">Default effort</option>
                           {efforts.map((effort) => (
@@ -357,7 +354,7 @@ export function AgentFailoverSettings() {
                   value={addHarnessId}
                   disabled={busy}
                   onChange={(e) => setAddHarnessId(e.target.value)}
-                  className="rounded-md border border-hairline bg-background/70 px-2.5 py-1 text-xs text-foreground focus:border-accent focus:outline-none"
+                  className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-xs text-foreground outline-none"
                 >
                   {addableHarnesses.map((h) => (
                     <option key={h.id} value={h.id}>
@@ -374,9 +371,9 @@ export function AgentFailoverSettings() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">Context to carry over</div>
+              <div className="text-xs font-medium text-foreground">What it is told</div>
               <p className="text-xs text-muted-foreground">
-                Full transcript carries every message inline plus saved transcript paths; recent context carries the latest 40k characters plus paths.
+                Every message, or only the last 40,000 characters. Both include where the whole chat is saved.
               </p>
             </div>
             <Segmented
@@ -390,9 +387,9 @@ export function AgentFailoverSettings() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">Max automatic switches per session</div>
+              <div className="text-xs font-medium text-foreground">Switches at most</div>
               <p className="text-xs text-muted-foreground">
-                Stops automatic failover after this many switches within 30 minutes to prevent quota loops.
+                In one session within 30 minutes.
               </p>
             </div>
             <Segmented
@@ -406,9 +403,9 @@ export function AgentFailoverSettings() {
 
           <div className="flex items-center justify-between gap-2 border-t border-hairline pt-3">
             <div>
-              <div className="text-xs font-medium text-foreground">Notify on automatic agent switch</div>
+              <div className="text-xs font-medium text-foreground">Tell me when it switches</div>
               <p className="text-xs text-muted-foreground">
-                Show a notification when a session out of view switches agents or runs out of fallback agents.
+                Also when no agent has room left. Only for sessions you are not looking at.
               </p>
             </div>
             <Switch
@@ -424,7 +421,7 @@ export function AgentFailoverSettings() {
       )}
 
       {error && (
-        <p role="alert" className="pb-3 text-xs text-destructive">
+        <p role="alert" className="px-4 pb-3 text-xs text-destructive">
           {error}
         </p>
       )}
@@ -460,7 +457,7 @@ function FailoverSwitchLog() {
   return (
     <div className="border-t border-hairline pt-3">
       <div className="text-xs font-medium text-foreground" id="agent-failover-log">
-        Failover log
+        Recent switches
       </div>
       <p className="text-xs text-muted-foreground">The last 30 days, on {thisComputer}.</p>
       {error && (
@@ -468,7 +465,7 @@ function FailoverSwitchLog() {
           {error}
         </p>
       )}
-      {entries && entries.length === 0 && <p className="mt-1 text-xs text-faint">No automatic agent switches yet.</p>}
+      {entries && entries.length === 0 && <p className="mt-1 text-xs text-faint">None yet.</p>}
       {shown.length > 0 && (
         <ol aria-labelledby="agent-failover-log" className="mt-2 flex flex-col gap-1.5 text-xs">
           {shown.map((entry) => (

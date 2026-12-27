@@ -105,7 +105,7 @@ export function SessionNotesDrawer({
                   <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
                     Session notes
                   </Text>
-                  <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+                  <View style={[styles.countPill]}>
                     <Text style={[styles.countText, { color: palette.muted }]}>{notes.length}</Text>
                   </View>
                 </View>
@@ -115,7 +115,7 @@ export function SessionNotesDrawer({
                     : "Shared with collaborators · view-only mode"}
                 </Text>
               </View>
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Close notes drawer"
                 onPress={onClose}
@@ -192,7 +192,6 @@ export function SessionNotesDrawer({
                         <View
                           style={[
                             styles.promotedBadge,
-                            { backgroundColor: tint(palette.success, "26") },
                           ]}
                         >
                           <CheckCircle2 size={13} color={palette.success} />
@@ -209,7 +208,7 @@ export function SessionNotesDrawer({
                             Target: <Text style={{ color: palette.ink, fontWeight: "600" }}>{agentLabel}</Text>
                           </Text>
                         </View>
-                        <Pressable
+                        <Pressable hitSlop={4}
                           accessibilityRole="button"
                           accessibilityLabel={`Promote note to agent`}
                           disabled={!connected || promotingNoteId !== null}
@@ -260,7 +259,7 @@ export function SessionNotesDrawer({
                   { backgroundColor: palette.page, color: palette.ink, borderColor: palette.border },
                 ]}
               />
-              <Pressable
+              <Pressable hitSlop={1}
                 accessibilityRole="button"
                 accessibilityLabel="Post note"
                 disabled={!connected || posting || !draft.trim()}
@@ -288,8 +287,8 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end" },
   scrim: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0, 0, 0, 0.58)" },
   sheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     maxHeight: "86%",
     minHeight: "48%",
@@ -307,9 +306,9 @@ const styles = StyleSheet.create({
   headerCopy: { flex: 1, minWidth: 0 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
-  countPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
-  countText: { fontSize: 11.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  subtitle: { fontSize: 12.5, marginTop: 3, lineHeight: 17 },
+  countPill: {  },
+  countText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  subtitle: { fontSize: 13, marginTop: 3, lineHeight: 18 },
   closeButton: {
     width: 32,
     height: 32,
@@ -328,7 +327,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  errorText: { flex: 1, fontSize: 12.5, lineHeight: 17 },
+  errorText: { flex: 1, fontSize: 13, lineHeight: 18 },
   scroll: { flex: 1 },
   notesList: { padding: 16, gap: 12, paddingBottom: 20 },
   emptyBox: { paddingVertical: 32, paddingHorizontal: 16, alignItems: "center", gap: 8 },
@@ -336,24 +335,19 @@ const styles = StyleSheet.create({
   emptyDetail: { fontSize: 13, textAlign: "center", lineHeight: 19 },
   noteCard: {
     padding: 14,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     gap: 9,
   },
   noteTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  noteAuthor: { fontSize: 12.5, fontWeight: "600" },
-  noteTime: { fontSize: 11.5 },
-  noteBody: { fontSize: 14, lineHeight: 20 },
+  noteAuthor: { fontSize: 13, fontWeight: "600" },
+  noteTime: { fontSize: 12 },
+  noteBody: { fontSize: 15, lineHeight: 20 },
   promotedRow: { flexDirection: "row", alignItems: "center", paddingTop: 2 },
-  promotedBadge: {
-    flexDirection: "row",
+  promotedBadge: { flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  promotedText: { fontSize: 11.5, fontWeight: "600" },
+    gap: 6 },
+  promotedText: { fontSize: 12, fontWeight: "600" },
   promoteFooter: {
     flexDirection: "row",
     alignItems: "center",
@@ -387,7 +381,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    fontSize: 14,
+    fontSize: 15,
   },
   postButton: {
     width: 42,

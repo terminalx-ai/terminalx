@@ -75,7 +75,7 @@ export const LIVE_STATUS_GROUPS = ["needs_attention", "running", "unread", "idle
 export type LiveStatusGroup = (typeof LIVE_STATUS_GROUPS)[number];
 
 export const LIVE_STATUS_LABELS: Record<LiveStatusGroup, string> = {
-  needs_attention: "Needs attention",
+  needs_attention: "Needs you",
   running: "Running",
   unread: "Unread",
   idle: "Idle",

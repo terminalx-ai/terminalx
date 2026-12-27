@@ -105,10 +105,10 @@ function engineBadgeMeta(engine: VoiceEngineKind, state: VoiceModeState) {
       .filter(Boolean)
       .join(" + ");
     return {
-      label: "Local ONNX",
+      label: "On this computer",
       title: models
-        ? `Local ONNX runtime ready (${models})`
-        : "Local ONNX VAD + STT engine ready",
+        ? `Speech is understood on this computer (${models})`
+        : "Speech is understood on this computer",
       className: "border-accent/30 bg-accent/12 text-accent",
     };
   }
@@ -116,13 +116,13 @@ function engineBadgeMeta(engine: VoiceEngineKind, state: VoiceModeState) {
     ? state.modelReadiness.vadReady &&
       state.modelReadiness.sttReady &&
       state.modelReadiness.runnerAvailable === false
-      ? "OS speech fallback · ONNX weights installed, but sherpa-onnx-offline binary not found"
+      ? "System speech: the models are here, but the program that runs them is missing"
       : state.modelReadiness.modelsRoot
-        ? `OS speech fallback · local ONNX models not installed in ${state.modelReadiness.modelsRoot}`
-        : "OS speech fallback · local ONNX models not installed"
+        ? `System speech: no speech models in ${state.modelReadiness.modelsRoot}`
+        : "System speech: no speech models on this computer"
     : "Operating system speech recognition engine";
   return {
-    label: "OS speech",
+    label: "System speech",
     title: missingDetails,
     className: "border-border-subtle bg-surface-subtle text-muted-foreground",
   };
@@ -161,7 +161,7 @@ export function VoiceModeBar({
   return (
     <section
       role="region"
-      aria-label="Full-duplex voice mode"
+      aria-label="Voice mode"
       data-testid="voice-mode-bar"
       data-voice-phase={state.phase}
       className={cn(
@@ -184,7 +184,7 @@ export function VoiceModeBar({
           )}
         >
           <Radio className="size-3.5" aria-hidden="true" />
-          <span>{state.enabled ? "End Voice" : "Voice Mode"}</span>
+          <span>{state.enabled ? "End voice" : "Voice mode"}</span>
         </Button>
 
         <Chip
@@ -213,25 +213,25 @@ export function VoiceModeBar({
             size="sm"
             disabled={setupBusy}
             onClick={onSetupModels}
-            aria-label="Prepare local ONNX voice models"
-            title="Prepare local ONNX voice models directory and check readiness"
+            aria-label="Set up speech on this computer"
+            title="Understand your speech on this computer instead of with the system’s speech"
             data-testid="voice-setup-models"
             className="h-6 shrink-0 gap-1 rounded-control px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
           >
             <Download className="size-3" aria-hidden="true" />
-            <span>{setupBusy ? "Checking..." : "Setup ONNX"}</span>
+            <span>{setupBusy ? "Checking…" : "Set up on this computer"}</span>
           </Button>
         )}
 
         {state.modelReadiness.localOnnxReady && onRefreshModels && (
-          <WithTooltip label="Re-verify local ONNX voice models">
+          <WithTooltip label="Check the speech models again">
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               disabled={setupBusy}
               onClick={onRefreshModels}
-              aria-label="Refresh local ONNX model status"
+              aria-label="Check the speech models again"
               data-testid="voice-refresh-models"
               className="shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
             >
@@ -248,10 +248,10 @@ export function VoiceModeBar({
             aria-valuemax={100}
             aria-valuenow={levelPercent}
             title={isPtt ? "Hold to talk · release to send" : "Speak naturally · interrupt anytime"}
-            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-well ring-1 ring-border-subtle sm:block"
+            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-[8px] bg-well ring-1 ring-border-subtle sm:block"
           >
             <div
-              className="h-full rounded-full bg-accent transition-[width] duration-75"
+              className="h-full rounded-[8px] bg-accent transition-[width] duration-75"
               style={{ width: `${levelPercent}%` }}
             />
           </div>
@@ -289,7 +289,7 @@ export function VoiceModeBar({
               isPtt && "border-accent/35 bg-accent/10 text-accent hover:bg-accent/15",
             )}
           >
-            {isPtt ? "Push-to-Talk" : "Hands-Free"}
+            {isPtt ? "Push-to-talk" : "Hands-Free"}
           </Button>
         )}
 
@@ -325,7 +325,7 @@ export function VoiceModeBar({
             )}
           >
             <Mic className="size-3.5" aria-hidden="true" />
-            <span>{state.isPushToTalkPressed ? "Talking..." : "Hold to Talk"}</span>
+            <span>{state.isPushToTalkPressed ? "Talking..." : "Hold to talk"}</span>
           </Button>
         )}
 

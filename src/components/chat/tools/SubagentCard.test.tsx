@@ -49,7 +49,7 @@ const call = (patch: Partial<ToolCall> = {}): ToolCall => ({
 async function expand(answer: string, patch?: Partial<ToolCall>) {
   const loader = vi.fn().mockResolvedValue(transcript(answer));
   render(<SubagentCard call={call(patch)} sessionId="s" tabId="t" loadSubagentTranscript={loader} linkContext={{ sessionId: "s", cwd: "/repo" }} />);
-  fireEvent.click(screen.getByRole("button", { name: /Expand subagent/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Expand agent/ }));
   await waitFor(() => expect(screen.getAllByTestId("subagent-tool-step")).toHaveLength(3));
 }
 
@@ -78,9 +78,8 @@ describe("SubagentCard step results", () => {
   it("sums up a finished sub-agent: purpose, outcome and facts", async () => {
     await expand("```json\n" + timedOut + "\n```");
     const summary = screen.getByTestId("subagent-summary");
-    expect(summary.textContent).toContain("PR 7 visual verifier");
+    expect(summary.getAttribute("aria-label")).toBe("PR 7 visual verifier");
     expect(within(summary).getByTestId("subagent-outcome").textContent).toBe("Failed");
-    expect(within(summary).getByTestId("subagent-outcome").classList.contains("tx-pill-flat")).toBe(true);
     const facts = within(summary).getByTestId("subagent-facts").textContent;
     expect(facts).toContain("3 steps");
     expect(facts).toContain("1 failed");

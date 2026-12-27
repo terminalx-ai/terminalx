@@ -33,10 +33,10 @@ import { ProjectSettingsFiles } from "./SettingsFiles";
 export type ProjectPage = "general" | "scripts" | "actions" | "environment" | "git" | "settingsFiles";
 export const PROJECT_PAGES: readonly { page: ProjectPage; label: string; icon: LucideIcon }[] = [
   { page: "general", label: "General", icon: Settings2 },
+  { page: "git", label: "Git", icon: GitBranch },
+  { page: "environment", label: "Environment", icon: KeyRound },
   { page: "scripts", label: "Scripts", icon: FileTerminal },
   { page: "actions", label: "Actions", icon: Zap },
-  { page: "environment", label: "Environment", icon: KeyRound },
-  { page: "git", label: "Git", icon: GitBranch },
   { page: "settingsFiles", label: "Settings files", icon: FileJson },
 ];
 /** A folder project has only General. */
@@ -75,7 +75,7 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
       <section aria-label="Project">
         <h3 className={CARD_HEADING}>Project</h3>
         <div className={PROJECT_ACCOUNTS_CARD_CLASS}>
-          <RegisteredSetting setting="repositories.icon" instance={project.path}><ProjectIconRow project={project} /></RegisteredSetting>
+          <RegisteredSetting setting="repositories.icon" instance={project.path}><div><ProjectIconRow project={project} /></div></RegisteredSetting>
           <ProjectAgentAccounts projectPath={project.path} />
         </div>
       </section>
@@ -103,15 +103,15 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
           <MergedCleanupSettings projectPath={project.path} />
         </div>
       </section>
-      <section aria-label="Swarm">
-        <h3 className={CARD_HEADING}>Swarm</h3>
+      <section aria-label="Agent teams">
+        <h3 className={CARD_HEADING}>Agent teams</h3>
         <div className={CARD_CLASS}>
           <div className="px-4 py-3.5"><RepositorySwarmSettings projectPath={project.path} /></div>
         </div>
       </section>
       {orchestratorRuns && (
-        <section aria-label="Orchestrator">
-          <h3 className={CARD_HEADING}>Orchestrator</h3>
+        <section aria-label="Runs">
+          <h3 className={CARD_HEADING}>Runs</h3>
           <div className={CARD_CLASS}>
             <div className="px-4 py-3.5"><RepositoryOrchestratorSettings projectPath={project.path} /></div>
           </div>
@@ -122,7 +122,7 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
   </>;
 }
 
-/** The last card of General (design 11.02): Danger Zone with the sidebar menu's Remove project. */
+/** The last card of General (design 11.02): the sidebar menu's Remove project. */
 function RemoveProjectSection({ project }: { project: Project }) {
   const store = useSessionStore();
   const remove = () => {
@@ -135,8 +135,8 @@ function RemoveProjectSection({ project }: { project: Project }) {
     void confirmRemoveProject({ path: project.path, name: project.name, project, sessions, archived: [], branches: {} });
   };
   return (
-    <section aria-label="Danger Zone">
-      <h3 className={CARD_HEADING}>Danger Zone</h3>
+    <section aria-label="Remove project">
+      <h3 className={CARD_HEADING}>Remove project</h3>
       <div className={DANGER_CARD_CLASS}>
         <ProjectRow
           title="Remove project"
@@ -250,7 +250,6 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
   const matchCount = matched.length + patterns.reduce((total, item) => total + (item.omitted ?? 0), 0);
   const omitted = patterns.reduce((total, item) => total + (item.omitted ?? 0), 0);
   const failing = patterns.filter((item) => !item.error && !item.matches.length);
-  const warn = <TriangleAlert aria-hidden className="mr-1 inline size-3 -translate-y-px text-warning" />;
 
   const [worktreeSaving, setWorktreeSaving] = useState(false);
   const [worktreeError, setWorktreeError] = useState<string | null>(null);
@@ -273,7 +272,7 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
     }
   };
   const changeWorktreeDir = async () => {
-    const selected = await openDialog({ directory: true, multiple: false, title: "Worktree folder" });
+    const selected = await openDialog({ directory: true, multiple: false, title: "Workspace folder" });
     if (typeof selected === "string" && selected.trim()) {
       await saveWorktreeDir(selected);
     }
@@ -286,23 +285,23 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
         <h3 className={CARD_HEADING}>Project</h3>
         <div className={PROJECT_ACCOUNTS_CARD_CLASS}>
           <RegisteredSetting setting="repositories.icon" instance={project.path}>
-            <ProjectIconRow project={project} />
+            <div><ProjectIconRow project={project} /></div>
           </RegisteredSetting>
           <RegisteredSetting setting="repositories.rootPath" instance={project.path}>
-            <div className="outline-none"><ProjectRow title="Root path" description={<>{warn}Don’t move or delete this folder; remove the project here instead.</>}>
-              <PathMenu label="Root path" path={project.path} onError={report} />
+            <div className="outline-none"><ProjectRow title="Project folder" description="To move or delete it, remove the project here first.">
+              <PathMenu label="Project folder" path={project.path} onError={report} />
             </ProjectRow></div>
           </RegisteredSetting>
           {preview && <RegisteredSetting setting="repositories.workspacesPath" instance={project.path}>
             <div className="outline-none"><ProjectRow
-              title="Worktree folder"
-              description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}
+              title="Workspace folder"
+              description="New ones are made here. Remove them in TerminalX, not in this folder."
               action={<>
                 <Button type="button" size="sm" variant="outline" disabled={worktreeSaving} onClick={() => void changeWorktreeDir()}>Change…</Button>
                 {hasCustomWorktreeDir && <Button type="button" size="sm" variant="ghost" disabled={worktreeSaving} onClick={() => void saveWorktreeDir(null)}><RotateCcw />Reset</Button>}
               </>}
             >
-              <PathMenu label="Worktree folder" path={preview.workspacesPath} onError={report} />
+              <PathMenu label="Workspace folder" path={preview.workspacesPath} onError={report} />
               {worktreeError && <p role="alert" className="mt-1.5 text-xs text-destructive">{worktreeError}</p>}
             </ProjectRow></div>
           </RegisteredSetting>}
@@ -310,8 +309,8 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
         </div>
       </section>
 
-      <section aria-label="Workspace Setup">
-        <h3 className={CARD_HEADING}>Workspace Setup</h3>
+      <section aria-label="New workspaces">
+        <h3 className={CARD_HEADING}>New workspaces</h3>
         <div className={CARD_CLASS}>
           <RegisteredSetting setting="repositories.sparseCheckout" instance={project.path}><SparseCheckoutRow project={project} /></RegisteredSetting>
           <RegisteredSetting setting="repositories.previewUrls" instance={project.path}>
@@ -320,11 +319,11 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
           <RegisteredSetting setting="repositories.filesToCopy" instance={project.path}>
             <section aria-label="Files to copy" className="px-4 py-3.5">
               <h4 className="text-sm font-medium text-foreground"><label htmlFor="repository-copy-patterns">Files to copy</label></h4>
-          <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Ignored files copied into each new workspace, one pattern per line.</p>
+          <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Files git ignores that a new workspace needs all the same, such as .env. One pattern on each line.</p>
           {preview?.fromIncludeFile && <p role="status" className="mt-1 text-xs text-muted-foreground">Patterns come from this repository's .worktreeinclude</p>}
           <textarea
             id="repository-copy-patterns"
-            className={cn("mt-2.5 min-h-[66px] w-full rounded-md border bg-well px-3 py-2 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40", nothingMatches ? "border-warning/60" : "border-border")}
+            className={cn("tx-field mt-2.5 min-h-[66px] w-full rounded-[10px] bg-transparent px-3 py-2 font-mono text-xs leading-5 outline-none", nothingMatches && "outline-1 -outline-offset-1 outline-warning/60")}
             rows={Math.min(Math.max(lines(text).length + 1, 3), 10)}
             placeholder={".env*\nconfig/local/**"}
             spellCheck={false}
@@ -338,9 +337,9 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
             onBlur={commitDraft}
             onChange={(event) => { setDraft(event.target.value); setCommit(null); }}
           />
-          {!preview?.fromIncludeFile && <p id="repository-copy-commit-help" className="mt-1 text-xs text-muted-foreground">Changes save when you leave this field after validation. New workspaces use the last saved patterns.</p>}
+          {!preview?.fromIncludeFile && <p id="repository-copy-commit-help" className="mt-1 text-xs text-muted-foreground">Saved when you leave the field.</p>}
           {saveError && <div className="mt-2">
-            <p role="alert" className="text-sm text-destructive">{saveError}</p>
+            <p role="alert" className="text-xs text-destructive">{saveError}</p>
             {!preview?.fromIncludeFile && <Button size="sm" variant="outline" className="mt-2" disabled={saving} onClick={commitDraft}>Retry save</Button>}
           </div>}
           {preview?.warning && <p role="status" className="mt-2 text-xs text-warning">{preview.warning}</p>}
@@ -363,7 +362,7 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
             <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
               {patterns.length ? <><CircleCheck aria-hidden className={cn("size-3.5 shrink-0", matchCount ? "text-add" : "text-faint")} />
                 <span role="status">{matchCount.toLocaleString("en-US")} ignored {matchCount === 1 ? "file matches" : "files match"}</span></>
-                : <span role="status">No patterns. No files will be copied.</span>}
+                : <span role="status">No files are copied.</span>}
               <Button variant="ghost" size="icon-xs" aria-label="Refresh preview" className="ml-auto text-faint" onClick={recheck}><RefreshCw /></Button>
             </div>
             {matched.length > 0 && <ul aria-label="Matching ignored files" className="mt-1.5 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
@@ -379,7 +378,7 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
       </RegisteredSetting>
         </div>
       </section>
-      {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
     </div>
   );
 }

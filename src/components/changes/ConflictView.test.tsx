@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { GitSource } from "@/lib/gitSource";
 import type { FileSource } from "@/lib/workspaceFiles";
 import type { ConflictChoice, ConflictFile, ConflictSegment, UnfinishedMerge } from "@/types/session";
@@ -86,7 +87,7 @@ function show(source: ReturnType<typeof fakeSource>, files = fakeFiles(), sessio
   const id = openConflict(sessionId, "/repo", PATH, merge, 2);
   const entry = getEditors().editors.find((e) => e.id === id);
   if (entry?.kind !== "conflict") throw new Error("no conflict tab");
-  render(<ConflictView entry={entry} visible source={source as unknown as GitSource} files={files as unknown as FileSource} />);
+  render(<TooltipProvider><ConflictView entry={entry} visible source={source as unknown as GitSource} files={files as unknown as FileSource} /></TooltipProvider>);
   return { id, files };
 }
 
@@ -161,7 +162,7 @@ it("enables Mark resolved only once no conflict is left, stages the latest versi
   window.addEventListener("workspace-files-changed", changes);
   source.unfinishedMerge.mockResolvedValue({ ...merge, conflicted: [], changedHere: [PATH], conflictCounts: {} });
   fireEvent.click(mark());
-  await screen.findByText(`${PATH} is resolved and staged. Commit the merge from Changes once every conflict is resolved.`);
+  await screen.findByText(`${PATH} is staged. Commit the merge from Changes once every file is resolved.`);
   expect(source.markResolved).toHaveBeenCalledTimes(1);
   expect(source.markResolved.mock.calls[0]).toEqual([merge, expect.objectContaining({ version: "v2" })]);
   expect(changes).toHaveBeenCalled();
@@ -171,7 +172,7 @@ it("enables Mark resolved only once no conflict is left, stages the latest versi
 it("keeps Mark resolved off for a file that cannot be resolved conflict by conflict", async () => {
   const source = fakeSource({ ...file("v1", []), segments: [], unsupported: "binary file" });
   show(source);
-  expect(await screen.findByText(/This file cannot be resolved conflict by conflict: binary file/)).toBeTruthy();
+  expect(await screen.findByText(/It cannot be resolved conflict by conflict: binary file/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "Mark resolved" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -243,7 +244,7 @@ it("says the merge is over when the one the tab was opened for is no longer in p
   const source = fakeSource(file("v1"));
   source.unfinishedMerge.mockResolvedValue({ ...merge, mergeHead: "9".repeat(40) });
   show(source);
-  expect(await screen.findByText(/no longer in progress/)).toBeTruthy();
+  expect(await screen.findByText("This merge is over")).toBeTruthy();
   expect(source.conflictFile).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("button", { name: "Keep yours" })).toBeNull());
 });

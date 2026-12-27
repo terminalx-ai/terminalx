@@ -369,7 +369,7 @@ fn run(device_name: Option<String>, out: Sender<Vec<f32>>, stop: Receiver<()>, r
     let channels = config.channels();
     let format = config.sample_format();
     if rate == 0 || channels == 0 {
-        fail!("The microphone reported an unusable format ({rate} Hz, {channels} channels). Pick a different input under Settings → Transcription.");
+        fail!("The microphone reported an unusable format ({rate} Hz, {channels} channels). Pick a different input under Settings → Voice.");
     }
     let stream_config: cpal::StreamConfig = config.into();
     let mut resampler = Resampler::new(rate, channels);
@@ -388,7 +388,7 @@ fn run(device_name: Option<String>, out: Sender<Vec<f32>>, stop: Receiver<()>, r
         F::U16 => build_stream::<u16>(&device, &stream_config, producer),
         F::U32 => build_stream::<u32>(&device, &stream_config, producer),
         F::U64 => build_stream::<u64>(&device, &stream_config, producer),
-        other => fail!("The microphone uses a sample format TerminalX cannot read ({other}). Pick a different input under Settings → Transcription."),
+        other => fail!("The microphone uses a sample format TerminalX cannot read ({other}). Pick a different input under Settings → Voice."),
     };
     let stream = match stream {
         Ok(s) => s,

@@ -8,7 +8,7 @@
 //   Mode is a select with its keys beneath, Ember says "dark only", and the
 //   Theme row has no "…" menu; the rows that left are on General;
 // - Shortcuts groups are a sentence-case title above a bordered card, one
-//   keycap per chord, a pencil on bound rows and "Not set" with + on others;
+//   keycap per chord, a pencil on bound rows and "Set keys" with + on others;
 // - Agents shows "· up to date" beside the version.
 //
 // A picture of each page is written to $PRO_377_SHOTS (default /tmp).
@@ -75,9 +75,9 @@ try {
     const go = async (name) => { await nav.getByRole("button", { name, exact: true }).click(); await page.waitForTimeout(300); };
 
     await go("Appearance");
-    await settings.getByRole("radiogroup", { name: "Theme mode" }).waitFor();
-    await settings.getByTestId("appearance-advanced-settings").locator("summary").click();
     await settings.getByRole("radiogroup", { name: "Mode", exact: true }).waitFor();
+    for (const fold of ["Sidebar", "Easier to see and hear", "Code and terminals"]) await settings.getByRole("button", { name: fold, exact: true }).click();
+    await page.waitForTimeout(400);
     await page.screenshot({ path: `${shots}/pro-377-appearance-${scheme}.png` });
     const appearance = await page.evaluate(() => {
       const ids = [...document.querySelectorAll("[data-setting-id]")].map((row) => row.dataset.settingId);
@@ -87,28 +87,40 @@ try {
       return { ids, themeButtons: theme ? [...theme.querySelectorAll("button")].filter((b) => !b.getAttribute("role")).length : -1, modeText: mode?.textContent ?? "", activeMode, text: document.querySelector('main[aria-label="Settings"]').textContent };
     });
     failed += report(`Appearance (${scheme})`, {
-      "the design's rows only": JSON.stringify(appearance.ids) === JSON.stringify([
-        "appearance.theme",
+      "each row once, in the page's order": JSON.stringify(appearance.ids) === JSON.stringify([
         "appearance.mode",
+        "appearance.theme",
         "appearance.accent",
+        "general.textSize",
+        "appearance.appZoom",
+        "appearance.interfaceFont",
+        "general.statusBar",
+        "general.usage",
+        "general.resources",
+        "general.usageDisplay",
+        "general.usageRefresh",
+        "general.customOrder",
+        "general.sidebarProviderIcons",
+        "appearance.statusMarks",
+        "appearance.rowExtras",
+        "appearance.colourLineCounts",
+        "appearance.accountBar",
         "appearance.lowContrast",
         "appearance.colourVision",
-        "appearance.appZoom",
+        "appearance.screenReader",
         "appearance.codeFont",
         "appearance.codeLigatures",
         "appearance.terminalFont",
         "appearance.terminalFontSize",
         "appearance.codeTheme",
         "appearance.markdownStyle",
-        "appearance.colourLineCounts",
       ]),
-      "Mode cards default to System": /^System/.test(appearance.activeMode ?? ""),
+      "Mode defaults to System": /^System/.test(appearance.activeMode ?? ""),
       "Mode says its keys": /switches light and dark/.test(appearance.modeText),
       "the Theme row has no menu": appearance.themeButtons === 0,
       "Ember is dark only": appearance.text.includes("Emberdark only"),
-      "Colored sidebar diffs": appearance.text.includes("Colored sidebar diffs"),
     }, appearance);
-    // PRO-400 (17.07): each theme card is a 200 by 124 drawing of the window in that theme, with its name and a caption.
+    // PRO-400 (17.07): each theme card is a small drawing of the window in that theme, with its name and a caption.
     const themes = await page.evaluate(() => {
       const column = document.querySelector('[data-setting-id="appearance.theme"]').getBoundingClientRect();
       return [...document.querySelectorAll("[data-theme-card]")].map((card) => {
@@ -124,8 +136,8 @@ try {
       });
     });
     failed += report(`Appearance theme cards (${scheme})`, {
-      "four cards, each 200 by 124": themes.length === 4 && themes.every((card) => card.width === 200 && card.height === 124),
-      "each draws a window: a sidebar with rows, then the chat": themes.every((card) => card.sidebar === 54 && card.sidebarRows === 5 && card.chatParts === 5),
+      "four cards on one line, each 80 tall": themes.length === 4 && themes.every((card) => card.width >= 100 && card.height === 80),
+      "each draws a window: a sidebar with rows, then the chat": themes.every((card) => card.sidebar === 36 && card.sidebarRows === 5 && card.chatParts === 5),
       "each has an accent button in its own accent": themes.every((card) => card.accent !== card.page) && new Set(themes.map((card) => card.accent)).size > 1,
       "each has its name and a caption": JSON.stringify(themes.map((card) => card.labels)) === JSON.stringify([["Den", "default"], ["Slate", "cool neutral grey"], ["Moss", "green-tinted"], ["Ember", "dark only"]]),
       "the cards stay inside the column, and Den is the one chosen": themes.every((card) => card.inColumn) && themes.map((card) => card.checked).join() === "true,false,false,false",
@@ -134,7 +146,7 @@ try {
 
     await go("General");
     const general = await page.evaluate(() => [...document.querySelectorAll("[data-setting-id]")].map((row) => row.dataset.settingId));
-    failed += report(`General (${scheme})`, { "has the rows Appearance gave up": ["general.textSize", "general.transcriptLayout", "general.customOrder", "general.statusBar", "general.usageRefresh"].every((id) => general.includes(id)) }, general);
+    failed += report(`General (${scheme})`, { "holds no row of Appearance": !general.some((id) => appearance.ids.includes(id)), "opens with what the app does on this computer": ["general.commandLine", "general.quickSetup"].every((id) => general.includes(id)) }, general);
 
     await go("Shortcuts");
     await page.locator('[data-testid="shortcuts-tab"]').waitFor();
@@ -159,26 +171,27 @@ try {
       };
     });
     failed += report(`Shortcuts (${scheme})`, {
-      "the group title is sentence case at 12px": shortcuts.title === "Session" && shortcuts.titleSize === "12px" && shortcuts.titleCase === "none",
+      "the group title is sentence case at 13px": shortcuts.title === "Session" && shortcuts.titleSize === "13px" && shortcuts.titleCase === "none",
       "rows sit in a bordered card with hairlines between": shortcuts.bordered && shortcuts.dividers,
       "rows are 35px": shortcuts.rowHeight === 35,
       "one keycap per chord": JSON.stringify(shortcuts.nextKeys) === JSON.stringify(["⇧⌘]", "⌃Tab"]),
       "a pencil edits": shortcuts.pencil,
-      "an unbound action says Not set with +": shortcuts.unset.includes("Not set") && shortcuts.unsetPlus,
+      "an unbound action offers Set keys with +": shortcuts.unset.includes("Set keys") && shortcuts.unsetPlus,
     }, shortcuts);
     failed += report(`Shortcuts text (${scheme})`, { "nothing below 12px": (await smallText(page)).length === 0 }, await smallText(page));
 
-    await openSettingsSection(page, "Models", { subTab: "Agents" });
+    await openSettingsSection(page, "Agents and models", { subTab: "Agents" });
     await page.waitForTimeout(300);
+    await page.locator('[data-harness-row="claude"]').click();
     await page.getByText("2.3.41 · up to date").waitFor();
     await page.screenshot({ path: `${shots}/pro-377-agents-claude-${scheme}.png` });
     const claudeText = await settings.textContent();
     failed += report(`Agents · Claude Code (${scheme})`, { "Organization with a key": claudeText.includes("OrganizationAcme"), "up to date": claudeText.includes("Version2.3.41 · up to date") });
     failed += report(`Agents text (${scheme})`, { "nothing below 12px": (await smallText(page)).length === 0 }, await smallText(page));
-    await page.getByRole("tab", { name: /Codex/ }).click();
+    await page.locator('[data-harness-row="codex"]').click();
     await page.getByText("From your shell").waitFor();
     await page.screenshot({ path: `${shots}/pro-377-agents-codex-${scheme}.png` });
-    const codexText = await settings.textContent();
+    const codexText = await settings.getByRole("region", { name: "Codex", exact: true }).textContent();
     failed += report(`Agents · Codex imported (${scheme})`, { "no second Keychain note": !codexText.includes("Kept in the Keychain") });
     failed += report(`Agents · Codex text (${scheme})`, { "nothing below 12px": (await smallText(page)).length === 0 }, await smallText(page));
     await page.close();

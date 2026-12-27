@@ -35,7 +35,7 @@ export function ShellBlock({ item }: { item: Shell }) {
         {item.author ? <Text style={[styles.author, { color: palette.faint }]}>{`${item.author.displayName} ran`}</Text> : null}
         {item.command !== undefined ? <Text selectable style={[styles.mono, { color: palette.ink }]}><Text style={{ color: palette.faint }}>$ </Text>{item.command}</Text> : null}
       </View>
-      <Pressable testID="shell-copy" accessibilityRole="button" accessibilityLabel={copied ? "Copied" : "Copy command and output"} onPress={copy} hitSlop={10} style={styles.copy}>
+      <Pressable testID="shell-copy" accessibilityRole="button" accessibilityLabel={copied ? "Copied" : "Copy command and output"} onPress={copy} hitSlop={15} style={styles.copy}>
         {copied ? <Check size={15} color={palette.muted} /> : <Copy size={15} color={palette.muted} />}
       </Pressable>
     </View>

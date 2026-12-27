@@ -311,7 +311,7 @@ describe("cloud agent tabs store", () => {
     other();
   });
 
-  it.each([["signing out", () => resetCloudAgents()], ["deleting the workspace", () => dropCloudAgents(scope)]])("%s clears a closed tab's conversation that is still on screen", (_, leave) => {
+  it.each([["signing out", () => resetCloudAgents()], ["deleting the VM", () => dropCloudAgents(scope)]])("%s clears a closed tab's conversation that is still on screen", (_, leave) => {
     applyLiveTabs(scope, [tabInfo({ lastSeq: 1 }), tabInfo({ tabId: "t-2", lastSeq: 1 })]);
     mergeTabEvents("s-1", "t-1", [ev(1, { type: "user_message", text: "hi", queued: false })]);
     const stop = subscribeTabLog("s-1", "t-1", () => {});
@@ -826,7 +826,7 @@ describe("cloud agent tabs store", () => {
     await expect(sendAgain(scope, afterRestart, client)).rejects.toThrow(SEND_AGAIN_IMAGES_GONE);
     // Nor when the images cannot be uploaded now.
     const third = await sendToCloudAgent(scope, "t-1", "look", client, [image]);
-    await expect(sendAgain(scope, { ...third, state: "outcome-unknown" }, null)).rejects.toThrow("Not connected to the workspace");
+    await expect(sendAgain(scope, { ...third, state: "outcome-unknown" }, null)).rejects.toThrow("Not connected to the VM");
     expect(payloads()).toHaveLength(4);
     // A message without images goes again as before.
     await sendAgain(scope, { ...afterRestart, images: undefined }, null);
@@ -847,10 +847,10 @@ describe("cloud agent tabs store", () => {
   it("PRO-22: sends nothing when the images cannot reach the runtime", async () => {
     applyLiveTabs(scope, [tabInfo()]);
     const image = [{ mediaType: "image/png", data: "YWJj" }];
-    await expect(sendToCloudAgent(scope, "t-1", "look", null, image)).rejects.toThrow("Not connected to the workspace");
-    await expect(sendToCloudAgent(scope, "t-1", "look", fakeClient(false), image)).rejects.toThrow("Not connected to the workspace");
+    await expect(sendToCloudAgent(scope, "t-1", "look", null, image)).rejects.toThrow("Not connected to the VM");
+    await expect(sendToCloudAgent(scope, "t-1", "look", fakeClient(false), image)).rejects.toThrow("Not connected to the VM");
     const old = Object.assign(fakeClient(), { hasCapability: () => false });
-    await expect(sendToCloudAgent(scope, "t-1", "look", old, image)).rejects.toThrow("newer workspace runtime");
+    await expect(sendToCloudAgent(scope, "t-1", "look", old, image)).rejects.toThrow("newer VM runtime");
     // The upload was refused: the message does not go without its image.
     const mutate = vi.fn(async () => {
       throw new WorkspaceRpcError("forbidden", "attaching an image needs driver access to the workspace", "session.attach");

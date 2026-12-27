@@ -33,7 +33,8 @@ it("starts collection only on preview and sends nothing when canceled", async ()
   fireEvent.click(screen.getByLabelText(/runtime connections/));
   expect(invoke).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Prepare preview"));
-  await screen.findByText("Desktop connections: Included");
+  await screen.findByText("Desktop connections");
+  expect(screen.getByText("Desktop connections").nextElementSibling?.textContent).toContain("Included");
   expect(calls("support_report_local")).toHaveLength(1);
   fireEvent.click(screen.getByText("Cancel"));
   expect(calls("support_report_submit")).toHaveLength(0);
@@ -66,8 +67,8 @@ it("offers a local preview and no Send when the service is offline", async () =>
   open();
   fireEvent.click(screen.getByLabelText(/Server events for this account/));
   fireEvent.click(screen.getByText("Prepare preview"));
-  await screen.findByText("Account server events: Unavailable");
-  expect(screen.getByText("Copy local report")).toBeTruthy();
+  expect((await screen.findByText("Account server events")).nextElementSibling?.textContent).toBe("Unavailable");
+  expect(screen.getByRole("button", { name: "Copy local report" })).toBeTruthy();
   await waitFor(() => expect((screen.getByText("Send to TerminalX Support") as HTMLButtonElement).disabled).toBe(true));
 });
 
@@ -80,7 +81,7 @@ it("discards a desktop preview when native copy rejects its organization scope",
   open();
   fireEvent.click(screen.getByLabelText(/runtime connections/));
   fireEvent.click(screen.getByText("Prepare preview"));
-  fireEvent.click(await screen.findByText("Copy local report"));
+  fireEvent.click(await screen.findByRole("button", { name: "Copy local report" }));
   await screen.findByText(/organization access changed/);
   expect(calls("support_report_copy")[0]?.[1]).toEqual({
     revision: "session-revision", proof: "native-proof",

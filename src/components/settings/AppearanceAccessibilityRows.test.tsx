@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import { AppearanceTab } from "./SettingsSections";
@@ -24,12 +25,13 @@ describe("PRO-172 colour vision, low contrast and experimental matrix working in
 
   it("toggles low contrast and colour vision modes and updates root attributes", () => {
     render(<AppearanceTab />);
+    openFolds();
 
-    const level = screen.getByLabelText("Contrast level") as HTMLSelectElement;
-    expect(level.value).toBe("default");
+    const level = within(screen.getByRole("radiogroup", { name: "Contrast" }));
+    expect(level.getByRole("radio", { name: "Default" }).getAttribute("aria-checked")).toBe("true");
     expect(document.documentElement.getAttribute("data-low-contrast")).toBeNull();
 
-    fireEvent.change(level, { target: { value: "low" } });
+    fireEvent.click(level.getByRole("radio", { name: "Low" }));
     expect(getTheme().lowContrast).toBe(true);
     expect(document.documentElement.getAttribute("data-low-contrast")).toBe("true");
 
@@ -51,28 +53,28 @@ describe("PRO-172 colour vision, low contrast and experimental matrix working in
 
   it("models Default, Low and Strong contrast as one setting that round-trips from either control", () => {
     render(<AppearanceTab />);
+    openFolds();
     const pills = screen.getByRole("radiogroup", { name: "Contrast" });
     const pill = (name: string) => within(pills).getByRole("radio", { name });
-    const level = screen.getByLabelText("Contrast level") as HTMLSelectElement;
     const root = document.documentElement;
 
     fireEvent.click(pill("Low"));
     expect(root.getAttribute("data-low-contrast")).toBe("true");
     expect(root.getAttribute("data-contrast")).toBeNull();
-    expect(level.value).toBe("low");
+    expect(pill("Low").getAttribute("aria-checked")).toBe("true");
 
     // Strong replaces Low (never both), and the other control follows.
     fireEvent.click(pill("Strong"));
     expect(getTheme().contrast).toBe("strong");
     expect(root.getAttribute("data-contrast")).toBe("strong");
     expect(root.getAttribute("data-low-contrast")).toBeNull();
-    expect(level.value).toBe("strong");
+    expect(pill("Strong").getAttribute("aria-checked")).toBe("true");
 
     // Default turns both off; going back to Low from there restores Low.
     fireEvent.click(pill("Default"));
     expect(root.getAttribute("data-contrast")).toBeNull();
     expect(root.getAttribute("data-low-contrast")).toBeNull();
-    fireEvent.change(level, { target: { value: "low" } });
+    fireEvent.click(pill("Low"));
     expect(pill("Low").getAttribute("aria-checked")).toBe("true");
     expect(root.getAttribute("data-low-contrast")).toBe("true");
 

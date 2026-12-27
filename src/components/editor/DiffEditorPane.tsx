@@ -5,10 +5,9 @@ import { appendToDraftAndFocus } from "@/lib/drafts";
 import { activeChatTabIdForSession } from "@/lib/tabFront";
 import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, RefreshCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { DiffPane } from "@/components/changes/DiffPane";
-import { DiffModeToggle, DiffViewOptionsMenu } from "@/components/changes/DiffOptions";
+import { DiffViewOptionsMenu } from "@/components/changes/DiffOptions";
 import { useViewedChanges } from "@/lib/viewedChanges";
 import { copyText } from "@/lib/clipboard";
 import type { ChangedFile } from "@/types/session";
@@ -16,7 +15,6 @@ import { DiffStats, diffMediaKind, FileDiff, PathChip, TOO_LARGE, TooLargeState 
 import { ReviewStackPane } from "./ReviewStackPane";
 import { DiscardDialog } from "@/components/changes/DiscardDialog";
 import { Markdown } from "@/components/chat/Markdown";
-import { Button } from "@/components/ui/button";
 import { Checkbox, Segmented } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
@@ -31,7 +29,6 @@ import { changedSince, useFileSource } from "@/lib/workspaceFiles";
 import { useSessionThreads } from "@/components/changes/ReviewThreads";
 import { EditorPane } from "./EditorPane";
 import { MediaPane } from "./MediaPane";
-import { WithTooltip } from "@/components/ui/tooltip";
 
 /** A review tab: the scope's stacked files (PRO-392), or one file with its Entire file, Preview and Edit modes. */
 export function DiffEditorPane({ entry, visible }: { entry: DiffEditorEntry; visible: boolean }) {
@@ -282,25 +279,21 @@ function DiffEditorContent({
   };
 
   return <div ref={diffRootRef} tabIndex={-1} onKeyDown={onDiffKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="diff-editor">
-    {/* One row (design 05.04): the file, its +/−, the view, then copy, layout, options and Viewed. */}
+    {/* One row (design 05.04): the file, its +/−, the view, then one menu for the rest and Viewed. */}
     <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline px-3 text-xs scrollbar-none">
       <PathChip path={entry.rel} size={tooLarge ? pair?.size : undefined} />
       {changedFile && <DiffStats additions={changedFile.additions} deletions={changedFile.deletions} />}
       <Segmented aria-label="Diff view" value={mode} onChange={(next) => void setDiffMode(entry.id, next)} options={modes} className="ml-1" />
-      {scope === "all" && <WithTooltip label="Refresh diff">
-        <Button variant="ghost" size="icon-xs" aria-label="Refresh diff" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}</Button>
-      </WithTooltip>}
-      {copy && <WithTooltip label="Copy file contents">
-        <Button variant="ghost" size="icon-xs" aria-label="Copy file contents" onClick={copy}>{copied === "done" ? <Check /> : <Copy />}</Button>
-      </WithTooltip>}
-      {mode === "diff" && !media && !binary && !tooLarge && <DiffModeToggle />}
-      {!pair?.deleted && <OpenInSplitButton variant="compact" path={externalPath} line={firstChangedLine} title={entry.rel} />}
-      <DiffViewOptionsMenu fileKey={diffFileKey(source.key, entry.rel)} openExternal={openExternal} onCopy={copy} onDiscard={canDiscard ? () => setDiscarding(true) : undefined} discardLabel={`Discard changes to ${entry.rel}`} />
-      {changedFile && viewedStatus && <Checkbox className="ml-auto pl-2" label={`Viewed ${entry.rel}`} checked={viewedStatus.viewed} disabled={!changedFile.blobHash}
+      <span className="ms-auto flex shrink-0 items-center gap-1 ps-1">
+      {refreshing && <ProcessingMark size="icon" tone="current" decorative />}
+      {!pair?.deleted && <OpenInSplitButton variant="icon" path={externalPath} line={firstChangedLine} title={entry.rel} />}
+      <DiffViewOptionsMenu fileKey={diffFileKey(source.key, entry.rel)} layout={mode === "diff" && !media && !binary && !tooLarge} onRefresh={scope === "all" && !refreshing ? () => void refresh() : undefined} openExternal={openExternal} onCopy={copy} onDiscard={canDiscard ? () => setDiscarding(true) : undefined} discardLabel={`Discard changes to ${entry.rel}`} />
+      </span>
+      {changedFile && viewedStatus && <Checkbox className="ps-1" label={`Viewed ${entry.rel}`} checked={viewedStatus.viewed} disabled={!changedFile.blobHash}
         title={!changedFile.blobHash ? "Viewed marks require file identities from the workspace. Update its runtime and reconnect." : viewedStatus.changed ? "Changed since viewed" : undefined}
         onChange={(on) => viewed.set(changedFile, on)}>Viewed</Checkbox>}
     </div>
-    {copied === "done" && <p role="status" className="sr-only">Copied file</p>}
+    {copied === "done" && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Copied file</p>}
     {copied === "failed" && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Could not copy file. Try again.</p>}
     {canDiscard && <DiscardDialog source={source} file={discarding ? { path: entry.rel, oldPath, status: changedFile?.status, additions: changedFile?.additions, deletions: changedFile?.deletions } : null} base={uncommitted ? undefined : range?.base}
       onClose={() => setDiscarding(false)} onDiscarded={() => void refresh()} />}

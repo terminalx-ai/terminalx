@@ -140,7 +140,7 @@ function Harness({ mode = 'idle', width = '640px' }) {
     providerName: 'Anthropic (via Claude Code)',
     run: () => {
       if (mode === 'loading') return new Promise(() => {});
-      if (mode === 'error') return Promise.reject('Sign in to Claude Code to use the AI Editor.');
+      if (mode === 'error') return Promise.reject('Sign in to Claude Code to use the AI editor.');
       return Promise.resolve('Please check the flag --dry-run in src/app.ts and update usePromptTextProps.');
     },
     cancel: () => {},
@@ -250,7 +250,7 @@ try {
       await shot(page, "01", "settings-writing", theme);
       check(await page.getByRole("heading", { name: "Writing" }).count() >= 1 || await page.getByText("Writing", { exact: true }).count() >= 1, "Writing group heading is visible");
       check(await page.getByText("Spell check while typing").count() >= 1, "Spell check while typing label is visible");
-      check(await page.getByText("AI Editor model").count() >= 1, "AI Editor model setting is visible");
+      check(await page.getByText("AI editor model").count() >= 1, "AI editor model setting is visible");
       check(await page.getByText("English variant").count() >= 1, "English variant setting is visible");
     } finally {
       await page.close();

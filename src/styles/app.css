@@ -9,6 +9,7 @@
 @import "./fonts.css";
 @import "./tufte.css";
 @import "./typeScale.css";
+@import "./craft.css";
 
 @custom-variant dark ([data-mode="dark"] &);
 /*
@@ -369,13 +370,14 @@
   [data-chat-scrollbox] {
     max-height: min(500px, 50dvh);
   }
-  [data-chat-scrollbox="activity"] {
-    max-height: min(360px, 45dvh);
-    overflow-x: hidden;
-  }
   [data-chat-scrollbox] {
     overflow-y: auto;
     overscroll-behavior-y: contain;
+  }
+  /* Opened steps are part of the page: the chat scrolls, never a second box inside it. */
+  [data-chat-scrollbox="activity"] {
+    max-height: none;
+    overflow: visible;
   }
   /* A bar the reader can see and drag: the chat transcript and the composer (#1287).
      Pseudo-elements only: WebKit (and Chromium) drop every ::-webkit-scrollbar rule once
@@ -764,35 +766,8 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 .automation-workspace {
   container-type: inline-size;
 }
-.automation-summary-grid {
-  grid-template-columns: minmax(0, 1.2fr) minmax(18rem, 0.8fr);
-}
 .automation-editor-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-@container (max-width: 800px) {
-  .automation-summary-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .automation-table {
-    min-width: 0;
-  }
-  .automation-table .automation-column-run {
-    width: 15%;
-  }
-  .automation-table .automation-column-trigger {
-    width: 40%;
-  }
-  .automation-table .automation-column-status {
-    width: 22%;
-  }
-  .automation-table .automation-column-timing {
-    width: 23%;
-  }
-  .automation-table .automation-column-workspace,
-  .automation-table .automation-column-result {
-    display: none;
-  }
 }
 @container (max-width: 560px) {
   .automation-editor-grid {
@@ -800,23 +775,6 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   }
   .automation-editor-grid > .col-span-2 {
     grid-column: 1 / -1;
-  }
-}
-@container (max-width: 600px) {
-  .automation-table {
-    min-width: 0;
-  }
-  .automation-table .automation-column-run {
-    width: 20%;
-  }
-  .automation-table .automation-column-trigger {
-    width: 50%;
-  }
-  .automation-table .automation-column-status {
-    width: 30%;
-  }
-  .automation-table .automation-column-timing {
-    display: none;
   }
 }
 .text-shimmer {
@@ -1283,32 +1241,8 @@ body:has([role="alertdialog"]) [data-star-reminder] {
 .cs-cursor-me { animation-name: cs-cursor-me; }
 .cs-cursor-designer { animation-name: cs-cursor-designer; }
 
-/* HandoffScene: context carried from this session to a new one. Five seconds a loop. */
-.hs-packet, .hs-fill, .hs-target { animation: 5s cubic-bezier(0.65, 0, 0.35, 1) infinite both; }
-/* Along its path only (percentages of it, no calc(), which WebKit would not animate). */
-@keyframes hs-packet {
-  0%, 8% { left: 4%; opacity: 0; transform: translate(-50%, -50%) scale(0.6); }
-  14% { left: 18%; opacity: 1; transform: translate(-50%, -50%) scale(1); }
-  40% { left: 82%; opacity: 1; transform: translate(-50%, -50%) scale(1); }
-  48%, 100% { left: 96%; opacity: 0; transform: translate(-50%, -50%) scale(0.6); }
-}
-.hs-packet { animation-name: hs-packet; }
-@keyframes hs-target { 0%, 38% { box-shadow: none; } 44% { box-shadow: inset 0 0 0 1.5px var(--color-accent); } 60%, 100% { box-shadow: none; } }
-.hs-target { animation-name: hs-target; }
-.hs-fill { transform-origin: left; animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1); }
-@keyframes hs-fill-1 { 0%, 44% { opacity: 0; transform: scaleX(0); } 52%, 90% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
-@keyframes hs-fill-2 { 0%, 50% { opacity: 0; transform: scaleX(0); } 58%, 90% { opacity: 1; transform: none; } 98%, 100% { opacity: 0; transform: none; } }
-@keyframes hs-fill-3 { 0%, 58% { opacity: 0; } 64%, 90% { opacity: 1; } 98%, 100% { opacity: 0; } }
-.hs-fill-1 { animation-name: hs-fill-1; }
-.hs-fill-2 { animation-name: hs-fill-2; }
-.hs-fill-3 { animation-name: hs-fill-3; }
-@keyframes hs-caret { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
-.hs-caret { animation: hs-caret 1s steps(1) infinite; }
-
 @media (prefers-reduced-motion: reduce) {
   .cs-row, .cs-typing, .cs-ring, .cs-cursor, .cs-send, .cs-think, .cs-reply, .cs-dot, .cs-joined { animation: none; }
-  .hs-packet, .hs-fill, .hs-target, .hs-caret { animation: none; }
-  .hs-packet { opacity: 0; }
   .cs-typing, .cs-ring, .cs-think { opacity: 0; }
   .cs-cursor-me { left: 0%; top: 30%; }
   .cs-cursor-designer { left: 72%; top: 18%; }

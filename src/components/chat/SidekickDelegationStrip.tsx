@@ -91,10 +91,10 @@ export function SidekickDelegationStrip({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span
               data-testid="sidekick-delegation-badge"
-              className="inline-flex items-center gap-1 rounded-pill border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-3xs font-medium text-thinking"
+              className="inline-flex items-center gap-1 rounded-[6px] border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-xs font-medium text-thinking"
             >
               <GitFork aria-hidden className="size-3 shrink-0" />
-              <span>Sidekick · {sidekickLabel}</span>
+              <span>{sidekickLabel} helped</span>
             </span>
 
             <span data-testid="sidekick-delegation-summary" className="text-xs text-secondary-foreground">
@@ -113,16 +113,16 @@ export function SidekickDelegationStrip({
             {readOnlyEnforced && (
               <span
                 data-testid="sidekick-delegation-readonly"
-                className="inline-flex items-center gap-1 rounded-md border border-pill-success-border bg-pill-success-bg px-1.5 py-0.5 text-3xs font-medium text-pill-success-fg"
+                className="inline-flex items-center gap-1 text-xs text-faint"
               >
-                <Lock aria-hidden className="size-2.5 shrink-0" />
-                <span>Read-Only</span>
+                <Lock aria-hidden className="size-3 shrink-0" />
+                <span>Only read</span>
               </span>
             )}
             {durationLabel && (
               <span
                 data-testid="sidekick-delegation-duration"
-                className="font-mono text-3xs text-faint tabular-nums"
+                className="font-mono text-xs text-faint tabular-nums"
               >
                 {durationLabel}
               </span>
@@ -138,7 +138,7 @@ export function SidekickDelegationStrip({
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Dismiss Sidekick summary"
+            aria-label="Dismiss"
             data-testid="sidekick-delegation-dismiss"
             className="inline-flex shrink-0 items-center justify-center border-l border-hairline px-2 text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
@@ -152,14 +152,14 @@ export function SidekickDelegationStrip({
           data-testid="sidekick-delegation-body"
           className="space-y-2.5 border-t border-hairline bg-shell px-3.5 py-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-3xs text-muted-foreground">
-            <span className="font-medium uppercase tracking-wider">
-              Distilled brief handed to Lead
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="font-medium">
+              What it handed back
             </span>
             {rawTokens != null && summaryTokens != null && (
               <span data-testid="sidekick-delegation-compression" className="font-mono tabular-nums">
-                {formatCompactTokenCount(rawTokens)} raw tokens → {formatCompactTokenCount(summaryTokens)} summary
-                {reductionPct != null ? ` (${reductionPct.toFixed(1)}% reduced)` : ""}
+                {formatCompactTokenCount(rawTokens)} tokens read, {formatCompactTokenCount(summaryTokens)} handed back
+                {reductionPct != null ? ` (${reductionPct.toFixed(1)}% less)` : ""}
               </span>
             )}
           </div>
@@ -176,14 +176,14 @@ export function SidekickDelegationStrip({
                     <button
                       type="button"
                       onClick={() => onOpenLocation(finding.location)}
-                      className="font-mono text-2xs text-info underline-offset-2 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded"
+                      className="font-mono text-xs text-info underline-offset-2 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded"
                     >
                       {finding.location}
                     </button>
                   ) : (
-                    <span className="font-mono text-2xs text-info">{finding.location}</span>
+                    <span className="font-mono text-xs text-info">{finding.location}</span>
                   )}
-                  <span className="text-2xs text-secondary-foreground">{finding.detail}</span>
+                  <span className="text-xs text-secondary-foreground">{finding.detail}</span>
                 </div>
               ))}
             </div>
@@ -192,15 +192,15 @@ export function SidekickDelegationStrip({
           {distilledText && (
             <p
               data-testid="sidekick-delegation-text"
-              className="rounded-control border border-hairline bg-card px-2.5 py-2 text-2xs leading-relaxed text-secondary-foreground whitespace-pre-wrap"
+              className="rounded-control border border-hairline bg-card px-2.5 py-2 text-xs leading-relaxed text-secondary-foreground whitespace-pre-wrap"
             >
               {distilledText}
             </p>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-3xs text-faint">
-            <span>Sidekick tool sandbox: {sandboxToolsNote}</span>
-            {readOnlyEnforced && <span className="font-medium text-success">0 edits attempted</span>}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-faint">
+            <span>It could use: {sandboxToolsNote}</span>
+            {readOnlyEnforced && <span className="font-medium text-success">No files changed</span>}
           </div>
         </div>
       )}

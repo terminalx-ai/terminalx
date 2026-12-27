@@ -235,7 +235,7 @@ describe("SshFleetSection (PRO-608)", () => {
     expect(confirmCard.textContent).toContain("SHA256:GPUHOSTFINGERPRINT0001");
     expect(mocks.invoke).not.toHaveBeenCalledWith("ssh_connect_and_pair", expect.anything());
 
-    fireEvent.click(within(confirmCard).getByRole("button", { name: "Trust & Connect" }));
+    fireEvent.click(within(confirmCard).getByRole("button", { name: "Trust and connect" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
         request: expect.objectContaining({
@@ -256,7 +256,7 @@ describe("SshFleetSection (PRO-608)", () => {
     fireEvent.click(within(gpuRow).getByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
     const changedCard = await within(gpuRow).findByTestId("ssh-host-key-changed");
     expect(changedCard.textContent).toContain("ssh-keygen -R [10.0.0.42]:2222");
-    expect(within(changedCard).queryByRole("button", { name: "Trust & Connect" })).toBeNull();
+    expect(within(changedCard).queryByRole("button", { name: "Trust and connect" })).toBeNull();
   });
 
   it("runs 1-click sshConnectAndPair with localPort: null, refreshes paired machines, opens AddMachineProjectDialog, and starts session", async () => {

@@ -70,12 +70,12 @@ function NavigationHarness() {
 }
 
 describe("Project settings", () => {
-  it("shows root and worktree folders as paths whose menu reveals or copies them, with Change… on Worktree folder (PRO-202)", async () => {
+  it("shows root and worktree folders as paths whose menu reveals or copies them, with Change… on Workspace folder (PRO-202)", async () => {
     render(<RepositoriesTab projectPath="/repo" />);
-    const worktrees = await screen.findByRole("button", { name: "Worktree folder: /repo/.raccoon/worktrees" });
+    const worktrees = await screen.findByRole("button", { name: "Workspace folder: /repo/.raccoon/worktrees" });
     expect(screen.queryByRole("button", { name: /^Reveal|^Copy/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Change…" })).toBeTruthy();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Root path: /repo" }), { button: 0, ctrlKey: false });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Project folder: /repo" }), { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy path" }));
     await waitFor(() => expect(mock.copy).toHaveBeenCalledWith("/repo"));
     fireEvent.pointerDown(worktrees, { button: 0, ctrlKey: false });
@@ -104,7 +104,7 @@ describe("Project settings", () => {
     render(<RepositorySettingsPage project={project} />);
     expect(await screen.findByText("2 ignored files match")).toBeTruthy();
     const section = within(screen.getByRole("region", { name: "Files to copy" }));
-    expect(section.getByText("Ignored files copied into each new workspace, one pattern per line.")).toBeTruthy();
+    expect(section.getByText("Files git ignores that a new workspace needs all the same, such as .env. One pattern on each line.")).toBeTruthy();
     expect(within(section.getByRole("list", { name: "Matching ignored files" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([".env", ".env.local"]);
     expect(section.queryByRole("button", { name: "Save" })).toBeNull();
     expect(section.queryByText(/Glob patterns/)).toBeNull();
@@ -121,7 +121,7 @@ describe("Project settings", () => {
     render(<RepositorySettingsPage project={project} />);
     const status = await screen.findByText("No ignored files match these patterns");
     expect(status.parentElement!.className).toContain("text-warning");
-    expect((screen.getByRole("textbox") as HTMLElement).className).toContain("border-warning");
+    expect((screen.getByRole("textbox") as HTMLElement).className).toContain("outline-warning");
     const why = screen.getByLabelText("Why each pattern matched nothing").textContent!;
     expect(why).toContain("Checked 1,812 ignored files in ~/code/raccoon.");
     expect(why).toContain(".env.production: .env.production doesn't exist yet.");
@@ -261,7 +261,7 @@ describe("Project settings", () => {
   it("keeps paths visible and the list read-only when the repository file cannot be read", async () => {
     mock.preview.mockResolvedValue({ ...result([], true), error: "Could not read .worktreeinclude" });
     render(<RepositorySettingsPage project={project} />);
-    await screen.findByRole("button", { name: "Worktree folder: /repo/.raccoon/worktrees" });
+    await screen.findByRole("button", { name: "Workspace folder: /repo/.raccoon/worktrees" });
     expect(screen.getByRole("alert").textContent).toBe("Could not read .worktreeinclude");
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).readOnly).toBe(true);
   });
@@ -323,7 +323,7 @@ describe("Project settings", () => {
   it("opens each page by name, and a row's link on the page that holds it (PRO-155, PRO-144, PRO-131, PRO-387)", async () => {
     const { rerender } = render(<RepositoriesTab projectPath="/repo" page="actions" />);
     expect(screen.getByText("Actions page for /repo")).toBeTruthy();
-    expect(screen.queryByText("Root path")).toBeNull();
+    expect(screen.queryByText("Project folder")).toBeNull();
     rerender(<RepositoriesTab projectPath="/repo" page="environment" />);
     expect(screen.getByText("Environment page for /repo")).toBeTruthy();
     expect(document.querySelector('[data-setting-id="repositories.environment"]')).toBeTruthy();

@@ -4,11 +4,6 @@ import { getName } from "@tauri-apps/api/app";
 import appMark from "../../../src-tauri/icons/128x128.png";
 import { cn } from "@/lib/cn";
 
-/** Subtle top-center radial backdrop glow for branded empty/welcome views. */
-const HOME_GLOW_STYLE = {
-  background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
-} as const;
-
 /** Shared first-run, everyday welcome and compact detail-pane layout. */
 export function EmptyView({ title, guidance, children, branded = false }: {
   title?: string;
@@ -22,14 +17,6 @@ export function EmptyView({ title, guidance, children, branded = false }: {
   }, [branded]);
   return (
     <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 py-8">
-      {branded && (
-        <div
-          aria-hidden
-          data-testid="home-radial-glow"
-          className="pointer-events-none absolute inset-x-0 top-0 h-80"
-          style={HOME_GLOW_STYLE}
-        />
-      )}
       <div className={cn("relative m-auto w-full py-4", branded ? "max-w-[740px]" : "max-w-sm")}>
         {branded ? (
           <>

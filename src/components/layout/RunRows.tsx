@@ -112,7 +112,7 @@ export function NeedsBadge({ needs, className }: { needs: readonly Need[]; class
   const reasons = needs.map((need) => need.text).join("\n");
   return (
     <span role="img" aria-label={`${label}: ${needs.length}`} title={`${label}\n${reasons}`} data-needs={kind} data-testid="lead-needs"
-      className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-accent px-1.5 text-2xs font-medium tabular-nums text-accent-foreground", className)}>
+      className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-warning/14 px-1.5 text-xs font-medium tabular-nums text-warning", className)}>
       <Icon aria-hidden className="size-3" />{needs.length}
     </span>
   );
@@ -150,18 +150,18 @@ export function LeadTrailing({ family, folded, summary, fallback }: { family: Le
   if (!folded) {
     return <>
       <NeedsBadge needs={summary.ownNeeds} />
-      {family.run && summary.spend != null ? <span data-row-meta="spend" className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">{formatCost(summary.spend)}</span> : fallback}
+      {family.run && summary.spend != null ? <span data-row-meta="spend" className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatCost(summary.spend)}</span> : fallback}
     </>;
   }
   return <>
     <NeedsBadge needs={summary.needs} />
     {summary.running > 0 && (
-      <span role="img" aria-label={`${summary.running} running`} data-testid="lead-running" className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums text-muted-foreground">
+      <span role="img" aria-label={`${summary.running} running`} data-testid="lead-running" className="inline-flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground">
         <WorkingIndicator decorative className="size-3 text-accent" />{summary.running}
       </span>
     )}
     {summary.progress
-      ? <span data-testid="lead-progress" aria-label={`${summary.progress.done} of ${summary.progress.total} pieces done`} className="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">{summary.progress.done}/{summary.progress.total}</span>
+      ? <span data-testid="lead-progress" aria-label={`${summary.progress.done} of ${summary.progress.total} pieces done`} className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">{summary.progress.done}/{summary.progress.total}</span>
       : fallback}
   </>;
 }
@@ -196,7 +196,7 @@ export function LeadHoverCard({ family, summary, title, children }: { family: Le
   const run = family.run;
   const open = run ? run.pieces.filter((piece) => piece.state !== "done") : [];
   const done = run ? run.pieces.length - open.length : 0;
-  const head = [run && summary.progress ? `${summary.progress.done} of ${summary.progress.total}` : `${family.workers.length} ${family.workers.length === 1 ? "worker" : "workers"}`, summary.spend != null ? formatCost(summary.spend) : null].filter(Boolean).join(" · ");
+  const head = [run && summary.progress ? `${summary.progress.done} of ${summary.progress.total}` : `${family.workers.length} ${family.workers.length === 1 ? "agent" : "agents"}`, summary.spend != null ? formatCost(summary.spend) : null].filter(Boolean).join(" · ");
   return (
     <Tooltip delayDuration={500} onOpenChange={(open) => { if (open) setOffset(besideSidebar(trigger.current)); }}>
       <TooltipTrigger asChild ref={trigger}>{children}</TooltipTrigger>
@@ -236,7 +236,7 @@ export function LeadHoverCard({ family, summary, title, children }: { family: Le
           })}
         </ul>
         <div className="flex h-8 items-center border-t border-hairline px-3 text-xs text-faint">
-          <span>{run ? "Click to open the run" : "Click to open the lead"} · <ChevronRight role="img" aria-label="the chevron" className="inline size-3 align-[-2px]" /> to unfold</span>
+          <span>{run ? "Click to open the run" : "Click to open"} · <ChevronRight role="img" aria-label="the chevron" className="inline size-3 align-[-2px]" /> to unfold</span>
         </div>
       </TooltipContent>
     </Tooltip>
@@ -254,7 +254,7 @@ export function WorkerTier({ piece, found, session }: { piece: RunPiece | null; 
   const earlier = found && !found.current && found.attempt?.model ? { ...found.piece, model: found.attempt.model } : piece;
   const { agent, model } = workerModel(earlier, session);
   const tier = modelTier(agent, model);
-  return <span data-row-meta="model" className={cn("shrink-0 font-mono text-2xs", tier.className)}>{tier.text}</span>;
+  return <span data-row-meta="model" className={cn("shrink-0 text-xs", tier.className)}>{tier.text}</span>;
 }
 
 /**
@@ -270,13 +270,13 @@ export function QueuedPieceRow({ piece, run }: { piece: RunPiece; run: Run }) {
   const title = [piece.title, PIECE_STATE_LABEL.queued, waitsFor.length ? `waits for ${waitsFor.join(", ")}` : null].filter(Boolean).join(" · ");
   return (
     <li data-queued-piece={piece.id}>
-      <div title={title} className="relative flex min-h-7 items-center gap-2 rounded-md py-0.5 pl-[calc(1rem+var(--indent,0px))] pr-2.5">
+      <div title={title} className="relative flex min-h-7 items-center gap-2 rounded-md py-0.5 pl-[calc(0.75rem+var(--indent,0px))] pr-2.5">
         {/* It hangs from its lead's glyph by the same line as the workers. */}
         <span aria-hidden className="pointer-events-none absolute inset-y-0 left-[calc(var(--lead-indent,0px)+1rem+7px)] border-l border-hairline" />
         <span className="flex min-w-0 flex-1 items-center gap-2">
           <PieceStateIcon state="queued" />
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{piece.title}</span>
-          {after.length > 0 && <span data-row-meta="after" aria-label={`Waits for piece ${numberList(after)}`} className="shrink-0 whitespace-nowrap font-mono text-2xs text-faint">after {numberList(after)}</span>}
+          {after.length > 0 && <span data-row-meta="after" aria-label={`Waits for piece ${numberList(after)}`} className="shrink-0 whitespace-nowrap text-xs text-faint">after {numberList(after)}</span>}
         </span>
       </div>
     </li>

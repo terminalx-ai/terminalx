@@ -23,7 +23,7 @@ import { formatDuration } from "@/lib/time";
  */
 export const PROVISIONING_TIMEOUT_CODE = "cloud_workspace_provisioning_timeout";
 export const PROVISIONING_TIMEOUT_MESSAGE =
-  "The workspace's machine did not finish setting up in time, so it was deleted at the provider. Create the workspace again.";
+  "The VM's machine did not finish setting up in time, so it was deleted at the provider. Create the VM again.";
 
 /**
  * Creating a cloud workspace from repositories and a first prompt (PRO-21,
@@ -73,7 +73,7 @@ export function validBranch(name: string): boolean {
 export function validateForm(form: CreateForm): FormErrors {
   const errors: FormErrors = {};
   const name = form.name.trim();
-  if (!name) errors.name = "Name the workspace.";
+  if (!name) errors.name = "Name the VM.";
   else if ([...name].length > NAME_MAX) errors.name = `At most ${NAME_MAX} characters.`;
   if (!form.provider) errors.provider = "Connect a compute provider in Settings first.";
   if (form.repositories.length > MAX_REPOSITORIES) errors.repositories = `At most ${MAX_REPOSITORIES} repositories.`;
@@ -440,7 +440,7 @@ export function runtimeNotPickedUp(item: CloudWorkspaceListItem | CloudWorkspace
 }
 
 export const RUNTIME_NOT_PICKED_UP =
-  "The workspace is ready, but its runtime has not picked up the first task. It may not support starting agents from a first prompt. Open the session to start the agent yourself.";
+  "The VM is ready, but its runtime has not picked up the first task. It may not support starting agents from a first prompt. Open the session to start the agent yourself.";
 
 /** Milliseconds from the request to running, when both are known. */
 export function launchLatency(item: CloudWorkspaceListItem | CloudWorkspaceSnapshot): number | null {
@@ -468,17 +468,17 @@ export function launchLatencyText(item: CloudWorkspaceListItem | CloudWorkspaceS
 
 // Any member creates a workspace (PRO-73). This refusal comes only from a server from before
 // that rule, where the app offered it to an owner or admin: the role it held has changed.
-const ROLE_REFUSED_WORKSPACE = roleRefusedMessage("create a cloud workspace");
+const ROLE_REFUSED_WORKSPACE = roleRefusedMessage("create a cloud VM");
 
 const MESSAGES: Record<string, string> = {
   COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
   compute_suspended: "TerminalX compute is suspended for this organization. Contact TerminalX support or connect your own cloud provider.",
-  cloud_workspace_quota_exceeded: "Your organization is at its cloud workspace limit. Suspend or delete a workspace, or ask an admin to raise the limit.",
-  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows. Stop one to start another.",
-  cloud_workspace_create_budget_exceeded: "You have created as many cloud workspaces as your organization allows one person for now. Try again later, or ask an owner or admin to raise the limit.",
-  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud workspaces running as your organization allows one person. Stop one of yours to start another.",
+  cloud_workspace_quota_exceeded: "Your organization is at its cloud VM limit. Stop or delete a VM, or ask an admin to raise the limit.",
+  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud VMs as its limit allows. Stop one to start another.",
+  cloud_workspace_create_budget_exceeded: "You have created as many cloud VMs as your organization allows one person for now. Try again later, or ask an owner or admin to raise the limit.",
+  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud VMs running as your organization allows one person. Stop one of yours to start another.",
   cloud_workspace_policy_denied: "Your organization's compute policy does not allow this provider, location, machine size or idle time.",
-  cloud_provisioning_paused: "An admin has paused new cloud workspaces for this organization.",
+  cloud_provisioning_paused: "An admin has paused new cloud VMs for this organization.",
   // Offered because the app still held an owner's or admin's role: it changed since.
   organization_admin_required: ROLE_REFUSED_WORKSPACE,
   forbidden: ROLE_REFUSED_WORKSPACE,
@@ -502,9 +502,9 @@ const MESSAGES: Record<string, string> = {
   cloud_provider_unavailable: "The compute provider is temporarily unavailable. Try again in a moment.",
   cloud_workspace_rate_limited: "Too many requests. Wait a minute and try again.",
   idempotency_key_reused: "This create was already sent with different settings.",
-  cloud_workspace_create_outcome_unknown: "The server may have created the workspace. Retry to find out; it will not create a second one.",
+  cloud_workspace_create_outcome_unknown: "The server may have created the VM. Retry to find out; it will not create a second one.",
   account_context_changed: "You switched account or organization while creating. Switch back to retry.",
-  cloud_workspace_name_invalid: "Name the workspace (at most 80 characters).",
+  cloud_workspace_name_invalid: "Name the VM (at most 80 characters).",
   cloud_workspace_repository_ref_invalid: "A base branch is not a valid branch name.",
   cloud_workspace_repository_duplicate: "A repository is listed twice.",
   cloud_workspace_repositories_too_many: `At most ${MAX_REPOSITORIES} repositories.`,
@@ -532,16 +532,16 @@ export function createErrorMessage(code: string, detail: string | null = null, m
   if (code === REAUTH_REQUIRED) {
     const agent = detail ? cloudAgentLabel(detail) : "The agent";
     return manages
-      ? `${agent} sign-in for this organization was revoked or expired, so it can't run a first prompt. Sign in again in ${AGENT_LOGIN_PLACE}, or create the workspace without a prompt.`
-      : `${agent} sign-in for this organization was revoked or expired, so it can't run a first prompt. An owner or admin can sign it in again in ${AGENT_LOGIN_PLACE}. Or create the workspace without a prompt.`;
+      ? `${agent} sign-in for this organization was revoked or expired, so it can't run a first prompt. Sign in again in ${AGENT_LOGIN_PLACE}, or create the VM without a prompt.`
+      : `${agent} sign-in for this organization was revoked or expired, so it can't run a first prompt. An owner or admin can sign it in again in ${AGENT_LOGIN_PLACE}. Or create the VM without a prompt.`;
   }
   // The service refuses the same way when no login is stored and when the stored one is limited to
   // owners' and admins' workspaces. That limit never holds back an owner or admin, so for them it is the first.
   if (code === "cloud_workspace_agent_credential_required") {
     const agent = detail ? cloudAgentLabel(detail) : "The agent";
     return manages
-      ? `${agent} has no working login for this organization (none is connected, or it was revoked), so it can't run a first prompt. Connect one in ${AGENT_LOGIN_PLACE}, or create the workspace without a prompt.`
-      : `${agent} has no login your workspaces can use, so it can't run a first prompt: either none is connected for this organization, or the one stored is limited to workspaces only owners and admins can drive. An owner or admin can see which in ${AGENT_LOGIN_PLACE}. Or create the workspace without a prompt.`;
+      ? `${agent} has no working login for this organization (none is connected, or it was revoked), so it can't run a first prompt. Connect one in ${AGENT_LOGIN_PLACE}, or create the VM without a prompt.`
+      : `${agent} has no login your VMs can use, so it can't run a first prompt: either none is connected for this organization, or the one stored is limited to VMs only owners and admins can drive. An owner or admin can see which in ${AGENT_LOGIN_PLACE}. Or create the VM without a prompt.`;
   }
   if (code === PROVIDER_CREATION_PAUSED) {
     const paused = creationPausedText(detail);
@@ -549,33 +549,33 @@ export function createErrorMessage(code: string, detail: string | null = null, m
   }
   if (code === SERVER_CREATION_DISABLED) return createErrorMessage(PROVIDER_CREATION_PAUSED, detail, manages);
   if (code === PROVIDER_NOT_OFFERED)
-    return `New machines are allowed for this organization, but ${detail ?? "the compute provider"} isn't offered for new workspaces right now. Try again later.`;
+    return `New machines are allowed for this organization, but ${detail ?? "the compute provider"} isn't offered for new VMs right now. Try again later.`;
   // Only an owner or admin connects one; anyone else is told who can.
   if (code === "cloud_provider_connection_required" && manages === false)
     return `No compute provider is connected for this organization. An owner or admin connects one in ${COMPUTE_PLACE}.`;
-  const message = MESSAGES[code] ?? `The workspace could not be created (${code}).`;
+  const message = MESSAGES[code] ?? `The VM could not be created (${code}).`;
   return detail && code.startsWith("cloud_workspace_repository") ? `${message} (${detail.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")})` : message;
 }
 
 const FAILURES: Record<string, string> = {
-  "agent-unavailable": "The agent is not installed in the workspace image.",
+  "agent-unavailable": "The agent is not installed in the VM image.",
   "repository-clone-failed": "A repository could not be cloned.",
   "repository-access-denied": "GitHub refused the clone. Check that the organization's GitHub access covers the repository.",
   "repository-branch-not-found": "The base branch does not exist in the repository.",
   "repository-clone-timed-out": "Cloning a repository took too long or stalled, so it was stopped.",
-  "repository-path-occupied": "A folder with the repository's name is already in the workspace and is not that repository. Nothing was changed.",
+  "repository-path-occupied": "A folder with the repository's name is already in the VM and is not that repository. Nothing was changed.",
   "repository-empty": "The repository has no commits yet, so there is nothing to start from.",
-  "workspace-disk-full": "The workspace ran out of disk space while cloning a repository.",
+  "workspace-disk-full": "The VM ran out of disk space while cloning a repository.",
   "repository-sync-failed": "A repository could not be switched to its branch.",
   "branch-create-failed": "The work branch could not be created.",
   "agent-start-failed": "The agent could not be started.",
-  "agent-model-unavailable": "The chosen Claude model is not available in this workspace. Choose a model listed by the workspace's Claude CLI.",
-  "agent-sign-in-required": `The agent has no working login in this workspace, so the first prompt was not sent. The organization's login for it may be missing, expired, revoked, or limited to workspaces only owners and admins can drive. An owner or admin can see which in ${AGENT_LOGIN_PLACE}.`,
-  "runtime-interrupted": "The workspace restarted while starting the agent. The prompt may not have been sent.",
-  "runtime-storage-replaced": "The workspace lost its state while starting the agent. The prompt may not have been sent.",
-  "payload-invalid": "The launch settings were not accepted by the workspace.",
+  "agent-model-unavailable": "The chosen Claude model is not available in this VM. Choose a model listed by the VM's Claude CLI.",
+  "agent-sign-in-required": `The agent has no working login in this VM, so the first prompt was not sent. The organization's login for it may be missing, expired, revoked, or limited to VMs only owners and admins can drive. An owner or admin can see which in ${AGENT_LOGIN_PLACE}.`,
+  "runtime-interrupted": "The VM restarted while starting the agent. The prompt may not have been sent.",
+  "runtime-storage-replaced": "The VM lost its state while starting the agent. The prompt may not have been sent.",
+  "payload-invalid": "The launch settings were not accepted by the VM.",
   "launch-intent-unavailable": "The first prompt could not be read back on the server, so it was not sent.",
-  "runtime-unsupported": "This workspace's runtime cannot start agents from a first prompt, so it was not sent. Open the session to start the agent yourself.",
+  "runtime-unsupported": "This VM's runtime cannot start agents from a first prompt, so it was not sent. Open the session to start the agent yourself.",
 };
 
 /** A launch's own failure, independent of a later lifecycle operation. */
@@ -596,7 +596,7 @@ export function failureMessage(item: CloudWorkspaceListItem | CloudWorkspaceSnap
     if (agentLoginFailure(category)) return FAILURES["agent-sign-in-required"];
     return FAILURES[category] ?? `The agent did not start (${category}).`;
   }
-  if (item.workspace.launch?.state === "expired") return "The workspace took too long to start, and its first prompt expired.";
+  if (item.workspace.launch?.state === "expired") return "The VM took too long to start, and its first prompt expired.";
   const operation = "operation" in item ? item.operation : item.latestOperation;
   const code = operation?.errorCode;
   if (code === PROVISIONING_TIMEOUT_CODE) return PROVISIONING_TIMEOUT_MESSAGE;

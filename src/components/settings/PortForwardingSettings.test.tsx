@@ -144,15 +144,15 @@ describe("PRO-189: Port forwarding settings validation and confirmation", () => 
     );
     expect(await screen.findByTestId("cloud-port-address")).toBeTruthy();
 
-    // Now test range-exhausted error linking directly to Settings › Connections.
+    // Now test range-exhausted error linking directly to Settings → Connections.
     rangeExhausted = true;
-    const input = screen.getByLabelText("Workspace port");
+    const input = screen.getByLabelText("VM port");
     fireEvent.change(input, { target: { value: "4000" } });
     fireEvent.submit(input.closest("form")!);
 
     const exhausted = await screen.findByTestId("cloud-port-range-exhausted");
     expect(exhausted.textContent).toContain("No free local port in 20000–20005");
-    fireEvent.click(within(exhausted).getByRole("button", { name: "Settings › Connections" }));
+    fireEvent.click(within(exhausted).getByRole("button", { name: "Settings → Connections" }));
     expect(mocks.openSettingRow).toHaveBeenCalledWith("integrations.portForwardingRange");
   });
 });

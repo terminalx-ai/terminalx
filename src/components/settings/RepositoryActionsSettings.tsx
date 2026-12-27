@@ -17,7 +17,7 @@ import { moveRepositoryEntry, validateAction, visibleActions, type RepositoryAct
 import { RepositoryFieldError, repositoryInputClass, useRepositoryMutation } from "./repositoryEditor";
 import { ScriptEditor } from "./ScriptEditor";
 
-const chipClass = "inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-2xs leading-none [&_svg]:size-3";
+const chipClass = "inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-xs leading-none [&_svg]:size-3";
 
 /** Controlled editor: its parent owns persistence and publishes a successful save through `actions`. */
 export function RepositoryActionsSettings({ actions, onChange, onReset, sourceFile }: {
@@ -233,7 +233,7 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
             </div>}
             <div className="ml-auto flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={busy} aria-label={busy ? "Saving…" : "Save action"}>{busy ? "Saving…" : <>Save <kbd className="font-sans text-2xs opacity-60">{bindingText("mod+enter")}</kbd></>}</Button>
+              <Button type="submit" size="sm" disabled={busy} aria-label={busy ? "Saving…" : "Save action"}>{busy ? "Saving…" : <>Save <kbd className="font-sans text-xs opacity-60">{bindingText("mod+enter")}</kbd></>}</Button>
             </div>
           </DialogFooter>
         </form>

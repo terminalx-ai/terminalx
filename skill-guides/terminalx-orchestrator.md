@@ -166,7 +166,7 @@ terminalx runs start --json
 
 By default the person approves the plan first. `runs start` is then refused with
 `awaiting_approval`: tell the person the plan is ready and end your turn. You are sent a message
-when they decide. Do not edit Settings → Orchestrator to get a plan accepted.
+when they decide. Do not edit Settings → Runs to get a plan accepted.
 
 ## 6. Waiting, and reading reports
 

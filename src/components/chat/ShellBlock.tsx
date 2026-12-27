@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { foldShellOutput } from "@terminalx/portable/harnessText";
 import type { WorkItem } from "@/lib/transcript";
 import { copyText } from "@/lib/clipboard";
-import { Check, Copy } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { CopySwap } from "@/components/ui/CopySwap";
 import { LinkedText } from "./LinkedText";
 import { useDisclosure, useSearchSection } from "./disclosures";
 import { formatPromptPath } from "./tools/shellSummary";
@@ -43,7 +45,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
 
   return (
     <div
-      className="group/shell relative my-2.5 overflow-hidden rounded-xl border border-hairline bg-surface-subtle/75 font-mono text-xs leading-relaxed"
+      className="group/shell relative my-2.5 overflow-hidden rounded-xl font-mono hairline text-xs leading-relaxed"
       data-testid="shell-block"
     >
       <div className="flex items-start gap-2 px-3 py-2 select-text">
@@ -64,26 +66,27 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
         </div>
         <div className="flex shrink-0 items-center gap-1.5 pl-1">
           {failed && (
-            <span className="font-mono text-xs tabular-nums text-destructive" data-testid="shell-exit">
-              exit {item.exitCode}
+            <span className="font-sans text-xs tabular-nums text-destructive" data-testid="shell-exit">
+              Exited with code {item.exitCode}
             </span>
           )}
-          <button
-            type="button"
+          <WithTooltip label={copied ? "Copied" : "Copy command and output"}><Button
+            variant="ghost"
+            size="icon-xs"
             aria-label={copied ? "Copied" : "Copy command and output"}
-            title={copied ? "Copied" : "Copy command and output"}
             onClick={() => void copyText(shellCopyText(item)).then(() => setCopied(true))}
-            className="flex size-5 items-center justify-center rounded-control text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 group-hover/shell:opacity-100"
+            className="opacity-0 group-hover/shell:opacity-100 focus-visible:opacity-100 data-[copied=true]:opacity-100"
+            data-copied={copied}
           >
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-          </button>
+            <CopySwap copied={copied} />
+          </Button></WithTooltip>
         </div>
       </div>
       {hasOutput && (
         <div className="border-t border-hairline">
           <pre
             {...outputSection}
-            className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+            className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin px-3 py-2.5 whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
           >
             {item.stdout && (
               <span className="block" data-testid="shell-stdout">

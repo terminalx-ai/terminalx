@@ -121,10 +121,10 @@ describe("session controls on the phone", () => {
   it("asks before Bypass, as the desktop does", async () => {
     await render();
     await click("Auto");
-    await click("Bypass permissions");
+    await click("Full access");
     expect(mocks.app.api.setMode).not.toHaveBeenCalled();
-    expect(mocks.alerts[0]?.title).toBe("Bypass permissions?");
-    await act(async () => { mocks.alerts[0]!.buttons.find((choice) => choice.text === "Bypass")!.onPress!(); });
+    expect(mocks.alerts[0]?.title).toBe("Full access?");
+    await act(async () => { mocks.alerts[0]!.buttons.find((choice) => choice.text === "Use full access")!.onPress!(); });
     expect(mocks.app.api.setMode).toHaveBeenCalledWith("s", "t", "bypassPermissions");
   });
 

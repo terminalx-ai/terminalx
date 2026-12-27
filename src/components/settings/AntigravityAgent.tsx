@@ -409,10 +409,10 @@ export function AntigravityAgent({
 
       <div className="mt-4 rounded-lg border border-hairline p-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium">Authentication</p>
-            <p className="mt-0.5 text-2xs text-muted-foreground">
-              Honors Google Antigravity&apos;s official sign-in flow: complete login on{" "}
+          <div className="min-w-0 flex-1 basis-64">
+            <p className="text-xs font-medium">Sign-in</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Google signs you in on{" "}
               <button
                 type="button"
                 className="underline hover:text-foreground"
@@ -420,10 +420,10 @@ export function AntigravityAgent({
               >
                 antigravity.google
               </button>{" "}
-              and paste the verification code shown on the completion page, or configure an API key below.
+              and shows a code to paste here. Or use an API key, below.
             </p>
-            <p className="mt-1 text-2xs text-muted-foreground" data-testid="antigravity-local-scope-note">
-              Signs in on this computer. Cloud workspaces sign in separately.
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="antigravity-local-scope-note">
+              Signs in on this computer. Cloud VMs sign in separately.
               {readyCloudWorkspace && (
                 <>
                   {" "}
@@ -490,7 +490,7 @@ export function AntigravityAgent({
               )}
             >
               <div className="font-medium">{m.label}</div>
-              <div className="mt-0.5 text-2xs text-muted-foreground">{m.description}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">{m.description}</div>
             </button>
           ))}
         </div>
@@ -525,7 +525,7 @@ export function AntigravityAgent({
               </span>
               <button
                 type="button"
-                className="text-2xs text-muted-foreground underline hover:text-foreground"
+                className="text-xs text-muted-foreground underline hover:text-foreground"
                 onClick={() => void openExternalWebUrl(AI_STUDIO_KEY_URL)}
               >
                 Get API key
@@ -533,7 +533,7 @@ export function AntigravityAgent({
             </div>
             {authCfg?.hasApiKey && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded border border-hairline bg-background px-2.5 py-1.5">
-                <span className="font-mono text-2xs text-foreground">
+                <span className="font-mono text-xs text-foreground">
                   Saved: {authCfg.apiKeyMasked ?? "••••••••"}
                 </span>
                 <Button
@@ -574,7 +574,7 @@ export function AntigravityAgent({
                 {busy === "saveKey" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save key
               </Button>
             </div>
-            <p className="mt-1.5 text-2xs text-muted-foreground">
+            <p className="mt-1.5 text-xs text-muted-foreground">
               Stored with <span className="font-mono">0600</span> permissions outside <span className="font-mono">settings.json</span>; ambient shell <span className="font-mono">GEMINI_API_KEY</span> variables do not override this instance.
             </p>
           </div>
@@ -589,7 +589,7 @@ export function AntigravityAgent({
             )}
             {flow.phase === "waiting" && (
               <div className="flex flex-col gap-2">
-                <p className="text-2xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   1. Open Google sign-in below and complete login on{" "}
                   <span className="font-mono">antigravity.google/oauth-callback</span>.<br />
                   2. Paste the temporary code (or the completion page&apos;s full URL) shown by Antigravity.
@@ -656,7 +656,7 @@ export function AntigravityAgent({
           <p className="font-medium">Discovered models ({models.length})</p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {models.map((m) => (
-              <span key={m.id} className="rounded border border-hairline bg-muted/40 px-2 py-0.5 text-2xs">
+              <span key={m.id} className="rounded border border-hairline bg-muted/40 px-2 py-0.5 text-xs">
                 {m.label}
                 {m.efforts.length > 0 ? ` (${m.efforts.join("/")})` : ""}
               </span>
@@ -682,7 +682,7 @@ export function AntigravityAgent({
             )}
           </div>
           {usage.error ? (
-            <p className="mt-1.5 text-2xs text-destructive">{usage.error}</p>
+            <p className="mt-1.5 text-xs text-destructive">{usage.error}</p>
           ) : visibleAllowances.length > 0 ? (
             <div className="mt-2.5 space-y-2.5">
               {visibleAllowances.map((a) => {
@@ -690,7 +690,7 @@ export function AntigravityAgent({
                 const resetText = formatAllowanceReset(a, now);
                 return (
                   <div key={a.id || a.label} className="space-y-1">
-                    <div className="flex items-baseline justify-between gap-2 text-2xs">
+                    <div className="flex items-baseline justify-between gap-2 text-xs">
                       <span className="min-w-0 truncate font-medium text-foreground">{a.label}</span>
                       <span className="shrink-0 tabular-nums text-muted-foreground">
                         <span className={cn("font-medium", allowanceUrgencyText(percent))}>{percent}% used</span>
@@ -715,7 +715,7 @@ export function AntigravityAgent({
               })}
             </div>
           ) : (
-            <pre className="mt-1.5 whitespace-pre-wrap font-mono text-2xs text-muted-foreground">
+            <pre className="mt-1.5 whitespace-pre-wrap font-mono text-xs text-muted-foreground">
               {usage.rawOutput || "No usage data reported."}
             </pre>
           )}

@@ -255,7 +255,8 @@ try {
       await page.getByTestId("model-picker").click();
       await need(page.locator('[role="menu"]'), "the open menu");
       await page.waitForTimeout(150);
-      check(await page.getByText("Star a model to pin it here").count() === 1, "the empty Favourites hint");
+      check(await page.getByTestId("model-picker-favourites").count() === 0, "no Favourites until there is one");
+      check(await page.getByRole("button", { name: /^Star / }).count() > 0, "a star on each model");
       await shot(page, "03", "running-picker-empty", widthName, theme);
       check(errors.length === 0, `page errors: ${errors.map((e) => e.message).join("; ")}`);
     } finally { await page.close(); }

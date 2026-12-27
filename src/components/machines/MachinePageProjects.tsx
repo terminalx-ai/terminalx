@@ -80,7 +80,7 @@ export function MachinePageProjects({
   else if (!projects.length) body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{machine.name} has no projects yet.</p>;
   else
     body = (
-      <ul aria-label={`Projects on ${machine.name}`} className="divide-y divide-hairline">
+      <ul aria-label={`Projects on ${machine.name}`}>
         {projects.map((node) => (
           <ProjectRow
             key={node.key}
@@ -107,11 +107,11 @@ export function MachinePageProjects({
     );
 
   return (
-    <section className="grid gap-2.5" data-testid="machine-projects-section" aria-label="Projects">
+    <section className="grid gap-1" data-testid="machine-projects-section" aria-label="Projects">
       <div className="flex min-h-7 items-center justify-between gap-3">
         <h3 className={pageHeading}>Projects</h3>
         {canManage && (
-          <Button size="sm" variant="outline" className="shrink-0" onClick={() => setAdding(true)}>
+          <Button size="sm" variant="secondary" className="shrink-0" onClick={() => setAdding(true)}>
             <Plus /> Add a project
           </Button>
         )}
@@ -135,7 +135,7 @@ function ProjectRow({ node, machine, canManage, removing, onTransfer, onRemove }
     <li className="flex min-h-12 items-center gap-3 px-3.5 py-2" data-testid="machine-page-project" data-project={project.projectId} {...(canManage ? menu.surface : {})}>
       <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-xs font-medium">{project.name}</div>
+        <div className="truncate text-sm font-medium">{project.name}</div>
         <div className="truncate font-mono text-xs text-faint" title={project.path} data-testid="machine-project-path">
           {project.path}
         </div>
@@ -198,7 +198,7 @@ function RemoveMachineProjectDialog({ machine, client, node, onClose }: { machin
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent width="max-w-[440px]" data-testid="remove-machine-project">
-        <DialogTitle className="text-sm font-semibold">
+        <DialogTitle className="text-base font-semibold tracking-tight">
           Remove {project.name} from {machine.name}?
         </DialogTitle>
         <DialogDescription className={cn(soft, "grid gap-2")}>

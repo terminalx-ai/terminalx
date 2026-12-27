@@ -1,9 +1,8 @@
 import { useSettingsFile } from "@/lib/settingsFile";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
-import { ChevronsUpDown } from "@/icons";
 import { errorMessage, localRuntime, type LocalRuntimeSettings as Settings, type QuitBehavior } from "@/lib/api";
-import { SETTINGS_PILL_SELECT_CLASS, SETTINGS_PILL_SELECT_WRAPPER_CLASS } from "./SettingsCard";
+import { SettingsSelect } from "./SettingsCard";
 
 export function LocalRuntimeSettings() {
   const { revision } = useSettingsFile();
@@ -40,21 +39,17 @@ export function LocalRuntimeSettings() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
             <label className="block text-sm font-medium text-foreground" htmlFor="local-runtime-quit-behavior">When quitting TerminalX</label>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Keeping work running lets agents and terminal commands continue in the background. Reopening TerminalX reconnects to them. You can always stop everything from the app menu or menu-bar item.</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Agents and terminals can go on in the background; TerminalX picks them up when you open it again. The app menu can always stop everything.</p>
           </div>
-          <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[14rem] max-w-full shrink-0`}>
-            <select
+          <SettingsSelect
               id="local-runtime-quit-behavior"
-              className={SETTINGS_PILL_SELECT_CLASS}
               value={settings?.quitBehavior ?? "keepRunning"}
               disabled={!settings || saving}
               onChange={(event) => void save(event.target.value as QuitBehavior)}
             >
-              <option value="keepRunning">Quit and keep agents running (default)</option>
-              <option value="stopAll">Quit and stop all agents and terminals</option>
-            </select>
-            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
-          </span>
+              <option value="keepRunning">Keep agents running</option>
+              <option value="stopAll">Stop agents and terminals</option>
+            </SettingsSelect>
         </div>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </section>

@@ -107,7 +107,7 @@ describe("Codex: sign in with ChatGPT", () => {
     serve();
     await open();
     expect(header().textContent).toBe("Codex");
-    expect(text()).toContain("How Codex signs in on Northwind’s cloud workspaces.");
+    expect(text()).toContain("How Codex signs in on Northwind’s cloud VMs.");
     expect(page.byLabel("Sign in with ChatGPT")!.getAttribute("aria-selected")).toBe("true");
     expect(text()).toContain("Needs “Allow device code login” switched on in ChatGPT’s security settings.");
     expect(consent().checked).toBe(false);
@@ -174,7 +174,7 @@ describe("Codex: sign in with ChatGPT", () => {
     service.device = "complete";
     await pass(5_000);
     expect(text()).toContain("Codex connected as alex@example.com.");
-    expect(text()).toContain("Northwind’s cloud workspaces sign Codex in with this ChatGPT plan.");
+    expect(text()).toContain("Northwind’s cloud VMs sign Codex in with this ChatGPT plan.");
     expect(page.icon("CircleCheck")!.dataset.color).toBe(ember.success);
     expect(code()).toBeNull();
     expect(header().dataset.back).toBe("true");
@@ -252,7 +252,7 @@ describe("Codex: sign in with ChatGPT", () => {
     await pass(5_000);
     expect(notice()!.textContent).toBe("Device login failed. Start it again.");
     expect(notice()!.getAttribute("role")).toBe("alert");
-    expect(page.styleOf(notice()).borderColor).toBe(`${ember.danger}57`);
+    expect(page.styleOf(notice()).borderColor).toBe(`${ember.danger}66`);
     expect(page.styleOf(code())).toMatchObject({ textDecorationLine: "line-through" });
     expect(button("Back to agent logins")).toBeNull();
     await pass(60_000);
@@ -373,7 +373,7 @@ describe("Claude Code: sign in with Claude", () => {
     serve([], "claude");
     await open();
     expect(header().textContent).toBe("Claude Code");
-    expect(text()).toContain("How Claude Code signs in on Northwind’s cloud workspaces.");
+    expect(text()).toContain("How Claude Code signs in on Northwind’s cloud VMs.");
     expect(page.byLabel("Sign in with Claude")!.getAttribute("aria-selected")).toBe("true");
     expect(consent().checked).toBe(false);
     expect(off("Sign in with Claude")).toBe(true);
@@ -471,7 +471,7 @@ describe("a key or token", () => {
     serve([], "claude");
     await openClaudeKey();
     expect(header().textContent).toBe("Claude Code");
-    expect(text()).toContain("How Claude Code signs in on Northwind’s cloud workspaces.");
+    expect(text()).toContain("How Claude Code signs in on Northwind’s cloud VMs.");
     expect(text()).toContain("Sent once, encrypted, and never shown again. It is checked before it is saved.");
     expect(field().type).toBe("password");
     expect(page.byLabel("Paste Claude Code API key")).not.toBeNull();
@@ -569,8 +569,8 @@ describe("a key or token", () => {
   });
 
   it.each([
-    ["cursor", "Cursor API key", "How Cursor signs in on Northwind’s cloud workspaces.", "api-key"],
-    ["github", "GitHub personal access token", "What clones private repositories into Northwind’s cloud workspaces.", "personal-access-token"],
+    ["cursor", "Cursor API key", "How Cursor signs in on Northwind’s cloud VMs.", "api-key"],
+    ["github", "GitHub personal access token", "What clones private repositories into Northwind’s cloud VMs.", "personal-access-token"],
   ])("is the same form for %s, with its own label", async (provider, label, purpose, authKind) => {
     serve([], provider);
     await open();
@@ -637,7 +637,7 @@ describe("a saved login", () => {
     serve([claude], "claude");
     await open();
     await press("Revoke…");
-    expect(mocks.alert).toHaveBeenCalledExactlyOnceWith("Revoke Claude Code’s login?", "Workspaces no longer receive it. Replace it to use this agent again.", [expect.objectContaining({ text: "Cancel", style: "cancel" }), expect.objectContaining({ text: "Revoke", style: "destructive" })]);
+    expect(mocks.alert).toHaveBeenCalledExactlyOnceWith("Revoke Claude Code’s login?", "VMs no longer receive it. Replace it to use this agent again.", [expect.objectContaining({ text: "Cancel", style: "cancel" }), expect.objectContaining({ text: "Revoke", style: "destructive" })]);
     expect(service.sent("POST", "/claude/revoke")).toHaveLength(0);
     await answerAlert("Revoke");
     expect(service.sent("POST", "/claude/revoke")).toHaveLength(1);
@@ -663,7 +663,7 @@ describe("a saved login", () => {
     await open();
     await press("Remove…");
     await answerAlert("Remove");
-    expect(mocks.alert).toHaveBeenLastCalledWith("Still in use", "A workspace was set up with this login. Delete that workspace first, or replace the login instead.", [{ text: "OK" }]);
+    expect(mocks.alert).toHaveBeenLastCalledWith("Still in use", "A VM was set up with this login. Delete that VM first, or replace the login instead.", [{ text: "OK" }]);
     expect(mocks.back).not.toHaveBeenCalled();
     expect(page.byLabel("Cursor, Revoked, API key")).not.toBeNull();
     expect(off("Remove…")).toBe(false);
@@ -683,7 +683,7 @@ describe("a saved login", () => {
     serve([credential("codex", { authKind: "oauth-credentials-json", displayIdentity: "alex@example.com", state: "sign-in-required" })]);
     await open();
     expect(page.byLabel("Codex, Sign-in required, Subscription login")).not.toBeNull();
-    expect(page.byId("saved-login-notice")!.textContent).toBe("OpenAI no longer accepts this login. Sign in again to keep Codex working in Northwind’s workspaces.");
+    expect(page.byId("saved-login-notice")!.textContent).toBe("OpenAI no longer accepts this login. Sign in again to keep Codex working in Northwind’s VMs.");
     expect(facts()).toEqual(["Account: alex@example.com", "Key: sha256:5be2d913", "Updated: 23 Nov 2026"]);
     expect(button("Revoke…")).not.toBeNull();
     await press("Sign in again");
@@ -694,7 +694,7 @@ describe("a saved login", () => {
   it("a key its issuer stopped accepting is replaced, not signed in again", async () => {
     serve([credential("claude", { state: "sign-in-required" })], "claude");
     await open();
-    expect(page.byId("saved-login-notice")!.textContent).toBe("Anthropic no longer accepts this login. Replace it to keep Claude Code working in Northwind’s workspaces.");
+    expect(page.byId("saved-login-notice")!.textContent).toBe("Anthropic no longer accepts this login. Replace it to keep Claude Code working in Northwind’s VMs.");
     expect(button("Replace")).not.toBeNull();
     expect(button("Sign in again")).toBeNull();
   });
@@ -705,7 +705,7 @@ describe("who and what may be shown", () => {
     serve([], "claude");
     service.on("GET", "", () => refuse("organization_admin_required", 403));
     await open();
-    expect(page.byId("agent-logins-member")!.textContent).toBe("Owners and admins manage agent logins. You use them when you launch a workspace in Northwind.");
+    expect(page.byId("agent-logins-member")!.textContent).toBe("Owners and admins manage agent logins. You use them when you launch a VM in Northwind.");
     expect(page.container.querySelector("input")).toBeNull();
   });
 

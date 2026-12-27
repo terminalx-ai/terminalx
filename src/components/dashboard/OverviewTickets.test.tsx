@@ -43,7 +43,17 @@ const tickets = (cards: TicketsState["cards"], unread: TicketsState["unread"] = 
 const show = () => render(<TooltipProvider><AgentDashboard /></TooltipProvider>);
 const column = (name: string) => within(screen.getByRole("region", { name }));
 const titles = (name: string) => column(name).queryAllByRole("article").map((card) => card.querySelector("button")!.textContent);
-const choose = (name: string) => fireEvent.click(screen.getByRole("radio", { name }));
+/** The Filter button, on one of its lines, then a choice of it. */
+const filter = async (line: string, choice?: string) => {
+  fireEvent.pointerDown(screen.getByRole("button", { name: /^Filter/ }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  if (!choice) {
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: line }));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    return;
+  }
+  fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`^${line}`) }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: choice }));
+};
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
@@ -62,7 +72,9 @@ it("says nothing of tickets where no place works on them", () => {
   state.sessions = [session("a", "A chat")];
   show();
   expect(screen.queryByRole("group", { name: "Tickets today" })).toBeNull();
-  expect(screen.queryByRole("radio", { name: "Tickets" })).toBeNull();
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Filter" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  expect(screen.queryByRole("menuitemcheckbox", { name: "Only tickets" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   expect(titles("Done")).toEqual(["A chat"]);
 });
 
@@ -110,7 +122,7 @@ describe("on the board", () => {
     tickets([...computerTickets(HERE, [run(RECEIPT, { status: "running" })], []), MERGED_CLOUD]);
     state.sessions = [session("s#48", "#48 Send", "in_progress", { branch: "8-send-receipt" })];
     show();
-    const search = (value: string) => fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value } });
+    const search = (value: string) => fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value } });
     search("#44");
     expect([titles("Working"), titles("Done")]).toEqual([[], ["Sort the orders by date"]]);
     search("8-send-receipt");
@@ -134,17 +146,16 @@ describe("on the board", () => {
     show();
     expect([titles("Needs you"), titles("Working")]).toEqual([[TOTAL.title], []]);
     expect(column("Needs you").getByRole("article").textContent).toContain("1 other run: A paired machine");
-    fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "paired" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search sessions" }), { target: { value: "paired" } });
     expect(titles("Needs you")).toEqual([TOTAL.title]);
   });
 
-  it("keeps an archived session in the archive's list, where no ticket stands for it", () => {
+  it("keeps an archived session in the archive's list, where no ticket stands for it", async () => {
     tickets(computerTickets(HERE, [run(TOTAL)], [pipeline(TOTAL, { state: "merged", merged: { at: time(15, 28).toISOString(), by: "person" } })]));
     state.sessions = [session("s#46", "#46 Show the", "idle", { archived: true })];
     show();
     expect(column("Done").getByRole("article").textContent).toContain("Merged by a person");
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Hiding archived" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Only archived" }));
+    await filter("Archived", "Only these");
     expect(titles("Archived")).toEqual(["#46 Show the"]);
   });
 });
@@ -186,35 +197,32 @@ describe("what it cannot know", () => {
 });
 
 describe("tickets alone", () => {
-  it("leaves the sessions out, and has the earlier days when asked for", () => {
+  it("leaves the sessions out, and has the earlier days when asked for", async () => {
     const old = { ...MERGED_CLOUD, id: "old", key: "old", issue: issue(42, "An old one"), endedAt: new Date(2026, 10, 11, 12, 0).getTime() };
     tickets([MERGED_CLOUD, old]);
     state.sessions = [session("mine", "Another chat")];
     show();
     expect(titles("Done")).toEqual(["Another chat", "Sort the orders by date"]);
-    choose("Tickets");
+    await filter("Only tickets");
     expect(titles("Done")).toEqual(["Sort the orders by date"]);
     fireEvent.click(screen.getByRole("button", { name: "1 from earlier days" }));
     expect(titles("Done")).toEqual(["Sort the orders by date", "An old one"]);
     expect(screen.getByRole("group", { name: "Tickets today" }).textContent).toContain("1 ticket today");
   });
 
-  it("is a table with where, how it ended, how long it took and what the machine cost", () => {
+  it("is a table with where, how it ended, how long it took and what the machine cost", async () => {
     setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view: "table" } });
     tickets([MERGED_CLOUD, ...computerTickets(HERE, [run(RECEIPT)], [pipeline(RECEIPT, { state: "merged", merged: { at: time(15, 32).toISOString(), by: "pipeline" }, pr: { number: 50, url: `${REPO}/pull/50` } }), pipeline(TOTAL, { state: "readyToMerge" })])]);
     show();
     // Among the sessions they are rows as well.
     expect(within(screen.getByRole("table", { name: "Sessions" })).getAllByRole("row")).toHaveLength(4);
-    const views = () => screen.getByRole("navigation", { name: "Views" }).textContent;
-    expect(views()).toMatch(/Everyone\d/);
-    choose("Tickets");
-    // The number of sessions says nothing of the tickets.
-    expect(views()).not.toMatch(/\d/);
+    await filter("Only tickets");
+    expect(screen.getByRole("button", { name: "Remove filter: Only tickets" })).toBeTruthy();
     const rows = within(screen.getByRole("table", { name: "Tickets" })).getAllByRole("row").slice(1);
     const clock = (hour: number, minute: number) => time(hour, minute).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const cells = rows.map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
     expect(cells[0]!.slice(0, 1).concat(cells[0]![2]!)).toEqual(["#46 Show the total in the cart", "Ready to merge"]);
-    expect(cells[1]!.slice(2)).toEqual(["Merged by TerminalX", "#50", "11 min", clock(15, 32), "—"]);
+    expect(cells[1]!.slice(2)).toEqual(["Merged by TerminalX", "#50", "11 min", clock(15, 32), ""]);
     expect(cells[2]!.slice(2)).toEqual(["Merged", "#45", "2 min", clock(14, 42), "Awake 5 min · $0.0014"]);
     fireEvent.keyDown(rows[2]!, { key: "Enter" });
     expect(state.openUrl).toHaveBeenCalledWith(`${REPO}/pull/45`);

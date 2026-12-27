@@ -1,5 +1,9 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
+import { Fold } from "@/components/ui/Fold";
+import { Facts, StateWord } from "@/components/ui/page";
+import { InlineError } from "@/components/ui/SurfaceState";
 import { errorMessage } from "@/lib/api";
 import { localVmRequest, type AttachmentReport } from "@/lib/localVm";
 import { computerKey, type ComputerContext, type ComputerTarget } from "@/types/computer";
@@ -7,6 +11,7 @@ import { computerKey, type ComputerContext, type ComputerTarget } from "@/types/
 export function MacosAttachment({ target, context, onChecked }: { context: ComputerContext; target: Extract<ComputerTarget, { kind: "macosGuest" }>; onChecked: (available: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [report, setReport] = useState<AttachmentReport | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -20,7 +25,7 @@ export function MacosAttachment({ target, context, onChecked }: { context: Compu
         setDetail(null);
         const result = await localVmRequest("computer.checkAttachment", { target, ...context });
         if (computerKey(result.target) !== computerKey(target)) throw new Error("Readiness belongs to another guest. Check the selected environment again.");
-        onChecked(result.available === true); setDetail(result.detail);
+        onChecked(result.available === true); setReady(result.available === true); setDetail(result.detail);
       } else {
         if (action === "release" && (!binding || binding.environmentId !== target.environmentId || binding.generation !== target.generation)) throw new Error("An exact retained attachment binding is required.");
         const result = action === "inspect" ? await localVmRequest("computer.attachment", { target })
@@ -31,15 +36,31 @@ export function MacosAttachment({ target, context, onChecked }: { context: Compu
     } catch (error) { setError(errorMessage(error)); }
     finally { setBusy(false); }
   }
-  return <section aria-label="macOS desktop attachment" className="space-y-2 rounded border border-border p-3">
-    <p className="break-all">Environment {target.environmentId}<br />Generation {target.generation}</p>
-    <p>Attach guest desktop tools to this tab, or use Run task in VM for guest shell and files. Desktop attachment stays in the background.</p>
-    <div className="flex gap-2"><Button size="xs" disabled={busy} onClick={() => void run("check")}>Check macOS desktop tools</Button><Button size="xs" variant="outline" disabled={busy} onClick={() => void run("inspect")}>Inspect retained attachment</Button></div>
-    {detail ? <p role="status">{detail}</p> : null}
-    {report ? <p role="status">{report.status === "unreserved" ? "No retained host attachment. Check guest tools before attaching." : report.detail}</p> : null}
-    {report?.binding ? <p className="break-all">Lease {report.binding.leaseId}<br />Parent {report.binding.sessionId} / {report.binding.tabId}<br />Conversation {report.binding.conversation ?? "New conversation"}</p> : null}
-    {report?.status === "releaseAvailable" && report.binding ? <div className="space-y-2"><label className="flex gap-2"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />Release the displayed guest lease after a fresh guest check. Keep all receipts and any unknown outcomes; replay no input.</label><Button size="xs" disabled={busy || !confirmed} onClick={() => void run("release")}>Release this retained attachment</Button></div> : null}
-    {report?.status === "fenced" ? <p>The guest has not proved release. Missing host processes and elapsed time cannot unlock it.</p> : null}
-    {error ? <p role="alert" className="text-destructive">{error}</p> : null}
+  const binding = report?.binding;
+  return <section aria-label="macOS desktop" className="space-y-3 pt-3">
+    <p className="text-muted-foreground">Check that the VM's desktop answers, then attach it to this tab. It stays in the background. For its files and commands, use Run task in VM.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant={ready ? "secondary" : "default"} disabled={busy} onClick={() => void run("check")}>Check the desktop</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run("inspect")}>Check who is using it</Button>
+    </div>
+    {detail ? <div role="status" className="space-y-1"><StateWord tone={ready ? "done" : "attention"}>{ready ? "Ready to attach" : "Not ready"}</StateWord><p className="text-muted-foreground">{detail}</p></div> : null}
+    {report ? <div role="status" className="space-y-1">
+      <StateWord tone={report.status === "unreserved" || report.status === "released" ? "done" : "attention"}>{report.status === "unreserved" ? "Free" : report.status === "released" ? "Let go" : "Held"}</StateWord>
+      <p className="text-muted-foreground">{report.status === "unreserved" ? "No tab holds this desktop." : report.detail}</p>
+    </div> : null}
+    {report?.status === "fenced" ? <p className="text-muted-foreground">The VM has not shown that it let go, and waiting does not change that. It can't be freed from here.</p> : null}
+    {report?.status === "releaseAvailable" && binding ? <div className="space-y-2">
+      <Checkbox checked={confirmed} onChange={setConfirmed} label="Let go of this desktop" className="shrink items-start [&>span:first-child]:mt-0.5">Let go of it after a new check of the VM. The records are kept, and nothing is sent again.</Checkbox>
+      <Button size="sm" variant="secondary" disabled={busy || !confirmed} onClick={() => void run("release")}>Let go of the desktop</Button>
+    </div> : null}
+    <Fold label="Details">
+      <Facts className="pt-1 text-xs [&_dd]:break-all [&_dd]:font-mono" facts={[
+        { label: "Environment", value: target.environmentId }, { label: "Generation", value: target.generation },
+        binding && { label: "Held by session", value: `${binding.sessionId} / ${binding.tabId}` },
+        binding && { label: "Conversation", value: binding.conversation ?? "A new one" },
+        binding && { label: "Lease", value: binding.leaseId },
+      ]} />
+    </Fold>
+    {error ? <InlineError>{error}</InlineError> : null}
   </section>;
 }

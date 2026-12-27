@@ -28,19 +28,19 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
     id: "squash",
     label: "Squash and merge",
     description: "Combine branch commits into a single commit on the base branch.",
-    confirmLabel: "Confirm Squash & Merge",
+    confirmLabel: "Confirm squash & merge",
   },
   {
     id: "merge",
     label: "Create a merge commit",
     description: "Keep all commits from this branch and add a merge commit.",
-    confirmLabel: "Confirm Merge Commit",
+    confirmLabel: "Confirm merge commit",
   },
   {
     id: "rebase",
     label: "Rebase and merge",
     description: "Replay commits linearly onto the base branch without a merge commit.",
-    confirmLabel: "Confirm Rebase & Merge",
+    confirmLabel: "Confirm rebase & merge",
   },
 ];
 
@@ -121,12 +121,12 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
       >
         <View style={[styles.header, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
           <View style={styles.headerMeta}>
-            <Text style={[styles.title, { color: palette.ink }]}>Merge Pull Request #{pr.number}</Text>
+            <Text style={[styles.title, { color: palette.ink }]}>Merge pull request #{pr.number}</Text>
             <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
               {pr.base} ← {pr.head}
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close merge PR sheet"
             onPress={onClose}
@@ -165,7 +165,7 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
           ) : null}
 
           <View style={styles.section}>
-            <Text style={[styles.eyebrow, { color: palette.muted }]}>MERGE STRATEGY</Text>
+            <Text style={[styles.eyebrow, { color: palette.muted }]}>Merge strategy</Text>
             {STRATEGY_OPTIONS.map((opt) => {
               const allowed = isAllowed(opt.id);
               const selected = strategy === opt.id;
@@ -209,15 +209,15 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
                 <Zap size={14} color={palette.accent} />
               </View>
               <View style={styles.strategyCopy}>
-                <Text style={[styles.strategyTitle, { color: palette.ink }]}>Merge Autopilot</Text>
+                <Text style={[styles.strategyTitle, { color: palette.ink }]}>Merge with Autopilot</Text>
                 <Text style={[styles.strategyDesc, { color: palette.muted }]}>
                   Automatically merge via {strategy} once required checks and reviews turn green.
                 </Text>
               </View>
             </View>
-            <Pressable
+            <Pressable hitSlop={8}
               accessibilityRole="switch"
-              accessibilityLabel="Toggle Merge Autopilot"
+              accessibilityLabel="Toggle merge Autopilot"
               accessibilityState={{ checked: autopilot }}
               disabled={prSync.busy}
               onPress={() => void handleToggleAutopilot()}
@@ -290,7 +290,7 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, fontWeight: "600" },
-  subtitle: { fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 1 },
+  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -309,16 +309,16 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
   },
-  warningText: { flex: 1, fontSize: 12.5, lineHeight: 18 },
-  errorText: { flex: 1, fontSize: 12.5, fontWeight: "500" },
+  warningText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  errorText: { flex: 1, fontSize: 13, fontWeight: "500" },
   section: { gap: 8 },
-  eyebrow: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  eyebrow: { fontSize: 12, fontWeight: "600" },
   strategyCard: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 10,
     padding: 12,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
   },
   radioOuter: {
@@ -332,7 +332,7 @@ const styles = StyleSheet.create({
   },
   radioInner: { width: 8, height: 8, borderRadius: 4 },
   strategyCopy: { flex: 1, minWidth: 0, gap: 2 },
-  strategyTitle: { fontSize: 13.5, fontWeight: "600" },
+  strategyTitle: { fontSize: 13, fontWeight: "600" },
   strategyDesc: { fontSize: 12, lineHeight: 17 },
   autopilotCard: {
     flexDirection: "row",
@@ -383,7 +383,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelText: { fontSize: 14, fontWeight: "600" },
+  cancelText: { fontSize: 15, fontWeight: "600" },
   confirmBtn: {
     flex: 1,
     minHeight: 44,
@@ -394,5 +394,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  confirmText: { fontSize: 14, fontWeight: "600" },
+  confirmText: { fontSize: 15, fontWeight: "600" },
 });

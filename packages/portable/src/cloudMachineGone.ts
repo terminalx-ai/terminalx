@@ -22,7 +22,7 @@
  * still restore the machine.
  */
 
-export const MACHINE_GONE_MESSAGE = "This workspace's machine no longer exists at the provider. It may have been deleted outside TerminalX.";
+export const MACHINE_GONE_MESSAGE = "This VM's machine no longer exists at the provider. It may have been deleted outside TerminalX.";
 
 /** The detail the server puts on a failed operation whose machine is gone (#1589). */
 export const MACHINE_MISSING_DETAIL = "machine_missing";

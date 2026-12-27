@@ -28,7 +28,7 @@ export function LocalVmTasks({ session, tab, conversation, active, readOnly, sel
   if (!state?.enabled && !tasks.length && !saved.pending && !saved.error) return null;
   return (
     <section aria-label="Local VM tasks in this conversation" className="mx-auto w-full max-w-3xl border-t border-hairline px-4 py-2 text-xs">
-      {supervisorDisconnected ? <div role="status" aria-label="Local environment supervisor disconnected" className="space-y-1 rounded-md border border-warning/40 p-2 text-warning">
+      {supervisorDisconnected ? <div role="status" aria-label="Local environment supervisor disconnected" className="space-y-1 text-warning">
         <p>Local environment supervisor disconnected; these are last retained task states, reopen Settings to reconnect.</p>
         {state?.supervisor?.detail ? <p className="whitespace-pre-wrap break-words">{state.supervisor.detail}</p> : null}
       </div> : null}
@@ -113,7 +113,7 @@ function TaskSubmission({ session, tab, conversation, selectedPrompt, state, ini
 
   if (readOnly && !pending) return null;
   return (
-    <form aria-label="Submit selected task to local VM" className="space-y-2 rounded-lg border border-border p-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form aria-label="Submit selected task to local VM" className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       {pending ? <>
         <h4 className="font-medium">Submission awaiting acknowledgment</h4>
         <p className="text-warning">The guest may already have accepted this task. Refresh history or retry this exact submission; its key and selected input are retained across reloads.</p>
@@ -128,7 +128,7 @@ function TaskSubmission({ session, tab, conversation, selectedPrompt, state, ini
         <Button type="button" size="xs" variant="ghost" disabled={busy || checking} onClick={() => void refreshInventory()}>Refresh environments</Button>
         {inventoryError ? <p role="alert">Environment inventory unavailable: {inventoryError}</p> : null}
         <p className="text-muted-foreground">Run a selected task in a prepared macOS or Linux guest. Linux tasks require a guest runtime and a guest-owned Codex sign-in. Selecting an environment here does not move this conversation's shell or files.</p>
-        <Button type="button" size="xs" variant="outline" disabled={!environment || busy || checking} onClick={() => void inspect()}>{checking ? "Checking guest…" : "Check guest capabilities"}</Button>
+        <Button type="button" size="xs" variant="secondary" disabled={!environment || busy || checking} onClick={() => void inspect()}>{checking ? "Checking guest…" : "Check guest capabilities"}</Button>
         {selectedTarget?.kind === "linuxGuest" ? <p>This task runs its shell and selected files inside Linux. It does not receive desktop tools. Attached desktop tools must release this container first.</p> : null}
         <p role="status" className={unavailable ? "text-warning" : "text-muted-foreground"}>{unavailable ?? "Guest reports support for these inherited task settings."}</p>
         <label className="block space-y-1"><span>Selected task prompt</span><textarea className={localVmFieldClass} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)} rows={3} required /></label>

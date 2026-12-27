@@ -49,7 +49,7 @@ const MAX_START_WAIT_MS = 20_000;
 
 function errorText(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return "Could not reach this workspace. Try again in a moment.";
+  return "Could not reach this VM. Try again in a moment.";
 }
 
 export function CloudAntigravitySignInDialog({
@@ -118,7 +118,7 @@ export function CloudAntigravitySignInDialog({
 
   const openAuthUrl = useCallback((url: string) => {
     if (!isAntigravityAuthorizeUrl(url)) {
-      setError("The workspace returned an unexpected sign-in URL.");
+      setError("The VM returned an unexpected sign-in URL.");
       return;
     }
     void openExternalWebUrl(url).catch(() => {
@@ -261,21 +261,21 @@ export function CloudAntigravitySignInDialog({
             </div>
           ) : unsupported ? (
             <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
-              This workspace runtime predates per-workspace Antigravity sign-in. Restart or recreate the workspace to update its runtime.
+              This VM runtime predates per-VM Antigravity sign-in. Restart or recreate the VM to update its runtime.
             </p>
           ) : !cliAvailable ? (
             <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
-              Antigravity CLI (<code>agy</code>) is not installed in this workspace.
+              Antigravity CLI (<code>agy</code>) is not installed in this VM.
             </p>
           ) : phase === "starting" || phase === "verifying" ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <ProcessingMark state="working" decorative className="size-4" />
-              {phase === "starting" ? "Starting agy acp --login on this workspace…" : "Verifying sign-in code on this workspace…"}
+              {phase === "starting" ? "Starting agy acp --login on this VM…" : "Verifying sign-in code on this VM…"}
             </div>
           ) : phase === "waiting" ? (
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">
-                Finish signing in on Google’s page, then paste the temporary verification code (or full <code className="text-2xs">antigravity.google/oauth-callback</code> URL) below.
+                Finish signing in on Google’s page, then paste the temporary verification code (or full <code className="text-xs">antigravity.google/oauth-callback</code> URL) below.
               </p>
               <input
                 type="password"
@@ -300,18 +300,18 @@ export function CloudAntigravitySignInDialog({
               <div>
                 <p className="font-medium text-foreground">Signed in on {target.name}</p>
                 <p className="text-xs text-muted-foreground">
-                  Antigravity sessions in this workspace use your Google subscription directly.
+                  Antigravity sessions in this VM use your Google subscription directly.
                 </p>
               </div>
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Credentials stay inside this workspace and are never sent to TerminalX servers.
+              Credentials stay inside this VM and are never sent to TerminalX servers.
             </p>
           )}
 
           {error ? (
-            <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="rounded-md border border-destructive/40 px-3 py-2 text-xs text-destructive">
               {error}
             </p>
           ) : null}
