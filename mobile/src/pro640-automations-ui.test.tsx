@@ -863,6 +863,11 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(container.textContent).toContain("Nothing new");
     expect(container.textContent).toContain("Failed");
     expect(container.textContent).toContain("4m 18s");
+    expect(
+      [...container.querySelectorAll("[data-testid^='run-row-']")].map((row) =>
+        row.getAttribute("data-testid"),
+      ),
+    ).toEqual(["run-row-run-142", "run-row-run-141", "run-row-run-140", "run-row-run-139"]);
 
     // Tap run with sessionId -> navigates to /session/[sessionId]
     await act(async () => {
@@ -911,6 +916,26 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     });
     expect(mocks.app.api.automationsDelete).toHaveBeenCalledWith({ id: "loc-linear" });
     expect(mocks.back).toHaveBeenCalled();
+  });
+
+  it("orders automation run history newest first even when an older host sends ascending runs", async () => {
+    mocks.app.api = makeHostApiMocks({
+      automations: [sampleLocal()],
+      runs: [...sampleRuns].reverse(),
+    });
+    mocks.params = { automationId: "loc-linear", source: "local" };
+
+    await render(<AutomationDetailScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='run-row-run-142']")).not.toBeNull();
+    });
+
+    expect(
+      [...container.querySelectorAll("[data-testid^='run-row-']")].map((row) =>
+        row.getAttribute("data-testid"),
+      ),
+    ).toEqual(["run-row-run-142", "run-row-run-141", "run-row-run-140", "run-row-run-139"]);
   });
 
   it("creates Local (Cron/Event) and Organization automations and edits existing automations in Edit form", async () => {

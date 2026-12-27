@@ -222,7 +222,17 @@ describe("PRO-640 useAutomations hook", () => {
         return { ok: true, value: { automation: sampleLocal({ enabled: Boolean(params?.enabled) }) } };
       }
       if (method === "automations.runs") {
-        return { ok: true, value: { automationId: "loc-1", runs: [{ runId: "lr-1", runNumber: 1, automationId: "loc-1", trigger: "scheduled", status: "completed", repeatCount: 0 }] } };
+        return {
+          ok: true,
+          value: {
+            automationId: "loc-1",
+            runs: [
+              { runId: "lr-1", runNumber: 1, automationId: "loc-1", trigger: "scheduled", startedAt: "2026-12-11T08:00:00Z", status: "completed", repeatCount: 0 },
+              { runId: "lr-3", runNumber: 3, automationId: "loc-1", trigger: "scheduled", startedAt: "2026-12-11T10:00:00Z", status: "completed", repeatCount: 0 },
+              { runId: "lr-2", runNumber: 2, automationId: "loc-1", trigger: "scheduled", startedAt: "2026-12-11T09:00:00Z", status: "completed", repeatCount: 0 },
+            ],
+          },
+        };
       }
       if (method === "residents.setEnabled") {
         return { ok: true, value: { resident: sampleResident({ enabled: Boolean(params?.enabled) }) } };
@@ -244,7 +254,16 @@ describe("PRO-640 useAutomations hook", () => {
         return { body: { run: { id: "or-1", scheduledFor: 1700000000000, trigger: "manual", state: "queued" }, duplicate: false } };
       }
       if (call.method === "GET" && call.url.endsWith("/cloud-schedules/org-sched-1")) {
-        return { body: { schedule: sampleOrg(), runs: [{ id: "or-1", scheduledFor: 1700000000000, trigger: "manual", state: "completed" }] } };
+        return {
+          body: {
+            schedule: sampleOrg(),
+            runs: [
+              { id: "or-1", scheduledFor: 1700000000000, startedAt: 1700000005000, trigger: "manual", state: "completed" },
+              { id: "or-3", scheduledFor: 1700007200000, startedAt: 1700007205000, trigger: "schedule", state: "running" },
+              { id: "or-2", scheduledFor: 1700003600000, startedAt: 1700003605000, trigger: "schedule", state: "completed" },
+            ],
+          },
+        };
       }
       return { status: 404 };
     });
@@ -280,8 +299,8 @@ describe("PRO-640 useAutomations hook", () => {
     const orgRun = await act(async () => latest.runAutomationNow(orgItem));
     expect(orgRun).toMatchObject({ ok: true, value: { runId: "or-1", source: "organization", status: "queued" } });
 
-    expect(await latest.loadRunHistory(localItem)).toHaveLength(1);
-    expect(await latest.loadRunHistory(orgItem)).toHaveLength(1);
+    expect((await latest.loadRunHistory(localItem)).map((r) => r.runId)).toEqual(["lr-3", "lr-2", "lr-1"]);
+    expect((await latest.loadRunHistory(orgItem)).map((r) => r.runId)).toEqual(["or-3", "or-2", "or-1"]);
 
     // Toggle resident persona.
     expect((await act(async () => latest.setResidentEnabled("res-1", false))).ok).toBe(true);

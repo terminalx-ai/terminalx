@@ -284,6 +284,39 @@ export function normalizeOrgScheduleRun(
   };
 }
 
+function runSortTimestamp(run: UnifiedAutomationRun): number | null {
+  for (const candidate of [run.startedAt, run.scheduledFor, run.endedAt]) {
+    if (!candidate) continue;
+    const parsed = Date.parse(candidate);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+/**
+ * Orders automation runs newest first: by descending `runNumber` for local runs,
+ * otherwise by descending start/schedule timestamp. Keeps relative order on ties.
+ */
+export function sortAutomationRunsDescending(
+  runs: readonly UnifiedAutomationRun[],
+): UnifiedAutomationRun[] {
+  return [...runs].sort((a, b) => {
+    const aNum = a.local?.runNumber;
+    const bNum = b.local?.runNumber;
+    if (typeof aNum === "number" && typeof bNum === "number" && aNum !== bNum) {
+      return bNum - aNum;
+    }
+    const aTime = runSortTimestamp(a);
+    const bTime = runSortTimestamp(b);
+    if (aTime !== null && bTime !== null && aTime !== bTime) {
+      return bTime - aTime;
+    }
+    if (aTime !== null && bTime === null) return -1;
+    if (aTime === null && bTime !== null) return 1;
+    return 0;
+  });
+}
+
 /** Merges local & organization automations, applies filters, and sorts deterministically by name then key. */
 export function mergeAndFilterAutomations(params: {
   local: readonly SanitizedAutomation[];
@@ -487,11 +520,14 @@ export function useAutomations(options: UseAutomationsOptions): UseAutomationsRe
       if (item.source === "local") {
         if (!hostApi || !localSupported) return [];
         const res = await hostApi.automationsRuns({ id: item.id, limit });
-        return res.runs.map(normalizeLocalAutomationRun);
+        return sortAutomationRunsDescending(res.runs.map(normalizeLocalAutomationRun));
       }
       if (!cloudApi || !item.orgId || !orgSupported) return [];
       const runs = await cloudApi.listOrgScheduleRuns(item.orgId, item.id);
-      return runs.map((run) => normalizeOrgScheduleRun(item.id, run));
+      const normalized = runs.map((run) => normalizeOrgScheduleRun(item.id, run));
+      return startedByTickets(item.organization)
+        ? normalized
+        : sortAutomationRunsDescending(normalized);
     },
     [hostApi, localSupported, cloudApi, orgSupported],
   );
