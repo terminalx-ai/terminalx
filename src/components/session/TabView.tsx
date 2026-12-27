@@ -2858,7 +2858,7 @@ export function TabView({
             planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
-            onLinkIssue: (local && session.kind !== "quick") || (!local && cloudParsed?.sessionId && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
+            onLinkIssue: (local && session.kind !== "quick") || (!local && (cloudParsed?.sessionId || parseMachineKey(session.id)?.sessionId) && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
             autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local

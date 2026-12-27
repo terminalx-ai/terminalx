@@ -1783,7 +1783,10 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     expect(replayed).toBe(1);
     expect(cursors.at(-1)).toBe("7:e1:4");
     expect(requests.filter((r) => r.method === "session.subscribe")).toHaveLength(2);
-    expect((requests[0]!.params as { maxBytes?: number }).maxBytes).toBeGreaterThan(0);
+    const requestedMaxBytes = (requests[0]!.params as { maxBytes?: number }).maxBytes ?? 0;
+    expect(requestedMaxBytes).toBeGreaterThan(0);
+    // Sealed (+82 B) + JSON-RPC envelope + base64 (~4/3) must fit comfortably inside the 1 MiB relay frame limit.
+    expect(Math.ceil((requestedMaxBytes + 1024) / 3) * 4).toBeLessThan(1024 * 1024);
     expect((requests[1]!.params as { sinceCursor?: string }).sinceCursor).toBe("7:e1:2");
 
     // Live events stream normally after final page attaches.

@@ -205,19 +205,26 @@ describe("worktree deletion events", () => {
     const other: SessionEntry = { ...attached, id: "session-main", cwd: projectPath, worktreeName: null, branch: "main", title: "On main" };
     sessions.upsertSession(other);
     sessions.selectSession(other.id);
+    let resolveList!: (workspaces: Workspace[]) => void;
+    const pendingList = new Promise<Workspace[]>((resolve) => {
+      resolveList = resolve;
+    });
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === "remove_workspace") return { sessions: [attached], keptBranch: null, rescuedBranch: null };
-      if (command === "list_workspaces") return [main];
+      if (command === "list_workspaces") return pendingList;
       if (command === "list_harnesses") return [];
       throw new Error(`Unexpected command: ${command}`);
     });
 
+    // removeWorkspace resolves immediately after remove_workspace without blocking on list_workspaces.
     await sessions.removeWorkspace(projectPath, worktreePath, { keepSessions: false, deleteBranch: true, confirmedDigest: null, expectedSessions: [] });
 
     expect(mocks.invoke).toHaveBeenCalledWith("remove_workspace", { projectPath, path: worktreePath, keepSessions: false, deleteBranch: true, confirmedDigest: null, expectedSessions: [] });
     expect(sessions.getSessionStore().sessions.map((session) => session.id)).toEqual([other.id]);
     expect(sessions.getSessionStore().selectedSessionId).toBe(other.id);
     expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+    resolveList([main]);
+    await pendingList;
   });
 
   it("removes the cached workspace when no session was attached", async () => {

@@ -449,6 +449,7 @@ impl Rig {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
+            recovery_since: None,
             agent_worked_in_turn: false,
             last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), queued_lent_grants: HashMap::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
@@ -471,6 +472,7 @@ impl Rig {
             prepared_baseline: None,
             asker: Default::default(),
             history_reconciled: false,
+            unsaved_held_event: None,
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));
@@ -2688,6 +2690,40 @@ fn a_failed_command_in_a_running_turn_does_not_ask_for_attention() {
         assert_eq!(failed, 3, "{kind:?}: each failure is still a failed row in the transcript");
         assert_eq!(raised, vec![], "{kind:?}: and none of them was ever a banner");
         assert_eq!(rig.banner(), None);
+    }
+}
+
+/// What the conflict helper's end is judged by: a report the agent may get
+/// past stands from its first word, and is gone when the agent moves.
+#[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]
+#[test]
+fn a_warning_says_whether_its_turn_is_over_and_how_long_it_has_stood() {
+    let rig = Rig::with_live_pane();
+    assert_eq!(rig.manager.warning(SESSION, TAB), None);
+    rig.start_turn();
+    let report = |message: &str| rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::Error { message: message.into(), fatal: false, detail: None }, None);
+    report("The provider is at capacity");
+    let warning = rig.manager.warning(SESSION, TAB).unwrap();
+    assert_eq!((warning.kind, warning.turn_open), (RecoveryKind::Capacity, true));
+    // Said again, it has stood since the first time.
+    rig.rt.lock().unwrap().recovery_since = Some(Instant::now() - Duration::from_secs(90));
+    report("The provider is at capacity");
+    assert!(rig.manager.warning(SESSION, TAB).unwrap().stood >= Duration::from_secs(90));
+    rig.manager.apply(&mut rig.rt.lock().unwrap(), Payload::AssistantText { block: None, text: "Going on.".into() }, None);
+    assert_eq!(rig.manager.warning(SESSION, TAB), None);
+    // The next one begins anew.
+    report("The provider is at capacity");
+    assert!(rig.manager.warning(SESSION, TAB).unwrap().stood < Duration::from_secs(90));
+    // One trouble goes over into another; a guess that stood before it does not count.
+    for (before, counts) in [(RecoveryKind::Disconnected, true), (RecoveryKind::Timeout, false)] {
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.recovery = Some(before);
+            rt.recovery_since = Some(Instant::now() - Duration::from_secs(200));
+        }
+        report("The provider is at capacity");
+        let warning = rig.manager.warning(SESSION, TAB).unwrap();
+        assert_eq!((warning.kind, warning.stood >= Duration::from_secs(200)), (RecoveryKind::Capacity, counts), "after {before:?}");
     }
 }
 

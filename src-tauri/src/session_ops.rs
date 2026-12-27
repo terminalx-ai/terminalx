@@ -1104,11 +1104,32 @@ pub(crate) fn workspace_disposition(project: &Path, path: &Path, fetch: bool) ->
     let path = checkout_root(project, path);
     let path = path.as_path();
     require_resolved_pr_creation(path)?;
-    let mut disposition = crate::workspaces::disposition(project, path);
-    if fetch && !disposition.is_main {
-        disposition.landed = Some(crate::landed::check(project, path, crate::landed::Fetch::Fresh));
+    let root = crate::paths::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    let resolved = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let run_landed = fetch && resolved != root;
+    // Overlap the GitHub PR query in `workspaces::disposition` with the git
+    // fetch and merge check in `landed::check` instead of waiting on them serially.
+    let (mut disposition, landed, sessions) = if run_landed {
+        let ticket = crate::github_process::ticket();
+        let lane = crate::git_limiter::current_lane();
+        std::thread::scope(|scope| {
+            let landed_handle = scope.spawn(|| {
+                crate::github_process::with_ticket(ticket, || {
+                    crate::git_limiter::with_lane(lane, || crate::landed::check(project, path, crate::landed::Fetch::Fresh))
+                })
+            });
+            let disposition = crate::workspaces::disposition(project, path);
+            let sessions = sessions_in_workspace(path);
+            let landed = landed_handle.join().expect("landed check panicked");
+            (disposition, Some(landed), sessions)
+        })
+    } else {
+        (crate::workspaces::disposition(project, path), None, sessions_in_workspace(path))
+    };
+    if let Some(landed) = landed.filter(|_| !disposition.is_main) {
+        disposition.landed = Some(landed);
     }
-    let sessions = sessions_in_workspace(path)?;
+    let sessions = sessions?;
     disposition.sessions = sessions.len();
     disposition.session_ids = sessions.iter().map(|session| session.id.clone()).collect();
     disposition.session_titles = sessions.into_iter().map(|session| session.title).collect();
@@ -1553,7 +1574,12 @@ pub(crate) fn remove_workspace_fallible(sink: &dyn EventSink, request: &Workspac
             return Err(format!("{SESSIONS_CHANGED}. Nothing was removed. It now holds:\n{list}"));
         }
     }
-    let before = crate::landed::check(&project, &target, request.fetch);
+    let mut before = crate::landed::check(&project, &target, request.fetch);
+    if before.reused_recent_fetch && !permitted(&before, &request.confirmation) {
+        // A recent fetch did not permit removal (for example, the PR merged
+        // moments after the dialog fetched); fetch fresh before refusing.
+        before = crate::landed::check(&project, &target, crate::landed::Fetch::Fresh);
+    }
     if !permitted(&before, &request.confirmation) {
         return Err(needs_confirmation(&before, &request.confirmation, "Nothing was removed."));
     }
@@ -1679,6 +1705,9 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
         // one that was pointed elsewhere or moved into a project is covered.
         if let Err(error) = store::quick::remove(&session.id) {
             log::warn!("remove the scratch directory of session {}: {error:#}", session.id);
+        }
+        for tab in &session.tabs {
+            crate::outside_work::remove_antigravity_isolated_dir(&session.id, &tab.id);
         }
     }
     // What the agent CLIs kept for these sessions goes with them. Without
@@ -1991,6 +2020,7 @@ pub(crate) fn close_tab_entry(session_id: &str, tab_id: &str) -> Result<()> {
         if let Ok(path) = store::log_path(&session_id, &tab_id) {
             let _ = std::fs::remove_file(path);
         }
+        crate::outside_work::remove_antigravity_isolated_dir(&session_id, &tab_id);
     }
     Ok(())
 }
@@ -3963,6 +3993,36 @@ mod tests {
         assert!(!git::worktree_branch_names(dir.path()).contains(&name));
     }
 
+    fn recent_fetch_removal_reuses_fresh_fetch_and_refetches_if_a_merge_just_landed() {
+        let _home = crate::store::temp_home();
+        let (dir, remote) = repo_with_remote();
+        let session = worktree_session(dir.path());
+        let cwd = Path::new(&session.cwd);
+        std::fs::write(cwd.join("feature.txt"), "done\n").unwrap();
+        git::run(cwd, &["add", "."]).unwrap();
+        git::run(cwd, &["commit", "-q", "-m", "feature"]).unwrap();
+        let branch = session.branch.clone().unwrap();
+        git::run(cwd, &["push", "-q", "origin", &branch]).unwrap();
+
+        // Opening the dialog fetches origin/main while the branch is not merged yet.
+        let disp = workspace_disposition(dir.path(), cwd, true).unwrap();
+        assert!(!disp.landed.as_ref().unwrap().safe);
+
+        // The PR merges on the remote moments later.
+        let other = tempfile::tempdir().unwrap();
+        git::run(other.path(), &["clone", "-q", remote.path().to_str().unwrap(), "."]).unwrap();
+        git::run(other.path(), &["config", "user.email", "t@example.com"]).unwrap();
+        git::run(other.path(), &["config", "user.name", "T"]).unwrap();
+        git::run(other.path(), &["merge", "-q", "--no-ff", "-m", "merge", &format!("origin/{branch}")]).unwrap();
+        git::run(other.path(), &["push", "-q", "origin", "main"]).unwrap();
+
+        // Removing with Fetch::Recent sees the recent fetch is not safe yet, falls back to Fetch::Fresh, and succeeds.
+        let mut req = request(&session, SessionsFate::Delete, Confirmation::Single, git::DirectDelete::Never);
+        req.fetch = crate::landed::Fetch::Recent(std::time::Duration::from_secs(30));
+        remove_workspace(&sink(), &req, &|_| {}).unwrap();
+        assert!(!cwd.exists());
+    }
+
     fn an_unmerged_branch_is_kept_even_after_the_second_confirmation() {
         let _home = crate::store::temp_home();
         let (dir, _remote) = repo_with_remote();
@@ -4218,6 +4278,7 @@ mod tests {
     #[test]
     fn session_ops_batch_7() {
         a_clean_merged_workspace_needs_no_second_confirmation_and_its_branch_goes();
+        recent_fetch_removal_reuses_fresh_fetch_and_refetches_if_a_merge_just_landed();
         an_unmerged_branch_is_kept_even_after_the_second_confirmation();
         a_workspace_with_an_initialised_submodule_can_be_removed_after_the_second_confirmation();
         a_folder_that_is_not_on_disk_cannot_be_checked_and_needs_the_second_confirmation();

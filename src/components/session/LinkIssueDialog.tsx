@@ -65,7 +65,7 @@ export function LinkIssueDialog({
     if (provider === "github" && remoteProject) {
       setList([]);
       setLoading(false);
-      setError("GitHub issue search requires a local repository checkout. Choose Linear or Jira to link an issue to a cloud session.");
+      setError(`GitHub issue search requires a local repository checkout. Choose Linear or Jira to link an issue to a ${session.projectPath.startsWith("machine:") ? "session on another machine" : "cloud session"}.`);
       return;
     }
     if (provider === "jira" && !jiraProject.trim()) {

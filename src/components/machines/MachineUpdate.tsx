@@ -129,7 +129,7 @@ export function useUpdateAction(machineId: string, view: MachineVersionView, opt
     return { label, available: false, busy: false, note: `${name} runs a TerminalX ${thisComputer} cannot update. Update it on ${name}.`, dialog: null, run: () => undefined };
   }
   if (status?.method === "unmanaged") {
-    return { label, available: false, busy: false, note: `TerminalX on ${name} was not installed by TerminalX. Update it the way it was installed.`, dialog: null, run: () => undefined };
+    return { label, available: false, busy: false, note: view.machine?.ssh ? `TerminalX on ${name} cannot update itself the way it is set up. Its page under Settings → Machines says what can be done, under Updates.` : `TerminalX on ${name} cannot be updated from here, the way it is set up. Update it the way it was installed.`, dialog: null, run: () => undefined };
   }
   const client = view.client;
   const send = async (version: string, confirmed: MachineUpdateStatus | null) => {

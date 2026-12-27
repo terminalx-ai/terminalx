@@ -1132,6 +1132,30 @@ pub fn pipe(cwd: &Path, first: &[&str], second: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Like [`pipe`], but writes `input` to `first`'s stdin while draining `second`'s output.
+pub(crate) fn pipe_stdin(cwd: &Path, first: &[&str], input: &[u8], second: &[&str]) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut source = git_in(cwd, first).args(first).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("git {}", first.join(" ")))?;
+    let mut stdin = source.stdin.take().context("no stdin for git")?;
+    let feed = source.stdout.take().context("no pipe from git")?;
+    let payload = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&payload);
+    });
+    let out = git_in(cwd, second).args(second).stdin(Stdio::from(feed)).output().with_context(|| format!("git {}", second.join(" ")));
+    let _ = writer.join();
+    let produced = source.wait()?;
+    let out = out?;
+    if !produced.success() {
+        bail!("git {}: exit {produced}", first.join(" "));
+    }
+    if !out.status.success() {
+        bail!("git {}: {}", second.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Run git with extra environment variables.
 pub fn run_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let transfer = transfer_args(args);

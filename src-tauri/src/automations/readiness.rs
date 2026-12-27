@@ -19,7 +19,7 @@ const PUSH_WITHIN: Duration = Duration::from_secs(20);
 const REHEARSED: &str = "HEAD:refs/heads/terminalx-readiness-check";
 
 /// The agents that another computer may set to work on tickets here, so far.
-const TICKET_AGENTS: [&str; 3] = ["claude", "codex", "gemini"];
+const TICKET_AGENTS: [&str; 4] = ["claude", "codex", "gemini", "antigravity"];
 
 /// What an automation asks of the computer it runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,7 +161,7 @@ pub(crate) fn report_from_elsewhere(need: &Need) -> Report {
     let mut report = report(need);
     if need.starts_other_agents_from_tickets() && !report.items.iter().any(|item| item.id == "ticketAgent") {
         report.ready = false;
-        report.items.push(Item { id: "ticketAgent", standing: Standing::Missing, text: "On another machine only Claude Code, Codex and Gemini can work on tickets by themselves so far.".into(), commands: Vec::new() });
+        report.items.push(Item { id: "ticketAgent", standing: Standing::Missing, text: "On another machine only Claude Code, Codex, Gemini and Antigravity can work on tickets by themselves so far.".into(), commands: Vec::new() });
     }
     report
 }
@@ -178,7 +178,7 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
         Agent::Unknown => item("agent", unknown, &format!("Whether {agent} is signed in could not be told."), &[]),
     }];
     if need.is_refused_its_agent() {
-        items.push(item("ticketAgent", missing, "Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there. Choose one of them.", &[]));
+        items.push(item("ticketAgent", missing, "Only Claude Code, Codex, Gemini and Antigravity work on tickets by themselves: TerminalX can hold them to their own tools there. Choose one of them.", &[]));
     }
     if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {
         items.push(item("root", missing, "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.", &[]));

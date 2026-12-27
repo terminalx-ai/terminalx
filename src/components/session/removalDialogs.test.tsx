@@ -32,6 +32,7 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/sessions", () => ({ removeWorkspace: mocks.removeWorkspace, relocateSession: mocks.relocateSession }));
 
 import { closeWorkspaceRemove, openSettle, openWorkspaceDelete } from "@/lib/dialogs";
+import { resetWorkspaceRemovals } from "@/lib/workspaceRemoveRun";
 import { WorkspaceRemoveDialog } from "./WorkspaceRemoveDialog";
 
 const path = "/p/.raccoon/worktrees/quiet-amber-fox";
@@ -83,7 +84,10 @@ beforeEach(() => {
   mocks.removeWorkspace.mockResolvedValue({ sessions: [], keptBranch: null, rescuedBranch: null });
 });
 afterEach(() => {
-  act(() => closeWorkspaceRemove());
+  act(() => {
+    closeWorkspaceRemove();
+    resetWorkspaceRemovals();
+  });
   cleanup();
 });
 
@@ -296,6 +300,124 @@ describe("WorkspaceRemoveDialog", () => {
     await screen.findByText(/needs a second confirmation before it is removed/);
     expect(mocks.workspaceDisposition).toHaveBeenCalledTimes(2);
     expect(removeButton().textContent).toContain("Remove anyway…");
+  });
+
+  it("closes the dialog immediately on delete and lets the close button dismiss a running removal", async () => {
+    let finishRemoval!: (value: { sessions: SessionEntry[]; keptBranch: string | null; rescuedBranch: string | null }) => void;
+    mocks.workspaceDisposition.mockResolvedValue(workspace(safe));
+    mocks.removeWorkspace.mockReturnValue(new Promise((resolve) => (finishRemoval = resolve)));
+    render(<WorkspaceRemoveDialog />);
+    openDelete();
+    await screen.findByText("Clean and merged: safe to remove.");
+
+    // Clicking Remove starts the deletion in the background and closes the modal immediately so the app stays clickable.
+    fireEvent.click(removeButton());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(mocks.removeWorkspace).toHaveBeenCalledTimes(1));
+
+    // Reopening the dialog for the same worktree while it is still removing shows progress with working close controls.
+    openDelete();
+    await screen.findByText(/is being removed in the background/);
+    const closeBtn = screen.getByRole("button", { name: "Close" }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(false);
+    fireEvent.click(closeBtn);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Opening again and using Hide also dismisses cleanly while removal continues.
+    openDelete();
+    await screen.findByText(/is being removed in the background/);
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      finishRemoval({ sessions: [], keptBranch: null, rescuedBranch: null });
+      await Promise.resolve();
+    });
+  });
+
+  it("keeps the close button usable while moving a session to the project", async () => {
+    let finishRelocate!: (value: SessionEntry) => void;
+    mocks.workspaceDisposition.mockResolvedValue(workspace(unmerged));
+    mocks.relocateSession.mockReturnValue(new Promise((resolve) => (finishRelocate = resolve)));
+    render(<WorkspaceRemoveDialog />);
+    act(() => openSettle(session));
+    await screen.findByText("Removing it now needs a second confirmation.");
+    fireEvent.click(screen.getByRole("button", { name: /Move session to project/ }));
+    const closeBtn = screen.getByRole("button", { name: "Close" }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(false);
+    fireEvent.click(closeBtn);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      finishRelocate(session);
+      await Promise.resolve();
+    });
+  });
+
+  it("closes on completion and surfaces failures when reopened from the workspace menu while running", async () => {
+    let finishRemoval!: (value: { sessions: SessionEntry[]; keptBranch: string | null; rescuedBranch: string | null }) => void;
+    mocks.workspaceDisposition.mockResolvedValue(workspace(safe));
+    mocks.removeWorkspace.mockReturnValueOnce(new Promise((resolve) => (finishRemoval = resolve)));
+    render(<WorkspaceRemoveDialog />);
+    openDelete();
+    await screen.findByText("Clean and merged: safe to remove.");
+
+    fireEvent.click(removeButton());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Reopening from the workspace menu (without removalJobId) attaches to the running job.
+    openDelete();
+    await screen.findByText(/is being removed in the background/);
+
+    // When it succeeds, the reopened dialog closes instead of re-checking the deleted path.
+    await act(async () => {
+      finishRemoval({ sessions: [], keptBranch: null, rescuedBranch: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.workspaceDisposition).toHaveBeenCalledTimes(1);
+
+    // Same reopening path when the running removal fails with an archive-script failure:
+    // the dialog transitions directly to the archive-failure prompt instead of swallowing it.
+    let rejectRemoval!: (reason: unknown) => void;
+    mocks.removeWorkspace.mockReturnValueOnce(new Promise((_, reject) => (rejectRemoval = reject)));
+    openDelete();
+    await screen.findByText("Clean and merged: safe to remove.");
+    fireEvent.click(removeButton());
+    openDelete();
+    await screen.findByText(/is being removed in the background/);
+    await act(async () => {
+      rejectRemoval(`ARCHIVE_SCRIPT_FAILED:${JSON.stringify({ token: "menu-receipt", pane: "archive:menu", code: 9, timedOut: false })}`);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await screen.findByRole("heading", { name: "Archive script failed (exit 9). Remove anyway?" });
+  });
+
+  it("rechecks the workspace after an archive script fails so Remove anyway uses the updated disposition", async () => {
+    const postScriptDirty = workspace(dirty, { sessionIds: ["s1", "s9", "s10"], sessions: 3, sessionTitles: ["Fix login", "Review the fix", "New tab"] });
+    mocks.workspaceDisposition.mockResolvedValueOnce(workspace(safe)).mockResolvedValueOnce(postScriptDirty);
+    mocks.removeWorkspace
+      .mockRejectedValueOnce(`ARCHIVE_SCRIPT_FAILED:${JSON.stringify({ token: "dirty-receipt", pane: "archive:dirty", code: 2, timedOut: false })}`)
+      .mockResolvedValueOnce({ sessions: [], keptBranch: null, rescuedBranch: null });
+    mocks.ask.mockResolvedValue(true);
+    render(<WorkspaceRemoveDialog />);
+    openDelete();
+    await screen.findByText("Clean and merged: safe to remove.");
+
+    fireEvent.click(removeButton());
+    await screen.findByRole("heading", { name: "Archive script failed (exit 2). Remove anyway?" });
+    // Disposition was re-read after the archive script failed so Remove anyway sees the newly dirtied files.
+    expect(mocks.workspaceDisposition).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove anyway" }));
+    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
+    expect(mocks.ask.mock.calls[0][0].body).toContain("2 uncommitted files would be lost.");
+    await waitFor(() => expect(mocks.removeWorkspace).toHaveBeenCalledTimes(2));
+    expect(mocks.removeWorkspace.mock.calls[1][2]).toMatchObject({
+      archiveFailure: "dirty-receipt",
+      confirmedDigest: "dirty-digest",
+      expectedSessions: ["s1", "s9", "s10"],
+    });
   });
 });
 

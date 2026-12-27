@@ -370,11 +370,11 @@ describe("events that wait for approval", () => {
   });
 
   it("say which agent keeps all its tools, in the list and in the automation's own view", async () => {
-    automationStore.automations[1]!.harness = "antigravity";
+    automationStore.automations[1]!.harness = "opencode";
     waiting.items = [waits("automation-1", "Dependency audit"), waits("automation-2", "Release notes")];
     onTestFinished(() => { waiting.items = []; });
     render(<AutomationsView />);
-    const line = "Antigravity keeps all its tools and connections in this run.";
+    const line = "OpenCode keeps all its tools and connections in this run.";
     const card = (await screen.findByText(line)).closest("article")!;
     expect(card.getAttribute("data-automation-id")).toBe("automation-2");
     expect(screen.getAllByTestId("pending-review-card")).toHaveLength(2);

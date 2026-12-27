@@ -61,7 +61,7 @@ import {
   discoverSshConfigHosts,
   type SafeSshHostEntry,
 } from "@/lib/sshConfigDiscovery";
-import { sshConnectAndPair } from "@/lib/sshFleet";
+import { deployMessage, sshConnectAndPair } from "@/lib/sshFleet";
 import type { HarnessInfo } from "@/types/session";
 
 export type QuickSetupStep = 0 | 1 | 2;
@@ -478,7 +478,7 @@ export function QuickSetupFlow({
           [host.alias]: {
             phase: "error",
             message:
-              result.deploy?.message?.trim() ||
+              deployMessage(result.deploy?.message?.trim() ?? "") ||
               "Remote runtime health check failed on this host. Verify SSH access and try again.",
           },
         }));

@@ -43,6 +43,8 @@ const { MachinePage } = await import("./MachinePage");
 const { MachineFeatureNotice, MachineHiddenFeatures } = await import("./MachineFeatureNotice");
 const { updateFailureText } = await import("./MachineUpdate");
 const { resetMachineUpdateForTests, useMachineVersion } = await import("@/lib/machineUpdate");
+const { resetOldCopiesForTests } = await import("@/lib/oldServerCopy");
+const { invoke } = await import("@tauri-apps/api/core");
 
 /** A machine's view as its main slot holds it, with the line for what it hides. */
 function HiddenLine({ machineId }: { machineId: string }) {
@@ -247,6 +249,47 @@ describe("a server that keeps itself up to date (#2149)", () => {
     expect(section.textContent).toContain("Update it the way it was installed.");
     expect(within(section).queryByRole("switch")).toBeNull();
     expect(within(section).queryByRole("group")).toBeNull();
+  });
+
+  it("asks on the page about a server an earlier version of the app set up, and does not call it somebody else's", async () => {
+    const looked = { look: { copies: [] }, way: { way: "restartNeeded", pid: 333, from: "0.2.82" }, newest: "0.2.83", noVersion: null };
+    vi.mocked(invoke).mockImplementation(async (command) => (command === "server_look" ? looked : null));
+    const client = fakeClient(ALL, "0.2.33", updateStatus({ method: "unmanaged", current: "0.2.33", available: null, auto: "neverAsked", waits: "foreign" }));
+    attach(pairedMachine({ ...CI_BOX, ssh: { target: "ci", remotePort: 6768 } }), LIVE, client);
+    render(<MachinePage machineId="ci" onBack={() => undefined} />);
+    const section = await screen.findByTestId("machine-old-copy");
+    expect(await within(section).findByText("ci-box was set up by an earlier version of this app.")).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Bring it up to date" })).toBeTruthy();
+    expect(screen.queryByTestId("machine-keep-up-to-date")).toBeNull();
+    expect(screen.getByTestId("machine-page").textContent).not.toContain("not installed by TerminalX");
+    vi.mocked(invoke).mockImplementation(async () => null);
+    resetOldCopiesForTests();
+  });
+
+  it("keeps showing MachineOldCopy with retry and End it now after reload when a legacy <=0.2.82 server already waits for a newer installed version", async () => {
+    const looked = {
+      look: {
+        copies: [
+          { path: "/home/dev/.terminalx/bin/terminalx-serve-0.2.82", version: "0.2.82", installed: "byTheApp", pid: 333, current: false },
+          { path: "/home/dev/.terminalx/versions/0.2.83/terminalx-serve", version: "0.2.83", installed: "version", pid: null, current: true },
+        ],
+      },
+      way: { way: "restartNeeded", pid: 333, from: "0.2.82" },
+      newest: "0.2.83",
+      noVersion: null,
+    };
+    vi.mocked(invoke).mockImplementation(async (command) => (command === "server_look" ? looked : null));
+    // After waits, current points to 0.2.83 so <=0.2.82 reports method: installer, available: null, kept: ["0.2.83"].
+    const client = fakeClient(ALL, "0.2.82", updateStatus({ method: "installer", current: "0.2.82", available: null, kept: ["0.2.83"], checkedAt: 1, auto: "neverAsked" }));
+    attach(pairedMachine({ ...CI_BOX, version: "0.2.82", ssh: { target: "ci", remotePort: 6768 } }), LIVE, client);
+    render(<MachinePage machineId="ci" onBack={() => undefined} />);
+    const section = await screen.findByTestId("machine-old-copy");
+    expect(await within(section).findByText("TerminalX 0.2.83 is ready on ci-box, and nothing was ended.")).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "End it now…" })).toBeTruthy();
+    expect(screen.queryByTestId("machine-keep-up-to-date")).toBeNull();
+    vi.mocked(invoke).mockImplementation(async () => null);
+    resetOldCopiesForTests();
   });
 
   it("says why an update failed and what runs now", async () => {

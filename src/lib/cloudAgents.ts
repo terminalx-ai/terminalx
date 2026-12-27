@@ -1085,6 +1085,41 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     }
     scheduleSave(s, tabId);
   };
+  const onReplayBatch = (rawEvents: unknown[]) => {
+    if (stores.get(cloudAgentsKey(scope)) !== s || !rawEvents.length) return;
+    if (replaceOnReplay) {
+      for (const raw of rawEvents) {
+        const ev = raw as AgentEvent;
+        if (ev && typeof ev === "object" && ev.payload && ev.payload.type !== "delta") replayBuffer.push(ev);
+      }
+      return;
+    }
+    const committed: AgentEvent[] = [];
+    let maxSeq = 0;
+    let sawCompleted = false;
+    for (const raw of rawEvents) {
+      const ev = raw as AgentEvent;
+      if (!ev || typeof ev !== "object" || !ev.payload) continue;
+      if (ev.payload.type === "delta") {
+        applyEvent(ev);
+        continue;
+      }
+      committed.push(ev);
+      if (ev.seq > maxSeq) maxSeq = ev.seq;
+      if (ev.payload.type === "turn_completed") sawCompleted = true;
+    }
+    if (!committed.length) return;
+    mergeTabEvents(sessionId, tabId, committed);
+    const current = s.tabs.get(tabId);
+    if (current) {
+      if (maxSeq > current.info.lastSeq) current.info = { ...current.info, lastSeq: maxSeq };
+      if (sawCompleted && !isViewed(scope, tabId)) {
+        current.unread = true;
+        current.completed = true;
+      }
+    }
+    scheduleSave(s, tabId);
+  };
   // The replay has been merged: the conversation is what is shown now.
   const replayed = () => {
     clearStream(sessionId, tabId);
@@ -1105,6 +1140,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     const current = () => !ended && mine === attempt && stores.get(cloudAgentsKey(scope)) === s;
     return client.subscribeSession(sessionId, tabId, (raw) => { if (current()) onEvent(raw); }, {
       sinceCursor,
+      onEvents: (batch) => { if (current()) onReplayBatch(batch); },
       onCursor: (cursor) => {
         if (!current()) return;
         const tab = s.tabs.get(tabId);
@@ -1145,12 +1181,15 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         if (!current()) return;
         caught(false);
         const tab = s.tabs.get(tabId);
+        const machine = isDevScope(scope);
         if (tab) {
           tab.live = false;
-          tab.historyError = "This conversation is too large for this workspace runtime to load live. Showing the saved copy.";
+          tab.historyError = machine
+            ? "This conversation is too large for this machine to load live. Update TerminalX on that machine and try again."
+            : "This conversation is too large for this workspace runtime to load live. Showing the saved copy.";
           publish(s);
         }
-        void refreshFromCheckpoint(scope, tabId).catch(() => undefined);
+        if (!machine) void refreshFromCheckpoint(scope, tabId).catch(() => undefined);
       },
     });
   };
@@ -1366,6 +1405,10 @@ async function readClosedTab(scope: CloudAgentScope, sessionId: string, tabId: s
     unsubscribe = null;
   };
   const stop = await client.subscribeSession(sessionId, tabId, (event) => { if (!done) events.push(event as AgentEvent); }, {
+    onEvents: (batch) => {
+      if (done) return;
+      for (const event of batch) events.push(event as AgentEvent);
+    },
     onReplayed: () => {
       if (done) return;
       done = true;

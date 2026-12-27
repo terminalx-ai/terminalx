@@ -85,7 +85,7 @@ async fn another_computer_sets_only_some_agents_to_work_on_a_machines_tickets() 
 
     let report = call(&m.rpc, &peer, "automations.readiness", json!({ "input": of("opencode", false) })).await.unwrap();
     assert_eq!((&report["readiness"]["ready"], ticket_agent(&report)), (&json!(false), Some(json!("missing"))));
-    for harness in ["claude", "codex", "gemini"] {
+    for harness in ["claude", "codex", "gemini", "antigravity"] {
         let report = call(&m.rpc, &peer, "automations.readiness", json!({ "input": of(harness, false) })).await.unwrap();
         assert_eq!((&report["readiness"]["ready"], ticket_agent(&report)), (&json!(true), None), "{harness}");
     }
@@ -113,7 +113,7 @@ async fn another_computer_sets_only_some_agents_to_work_on_a_machines_tickets() 
     own.as_object_mut().unwrap().remove("projectId");
     own["projectPath"] = json!(path);
     let here = crate::automations::readiness::report(&crate::automations::readiness::Need::of(&serde_json::from_value(own).unwrap()));
-    assert!(!here.ready && here.missing().contains("Claude Code, Codex and Gemini"), "{}", here.missing());
+    assert!(!here.ready && here.missing().contains("Claude Code, Codex, Gemini and Antigravity"), "{}", here.missing());
 }
 
 #[tokio::test(flavor = "multi_thread")]

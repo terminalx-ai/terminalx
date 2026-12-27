@@ -44,9 +44,9 @@ export function ticketAgentLimits(names: readonly string[]): string | null {
   return names.length === 1 ? `${names[0]} asks before it commits, so it cannot finish a ticket alone.` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} ask before they commit, so they cannot finish a ticket alone.`;
 }
 
-/** The mode tickets start in, and the only other one that can bring a ticket to a pull request at all. */
-export const TICKET_MODE = "auto";
-export const TICKET_MODES = [TICKET_MODE, "acceptEdits"];
+/** The mode tickets start in, and the other modes that can bring a ticket to a pull request. */
+export const TICKET_MODE = "bypassPermissions";
+export const TICKET_MODES = [TICKET_MODE, "auto", "acceptEdits"];
 export const ACCEPT_EDITS_WARNING = "The agent asks before it runs commands, so most tickets will stop and wait for you.";
 
 /** Who may start a run, in the one sentence beside the label. */

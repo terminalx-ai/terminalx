@@ -1747,7 +1747,8 @@ describe("S4 & S5: paginated long chats, older-VM fallback, and late events", ()
     n = 0;
     reads = 0;
     drops = 0;
-    limit = 4 * 1024 * 1024;
+    // Hosted relay WebSocket payload limit (1 MiB, after E2EE + base64).
+    limit = 1024 * 1024;
     autoReconnect = true;
     supportsPagination = true;
     transport = {
@@ -1878,6 +1879,28 @@ describe("S4 & S5: paginated long chats, older-VM fallback, and late events", ()
     const current = getCloudAgents(scope).tabs[0];
     expect(current.live).toBe(false);
     expect(current.historyError).toBeTruthy();
+    stop();
+    vm.client.close();
+  });
+
+  it("S4 fallback: paired machine oversized drop sets a machine-specific historyError without reading checkpoints", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const machineScope = { organizationId: "", workspaceId: "m-1" };
+    const vm = new SimulatedVm();
+    vm.supportsPagination = false;
+    vm.client = new RealClient(vm.transport as never);
+    for (let i = 1; i <= 400; i++) vm.log.push(ev(i, { type: "assistant_text", text: "x".repeat(8_300) }));
+    applyLiveTabs(machineScope, [tabInfo({ lastSeq: 400 })]);
+    vm.connect();
+    const stop = await followCloudAgentTab(machineScope, "t-1", vm.client);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vm.drops).toBe(2);
+    expect(vm.reads).toBe(2);
+    const current = getCloudAgents(machineScope).tabs[0];
+    expect(current.live).toBe(false);
+    expect(current.historyError).toMatch(/machine/i);
+    expect(current.historyError).not.toMatch(/saved copy/i);
+    expect(backend.calls.filter((c) => c.cmd === "cloud_agent_checkpoint")).toHaveLength(0);
     stop();
     vm.client.close();
   });

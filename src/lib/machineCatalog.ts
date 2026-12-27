@@ -1,5 +1,8 @@
 import { useMemo, useSyncExternalStore } from "react";
-import type { AgentTabInfo, MachineProject, RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import { remoteLayoutKey } from "@/lib/sessionTabs";
+import { NO_LAYOUT, saveTabLayout } from "@/lib/tabLayouts";
+import type { SessionDeletion } from "@/lib/worktreeConfirm";
+import type { AgentTabInfo, MachineProject, RuntimeIssueRef, RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import { applyLiveTabs, getCloudAgents, subscribeAllCloudAgents, useCloudAgents, watchLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
 import type { CloudAgentScope } from "@/lib/cloudAgentApi";
@@ -447,16 +450,72 @@ export function liveMachineClient(machineId: string): WorkspaceRpcClient | null 
  * The answer and the `session.sessions` that follows update the row. Refused
  * while the machine is not connected.
  */
-export async function updateMachineSession(key: string, patch: RuntimeSessionPatch): Promise<void> {
+export function updateMachineSession(key: string, patch: RuntimeSessionPatch): Promise<void> {
+  return changeMachineSession(key, (client, sessionId) => client.updateSession(sessionId, patch));
+}
+
+/** Link a machine session to a tracker's issue, or with `null` take the link away (`session/7`). The machine keeps it with the session. */
+export function linkMachineSessionIssue(key: string, issue: RuntimeIssueRef | null): Promise<void> {
+  return changeMachineSession(key, (client, sessionId) => {
+    if (!client.hasCapability("session/7")) throw new Error("Update TerminalX on that machine to link issues.");
+    return issue ? client.linkSessionIssue(sessionId, issue) : client.unlinkSessionIssue(sessionId);
+  });
+}
+
+/**
+ * `session.update`, `session.linkIssue` and `session.unlinkIssue` return the
+ * stored session without the machine wire fields (`projectId`, `fileRoot`,
+ * `fileRepository`, `rowStatus`, per-tab `accountLabel`) that `session.list`
+ * and `session.sessions` attach. Keep them from what was known until the next
+ * list arrives so the row does not vanish or churn Files and Changes meanwhile.
+ */
+function keepMachineWireFields(updated: RuntimeSession, previous: RuntimeSession): RuntimeSession {
+  const merged = keepMessageTime(updated, previous);
+  const previousTabs = previous.tabs.length ? new Map(previous.tabs.map((tab) => [tab.id, tab])) : null;
+  const tabs = previousTabs
+    ? merged.tabs.map((tab) => {
+        if (tab.accountLabel !== undefined) return tab;
+        const old = previousTabs.get(tab.id);
+        return old?.accountLabel !== undefined ? { ...tab, accountLabel: old.accountLabel } : tab;
+      })
+    : merged.tabs;
+  return {
+    ...merged,
+    ...(merged.projectId === undefined && previous.projectId !== undefined ? { projectId: previous.projectId } : {}),
+    ...(merged.fileRoot === undefined && previous.fileRoot !== undefined ? { fileRoot: previous.fileRoot } : {}),
+    ...(merged.fileRepository === undefined && previous.fileRepository !== undefined ? { fileRepository: previous.fileRepository } : {}),
+    ...(merged.rowStatus === undefined && previous.rowStatus !== undefined ? { rowStatus: previous.rowStatus } : {}),
+    tabs,
+  };
+}
+
+async function changeMachineSession(key: string, change: (client: WorkspaceRpcClient, sessionId: string) => Promise<RuntimeSession>): Promise<void> {
   const parsed = parseMachineKey(key);
   if (!parsed?.sessionId) throw new Error("not a machine session");
   const client = liveMachineClient(parsed.machineId);
   if (!client) throw new Error("The machine is not connected");
-  const updated = await client.updateSession(parsed.sessionId, patch);
+  const updated = await change(client, parsed.sessionId);
   const entry = state.machines[parsed.machineId];
   if (entry && isSession(updated)) {
-    setEntry(parsed.machineId, { sessions: entry.sessions.map((session) => (session.id === updated.id ? keepMessageTime(updated, session) : session)) });
+    setEntry(parsed.machineId, { sessions: entry.sessions.map((session) => (session.id === updated.id ? keepMachineWireFields(updated, session) : session)) });
   }
+}
+
+/**
+ * Delete a session and its transcripts on the machine. Its worktree goes with
+ * it only when no other session runs there, and, when it is not clean and
+ * merged, only with `confirmedUnsafe`: without it the machine refuses and says
+ * what would be lost.
+ */
+export async function deleteMachineSession(row: Pick<MachineSessionRow, "machineId" | "projectId" | "sessionId" | "worktreeName">, options: { confirmedUnsafe?: boolean } = {}): Promise<SessionDeletion> {
+  const client = liveMachineClient(row.machineId);
+  if (!client) throw new Error("The machine is not connected");
+  const result = await client.deleteSession(row.sessionId, { removeWorktree: !!row.worktreeName, confirmedUnsafe: options.confirmedUnsafe });
+  const deleted = result.deleted?.length ? result.deleted : [row.sessionId];
+  // What this window arranged of each deleted session's tabs goes with it. All that go share the worktree, so the project.
+  for (const sessionId of deleted) saveTabLayout(remoteLayoutKey(machineSessionKey(row.machineId, row.projectId, sessionId)), NO_LAYOUT);
+  forgetMachineSessions(row.machineId, deleted);
+  return { keptBranch: result.keptBranch, worktreeKept: result.worktreeKept };
 }
 
 /**

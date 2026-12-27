@@ -744,6 +744,12 @@ export function agentPtyServed(workspaceKey: string, served: boolean | null): bo
  */
 const followUpsSeen = new Map<string, boolean>();
 const followUpsV2Seen = new Map<string, boolean>();
+/**
+ * Active `openTab` retry callbacks keyed by client, then `${backendKey}\0${tabId}`,
+ * so rebuilding a `cloudSessionBackend` wrapper on the same live client (while
+ * `backend.key` and `backend.generation` stay unchanged) never loses Retry.
+ */
+const clientOpenRetries = new WeakMap<WorkspaceRpcClient, Map<string, () => void>>();
 
 /** The mailbox kind that changes a held follow-up. */
 const FOLLOW_UP_KIND = "follow-up";
@@ -1009,7 +1015,18 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     });
     return entry;
   };
-  const openRetries = new Map<string, () => void>();
+  let openRetries: Map<string, () => void>;
+  if (client) {
+    let existing = clientOpenRetries.get(client);
+    if (!existing) {
+      existing = new Map();
+      clientOpenRetries.set(client, existing);
+    }
+    openRetries = existing;
+  } else {
+    openRetries = new Map<string, () => void>();
+  }
+  const retryKey = (tabId: string) => `${ctx.key}\0${tabId}`;
   const readOutbox = () => (typeof ctx.outbox === "function" ? ctx.outbox() : ctx.outbox);
   let lastOutboxRef: OutboxEntry[] | null = null;
   let outboxByTab = new Map<string, OutboxEntry[]>();
@@ -1046,8 +1063,9 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     modelClient: asleep ? null : client,
     historyError: (tabId) => ctx.historyError?.(tabId) ?? null,
     retryLoad: async (tabId) => {
+      client?.resetSessionOversized?.(ctx.sessionId, tabId);
       setCloudTabHistoryError(scope, tabId, null);
-      const retry = openRetries.get(tabId);
+      const retry = openRetries.get(retryKey(tabId));
       if (retry) {
         retry();
         return;
@@ -1086,11 +1104,12 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
         stop = null;
         start();
       };
-      openRetries.set(tabId, retry);
+      const k = retryKey(tabId);
+      openRetries.set(k, retry);
       start();
       return () => {
         cancelled = true;
-        if (openRetries.get(tabId) === retry) openRetries.delete(tabId);
+        if (openRetries.get(k) === retry) openRetries.delete(k);
         stop?.();
         setViewing(scope, tabId, false);
       };

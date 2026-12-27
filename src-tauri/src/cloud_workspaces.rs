@@ -2732,9 +2732,8 @@ pub struct CloudScheduleCreateInput {
     pub max_run_minutes: u32,
 }
 
-/// The modes a schedule may start its agent in: every launch mode but
-/// bypass permissions, since nobody watches a scheduled run.
-const SCHEDULE_MODES: [&str; 4] = ["plan", "manual", "auto", "acceptEdits"];
+/// The modes a schedule may start its agent in.
+const SCHEDULE_MODES: [&str; 5] = ["plan", "manual", "auto", "acceptEdits", "bypassPermissions"];
 const SCHEDULE_PRESETS: [&str; 4] = ["hourly", "daily", "weekdays", "weekly"];
 const SCHEDULE_WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const SCHEDULE_NAME_CHARS: usize = 80;
@@ -3157,6 +3156,7 @@ pub(crate) enum RequestRisk {
 struct Client {
     base: Url,
     agent: ureq::Agent,
+    account: Arc<AccountManager>,
 }
 
 impl Client {
@@ -3168,19 +3168,47 @@ impl Client {
             .build()
     }
 
-    fn production() -> Self {
+    fn production(account: Arc<AccountManager>) -> Self {
         Self {
             base: Url::parse(&crate::account::api_base_url()).expect("valid account service URL"),
             agent: Self::build_agent(REQUEST_TIMEOUT),
+            account,
         }
     }
 
     #[cfg(test)]
-    fn for_test(base: &str, timeout: Duration) -> Self {
+    fn for_test(account: Arc<AccountManager>, base: &str, timeout: Duration) -> Self {
         Self {
             base: Url::parse(base).unwrap(),
             agent: Self::build_agent(timeout),
+            account,
         }
+    }
+
+    /// Nothing is sent with a token the server refused: it would be refused
+    /// again, as often as a list asks. The answer is the server's own.
+    fn ensure_not_refused(&self, context: &AccountContext) -> Result<(), CloudWorkspaceClientError> {
+        if !self.account.is_refused(&context.access_token) { return Ok(()); }
+        Err(CloudWorkspaceClientError { status: Some(401), ..CloudWorkspaceClientError::local("invalid_access_token", false) })
+    }
+
+    fn note_refusal(&self, context: &AccountContext, error: &CloudWorkspaceClientError) {
+        if error.status == Some(401) && error.code == "invalid_access_token" {
+            self.account.note_refused(&context.access_token);
+        }
+    }
+
+    /// The server's refusal of a call, which the account hears of when it was the session that was refused.
+    fn refusal(&self, context: &AccountContext, status: u16, response: ureq::Response, risk: RequestRisk) -> CloudWorkspaceClientError {
+        let error = http_error(status, response, risk);
+        self.note_refusal(context, &error);
+        error
+    }
+
+    fn bedrock_refusal(&self, context: &AccountContext, status: u16, response: ureq::Response) -> BedrockConnectError {
+        let failure = bedrock_http_error(status, response);
+        self.note_refusal(context, &failure.error);
+        failure
     }
 
     fn normalize_schedule(
@@ -3296,7 +3324,7 @@ impl Client {
 
     #[allow(clippy::too_many_arguments)]
     fn send_url<T: DeserializeOwned>(&self, method: &str, context: &AccountContext, url: Url, body: Option<RequestBody>, idempotency_key: Option<&str>, risk: RequestRisk, limit: u64) -> Result<T, CloudWorkspaceClientError> {
-        let mut request = self.authorized_request(method, context, &url);
+        let mut request = self.authorized_request(method, context, &url)?;
         if let Some(key) = idempotency_key {
             request = request.set("Idempotency-Key", key);
         }
@@ -3308,7 +3336,7 @@ impl Client {
         };
         match response {
             Ok(response) => decode_response(response, risk, limit),
-            Err(ureq::Error::Status(status, response)) => Err(http_error(status, response, risk)),
+            Err(ureq::Error::Status(status, response)) => Err(self.refusal(context, status, response, risk)),
             Err(ureq::Error::Transport(_)) => Err(transport_error(risk)),
         }
     }
@@ -3318,15 +3346,16 @@ impl Client {
         Ok(url)
     }
 
-    fn authorized_request(&self, method: &str, context: &AccountContext, url: &Url) -> ureq::Request {
-        self.agent
+    fn authorized_request(&self, method: &str, context: &AccountContext, url: &Url) -> Result<ureq::Request, CloudWorkspaceClientError> {
+        self.ensure_not_refused(context)?;
+        Ok(self.agent
             .request(method, url.as_str())
             .set("authorization", &format!("Bearer {}", context.access_token))
             .set("content-type", "application/json")
             .set("X-TerminalX-Cloud-Workspace-Contract", CONTRACT)
             .set("X-TerminalX-Cloud-Workspace-Providers", SUPPORTED_PROVIDERS)
             .set("X-TerminalX-Cloud-Workspace-Idle-Options", "never-v1")
-            .set("X-TerminalX-Cloud-Workspace-Lifecycle", LIFECYCLE)
+            .set("X-TerminalX-Cloud-Workspace-Lifecycle", LIFECYCLE))
     }
 
 }
@@ -3341,6 +3370,7 @@ impl Client {
     /// server's 304: nothing changed since `cursor`.
     fn catalog_feed(&self, context: &AccountContext, cursor: Option<&str>, presence: bool) -> Result<Option<CloudCatalogBody>, CloudWorkspaceClientError> {
         let risk = RequestRisk::Read;
+        self.ensure_not_refused(context)?;
         let mut url = self.base.clone();
         url.path_segments_mut()
             .map_err(|_| CloudWorkspaceClientError::local("cloud_workspace_client_invalid", false))?
@@ -3361,7 +3391,7 @@ impl Client {
             Ok(response) if response.status() == 200 => decode_response(response, risk, CATALOG_RESPONSE_LIMIT_BYTES).map(Some),
             // Redirects are off: any other answer is not this API's.
             Ok(_) => Err(invalid_response()),
-            Err(ureq::Error::Status(status, response)) => Err(http_error(status, response, risk)),
+            Err(ureq::Error::Status(status, response)) => Err(self.refusal(context, status, response, risk)),
             Err(ureq::Error::Transport(_)) => Err(transport_error(risk)),
         }
     }
@@ -3444,8 +3474,8 @@ impl CloudWorkspaceService {
     pub fn new(account: Arc<AccountManager>) -> Self {
         Self {
             pending_link: crate::desktop_links::PendingWorkspaceLink::default(),
+            client: Client::production(account.clone()),
             account,
-            client: Client::production(),
             #[cfg(test)]
             force_phase2_for_test: false,
         }
@@ -3455,8 +3485,8 @@ impl CloudWorkspaceService {
     fn for_test(account: Arc<AccountManager>, base: &str, timeout: Duration) -> Self {
         Self {
             pending_link: crate::desktop_links::PendingWorkspaceLink::default(),
+            client: Client::for_test(account.clone(), base, timeout),
             account,
-            client: Client::for_test(base, timeout),
             force_phase2_for_test: false,
         }
     }
@@ -3542,11 +3572,11 @@ impl CloudWorkspaceService {
         self.inbox_account(RequestRisk::Read, |client, context| {
             let mut url = client.inbox_url(&["stream"])?;
             url.query_pairs_mut().append_pair("after", after).append_pair("presence", "1").append_pair("mentions", "1").append_pair("nudges", "1");
-            let mut request = client.authorized_request("GET", context, &url).set("accept", "text/event-stream");
+            let mut request = client.authorized_request("GET", context, &url)?.set("accept", "text/event-stream");
             if let Some(id) = last_event_id { request = request.set("Last-Event-ID", id); }
             let response = match request.call() {
                 Ok(response) => response,
-                Err(ureq::Error::Status(status, response)) => return Err(http_error(status, response, RequestRisk::Read)),
+                Err(ureq::Error::Status(status, response)) => return Err(client.refusal(context, status, response, RequestRisk::Read)),
                 Err(_) => return Err(transport_error(RequestRisk::Read)),
             };
             if !response.header("content-type").is_some_and(|value| value.starts_with("text/event-stream")) { return Err(post_send_error(RequestRisk::Read)); }
@@ -4488,6 +4518,8 @@ impl CloudWorkspaceService {
         if !self.account.is_current_in(&authorization.context, authorization.access) {
             return Err(context_changed_error(RequestRisk::Mutation).into());
         }
+        // Fail closed before serializing or sending Bedrock credentials with a refused bearer token.
+        self.client.ensure_not_refused(&authorization.context)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Document<'a> {
@@ -4521,10 +4553,10 @@ impl CloudWorkspaceService {
         ));
         drop(escaped);
         let url = self.client.organization_url(&authorization.context, &["cloud-workspace-credentials", AgentLoginProvider::Claude.as_str()])?;
-        let request = self.client.authorized_request("PUT", &authorization.context, &url);
+        let request = self.client.authorized_request("PUT", &authorization.context, &url)?;
         let login: AgentLogin = match request.send_string(&body) {
             Ok(response) => decode_response(response, RequestRisk::Mutation, RESPONSE_LIMIT_BYTES)?,
-            Err(ureq::Error::Status(status, response)) => return Err(bedrock_http_error(status, response)),
+            Err(ureq::Error::Status(status, response)) => return Err(self.client.bedrock_refusal(&authorization.context, status, response)),
             Err(ureq::Error::Transport(_)) => return Err(transport_error(RequestRisk::Mutation).into()),
         };
         drop(body);
@@ -5663,8 +5695,8 @@ impl CloudWorkspaceService {
     }
 
     /// Make a scheduled task. It starts billed compute by itself, which the
-    /// person confirmed before this was called; the request says so. A mode
-    /// is always sent and is never bypass permissions.
+    /// person confirmed before this was called; the request says so. An explicit
+    /// mode from [`SCHEDULE_MODES`] is always sent.
     fn schedule_configuration(input: &CloudScheduleCreateInput) -> Result<Value, CloudWorkspaceClientError> {
         let invalid = |code: &str| Err(CloudWorkspaceClientError::local(code, false));
         let name = input.name.trim();
@@ -6021,6 +6053,16 @@ fn bounded_body_limited(
     Ok(bytes)
 }
 
+fn normalize_error_code(status: u16, code: String) -> String {
+    // Half the server's routes name a refused session `unauthorized`. `access_revoked`: the person's access to
+    // the organization ended, and the session with it; its renewal says which one.
+    if status == 401 && matches!(code.as_str(), "unauthorized" | "access_revoked") {
+        "invalid_access_token".into()
+    } else {
+        code
+    }
+}
+
 fn http_error(
     status: u16,
     response: ureq::Response,
@@ -6029,7 +6071,9 @@ fn http_error(
     let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
     let envelope = bounded_body(response, risk).ok().and_then(|body| serde_json::from_slice::<ErrorEnvelope>(&body).ok());
     let refused = envelope.as_ref().filter(|_| (400..500).contains(&status)).and_then(automation_refusal).map(Box::new);
-    let parsed_code = envelope.map(|envelope| envelope.error).filter(|code| known_error_code(code));
+    let parsed_code = envelope
+        .map(|envelope| normalize_error_code(status, envelope.error))
+        .filter(|code| known_error_code(code));
     if parsed_code.is_none() && matches!(risk, RequestRisk::Create) {
         return create_outcome_unknown();
     }
@@ -6086,7 +6130,11 @@ fn bedrock_http_error(status: u16, response: ureq::Response) -> BedrockConnectEr
     }
     let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
     let envelope = bounded_body(response, RequestRisk::Mutation).ok().and_then(|body| serde_json::from_slice::<Envelope>(&body).ok());
-    let code = envelope.as_ref().map(|envelope| envelope.error.clone()).filter(|code| known_error_code(code)).unwrap_or_else(|| "cloud_workspace_unavailable".into());
+    let code = envelope
+        .as_ref()
+        .map(|envelope| normalize_error_code(status, envelope.error.clone()))
+        .filter(|code| known_error_code(code))
+        .unwrap_or_else(|| "cloud_workspace_unavailable".into());
     let bedrock = envelope
         .and_then(|envelope| envelope.bedrock)
         .filter(|_| code == "cloud_agent_bedrock_test_failed")
@@ -7025,7 +7073,7 @@ mod tests {
         let (account, service) = phase2_service(&base);
         account.set_memberships_for_test(&["org-1"], false);
         let mut production = CloudWorkspaceService::new(account.clone());
-        production.client = Client::for_test(&base, Duration::from_millis(30));
+        production.client = Client::for_test(production.account.clone(), &base, Duration::from_millis(30));
         assert_eq!(production.workspace_mentions("org-1", "workspace-1", mention_body()).unwrap_err().code, "workspace_mentions_unavailable");
         let with = |key: &str, value: Value| { let mut body = mention_body(); body[key] = value; body };
         let without = |key: &str| { let mut body = mention_body(); body.as_object_mut().unwrap().remove(key); body };
@@ -7071,7 +7119,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (account, service) = phase2_service(&base);
         let mut production = CloudWorkspaceService::new(account.clone());
-        production.client = Client::for_test(&base, Duration::from_millis(30));
+        production.client = Client::for_test(production.account.clone(), &base, Duration::from_millis(30));
         assert!(!production.phase2_contracts_available());
         for action in ["put", "delete", "reassign"] {
             assert_eq!(following_call(&production, action, "org-1").unwrap_err().code, "workspace_following_unavailable");
@@ -7335,6 +7383,53 @@ mod tests {
         }
     }
 
+    /// 14 Dec: an app whose sign-in had ended asked for its lists about once a second for twenty minutes.
+    #[test]
+    fn a_refused_session_sends_nothing_more_until_it_is_renewed_or_ended() {
+        let list = r#"{"workspaces":[],"tombstones":[]}"#;
+        let refused = || response("401 Unauthorized", r#"{"error":"invalid_access_token"}"#, "");
+        let (base, requests) = serve_each(vec![refused(), response("200 OK", list, ""), refused()]);
+        let (account, service) = test_service(&base);
+        let asked = account.renew_with_for_test(&["second"]);
+        for _ in 0..5 {
+            for error in [service.workspaces(None).unwrap_err(), service.selected_repositories(None).unwrap_err()] {
+                assert_eq!((error.code.as_str(), error.status, error.retryable), ("invalid_access_token", Some(401), false));
+            }
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "not yet due");
+        // Renewed, it goes on with the new token.
+        account.renewal_due_for_test();
+        service.workspaces(None).unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The new one is refused too, and its renewal for good: signed out, and nothing is asked.
+        assert_eq!(service.workspaces(None).unwrap_err().code, "invalid_access_token");
+        account.renewal_due_for_test();
+        for _ in 0..5 { assert_eq!(service.workspaces(None).unwrap_err().code, "account_signed_out"); }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 3, "ten asks and five more, three of them sent");
+        assert!(requests[1].contains("second") && requests[2].contains("second"), "{requests:?}");
+    }
+
+    #[test]
+    fn only_the_accounts_own_refusal_counts_as_one() {
+        for (status, body, refused) in [
+            ("401 Unauthorized", r#"{"error":"invalid_access_token"}"#, true),
+            ("401 Unauthorized", r#"{"error":"unauthorized"}"#, true),
+            ("401 Unauthorized", r#"{"error":"access_revoked","reason":"member_removed","organizationName":"Acme"}"#, true),
+            ("401 Unauthorized", "<html>proxy</html>", false),
+            ("403 Forbidden", r#"{"error":"invalid_access_token"}"#, false),
+            ("503 Service Unavailable", r#"{"error":"cloud_provider_unavailable"}"#, false),
+        ] {
+            let (base, requests) = serve_each(vec![response(status, body, "")]);
+            let (account, service) = test_service(&base);
+            let error = service.workspaces(None).unwrap_err();
+            if refused { assert_eq!(error.code, "invalid_access_token"); }
+            assert_eq!(account.is_refused(&context().access_token), refused, "{status} {body}");
+            requests.join().unwrap();
+        }
+    }
+
     #[test]
     fn server_readiness_only_opens_its_target_route_and_a_refresh_can_close_it() {
         let answer = json!({"ttlSeconds": 45, "activeMembers": [], "workspaces": []});
@@ -7381,7 +7476,7 @@ mod tests {
         assert!(!production.phase2_contracts_available());
         // Route the actual production constructor to the listener, preserving
         // its activation state, so a hold regression would be observable.
-        production.client = Client::for_test(&format!("http://{}", listener.local_addr().unwrap()), Duration::from_millis(30));
+        production.client = Client::for_test(production.account.clone(), &format!("http://{}", listener.local_addr().unwrap()), Duration::from_millis(30));
         assert_eq!(production.presence_put("org-1", presence_put_body()).unwrap_err().code, "presence_unavailable");
         assert_eq!(production.presence_read("org-1", json!({"workspaceIds":[]})).unwrap_err().code, "presence_unavailable");
         assert!(!service.phase2_contracts_available());
@@ -7472,10 +7567,11 @@ mod tests {
             response("200 OK", &first.to_string(), ""),
             response("200 OK", &current.to_string(), ""),
             response("200 OK", r#"{"ttlSeconds":45,"activeMembers":[],"workspaces":[]}"#, ""),
-            response("401 Unauthorized", r#"{"error":"invalid_access_token"}"#, ""),
             response("403 Forbidden", r#"{"error":"active_organization_required"}"#, ""),
             response("404 Not Found", r#"{"error":"cloud_workspace_not_found"}"#, ""),
             response("503 Service Unavailable", r#"{"error":"presence_unavailable"}"#, ""),
+            // The last one: nothing is sent after it.
+            response("401 Unauthorized", r#"{"error":"invalid_access_token"}"#, ""),
         ]);
         let (_, mut service) = test_service(&base); service.force_phase2_for_test = true;
         let read = || service.presence_read("org-1", json!({"workspaceIds":["workspace-1"]}));
@@ -7487,7 +7583,7 @@ mod tests {
         assert!(owner.photo_url.is_none());
         let hidden = read().unwrap();
         assert!(hidden.workspaces.is_empty() && hidden.active_members.is_empty());
-        for code in ["invalid_access_token", "active_organization_required", "cloud_workspace_not_found", "presence_unavailable"] {
+        for code in ["active_organization_required", "cloud_workspace_not_found", "presence_unavailable", "invalid_access_token"] {
             assert_eq!(read().unwrap_err().code, code);
         }
         assert_eq!(requests.join().unwrap().len(), 7);
@@ -8393,7 +8489,7 @@ mod tests {
     fn sends_provider_contract_and_encodes_native_organization() {
         let body = r#"{"providers":[]}"#;
         let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
-        let client = Client::for_test(&base, Duration::from_secs(2));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_secs(2));
         let mut encoded_context = context();
         encoded_context.organization_id = "org/one".into();
         let _: CloudProviderSummaryResponse = client
@@ -8495,7 +8591,7 @@ mod tests {
     fn provider_disconnect_projects_safe_metadata_and_uses_existing_endpoint() {
         let body = r#"{"provider":"box","state":"attention-required","canManage":true,"credentialVersion":4,"providerAccount":"Original account","operationsBlocked":true,"disconnectDisposition":"destroy","resources":[],"credentialCiphertext":"must-not-cross","credential":"must-not-cross"}"#;
         let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
-        let client = Client::for_test(&base, Duration::from_secs(2));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_secs(2));
         let result: CloudProviderConnectionResponse = client.request(&context(), &["cloud-providers", "box", "disconnect"], None, Some(json!({"disposition": DisconnectDisposition::Destroy})), None, RequestRisk::Mutation).unwrap();
         let captured = request.join().unwrap();
         assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-1/cloud-providers/box/disconnect HTTP/1.1"));
@@ -8511,7 +8607,7 @@ mod tests {
     fn provider_creation_switch_and_recheck_use_their_endpoints_and_project_safe_metadata() {
         let summary = r#"{"id":"box","displayName":"Boat","availability":"disabled-for-create","canManage":true,"connection":null,"capabilities":{"suspend":true,"resume":true,"releaseDisposition":"archived","locationSelection":"automatic","sourceSelection":"optional","pricing":"provider-rate"},"credential":"must-not-cross"}"#;
         let (base, _, request) = serve_once(response("200 OK", summary, ""), Duration::ZERO);
-        let client = Client::for_test(&base, Duration::from_secs(2));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_secs(2));
         let result: CloudProviderSummary = client
             .request(&context(), &["cloud-providers", "box", "settings"], None, Some(json!({ "enabledForCreate": false, "configurationVersion": 1, "configuration": {} })), None, RequestRisk::Mutation)
             .unwrap();
@@ -8527,7 +8623,7 @@ mod tests {
 
         let body = r#"{"provider":"box","state":"connected","canManage":true,"credentialVersion":4,"lastValidatedAt":1790000000000,"credential":"must-not-cross"}"#;
         let (base, _, request) = serve_once(response("200 OK", body, ""), Duration::ZERO);
-        let client = Client::for_test(&base, Duration::from_secs(2));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_secs(2));
         let result: CloudProviderConnectionResponse = client.request(&context(), &["cloud-providers", "box", "revalidate"], None, Some(json!({})), None, RequestRisk::Mutation).unwrap();
         let captured = request.join().unwrap();
         assert!(captured.text.starts_with("POST /v1/desktop/orgs/org-1/cloud-providers/box/revalidate HTTP/1.1"));
@@ -9069,6 +9165,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bedrock_login_tracks_session_refusals_and_sends_no_secret_with_a_refused_token() {
+        let keys = BedrockSettings {
+            auth: BedrockAuth::AwsKeys,
+            region: "eu-central-1".into(),
+            model: "eu.anthropic.claude-opus-5-5".into(),
+            access_key_id: Some("AKIAFAKEFAKEFAKE0000".into()),
+        };
+        for body in [
+            r#"{"error":"invalid_access_token"}"#,
+            r#"{"error":"unauthorized"}"#,
+            r#"{"error":"access_revoked","reason":"member_removed","organizationName":"Acme"}"#,
+        ] {
+            let (base, requests) = serve_each(vec![response("401 Unauthorized", body, "")]);
+            let (account, service) = test_service(&base);
+            let ctx = context();
+            let first = service.save_bedrock_login(
+                AgentLoginAuthorization::for_test(ctx.clone(), None),
+                &keys,
+                zeroize::Zeroizing::new("fake/secret+access+key0".to_string()),
+            ).unwrap_err();
+            assert_eq!((first.error.code.as_str(), first.error.status, first.bedrock), ("invalid_access_token", Some(401), None));
+            assert!(account.is_refused(&ctx.access_token), "{body}");
+
+            // A second attempt with the refused token fails closed locally without transmitting the secret.
+            let second = service.save_bedrock_login(
+                AgentLoginAuthorization::for_test(ctx.clone(), None),
+                &keys,
+                zeroize::Zeroizing::new("must-never-leave-host!".to_string()),
+            ).unwrap_err();
+            assert_eq!((second.error.code.as_str(), second.error.status, second.error.retryable, second.bedrock), ("invalid_access_token", Some(401), false, None));
+            let sent = requests.join().unwrap();
+            assert_eq!(sent.len(), 1, "only the first request should have been sent for {body}");
+            assert!(!sent[0].contains("must-never-leave-host!"));
+        }
+    }
+
+    #[test]
     fn bedrock_settings_take_only_the_shapes_the_service_accepts() {
         let api = |region: &str, model: &str| BedrockSettings { auth: BedrockAuth::ApiKey, region: region.into(), model: model.into(), access_key_id: None };
         assert!(api("eu-central-1", "eu.anthropic.claude-opus-5-5").valid());
@@ -9567,7 +9700,7 @@ mod tests {
         destination.set_nonblocking(true).unwrap();
         let redirect = format!("HTTP/1.1 302 Found\r\nLocation: http://{}/capture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", destination.local_addr().unwrap());
         let (base, _, first) = serve_once(redirect, Duration::ZERO);
-        let client = Client::for_test(&base, Duration::from_millis(200));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_millis(200));
         let error = client
             .request::<CloudProviderSummaryResponse>(
                 &context(),
@@ -9593,7 +9726,7 @@ mod tests {
             response("429 Too Many Requests", body, "Retry-After: 99999\r\n"),
             Duration::ZERO,
         );
-        let client = Client::for_test(&base, Duration::from_secs(2));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_secs(2));
         let error = client
             .request::<CloudProviderSummaryResponse>(
                 &context(),
@@ -9667,7 +9800,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let client = Client::for_test(&base, Duration::from_millis(50));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_millis(50));
         let error = client
             .request::<CloudWorkspaceSnapshot>(
                 &context(),
@@ -9740,7 +9873,7 @@ mod tests {
             };
             let (base, _, request) =
                 serve_once(response("200 OK", &body, ""), Duration::from_millis(100));
-            let client = Client::for_test(&base, Duration::from_millis(20));
+            let client = Client::for_test(Arc::default(), &base, Duration::from_millis(20));
             let error = client
                 .request::<CloudProviderSummaryResponse>(
                     &context(),
@@ -9798,7 +9931,7 @@ mod tests {
     fn rejects_oversized_and_cross_organization_responses() {
         let oversized = "x".repeat(RESPONSE_LIMIT_BYTES as usize + 1);
         let (base, _, request) = serve_once(response("200 OK", &oversized, ""), Duration::ZERO);
-        let client = Client::for_test(&base, Duration::from_secs(2));
+        let client = Client::for_test(Arc::default(), &base, Duration::from_secs(2));
         let error = client
             .request::<CloudProviderSummaryResponse>(
                 &context(),
@@ -11808,7 +11941,10 @@ mod tests {
         invalid(|i| i.github_trigger.as_mut().unwrap().filters[0].value = " ".into());
         invalid(|i| i.github_trigger.as_mut().unwrap().filters[0].value = "x".repeat(256));
         invalid(|i| i.github_trigger.as_mut().unwrap().filters[0].value = "a\nb".into());
-        invalid(|i| i.mode = "bypassPermissions".into());
+        invalid(|i| i.mode = "yolo".into());
+        let mut bypass = automation_input(None);
+        bypass.mode = "bypassPermissions".into();
+        assert_eq!(CloudWorkspaceService::schedule_configuration(&bypass).unwrap()["mode"], "bypassPermissions");
         // Serde rejects unknown nested keys and non-boolean fork opt-in.
         for extra in [json!({"allowForkPullRequests": "true"}), json!({"webhook": true})] {
             let mut g = automation_github();
@@ -12173,7 +12309,10 @@ mod tests {
         assert_eq!(refused(|input| input.ticket_limits = None), "cloud_workspace_request_invalid");
         assert_eq!(refused(|input| input.autopilot = Some(json!("verified"))), "cloud_workspace_request_invalid");
         assert_eq!(refused(|input| input.workspace_mode = Some("existing".into())), "cloud_workspace_request_invalid");
-        assert_eq!(refused(|input| input.mode = "bypassPermissions".into()), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.mode = "yolo".into()), "cloud_workspace_request_invalid");
+        let mut bypass_ticket = ticket_input();
+        bypass_ticket.mode = "bypassPermissions".into();
+        assert_eq!(CloudWorkspaceService::schedule_configuration(&bypass_ticket).unwrap()["mode"], "bypassPermissions");
         // A pull request event carries no ticket settings, and a new automation takes no event this build does not know.
         assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().event = "opened".into()), "cloud_workspace_request_invalid");
         assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().event = "issueAssigned".into()), "cloud_workspace_request_invalid");
@@ -12471,8 +12610,11 @@ mod tests {
             edit(&mut input);
             service.schedule_create(None, &input).unwrap_err().code
         };
-        // Nobody watches a scheduled run: never bypass permissions, never no mode.
-        assert_eq!(change(|input| input.mode = "bypassPermissions".into()), "cloud_workspace_request_invalid");
+        // Every scheduled run requires a valid explicit mode.
+        assert_eq!(change(|input| input.mode = "yolo".into()), "cloud_workspace_request_invalid");
+        let mut bypass_schedule = schedule_input();
+        bypass_schedule.mode = "bypassPermissions".into();
+        assert_eq!(CloudWorkspaceService::schedule_configuration(&bypass_schedule).unwrap()["mode"], "bypassPermissions");
         // A model the server would refuse (it takes no space) is not sent.
         assert_eq!(change(|input| input.model = Some("opus 4".into())), "cloud_workspace_request_invalid");
         assert_eq!(change(|input| input.mode = String::new()), "cloud_workspace_request_invalid");
@@ -12648,7 +12790,7 @@ mod tests {
                 stream.write_all(resp.as_bytes()).unwrap();
             }
         });
-        let client = Client::for_test(&format!("http://{addr}"), Duration::from_secs(3));
+        let client = Client::for_test(Arc::default(), &format!("http://{addr}"), Duration::from_secs(3));
         let ctx = context();
         let r1: Value = client.request(&ctx, &["workspaces"], None, None, None, RequestRisk::Read).unwrap();
         let r2: Value = client.request(&ctx, &["workspaces"], None, None, None, RequestRisk::Read).unwrap();

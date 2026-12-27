@@ -834,12 +834,29 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
       log.firstMessage = undefined;
     }
     if (committed.some((ev) => ev.payload.type === "turn_completed")) log.firstTurnStartedAt = undefined;
-    const byId = new Map(log.events.map((ev) => [ev.id, ev]));
-    for (const ev of committed) byId.set(ev.id, ev);
-    const savedSeqs = new Set([...byId.values()].filter((ev) => !transient(ev)).map((ev) => ev.seq));
-    log.events = [...byId.values()]
-      .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
-      .sort((a, b) => a.seq - b.seq);
+    // Fast path for monotonic append-only replay pages (the common case for
+    // paginated `session.subscribe`): avoid O(N log N) Map/Set/sort rebuilds.
+    const lastExistingSeq = log.events.length ? log.events[log.events.length - 1].seq : 0;
+    let fastAppend = true;
+    let prevSeq = lastExistingSeq;
+    for (let i = 0; i < committed.length; i++) {
+      const ev = committed[i];
+      if (ev.seq <= prevSeq || transient(ev)) {
+        fastAppend = false;
+        break;
+      }
+      prevSeq = ev.seq;
+    }
+    if (fastAppend) {
+      log.events = log.events.length ? log.events.concat(committed) : committed;
+    } else {
+      const byId = new Map(log.events.map((ev) => [ev.id, ev]));
+      for (const ev of committed) byId.set(ev.id, ev);
+      const savedSeqs = new Set([...byId.values()].filter((ev) => !transient(ev)).map((ev) => ev.seq));
+      log.events = [...byId.values()]
+        .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
+        .sort((a, b) => a.seq - b.seq);
+    }
     // Only admitted events can retire a send. A replay can include a transient
     // indicator whose sequence was reused by a saved event after a restart.
     for (let i = log.events.length - 1; i >= 0; i--) {

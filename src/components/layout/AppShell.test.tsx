@@ -133,7 +133,7 @@ vi.mock("@/lib/machineConnections", async (importOriginal) => ({
 const machineSessions = vi.hoisted(() => ({ update: vi.fn(async () => undefined), archiveLocal: vi.fn(async () => undefined) }));
 // The machine sessions' store is the views' business, not the shell's: kept out of these tests.
 vi.mock("@/lib/machineDashboard", () => ({}));
-vi.mock("@/lib/machineCatalog", () => ({ updateMachineSession: machineSessions.update }));
+vi.mock("@/lib/machineCatalog", () => ({ updateMachineSession: machineSessions.update, findMachineSession: () => null }));
 vi.mock("@/components/machines/MachineMain", () => ({ MachineMain: ({ machineKey }: { machineKey: string }) => <main data-testid="machine-main" data-key={machineKey} /> }));
 vi.mock("@/components/machines/MachineSessionHost", () => ({ MachineSessionHost: ({ sessionKey }: { sessionKey: string }) => <div data-testid="machine-session" data-key={sessionKey} /> }));
 vi.mock("@/components/session/CloudSessionHost", () => ({ CloudSessionHost: ({ sessionKey }: { sessionKey: string }) => <div data-testid="cloud-session" data-key={sessionKey} /> }));

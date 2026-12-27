@@ -19,7 +19,7 @@ export const AUTOMATION_REVIEW_PENDING_EVENT = "automation_review_pending" as co
  * from outside. The program decides by its own list (`AGENTS` in
  * `src-tauri/src/outside_work.rs`); a test compares the two.
  */
-export const AGENTS_HELD_TO_OWN_TOOLS: readonly string[] = ["claude", "codex", "gemini"];
+export const AGENTS_HELD_TO_OWN_TOOLS: readonly string[] = ["claude", "codex", "gemini", "antigravity"];
 
 /**
  * An automation of this computer that is on and starts nothing: it takes

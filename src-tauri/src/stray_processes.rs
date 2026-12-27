@@ -155,9 +155,9 @@ pub fn stop_in(dir: &Path) -> Vec<Stray> {
 /// workspace's sessions are stopped and before it is deleted.
 #[cfg(unix)]
 pub fn stop_in(dir: &Path) -> Vec<Stray> {
-    let table = processes();
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
+    let table = processes_for_uid(Some(uid));
     let (stop, left) = choose(dir, &table, std::process::id(), uid);
     let described = |pid: &u32, stopped: bool| Stray { pid: *pid, program: table.iter().find(|process| process.pid == *pid).map(program).unwrap_or_default().to_string(), stopped };
     let mut found: Vec<Stray> = stop.iter().map(|pid| described(pid, true)).chain(left.iter().map(|pid| described(pid, false))).collect();
@@ -183,7 +183,13 @@ pub fn stop_in(dir: &Path) -> Vec<Stray> {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(test), allow(dead_code))]
 fn processes() -> Vec<Process> {
+    processes_for_uid(None)
+}
+
+#[cfg(target_os = "linux")]
+fn processes_for_uid(filter_uid: Option<u32>) -> Vec<Process> {
     use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
     entries
@@ -191,12 +197,15 @@ fn processes() -> Vec<Process> {
         .filter_map(|entry| {
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
             let path = entry.path();
+            let uid = std::fs::metadata(&path).ok()?.uid();
+            if filter_uid.is_some_and(|only| uid != only) {
+                return None;
+            }
             let stat = std::fs::read_to_string(path.join("stat")).ok()?;
             // `pid (comm) state ppid pgrp session ...`: the name may hold spaces and parentheses.
             let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
             let ppid = fields.get(1)?.parse().ok()?;
             let leader = fields.get(3).and_then(|session| session.parse::<u32>().ok()).is_none_or(|session| session == pid);
-            let uid = std::fs::metadata(&path).ok()?.uid();
             let cwd = std::fs::read_link(path.join("cwd")).ok();
             Some(Process { pid, ppid, uid, leader, cwd, args: arguments(pid as libc::pid_t) })
         })
@@ -210,7 +219,13 @@ pub(crate) fn arguments(pid: libc::pid_t) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(not(test), allow(dead_code))]
 fn processes() -> Vec<Process> {
+    processes_for_uid(None)
+}
+
+#[cfg(target_os = "macos")]
+fn processes_for_uid(filter_uid: Option<u32>) -> Vec<Process> {
     use std::os::unix::ffi::OsStrExt;
     let width = std::mem::size_of::<libc::pid_t>();
     // SAFETY: with a null buffer the call only reports how many there are.
@@ -239,6 +254,10 @@ fn processes() -> Vec<Process> {
                 }
                 (info.pbi_ppid, info.pbi_uid)
             };
+            // Skip other users' processes before kernel vnode-path and sysctl queries.
+            if filter_uid.is_some_and(|only| uid != only) {
+                return None;
+            }
             // SAFETY: getsid only reads; an error (-1) is taken as a leader.
             let session = unsafe { libc::getsid(pid) };
             // SAFETY: as above; the path is NUL-terminated within the struct.
@@ -324,7 +343,7 @@ pub(crate) fn arguments(pid: u32) -> Vec<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn processes() -> Vec<Process> {
+fn processes_for_uid(_filter_uid: Option<u32>) -> Vec<Process> {
     Vec::new()
 }
 

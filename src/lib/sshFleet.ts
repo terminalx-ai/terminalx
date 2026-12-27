@@ -77,6 +77,17 @@ export interface DeployRemoteServeResult {
   message: string;
 }
 
+/** What the setup reports while no release for servers is signed yet. The same
+ *  code also comes with a look-up that failed or a signature that is wrong. */
+const NO_SIGNED_RELEASE = "no_signed_release:there is no signed TerminalX";
+
+/** The message of a setup as people read it. What is not known here is shown
+ *  as it came, so that nothing is hidden. */
+export function deployMessage(message: string): string {
+  if (!message.startsWith(NO_SIGNED_RELEASE)) return message;
+  return "TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.";
+}
+
 export type RouteKind = MachineRouteKind;
 
 export interface MachineRouteCandidate {
@@ -181,6 +192,50 @@ export interface ThreadHandoffPayload {
   git: GitTransferState;
   metadata: Record<string, string>;
   checksumSha256: string;
+}
+
+/** A server reached over SSH, as `server_look` and `server_bring_up` take it. */
+export interface ServerRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  configPath?: string | null;
+}
+
+/** What may be done with a server, and what stands in the way (`ssh_fleet::server_look::Way`). */
+export type ServerWay =
+  | { way: "nothing" }
+  | { way: "setUp" }
+  | { way: "handOver"; pid: number; from: string }
+  | { way: "restartNeeded"; pid: number; from: string | null }
+  | { way: "refused"; reason: "system" | "noVersion" | "noService" | "portTaken" }
+  | { way: "refused"; reason: "olderThanThere"; there: string; newest: string }
+  | { way: "refused"; reason: "noRoom"; freeKb: number }
+  | { way: "refused"; reason: "somebodyElses"; path: string };
+
+export interface ServerLooked {
+  look: { copies: { path: string; version: string | null; installed: "version" | "byTheApp" | "otherwise"; pid: number | null; current: boolean }[] };
+  way: ServerWay;
+  /** The signed version it would get. */
+  newest: string | null;
+  /** Why there is none, when the list could not be read or did not hold. */
+  noVersion: string | null;
+}
+
+export type ServerBroughtUp =
+  | { ended: "done"; version: string; said: string }
+  | { ended: "waits"; version: string; said: string }
+  | { ended: "notDone"; way: ServerWay }
+  | { ended: "failed"; why: string; left: "unchanged" | "back" | "stopping" | "nothingRuns" | "unknown" };
+
+/** Look at a server over SSH. Changes nothing there. */
+export function lookAtServer(server: ServerRequest): Promise<ServerLooked> {
+  return invoke<ServerLooked>("server_look", { server });
+}
+
+/** Bring the copy this app put on a server to the signed version. Without `stop` nothing is ended: it goes on as the new one, or answers `waits`. `stop` is the process a person agreed to stop. */
+export function bringServerUp(server: ServerRequest, stop: number | null): Promise<ServerBroughtUp> {
+  return invoke<ServerBroughtUp>("server_bring_up", { server, stop });
 }
 
 export interface SshHostKeyFingerprint {

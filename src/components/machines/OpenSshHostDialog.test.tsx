@@ -437,6 +437,30 @@ describe("OpenSshHostDialog", () => {
     expect(onManualPair).toHaveBeenCalledTimes(1);
   });
 
+  it("asks about an old copy before it opens the folders, and opens them after a Not now", async () => {
+    localStorage.clear();
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "adopted", binaryPath: "/home/ubuntu/.terminalx/bin/terminalx-serve-0.2.82" }),
+      tunnel: makeTunnel(),
+      machine: { ...PAIRED_DEV_BOX, ssh: { target: "gpu-box", remotePort: 6768 } },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    const known = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) =>
+      command === "server_look" ? { look: { copies: [] }, way: { way: "restartNeeded", pid: 7, from: "0.2.82" }, newest: "0.2.83", noVersion: null } : known(command, args),
+    );
+    mocks.workspaceConnection.mockResolvedValue({ client: makeFakeRpcClient() });
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    fireEvent.change(screen.getByPlaceholderText("user@host:port"), { target: { value: "root@203.0.113.10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const question = await screen.findByRole("group", { name: /^Bring .* up to date\?$/ });
+    expect(screen.queryByRole("dialog", { name: /folder|project/i })).toBeNull();
+    fireEvent.click(within(question).getByRole("button", { name: "Not now" }));
+    expect(await screen.findByRole("dialog", { name: /folder|project/i })).toBeTruthy();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "server_bring_up")).toBe(false);
+  });
+
   it("supports disconnecting an active tunnel cleanly", async () => {
     const onTunnelStopped = vi.fn();
     render(
@@ -532,6 +556,93 @@ describe("OpenSshHostDialog", () => {
     await waitFor(() =>
       expect(within(dialog).getByTestId("open-ssh-connect-status").getAttribute("data-connect-status")).toBe("adopted"),
     );
+  });
+
+  it("asks about a second legacy host after Not now was chosen for the first in the same dialog", async () => {
+    localStorage.clear();
+    const { resetOldCopiesForTests } = await import("@/lib/oldServerCopy");
+    resetOldCopiesForTests();
+    const lookedFor = (pid: number) => ({
+      look: { copies: [{ path: "/home/dev/.terminalx/bin/terminalx-serve-0.2.82", version: "0.2.82", installed: "byTheApp", pid, current: false }] },
+      way: { way: "restartNeeded", pid, from: "0.2.82" },
+      newest: "0.2.83",
+      noVersion: null,
+    });
+    connectAndPairHandler = (args) => {
+      const req = (args.request ?? {}) as { target?: string };
+      const target = req.target ?? "dev-box.internal";
+      const isSecond = target === "gpu-cluster-east";
+      return {
+        deploy: makeResult({ status: "adopted", target, binaryPath: "/home/dev/.terminalx/bin/terminalx-serve-0.2.82" }),
+        tunnel: makeTunnel({ target }),
+        machine: pairedMachine({
+          ...PAIRED_DEV_BOX,
+          machineId: isSecond ? "ssh-gpu-2" : "ssh-dev-1",
+          name: target,
+          ssh: { ...PAIRED_DEV_BOX.ssh!, target },
+        }),
+        fallbackToManualPair: false,
+        fallbackReason: null,
+      };
+    };
+    const baseInvoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === "server_look") {
+        const server = args.server as { target?: string };
+        return lookedFor(server?.target === "gpu-cluster-east" ? 444 : 333);
+      }
+      return baseInvoke(command, args);
+    });
+
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
+
+    // Host A: shows old copy prompt, user clicks Not now.
+    fireEvent.click(rows[0]);
+    expect(await within(dialog).findByText("dev-box.internal was set up by an earlier version of this app.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(within(dialog).queryByText("dev-box.internal was set up by an earlier version of this app.")).toBeNull());
+
+    // Host B in the same dialog: must still show its own old copy prompt.
+    fireEvent.click(rows[1]);
+    expect(await within(dialog).findByText("gpu-cluster-east was set up by an earlier version of this app.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Bring it up to date" })).toBeTruthy();
+    resetOldCopiesForTests();
+    localStorage.clear();
+  });
+
+  it.each([
+    [
+      "says that it cannot be set up or started again while no release for servers is signed",
+      "no_signed_release:there is no signed TerminalX for servers from 0.2.52 to 0.2.83",
+      "· TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.",
+    ],
+    [
+      "does not say so when the look-up failed",
+      "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+      "· no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+    ],
+    [
+      "shows a message it does not know whole",
+      "serve_exited:could not open the store: the disk is full and nothing could be written to it",
+      "· serve_exited:could not open the store: the disk is full and nothing could be written to it",
+    ],
+  ])("%s", async (_, message, shown) => {
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "error", healthOk: false, remotePid: null, message }),
+      tunnel: null,
+      machine: null,
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@203.0.113.10" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    const text = await within(dialog).findByText(shown);
+    expect(within(dialog).getByTestId("open-ssh-connect-status").getAttribute("data-connect-status")).toBe("error");
+    expect(text.className).not.toContain("truncate");
   });
 
   it("validates targets, always passes localPort: null on builders, and formats config paths", () => {

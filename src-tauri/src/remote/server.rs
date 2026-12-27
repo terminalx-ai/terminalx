@@ -95,10 +95,262 @@ pub const MAX_QUEUED_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_BUFFERED_SESSION_EVENTS: usize = 1024;
 const MAX_BUFFERED_SESSION_BYTES: usize = MAX_QUEUED_OUTPUT;
 /// Maximum JSON replay bytes per `session.subscribe` page when the client requests pagination.
-/// Base64 expansion (~4/3) keeps the wire frame well below the 4 MB WebSocket cap.
-const MAX_SESSION_REPLAY_PAGE_BYTES: usize = 1_500_000;
+/// The hosted relay enforces a 1 MiB WebSocket frame limit; after E2EE sealing (+82 B) and
+/// base64 expansion (~4/3), 512 KiB of JSON encodes to ~683 KiB on the wire.
+const MAX_SESSION_REPLAY_PAGE_BYTES: usize = 512 * 1024;
+/// Maximum serialized JSON bytes for a single event sent over `session.subscribe` or
+/// `session.event`, leaving room for the RPC envelope, E2EE header, and base64 overhead
+/// inside the relay's 1 MiB frame cap.
+const MAX_SESSION_EVENT_WIRE_BYTES: usize = MAX_SESSION_REPLAY_PAGE_BYTES - 1024;
 /// Bounded window of delivered live seq numbers per subscription for out-of-order dedupe.
 const MAX_SENT_LIVE_SEQS: usize = 2048;
+
+fn shrink_opt_text(field: &mut Option<String>, max: usize) {
+    if let Some(text) = field.take() {
+        *field = Some(bounded_text(text, max).0);
+    }
+}
+
+/// Keep images whose cumulative serialized JSON fits within `max_total`,
+/// preferring non-inline path references over large `data:` URLs.
+fn bound_images(images: &mut Vec<crate::events::ImageRef>, max_total: usize) {
+    if images.is_empty() {
+        return;
+    }
+    let single_data_cap = (max_total / 2).min(64 * 1024);
+    images.retain(|img| !(img.url.starts_with("data:") && img.url.len() > single_data_cap));
+    let mut used = 0usize;
+    images.retain(|img| {
+        let size = serialized_bytes(img) + 1;
+        if used.saturating_add(size) <= max_total {
+            used = used.saturating_add(size);
+            true
+        } else {
+            false
+        }
+    });
+}
+
+fn bound_files(files: &mut Vec<crate::events::FileRef>, max_total: usize) {
+    if files.is_empty() {
+        return;
+    }
+    let mut used = 0usize;
+    files.retain(|file| {
+        let size = serialized_bytes(file) + 1;
+        if used.saturating_add(size) <= max_total {
+            used = used.saturating_add(size);
+            true
+        } else {
+            false
+        }
+    });
+}
+
+fn shrink_payload_for_wire(payload: &mut crate::events::Payload, max: usize) {
+    use crate::events::{Delta, Payload};
+    match payload {
+        Payload::AssistantText { text, .. }
+        | Payload::Reasoning { text, .. }
+        | Payload::PromptChanged { text, .. }
+        | Payload::CompactionSummary { text }
+        | Payload::Status { text, .. } => {
+            *text = bounded_text(std::mem::take(text), max).0;
+        }
+        Payload::UserMessage { text, images, files, bot, .. } => {
+            bound_images(images, max / 4);
+            bound_files(files, max / 8);
+            if let Some(bot) = bot.as_mut() {
+                bot.body = bounded_text(std::mem::take(&mut bot.body), max / 4).0;
+                bot.title = bounded_text(std::mem::take(&mut bot.title), (max / 16).max(128)).0;
+                bot.note = bounded_text(std::mem::take(&mut bot.note), (max / 16).max(128)).0;
+                bot.due = bounded_text(std::mem::take(&mut bot.due), (max / 32).max(64)).0;
+                if let Some(mention) = bot.mention.as_mut() {
+                    mention.title = bounded_text(std::mem::take(&mut mention.title), (max / 16).max(128)).0;
+                    mention.url = bounded_text(std::mem::take(&mut mention.url), (max / 16).max(128)).0;
+                    mention.place = bounded_text(std::mem::take(&mut mention.place), (max / 16).max(128)).0;
+                }
+            }
+            *text = bounded_text(std::mem::take(text), max / 2).0;
+        }
+        Payload::ToolCallCompleted { result, .. } => {
+            bound_images(&mut result.images, max / 4);
+            if result.structured.as_ref().is_some_and(|v| serialized_bytes(v) > max / 4) {
+                result.structured = None;
+            }
+            shrink_opt_text(&mut result.safety_check, (max / 8).max(128));
+            result.text = bounded_text(std::mem::take(&mut result.text), max / 2).0;
+        }
+        Payload::ToolCallStarted { input, title, .. } => {
+            if serialized_bytes(input) > max / 2 {
+                let preview = bounded_text(input.to_string(), (max / 2).min(64 * 1024)).0;
+                *input = json!({ "_truncated": true, "preview": preview });
+            }
+            shrink_opt_text(title, (max / 8).max(128));
+        }
+        Payload::FileEdits { edits, .. } => {
+            let max_edits = (max / 512).clamp(1, 256);
+            if edits.len() > max_edits {
+                edits.truncate(max_edits);
+            }
+            let per_edit = (max / edits.len().max(1)).max(128);
+            for edit in edits.iter_mut() {
+                edit.path = bounded_text(std::mem::take(&mut edit.path), (per_edit / 4).max(64)).0;
+                shrink_opt_text(&mut edit.old_text, per_edit / 4);
+                shrink_opt_text(&mut edit.new_text, per_edit / 4);
+                shrink_opt_text(&mut edit.unified, per_edit / 4);
+            }
+        }
+        Payload::HeldQueue { queue } => {
+            shrink_opt_text(&mut queue.error, (max / 8).max(128));
+            let max_items = (max / 256).clamp(1, 128);
+            if queue.items.len() > max_items {
+                queue.items.truncate(max_items);
+            }
+            let per_item = (max / queue.items.len().max(1)).max(128);
+            for item in queue.items.iter_mut() {
+                bound_images(&mut item.images, per_item / 4);
+                bound_files(&mut item.files, per_item / 8);
+                item.text = bounded_text(std::mem::take(&mut item.text), per_item / 2).0;
+            }
+        }
+        Payload::QuestionsAsked { questions, .. } => {
+            let max_q = (max / 256).clamp(1, 64);
+            if questions.len() > max_q {
+                questions.truncate(max_q);
+            }
+            let per_q = (max / questions.len().max(1)).max(128);
+            for q in questions.iter_mut() {
+                q.question = bounded_text(std::mem::take(&mut q.question), per_q / 2).0;
+                shrink_opt_text(&mut q.header, (per_q / 8).max(64));
+                let max_opts = (per_q / 64).clamp(1, 32);
+                if q.options.len() > max_opts {
+                    q.options.truncate(max_opts);
+                }
+                let per_opt = (per_q / 4 / q.options.len().max(1)).max(32);
+                for opt in q.options.iter_mut() {
+                    opt.label = bounded_text(std::mem::take(&mut opt.label), per_opt).0;
+                    shrink_opt_text(&mut opt.description, per_opt);
+                }
+            }
+        }
+        Payload::SubagentStarted { label, .. } => {
+            shrink_opt_text(label, max);
+        }
+        Payload::SubagentCompleted { summary, .. } => {
+            shrink_opt_text(summary, max);
+        }
+        Payload::BackgroundTasksChanged { tasks } => {
+            let max_tasks = (max / 256).clamp(1, 128);
+            if tasks.len() > max_tasks {
+                tasks.truncate(max_tasks);
+            }
+            let per_task = (max / tasks.len().max(1)).max(128);
+            for task in tasks.iter_mut() {
+                shrink_opt_text(&mut task.label, per_task / 3);
+                shrink_opt_text(&mut task.command, per_task / 3);
+                shrink_opt_text(&mut task.output_file, per_task / 3);
+            }
+        }
+        Payload::BackgroundTaskCancelled { label, command, output, output_file, .. } => {
+            *label = bounded_text(std::mem::take(label), (max / 8).max(128)).0;
+            shrink_opt_text(command, (max / 8).max(128));
+            shrink_opt_text(output_file, (max / 8).max(128));
+            shrink_opt_text(output, max / 2);
+        }
+        Payload::TurnCompleted { final_text, detail, .. } => {
+            shrink_opt_text(final_text, max / 2);
+            shrink_opt_text(detail, max / 4);
+        }
+        Payload::TurnStarted { initiating_prompt, .. } => {
+            shrink_opt_text(initiating_prompt, max);
+        }
+        Payload::PermissionRequested { input, title, description, reason, options, .. } => {
+            if serialized_bytes(input) > max / 2 {
+                let preview = bounded_text(input.to_string(), (max / 2).min(64 * 1024)).0;
+                *input = json!({ "_truncated": true, "preview": preview });
+            }
+            shrink_opt_text(title, (max / 8).max(128));
+            shrink_opt_text(description, max / 4);
+            shrink_opt_text(reason, (max / 8).max(128));
+            if options.len() > 32 {
+                options.truncate(32);
+            }
+            for opt in options.iter_mut() {
+                opt.label = bounded_text(std::mem::take(&mut opt.label), (max / 32).max(64)).0;
+            }
+        }
+        Payload::PermissionDenied { message, .. } => {
+            *message = bounded_text(std::mem::take(message), max).0;
+        }
+        Payload::TerminalPrompt { prompt } => {
+            if let Some(prompt) = prompt.as_mut() {
+                shrink_opt_text(&mut prompt.title, (max / 8).max(128));
+                shrink_opt_text(&mut prompt.text, max / 2);
+                shrink_opt_text(&mut prompt.dismiss, (max / 16).max(64));
+                shrink_opt_text(&mut prompt.hint, (max / 16).max(64));
+                let max_opts = (max / 128).clamp(1, 32);
+                if prompt.options.len() > max_opts {
+                    prompt.options.truncate(max_opts);
+                }
+            }
+        }
+        Payload::RateLimited { message, status, window, .. } => {
+            shrink_opt_text(message, max / 2);
+            shrink_opt_text(status, (max / 8).max(128));
+            shrink_opt_text(window, (max / 8).max(128));
+        }
+        Payload::ApiRetry { reason, .. } => {
+            shrink_opt_text(reason, max);
+        }
+        Payload::GoalUpdated { goal } => {
+            goal.objective = bounded_text(std::mem::take(&mut goal.objective), max).0;
+        }
+        Payload::Error { message, detail, .. } => {
+            *message = bounded_text(std::mem::take(message), max / 2).0;
+            shrink_opt_text(detail, max / 4);
+        }
+        Payload::Delta(delta) => match delta {
+            Delta::TextDelta { text, .. } | Delta::ThinkingDelta { text, .. } => {
+                *text = bounded_text(std::mem::take(text), max).0;
+            }
+            Delta::InputDelta { partial_json, .. } => {
+                *partial_json = bounded_text(std::mem::take(partial_json), max).0;
+            }
+            Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+        },
+        _ => {}
+    }
+}
+
+/// Ensure a single `AgentEvent` fits inside `max_bytes` of serialized JSON so
+/// an unusually large tool output, image list, or payload cannot trip the
+/// relay's 1 MiB frame limit. Normal events return untouched without
+/// allocating a new payload; if shrinking still cannot fit, a minimal
+/// `Status` tombstone preserves the event's `seq` and identity inside the cap.
+fn bound_event_for_wire(mut event: AgentEvent, max_bytes: usize) -> AgentEvent {
+    if serialized_bytes(&event) <= max_bytes {
+        return event;
+    }
+    // Account for JSON escaping overhead (quotes/control chars can expand 2-6x)
+    // by halving the per-field byte cap until the serialized event fits.
+    let mut cap = max_bytes.saturating_sub(4096).max(128);
+    for _ in 0..12 {
+        shrink_payload_for_wire(&mut event.payload, cap);
+        if serialized_bytes(&event) <= max_bytes || cap <= 128 {
+            break;
+        }
+        cap = (cap / 2).max(128);
+    }
+    if serialized_bytes(&event) > max_bytes {
+        event.subagent = None;
+        event.payload = crate::events::Payload::Status {
+            text: "Event omitted: exceeded remote frame size limit.".to_string(),
+            handoff: None,
+        };
+    }
+    event
+}
 
 struct CountingWriter(usize);
 
@@ -6361,7 +6613,7 @@ impl WorkspaceRpc {
             confirmation: p.confirmed_digest.map(crate::session_ops::Confirmation::Shown).unwrap_or(crate::session_ops::Confirmation::Single),
             expected_sessions: Some(&p.expected_sessions),
             direct: crate::git::DirectDelete::Never,
-            fetch: crate::landed::Fetch::Fresh,
+            fetch: crate::landed::Fetch::Recent(std::time::Duration::from_secs(30)),
             guard: None, archive: None, archive_failure: None, archive_retry: None, archive_started: None,
         };
         let stop = |doomed: &SessionEntry| self.stop_before_removal(doomed);
@@ -6875,18 +7127,29 @@ impl WorkspaceRpc {
             },
         );
         self.subscriptions.lock().unwrap().insert(subscription_id.clone(), Subscription::Session { peer: peer.id });
-        let events = match self.manager().and_then(|m| m.load_events(&session.id, &tab_id).map_err(RpcError::internal)) {
-            Ok(events) => events,
+        let page = match self.manager().and_then(|m| {
+            m.load_events_page_after(
+                &session.id,
+                &tab_id,
+                since,
+                max_bytes,
+                MAX_SESSION_EVENT_WIRE_BYTES,
+            )
+            .map_err(RpcError::internal)
+        }) {
+            Ok(page) => page,
             Err(error) => {
                 self.session_subs.lock().unwrap().remove(&subscription_id);
                 self.subscriptions.lock().unwrap().remove(&subscription_id);
                 return Err(error);
             }
         };
-        let mut replay: Vec<Value> = Vec::new();
-        let mut has_more = false;
-        let mut used_bytes: usize = 256;
-        for event in events.into_iter().filter(|event| since.is_none_or(|since| event.seq > since)) {
+        let mut replay: Vec<Value> = Vec::with_capacity(page.events.len());
+        let mut has_more = page.has_more;
+        // Reserve room for the JSON-RPC response envelope (`id`, `ok`, `result` metadata).
+        let mut used_bytes: usize = 512;
+        for event in page.events {
+            let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
             let entry = json!({ "cursor": self.cursor(event.seq), "event": event });
             if let Some(budget) = max_bytes {
                 let entry_bytes = serialized_bytes(&entry) + 1;
@@ -6928,15 +7191,16 @@ impl WorkspaceRpc {
                     let mut buffered = sub.buffered.take().unwrap_or_default();
                     buffered.sort_by_key(|event| event.seq);
                     for event in buffered {
-                        if sub.record_live_seq(event.seq)
-                            && !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq) {
+                            let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
+                            if !sub.peer.try_notify(
                                 "session.event",
                                 json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            )
-                        {
-                            subs.remove(&subscription_id);
-                            lagged = true;
-                            break;
+                            ) {
+                                subs.remove(&subscription_id);
+                                lagged = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -7759,6 +8023,7 @@ impl WorkspaceRpc {
         {
             let mut subs = self.session_subs.lock().unwrap();
             let mut ev_bytes: Option<usize> = None;
+            let mut wire_event: Option<AgentEvent> = None;
             for (subscription_id, sub) in subs.iter_mut() {
                 if sub.session_id != event.session_id || sub.tab_id != event.tab_id {
                     continue;
@@ -7781,13 +8046,15 @@ impl WorkspaceRpc {
                         }
                     }
                     None => {
-                        if sub.record_live_seq(event.seq)
-                            && !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq) {
+                            let bounded = wire_event
+                                .get_or_insert_with(|| bound_event_for_wire(event.clone(), MAX_SESSION_EVENT_WIRE_BYTES));
+                            if !sub.peer.try_notify(
                                 "session.event",
-                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            )
-                        {
-                            lagged_peers.push(sub.peer.clone());
+                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": bounded }),
+                            ) {
+                                lagged_peers.push(sub.peer.clone());
+                            }
                         }
                     }
                 }

@@ -12,8 +12,7 @@ export interface OrganizationDeleteConfirmation {
   confirmationName: string;
 }
 
-/** Account authentication and server authority stay in the native deletion bridge. */
-export function OrganizationDelete({ organization, contextRevision, unavailableReason, pending = false, remove, onDeleted }: {
+interface Props {
   organization: OrganizationSummary;
   contextRevision: string;
   unavailableReason?: string;
@@ -21,8 +20,19 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   pending?: boolean;
   remove: (confirmation: OrganizationDeleteConfirmation) => Promise<void>;
   onDeleted: () => void;
-}) {
-  if (organization.isPersonal && !unavailableReason) unavailableReason = "Personal organizations cannot be deleted.";
+}
+
+/** Account authentication and server authority stay in the native deletion bridge. */
+export function OrganizationDelete(props: Props) {
+  const { organization, contextRevision } = props;
+  const unavailableReason = props.unavailableReason || (organization.isPersonal ? "Personal organizations cannot be deleted." : undefined);
+  // Another organization, name, role or context starts over: an open confirmation never carries across.
+  // A key and not an effect: an effect also ran after the first appearance and could undo a press made by then.
+  return <Confirmation key={JSON.stringify([organization.id, organization.name, organization.role, contextRevision, unavailableReason ?? null])}
+    {...props} unavailableReason={unavailableReason} />;
+}
+
+function Confirmation({ organization, contextRevision, unavailableReason, pending = false, remove, onDeleted }: Props) {
   const [confirmation, setConfirmation] = useState<OrganizationDeleteConfirmation | null>(null);
   const [typed, setTyped] = useState("");
   const [cleanupQueued, setCleanupQueued] = useState(false);
@@ -35,18 +45,8 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   // Read on submit as well as render: an old confirmation never authorizes a new context.
   const current = useRef({ organization, contextRevision, unavailableReason, pending });
   current.current = { organization, contextRevision, unavailableReason, pending };
-  useEffect(() => {
-    epoch.current += 1;
-    setConfirmation(null);
-    setTyped("");
-    setError(null);
-    setShowCleanup(false);
-    setCopied(false);
-    setBusy(false);
-    setCleanupQueued(false);
-    flight.current = false;
-    return () => { epoch.current += 1; };
-  }, [organization.id, organization.name, organization.role, contextRevision, unavailableReason]);
+  // What is still under way when this one goes must not show up in the next.
+  useEffect(() => () => { epoch.current += 1; }, []);
 
   if (organization.role !== "owner" && organization.role !== "admin") return null;
   if (!unavailableReason && !organizationDeletionOffered(organization)) return null;
