@@ -46,6 +46,7 @@ export function PipelineStatus({
   pipeline,
   className,
   dotClassName,
+  iconClassName,
   labelClassName,
   lead,
   headline: given,
@@ -53,6 +54,8 @@ export function PipelineStatus({
   pipeline: IssuePipeline;
   className?: string;
   dotClassName?: string;
+  /** Applied to the working pinwheel in place of `-m-[3px]` + `dotClassName`, so fixed-height yielding chips stay vertically centered. */
+  iconClassName?: string;
   /** The words as one label, so a tight header can cut them with an ellipsis while the dot stays. */
   labelClassName?: string;
   /** Words before the status inside that label, such as the session's part in the pipeline. */
@@ -64,7 +67,7 @@ export function PipelineStatus({
   return (
     <span className={cn("flex items-center gap-1.5 text-2xs font-medium", TONE_TEXT[headline.tone], className)}>
       {headline.tone === "info"
-        ? <StatusPinwheel state="working" decorative className={cn("-m-[3px] size-3", dotClassName)} />
+        ? <StatusPinwheel state="working" decorative className={iconClassName ? cn("size-3 shrink-0", iconClassName) : cn("-m-[3px] size-3", dotClassName)} />
         : <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[headline.tone], dotClassName)} />}
       <span className={labelClassName}>
         {lead}

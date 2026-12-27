@@ -185,17 +185,29 @@ const measure = (page) =>
       paddingRight: Math.round(parseFloat(getComputedStyle(header).paddingRight)),
       issue: visible([...header.querySelectorAll("button")].find((button) => button.textContent.trim() === "#438")),
       automation: visible(header.querySelector('[data-testid="session-automation"]')),
+      chatMenu: rect(header.querySelector('[data-testid="session-chat-tab-menu-trigger"]')),
       pipeline: (() => {
         const chip = header.querySelector('[data-testid="session-pipeline"]');
         if (!visible(chip)) return null;
         const box = chip.getBoundingClientRect();
+        const center = (part) => (part.top + part.bottom) / 2;
         const shown = (part) => !!part && part.width > 0 && part.top < box.bottom - 1 && part.right <= box.right + 1;
+        const centered = (part) => !!part && part.top >= box.top - 1 && part.bottom <= box.bottom + 1 && Math.abs(center(part) - center(box)) <= 1.5;
         // The chip is "Reviewer ·", then the pipeline's dot and its words (`PipelineStatus`).
         const dotNode = chip.querySelector("span.rounded-full, svg, [role='img']");
         const dot = dotNode?.getBoundingClientRect() ?? null;
         const label = dotNode?.nextElementSibling?.getBoundingClientRect() ?? null;
         // Its words are a label that is in view (whole, or cut with an ellipsis) or out of it; `slack` is what is left empty at the chip's end.
-        return { ...rect(chip), text: chip.textContent.replace(/\s*·\s*/, " · ").trim(), dot: shown(dot), label: shown(label) ? Math.round(label.width) : 0, slack: Math.round(box.right - (shown(label) ? label.right : (dot?.right ?? box.left))) };
+        return {
+          ...rect(chip),
+          height: Math.round(box.height),
+          text: chip.textContent.replace(/\s*·\s*/, " · ").trim(),
+          dot: shown(dot),
+          dotCentered: centered(dot),
+          label: shown(label) ? Math.round(label.width) : 0,
+          labelCentered: !shown(label) || centered(label),
+          slack: Math.round(box.right - (shown(label) ? label.right : (dot?.right ?? box.left))),
+        };
       })(),
     };
   });
@@ -217,6 +229,8 @@ function fits(layout, { sidebarHidden = false } = {}) {
       ? {
           "the issue and automation chips are still there": layout.issue && layout.automation,
           "the pipeline chip is still there, with the dot that says where it stands": !!layout.pipeline && layout.pipeline.dot,
+          "the pipeline chip's mark and label sit vertically centered inside the chip": !!layout.pipeline && layout.pipeline.dotCentered && layout.pipeline.labelCentered,
+          ...(layout.chatMenu ? { "the pipeline chip matches the chat switcher's height and vertical center": !!layout.pipeline && Math.abs(layout.pipeline.height - (layout.chatMenu.bottom - layout.chatMenu.top)) <= SLACK && Math.abs((layout.pipeline.top + layout.pipeline.bottom) / 2 - (layout.chatMenu.top + layout.chatMenu.bottom) / 2) <= SLACK } : {}),
           "it is that dot alone, or the dot and its words up to the chip's edge": !!layout.pipeline && (layout.pipeline.label ? layout.pipeline.slack <= 7 : layout.pipeline.width <= 38),
         }
       : { "a title bar at or under 430 px leaves the issue, automation and pipeline chips out": !layout.issue && !layout.automation && !layout.pipeline }),

@@ -12,7 +12,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Plus, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, CircleAlert, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Plus, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -584,9 +584,11 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
  * ordering: a larger one takes (nearly) all the squeeze until it is at its
  * minimum.
  */
-const HEADER_CHIP_YIELDS = "h-5 min-w-[24px] shrink-[1000] flex-wrap content-start gap-x-1 whitespace-nowrap py-0 leading-5";
-/** The chip's icon fills its one line, so a wrapped label starts below the chip and none of it shows. */
-const HEADER_CHIP_ICON = "my-1 size-3 shrink-0";
+const HEADER_CHIP_YIELDS = "h-6 min-w-[24px] shrink-[1000] flex-wrap content-start gap-x-1 whitespace-nowrap py-0 leading-6";
+/** The chip's icon fills its one line (6 + 12 + 6 = 24 px), so a wrapped label starts below the chip and none of it shows. */
+const HEADER_CHIP_ICON = "my-1.5 size-3 shrink-0";
+/** A 6 px status dot fills the same 24 px line (9 + 6 + 9 = 24 px) inside a yielding header chip. */
+const HEADER_CHIP_DOT = "my-[9px]";
 const HEADER_CHIP_LABEL = "min-w-[2ch] grow basis-0";
 const HEADER_PROJECT_YIELDS = "min-w-0 shrink-[40]";
 const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
@@ -804,7 +806,7 @@ function CloudLocation({
     : undefined;
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud workspace ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
-  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
+  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
       <Cloud className={HEADER_CHIP_ICON} />
@@ -1452,7 +1454,7 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={() => void openExternalWebUrl(session.issue!.url)}
-                  className={cn("ml-1 flex items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
+                  className={cn("ml-1 flex items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                 >
                   <CircleDot className={HEADER_CHIP_ICON} />
                   {/* Whole or not at all: "#4…" would name another issue. */}
@@ -1472,14 +1474,15 @@ export const SessionView = memo(function SessionView({
                   type="button"
                   onClick={() => showPanelTab("branch")}
                   // It gives way like the other chips, down to the dot that says where the pipeline stands (#584 left it rigid, and it ran under the actions).
-                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
+                  className={cn("ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT, "gap-x-1.5")}
                   data-testid="session-pipeline"
                 >
-                  {/* The status laid out as the chip's own icon and label: the dot leads and stays, and the words are one label that is cut, then gone. */}
+                  {/* The status laid out as the chip's own icon and label: the dot or pinwheel leads and stays, and the words are one label that is cut, then gone. */}
                   <PipelineStatus
                     pipeline={pipelineRole.pipeline}
                     className="contents"
-                    dotClassName="my-[7px]"
+                    dotClassName={HEADER_CHIP_DOT}
+                    iconClassName={HEADER_CHIP_ICON}
                     labelClassName={cn("truncate", HEADER_CHIP_LABEL)}
                     lead={pipelineRole.role === "reviewer" ? <span className="font-normal text-muted-foreground">Reviewer · </span> : null}
                   />
@@ -1491,7 +1494,7 @@ export const SessionView = memo(function SessionView({
                 <button
                   type="button"
                   onClick={() => openAutomation(session.automation!.id)}
-                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
+                  className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                   data-testid="session-automation"
                 >
                   <CalendarClock className={HEADER_CHIP_ICON} />
@@ -1501,7 +1504,7 @@ export const SessionView = memo(function SessionView({
             )}
             {quick && (
               // Where a quick chat runs: it has no project to say so.
-              <span className="ml-1 flex min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground" title={session.cwd} data-testid="session-quick-place">
+              <span className="ml-1 flex h-6 min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="truncate">{quickChatPlace(session)}</span>
               </span>
@@ -1510,8 +1513,8 @@ export const SessionView = memo(function SessionView({
             {!calmHeader && !local && workspaceLabel && (
               <span
                 className={cn(
-                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground",
-                  cloud ? cn(HEADER_CHIP_YIELDS, HEADER_TIGHT) : "min-w-0 gap-1",
+                  "ml-1 flex max-w-[35%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline",
+                  cloud ? cn(HEADER_CHIP_YIELDS, HEADER_TIGHT) : "h-6 min-w-0 gap-1",
                 )}
                 title={workspaceTitle}
                 data-testid="session-branch"
@@ -1541,15 +1544,31 @@ export const SessionView = memo(function SessionView({
             )}
             {/* The base commit is a detail (the branch's tooltip and the ··· menu have it); only a doubt about it stays on the calm bar. */}
             {session.worktreeBase && (session.worktreeBase.warning || (!local && !calmHeader)) && (
-              <span
-                role={session.worktreeBase.warning ? "status" : undefined}
-                className={cn("truncate text-2xs", session.worktreeBase.warning ? "text-warning" : "text-muted-foreground")}
-                title={session.worktreeBase.warning ?? `Base commit: ${session.worktreeBase.commit}`}
-              >
-                {session.worktreeBase.warning
-                  ? "Base may be out of date"
-                  : `Base ${session.worktreeBase.commit.slice(0, 7)}${session.worktreeBase.fetched ? " · fetched at creation" : ""}`}
-              </span>
+              session.worktreeBase.warning ? (
+                <span
+                  role="status"
+                  className={cn(
+                    "ml-1 flex max-w-48 items-center overflow-hidden rounded-md bg-pill-waiting-bg px-1.5 text-2xs font-medium text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border",
+                    HEADER_CHIP_YIELDS,
+                    "shrink-[2000]",
+                    HEADER_TIGHT,
+                  )}
+                  title={session.worktreeBase.warning}
+                  data-testid="session-base-warning"
+                >
+                  <CircleAlert aria-hidden className={HEADER_CHIP_ICON} />
+                  <span className={cn("truncate", HEADER_CHIP_LABEL)} title={session.worktreeBase.warning}>
+                    Base may be out of date
+                  </span>
+                </span>
+              ) : (
+                <span
+                  className={cn("ml-1 truncate text-2xs text-muted-foreground", HEADER_TIGHT)}
+                  title={`Base commit: ${session.worktreeBase.commit}`}
+                >
+                  {`Base ${session.worktreeBase.commit.slice(0, 7)}${session.worktreeBase.fetched ? " · fetched at creation" : ""}`}
+                </span>
+              )
             )}
             {cloud && !machine && <CloudLocation cloud={cloud} yields={switchInHeader} calm={calmHeader} onShowPorts={showPorts} startLabel={start?.label} />}
             {renameError && (
@@ -2201,7 +2220,7 @@ function CloudChatTabMenu({
         <button
           type="button"
           data-testid="chat-tab-menu-trigger"
-          className="ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1.5 rounded-md border border-hairline-strong bg-raised/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {(otherNeedsYou || otherWorking) && (
             <span
