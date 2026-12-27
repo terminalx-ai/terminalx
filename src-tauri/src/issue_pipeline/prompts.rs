@@ -463,13 +463,7 @@ pub fn agent_released(why: &str) -> String {
     format!("{why} TerminalX stopped this tab's agent and anything it left running in the background. Your next message resumes the conversation.")
 }
 
-/// The findings, taken back to the author.
-#[cfg(test)]
-pub fn address(findings: &[Finding], commit: &str, pr_url: &str, round: u32, max_rounds: u32) -> String {
-    address_with(findings, commit, pr_url, round, max_rounds, allow_sessions_to_merge_prs())
-}
-
-/// [`address`] scoped to `pipeline`.
+/// The findings, taken back to the author, scoped to `pipeline`.
 #[allow(clippy::too_many_arguments)]
 pub fn address_for_pipeline(
     pipeline: &super::Pipeline,
@@ -499,12 +493,6 @@ End your reply with the `{STATUS_FENCE}` block as before.",
 
 /// The review passed, and what it found is too small to hold the merge. The
 /// author may leave all of it: the reviewed commit is merged then.
-#[cfg(test)]
-pub fn mend_small(findings: &[Finding], commit: &str, pr_url: &str) -> String {
-    mend_small_with(findings, commit, pr_url, allow_sessions_to_merge_prs())
-}
-
-/// [`mend_small`] scoped to `pipeline`.
 pub fn mend_small_for_pipeline(
     pipeline: &super::Pipeline,
     session: Option<&crate::store::index::SessionEntry>,
@@ -674,10 +662,10 @@ mod tests {
     #[test]
     fn author_and_address_prompts_allow_direct_pr_merge_by_default_and_enforce_gate_when_disabled() {
         for prompt in [
-            author_brief(),
-            standby_brief(),
-            address(&[], "head", "https://example.test/pr/1", 1, 3),
-            mend_small(&[], "head", "https://example.test/pr/1"),
+            author_brief_with(true),
+            standby_brief_with(true),
+            address_with(&[], "head", "https://example.test/pr/1", 1, 3, true),
+            mend_small_with(&[], "head", "https://example.test/pr/1", true),
         ] {
             // A ticket's workspace serves none of the commands, and unattended tickets still forbid direct merges.
             let ticket = for_ticket(&prompt);
@@ -702,11 +690,25 @@ mod tests {
             assert!(prompt.contains("Do not review your own work or run `gh pr merge`"));
             assert!(prompt.contains("Person-only or protected changes need Merge on the issue page"));
         }
-        assert!(author_brief().contains("independent Reviewer tab"));
+        assert!(author_brief_with(true).contains("independent Reviewer tab"));
     }
 
     #[test]
     fn author_and_standby_briefs_follow_allow_sessions_to_merge_prs_setting_and_fail_closed() {
+        // Test the disk-backed reader directly on a private tempdir first (no process-wide env mutation).
+        let dir = tempfile::tempdir().unwrap();
+        let private_settings = dir.path().join("settings.json");
+        assert!(crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, r#"{"preferences":{"allowSessionsToMergePrs":false}}"#).unwrap();
+        assert!(!crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, "{not valid json").unwrap();
+        assert!(!crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, r#"{"preferences":{"allowSessionsToMergePrs":"no"}}"#).unwrap();
+        assert!(!crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, r#"{"preferences":{"allowSessionsToMergePrs":true}}"#).unwrap();
+        assert!(crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+
+        // Verify end-to-end wiring through TERMINALX_HOME while holding temp_home's lock.
         let _home = crate::store::temp_home();
         let settings_path = crate::store::root().unwrap().join("settings.json");
         assert!(allow_sessions_to_merge_prs());
@@ -735,6 +737,7 @@ mod tests {
 
     #[test]
     fn direct_merge_policy_is_never_granted_to_cloud_unattended_or_held_pipelines() {
+        let _home = crate::store::temp_home();
         let mut base = super::super::Pipeline {
             id: "p1".into(),
             project_path: "/repo".into(),
@@ -831,7 +834,9 @@ mod tests {
     #[test]
     fn the_examples_in_the_prompts_are_ones_the_pipeline_can_read() {
         // What a session copies from its instructions must parse as a report.
-        assert_eq!(author_report(&author_brief()), AuthorReport::Done { checks: LocalChecks::Passed, summary: Some("One or two sentences on what changed and why.".into()) });
+        for brief in [author_brief_with(true), author_brief_with(false)] {
+            assert_eq!(author_report(&brief), AuthorReport::Done { checks: LocalChecks::Passed, summary: Some("One or two sentences on what changed and why.".into()) });
+        }
         assert!(matches!(author_report(&author_reminder()), AuthorReport::Done { .. }));
         for prompt in [resolver_reminder(), resolver_deadline(30)] {
             assert!(matches!(author_report(&prompt), AuthorReport::Done { checks: LocalChecks::Passed, .. }), "{prompt}");
@@ -938,7 +943,7 @@ mod tests {
             Finding { severity: Severity::Low, title: "Rename the helper".into(), detail: None, file: None, line: None, security: false },
             Finding { severity: Severity::High, title: "Token is logged".into(), detail: None, file: Some("src/auth.rs".into()), line: Some(42), security: true },
         ];
-        let prompt = address(&findings, "abc1234def5678", "https://github.com/acme/widgets/pull/7", 1, 3);
+        let prompt = address_with(&findings, "abc1234def5678", "https://github.com/acme/widgets/pull/7", 1, 3, true);
         assert!(prompt.contains("commit abc1234def of the pull request"));
         assert!(prompt.contains("review 1 of 3"));
         assert!(prompt.find("Token is logged").unwrap() < prompt.find("Rename the helper").unwrap());

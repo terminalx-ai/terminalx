@@ -550,10 +550,14 @@ pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
 /// (`false`) when the settings file exists but cannot be parsed or read.
 pub(crate) fn allow_sessions_to_merge_prs_fresh() -> bool {
     let Ok(path) = super::file_path() else { return false };
+    allow_sessions_to_merge_prs_at(&path)
+}
+
+pub(crate) fn allow_sessions_to_merge_prs_at(path: &Path) -> bool {
     let Ok(_lock) = crate::store::transaction::write_lock(&path.with_extension("lock"), Duration::from_secs(5)) else { return false };
     let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
-    let state = files.entry(path.clone()).or_default();
-    refresh(&path, state);
+    let state = files.entry(path.to_owned()).or_default();
+    refresh(path, state);
     if state.error.is_some() {
         return false;
     }
