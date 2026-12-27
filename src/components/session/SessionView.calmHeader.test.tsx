@@ -464,4 +464,80 @@ describe("the calm local header", () => {
     expect(within(popover).getByTestId("overview-action-files")).toBeTruthy();
     expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
   });
+
+  it("keeps the pipeline pinwheel centered inside the 24px chip and aligns header chips with the chat switcher", async () => {
+    const { upsertPipeline } = await import("@/lib/issuePipeline");
+    backend.sessions = [sessionEntry("calm", FEATURE, [tab("t1", 1), tab("t2", 2)], {
+      title: "Add toggle for merge gate policy",
+      branch: "raccoon/Quiet-Fox",
+      worktreeName: "Quiet-Fox",
+      worktreeBase: { commit: "123456789abcdef", fetched: false, warning: "Fetch timed out. This worktree may be out of date." },
+    })];
+    upsertPipeline({
+      id: "pipe-calm-align",
+      projectPath: "/repo",
+      branch: "raccoon/Quiet-Fox",
+      author: { sessionId: "calm", tabId: "t1" },
+      reviewer: null,
+      autoMerge: false,
+      stopped: false,
+      stage: "review",
+      state: "working",
+      note: "Reviewing changes.",
+      pr: { number: 42, url: "https://example.test/pull/42", base: "main" },
+      round: 1,
+      maxRounds: 3,
+      securityAreas: [],
+      events: [],
+      created: "2026-12-27T00:00:00Z",
+      modified: "2026-12-27T00:00:00Z",
+    });
+
+    await show({}, false);
+
+    const chatTrigger = screen.getByTestId("session-chat-tab-menu-trigger");
+    const pipelineChip = screen.getByTestId("session-pipeline");
+    const baseWarning = screen.getByTestId("session-base-warning");
+    const pinwheel = pipelineChip.querySelector('[data-status-pinwheel="working"]');
+
+    // All sibling header chips share one 24px height so the top bar sits on a single baseline.
+    expect(chatTrigger.className).toContain("h-6");
+    expect(pipelineChip.className).toContain("h-6");
+    expect(pipelineChip.className).toContain("leading-6");
+    expect(baseWarning.className).toContain("h-6");
+    expect(baseWarning.className).toContain("shrink-[2000]");
+
+    // A 12px working pinwheel inside a 24px yielding chip must not inherit the 6px dot's margin or negative -m-[3px].
+    expect(pinwheel).toBeTruthy();
+    const pinwheelClass = pinwheel!.getAttribute("class") ?? "";
+    expect(pinwheelClass).toContain("my-1.5");
+    expect(pinwheelClass).not.toContain("my-[7px]");
+    expect(pinwheelClass).not.toContain("-m-[3px]");
+
+    // A non-working pipeline renders a 6px dot sized to fill the same 24px line (9 + 6 + 9).
+    act(() => {
+      upsertPipeline({
+        id: "pipe-calm-align",
+        projectPath: "/repo",
+        branch: "raccoon/Quiet-Fox",
+        author: { sessionId: "calm", tabId: "t1" },
+        reviewer: null,
+        autoMerge: false,
+        stopped: false,
+        stage: "review",
+        state: "needsYou",
+        note: "Needs approval.",
+        pr: { number: 42, url: "https://example.test/pull/42", base: "main" },
+        round: 1,
+        maxRounds: 3,
+        securityAreas: [],
+        events: [],
+        created: "2026-12-27T00:00:00Z",
+        modified: "2026-12-27T00:00:01Z",
+      });
+    });
+    const dot = pipelineChip.querySelector("span.rounded-full");
+    expect(dot).toBeTruthy();
+    expect(dot!.className).toContain("my-[9px]");
+  });
 });
