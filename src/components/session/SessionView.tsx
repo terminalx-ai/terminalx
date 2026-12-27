@@ -806,7 +806,7 @@ function CloudLocation({
     : undefined;
   const [error, run] = useLifecycleRun();
   const title = `Runs in the cloud workspace ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
-  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline transition-colors hover:bg-veil-strong", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
+  const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
       <Cloud className={HEADER_CHIP_ICON} />
@@ -828,7 +828,7 @@ function CloudLocation({
           <DropdownMenuTrigger asChild {...menu.trigger}>
             <button
               type="button"
-              className={cn(chipClass, "outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40")}
+              className={cn(chipClass, "outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40")}
               data-testid="session-location"
               title={title}
               aria-label={`Cloud workspace ${cloud.workspaceName}: actions`}
