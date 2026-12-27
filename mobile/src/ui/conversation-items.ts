@@ -36,14 +36,11 @@ export function conversationItems(turns: Turn[], notes: ChatNote[], tabId: strin
   });
 }
 
-/** Held messages stay at the latest edge even as the active turn streams more work. */
+/** Held messages stay at the latest edge as one unified bubble per message even as the active turn streams more work. */
 export function queuedRows(messages: readonly QueuedMessage[]): ConversationItem[] {
-  return messages.flatMap(({ id, text }) => {
-    const chunks = textChunks(text || "Attachment");
-    return chunks.map((chunk, index) => {
-      const key = `held:${id}:${index}`;
-      return { key, kind: "turn", row: { key, kind: "prompt", text: chunk, startsTurn: index === 0, delivery: index === chunks.length - 1 ? "queued" : undefined } };
-    });
+  return messages.map(({ id, text }) => {
+    const key = `held:${id}:0`;
+    return { key, kind: "turn", row: { key, kind: "prompt", text: text || "Attachment", startsTurn: true, delivery: "queued" } };
   });
 }
 

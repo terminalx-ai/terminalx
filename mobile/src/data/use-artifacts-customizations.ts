@@ -6,6 +6,8 @@
  *   Paired Devices revocation, and Host App Updater
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentEvent } from "@terminalx/portable/events";
+import { attachmentLinkPath, extractMentionedMedia } from "./media-path";
 import type {
   AccountsListResult,
   AccountsSetAutoSwitchParams,
@@ -14,6 +16,8 @@ import type {
   ActionsListResult,
   ArtifactContent,
   ArtifactSummary,
+  ChatArtifactItem,
+  ChatArtifactKind,
   CustomizationKind,
   CustomizationsListResult,
   DeviceScope,
@@ -122,17 +126,287 @@ const ALLOWED_INLINE_MEDIA_TYPES = new Set([
   "image/jpeg",
   "image/gif",
   "image/webp",
+  "image/avif",
+  "image/bmp",
   "application/pdf",
+  "video/mp4",
+  "video/quicktime",
+  "video/webm",
 ]);
 
-/** Builds a safe inline `data:` URI for bounded binary artifacts (images/PDF), or null if oversized/unsupported. */
+/**
+ * Resolves the best preview URI for binary/media artifacts:
+ * prefers a chunked `localUri` cache file (avoiding inline size truncation for
+ * large images, videos, and PDFs), falling back to a bounded `data:` URI.
+ */
 export function buildArtifactDataUri(
-  artifact: Pick<ArtifactContent, "truncated" | "contentType" | "dataBase64">,
+  artifact: Pick<ArtifactContent, "truncated" | "contentType" | "dataBase64"> & {
+    localUri?: string | null;
+  },
 ): string | null {
+  const localUri = artifact.localUri?.trim();
+  if (localUri) return localUri;
   if (artifact.truncated || !artifact.dataBase64) return null;
   const mime = artifact.contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (!ALLOWED_INLINE_MEDIA_TYPES.has(mime)) return null;
   return `data:${mime};base64,${artifact.dataBase64}`;
+}
+
+/**
+ * Merges host-provided conversation media/document items with optional locally
+ * derived fallback items (for older hosts that haven't restarted yet), removing
+ * duplicates and ordering newest first.
+ */
+export function mergeChatArtifactItems(
+  hostItems?: readonly ChatArtifactItem[] | null,
+  fallbackItems?: readonly ChatArtifactItem[] | null,
+): ChatArtifactItem[] {
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const merged: ChatArtifactItem[] = [];
+
+  const pushUnique = (item: ChatArtifactItem) => {
+    const key = `${item.tabId}:${item.seq}:${item.filename.trim().toLowerCase()}`;
+    if (seenIds.has(item.id) || seenKeys.has(key)) return;
+    seenIds.add(item.id);
+    seenKeys.add(key);
+    merged.push(item);
+  };
+
+  for (const item of hostItems ?? []) pushUnique(item);
+  for (const item of fallbackItems ?? []) pushUnique(item);
+
+  return merged.sort((a, b) => {
+    const aMs = Date.parse(a.createdAt);
+    const bMs = Date.parse(b.createdAt);
+    if (Number.isFinite(aMs) && Number.isFinite(bMs) && bMs !== aMs) {
+      return bMs - aMs;
+    }
+    return b.seq - a.seq;
+  });
+}
+
+const RAW_HOST_PATH_RE =
+  /(?:file:\/\/\/[^\s"'`<>()[\]]+|(?:\/Users\/|\/home\/|\/var\/|\/tmp\/|\/private\/)[^\s"'`<>()[\]]+|[A-Za-z]:\\[^\s"'`<>()[\]]+)/gi;
+
+function basenameOfPath(raw: string): string {
+  const cleaned = raw.trim().replace(/[?#].*$/, "");
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
+}
+
+function classifyChatArtifactFile(
+  filename: string,
+  hintKind?: "image" | "video" | "document",
+  explicitMime?: string | null,
+): { kind: ChatArtifactKind; contentType: string } {
+  const ext = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "";
+  const mime = explicitMime?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
+  if (mime.startsWith("video/") || ext === "mp4" || ext === "m4v" || ext === "mov" || ext === "webm" || hintKind === "video") {
+    const contentType =
+      mime.startsWith("video/")
+        ? mime
+        : ext === "mov"
+          ? "video/quicktime"
+          : ext === "webm"
+            ? "video/webm"
+            : "video/mp4";
+    return { kind: "video", contentType };
+  }
+  if (
+    mime.startsWith("image/") && mime !== "image/svg+xml" ||
+    ["png", "apng", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "heif"].includes(ext) ||
+    hintKind === "image"
+  ) {
+    const contentType =
+      mime.startsWith("image/")
+        ? mime
+        : ext === "jpg" || ext === "jpeg" || ext === "jfif"
+          ? "image/jpeg"
+          : ext === "gif"
+            ? "image/gif"
+            : ext === "webp"
+              ? "image/webp"
+              : "image/png";
+    return { kind: "image", contentType };
+  }
+  if (mime === "application/pdf" || ext === "pdf") {
+    return { kind: "pdf", contentType: "application/pdf" };
+  }
+  if (mime === "text/markdown" || ext === "md" || ext === "markdown") {
+    return { kind: "markdown", contentType: "text/markdown" };
+  }
+  if (mime === "text/html" || ext === "html" || ext === "htm") {
+    return { kind: "html", contentType: "text/html" };
+  }
+  if (mime === "text/plain" || ext === "txt") {
+    return { kind: "text", contentType: "text/plain" };
+  }
+  const docMime =
+    mime ||
+    (ext === "json"
+      ? "application/json"
+      : ext === "csv"
+        ? "text/csv"
+        : ext === "svg"
+          ? "image/svg+xml"
+          : "application/octet-stream");
+  return { kind: "document", contentType: docMime };
+}
+
+function sanitizeChatSnippet(raw?: string | null): string | null {
+  if (!raw) return null;
+  const collapsed = raw
+    .replace(RAW_HOST_PATH_RE, (match) => basenameOfPath(match))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!collapsed) return null;
+  return collapsed.length > 120 ? `${collapsed.slice(0, 119).trimEnd()}…` : collapsed;
+}
+
+/**
+ * Extracts conversation media, videos, images, and documents directly from
+ * cached or tailed `AgentEvent[]` so the unified Artifacts tab still works
+ * cleanly against older desktop hosts that omit `artifacts.list.chatItems`.
+ */
+export function extractChatArtifactsFromEvents(
+  events: readonly AgentEvent[],
+  tabId: string,
+  tabTitle?: string | null,
+): ChatArtifactItem[] {
+  const out: ChatArtifactItem[] = [];
+
+  for (const event of events) {
+    if (event.subagent) continue;
+    const payload = event.payload as Record<string, unknown> | null | undefined;
+    const type = typeof payload?.type === "string" ? payload.type : "";
+    if (!type || !payload) continue;
+
+    const createdAt = event.messageTs ?? event.ts;
+    const seenInSeq = new Set<string>();
+    let seqIndex = 0;
+
+    const addItem = (
+      rawPath: string,
+      sender: "user" | "agent",
+      opts: {
+        name?: string | null;
+        hintKind?: "image" | "video" | "document";
+        contentType?: string | null;
+        snippet?: string | null;
+      } = {},
+    ) => {
+      const trimmed = rawPath.trim();
+      // Skip inline data/blob URIs and remote web/executable schemes: only local session
+      // media/documents can be fetched via `session.mediaPreview`.
+      if (!trimmed || /^(?:data|blob|https?|javascript|vbscript|mailto|tel):/i.test(trimmed)) return;
+      const normalized = attachmentLinkPath(trimmed);
+      if (!normalized?.path) return;
+      const previewPath = normalized.path;
+      const dedupeKey = previewPath.toLowerCase();
+      if (seenInSeq.has(dedupeKey)) return;
+      seenInSeq.add(dedupeKey);
+
+      const filename = opts.name?.trim() || basenameOfPath(previewPath);
+      const classified = classifyChatArtifactFile(
+        filename,
+        opts.hintKind ?? normalized.kind,
+        opts.contentType,
+      );
+
+      out.push({
+        id: `fallback-chat:${tabId}:${event.seq}:${seqIndex++}`,
+        filename,
+        title: filename,
+        kind: classified.kind,
+        contentType: classified.contentType,
+        sizeBytes: null,
+        sender,
+        tabId,
+        tabTitle: tabTitle ?? null,
+        seq: event.seq,
+        createdAt,
+        snippet: opts.snippet ?? null,
+        previewPath,
+      });
+    };
+
+    if (type === "user_message") {
+      const text = typeof payload.text === "string" ? payload.text : "";
+      const snippet = sanitizeChatSnippet(text);
+
+      if (Array.isArray(payload.images)) {
+        for (const img of payload.images as Array<{ url?: unknown; name?: unknown; mediaType?: unknown }>) {
+          if (typeof img?.url === "string" && img.url.trim()) {
+            addItem(img.url, "user", {
+              name: typeof img.name === "string" ? img.name : null,
+              hintKind: "image",
+              contentType: typeof img.mediaType === "string" ? img.mediaType : null,
+              snippet,
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(payload.files)) {
+        for (const file of payload.files as Array<{ path?: unknown; url?: unknown; name?: unknown; mediaType?: unknown }>) {
+          const refPath =
+            typeof file?.path === "string" && file.path.trim()
+              ? file.path
+              : typeof file?.url === "string" && file.url.trim()
+                ? file.url
+                : null;
+          if (refPath) {
+            addItem(refPath, "user", {
+              name: typeof file.name === "string" ? file.name : null,
+              contentType: typeof file.mediaType === "string" ? file.mediaType : null,
+              snippet,
+            });
+          }
+        }
+      }
+
+      if (text) {
+        for (const match of extractMentionedMedia(text)) {
+          addItem(match.path, "user", { hintKind: match.kind, snippet });
+        }
+      }
+    } else if (type === "assistant_text" || type === "text") {
+      const text = typeof payload.text === "string" ? payload.text : "";
+      if (text) {
+        const snippet = sanitizeChatSnippet(text);
+        for (const match of extractMentionedMedia(text)) {
+          addItem(match.path, "agent", { hintKind: match.kind, snippet });
+        }
+      }
+    } else if (type === "turn_completed") {
+      const finalText = typeof payload.finalText === "string" ? payload.finalText : "";
+      if (finalText) {
+        const snippet = sanitizeChatSnippet(finalText);
+        for (const match of extractMentionedMedia(finalText)) {
+          addItem(match.path, "agent", { hintKind: match.kind, snippet });
+        }
+      }
+    } else if (type === "tool_call_completed") {
+      const result = payload.result as { images?: unknown; text?: unknown } | undefined;
+      if (Array.isArray(result?.images)) {
+        const snippet = typeof result.text === "string" ? sanitizeChatSnippet(result.text) : null;
+        for (const img of result.images as Array<{ url?: unknown; name?: unknown; mediaType?: unknown }>) {
+          if (typeof img?.url === "string" && img.url.trim()) {
+            addItem(img.url, "agent", {
+              name: typeof img.name === "string" ? img.name : null,
+              hintKind: "image",
+              contentType: typeof img.mediaType === "string" ? img.mediaType : null,
+              snippet,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return out;
 }
 
 /** Formats a Team Artifact template into a clean starter prompt for New Session. */
@@ -174,10 +448,22 @@ export interface UseArtifactsOptions {
   orgId?: string;
   includeTemplates?: boolean;
   autoLoad?: boolean;
+  /** Optional artifact slug to auto-select once loaded (e.g. from an in-chat card). */
+  initialSlug?: string | null;
+  /** Optional locally derived conversation media items used when an older host omits `chatItems`. */
+  fallbackChatItems?: readonly ChatArtifactItem[];
 }
 
 export function useArtifacts(options: UseArtifactsOptions) {
-  const { api, sessionId = null, orgId, includeTemplates = true, autoLoad = true } = options;
+  const {
+    api,
+    sessionId = null,
+    orgId,
+    includeTemplates = true,
+    autoLoad = true,
+    initialSlug = null,
+    fallbackChatItems,
+  } = options;
 
   const [supported, setSupported] = useState<boolean | null>(null);
   const [scope, setScope] = useState<ArtifactTabScope>("local");
@@ -186,6 +472,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
   const [error, setError] = useState<string | null>(null);
 
   const [localArtifacts, setLocalArtifacts] = useState<ArtifactSummary[]>([]);
+  const [hostChatItems, setHostChatItems] = useState<ChatArtifactItem[]>([]);
   const [teamAvailable, setTeamAvailable] = useState(false);
   const [teamReason, setTeamReason] = useState<string | null>(null);
   const [teamArtifacts, setTeamArtifacts] = useState<TeamArtifactSummary[]>([]);
@@ -195,12 +482,19 @@ export function useArtifacts(options: UseArtifactsOptions) {
 
   const listGen = useRef(0);
   const contentGen = useRef(0);
+  const consumedInitialSlugRef = useRef<string | null>(null);
+
+  const chatItems = useMemo(
+    () => mergeChatArtifactItems(hostChatItems, fallbackChatItems),
+    [hostChatItems, fallbackChatItems],
+  );
 
   const refresh = useCallback(async () => {
     const gen = ++listGen.current;
     if (!api) {
       setSupported(false);
       setLocalArtifacts([]);
+      setHostChatItems([]);
       setTeamArtifacts([]);
       return;
     }
@@ -212,13 +506,16 @@ export function useArtifacts(options: UseArtifactsOptions) {
       setSupported(has);
       if (!has) {
         setLocalArtifacts([]);
+        setHostChatItems([]);
         setTeamArtifacts([]);
         setLoading(false);
         return;
       }
 
       const [localRes, teamRes] = await Promise.all([
-        sessionId ? api.artifactsList({ sessionId }) : Promise.resolve({ sessionId: "", artifacts: [] }),
+        sessionId
+          ? api.artifactsList({ sessionId })
+          : Promise.resolve({ sessionId: "", artifacts: [], chatItems: [] }),
         api.teamArtifactsList({
           ...(orgId ? { orgId } : {}),
           includeTemplates,
@@ -226,6 +523,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
       ]);
       if (gen !== listGen.current) return;
       setLocalArtifacts(localRes.artifacts);
+      setHostChatItems(Array.isArray(localRes.chatItems) ? localRes.chatItems : []);
       setTeamAvailable(teamRes.available);
       setTeamReason(teamRes.reason);
       setTeamArtifacts(teamRes.artifacts);
@@ -268,6 +566,21 @@ export function useArtifacts(options: UseArtifactsOptions) {
     },
     [api, sessionId],
   );
+
+  const selectArtifactBySlug = useCallback(
+    async (slug: string, version?: number): Promise<ArtifactContent | null> => {
+      setScope("local");
+      return selectLocalArtifact(slug, version);
+    },
+    [selectLocalArtifact],
+  );
+
+  useEffect(() => {
+    const slug = initialSlug?.trim();
+    if (!slug || !supported || loading || consumedInitialSlugRef.current === slug) return;
+    consumedInitialSlugRef.current = slug;
+    void selectArtifactBySlug(slug);
+  }, [initialSlug, supported, loading, selectArtifactBySlug]);
 
   const selectTeamArtifact = useCallback(
     async (artifactId: string, version?: number): Promise<TeamArtifactContent | null> => {
@@ -312,6 +625,8 @@ export function useArtifacts(options: UseArtifactsOptions) {
     loadingContent,
     error,
     localArtifacts,
+    chatItems,
+    hasHostChatItems: hostChatItems.length > 0,
     teamAvailable,
     teamReason,
     teamArtifacts,
@@ -320,6 +635,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
     htmlSandboxGuard,
     refresh,
     selectLocalArtifact,
+    selectArtifactBySlug,
     selectTeamArtifact,
     clearSelection: useCallback(() => {
       setSelectedLocal(null);

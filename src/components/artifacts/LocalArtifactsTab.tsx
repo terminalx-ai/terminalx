@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileCode2, FileText, Image as ImageIcon, Search, Upload, X } from "@/icons";
+import { FileCode2, FileText, Image as ImageIcon, Play, Search, Upload, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ExcalidrawPreview } from "@/components/preview/ExcalidrawPreview";
 import { cn } from "@/lib/cn";
@@ -72,6 +72,31 @@ function ArtifactThumbnail({
         </div>
       );
     }
+  }
+
+  if (artifact.kind === "video") {
+    const src = content ? artifactDataUrl(content) : null;
+    return (
+      <div
+        className="relative flex h-28 w-full flex-col items-center justify-center gap-1 overflow-hidden border-b border-hairline bg-well text-muted-foreground"
+        data-testid={`artifact-preview-video-${artifact.slug}`}
+      >
+        {src ? (
+          <video
+            src={src}
+            muted
+            playsInline
+            preload="metadata"
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <>
+            <Play className="size-6 text-accent" />
+            <span className="font-mono text-2xs uppercase">VIDEO</span>
+          </>
+        )}
+      </div>
+    );
   }
 
   if (artifact.kind === "pdf") {

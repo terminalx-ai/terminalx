@@ -2,7 +2,7 @@ import { Children, isValidElement, memo, useContext, useMemo, type ReactNode } f
 import { ActionSheetIOS, Alert, Linking, Platform, Text, type StyleProp, type TextProps, type TextStyle } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { isExternalChatUrl, textLinks } from "@terminalx/portable/textLinks";
-import { mediaLinkPath } from "../data/media-path";
+import { attachmentLinkPath, isChatMediaToken } from "../data/media-path";
 import { MediaLinkContext } from "./mediaLink";
 import { useTheme } from "./theme";
 
@@ -53,7 +53,8 @@ export function ChatLink({ href, children, label, style }: { href: string; child
   const { palette } = useTheme();
   const external = isExternalChatUrl(href);
   const preview = useContext(MediaLinkContext);
-  const path = preview && !external ? mediaLinkPath(href) : null;
+  const attachment = preview && !external ? attachmentLinkPath(href) : null;
+  const path = attachment?.path ?? null;
   const labelText = label ?? extractText(children);
   const confirmRequired = external && needsLinkConfirmation(href, labelText);
   const fail = (cause: unknown) => Alert.alert("Could not open link", cause instanceof Error ? cause.message : "Try again.");
@@ -81,20 +82,70 @@ export function ChatLink({ href, children, label, style }: { href: string; child
       Alert.alert("Link", href, [...(external ? [{ text: "Open link", onPress: open }] : []), { text: "Copy link", onPress: copy }, { text: "Cancel", style: "cancel" }]);
     }
   };
+  const previewLabel = attachment?.kind === "document" ? "Preview document" : "Preview media";
   // File references belong to the paired host. They still expose their full
   // destination for copying; executable URL schemes never reach Linking.
   return <Text accessibilityRole="link" accessibilityHint={path ? "Tap to preview. Hold to copy the link." : external ? (confirmRequired ? "Tap to confirm destination before opening. Hold to copy the link." : "Tap to open. Hold to copy the link.") : "Tap to copy this file reference."}
-    accessibilityActions={[{ name: "activate", label: path ? "Preview media" : external ? "Open link" : "Link actions" }, { name: "copy", label: "Copy link" }]}
+    accessibilityActions={[{ name: "activate", label: path ? previewLabel : external ? "Open link" : "Link actions" }, { name: "copy", label: "Copy link" }]}
     onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "copy") copy(); else if (nativeEvent.actionName === "activate") activate(); }}
     onPress={activate} onLongPress={actions} style={[{ color: palette.accent, textDecorationLine: "underline" }, style]}>{children}</Text>;
 }
 
+const PROSE_EXT_PATTERN =
+  "png|apng|jpe?g|jfif|gif|webp|avif|bmp|ico|tiff?|heic|heif|jxl|psd|mp4|m4v|mov|webm|pdf|markdown|md|html?|txt|csv|json|svg|docx|pptx|xlsx|rtf";
+const BARE_DOC_EXT = /\.(?:pdf|html?|docx|pptx|xlsx|rtf)$/i;
+const PROSE_MEDIA_PATH_RE = new RegExp(
+  `(?<=^|[\\s(\\[])(?:chat-media:[^:\\s/\\\\\\0]+:\\d+:\\d+|(?:[A-Za-z]:[\\\\/]|\\/|\\.{1,2}[\\\\/]|[\\w.@+-]+[\\\\/])[^\\s\`'"<>()\\[\\]{},;!?]*\\.(?:${PROSE_EXT_PATTERN})(?![\\w.])|[^\\s\`'"<>()\\[\\]{},;!?/:\\\\]+\\.(?:png|apng|jpe?g|jfif|gif|webp|avif|bmp|ico|tiff?|heic|heif|jxl|psd|mp4|m4v|mov|webm|pdf|html?|docx|pptx|xlsx|rtf)(?![\\w.]))`,
+  "gi",
+);
+
+function isStandaloneAttachmentPath(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return false;
+  if (isChatMediaToken(trimmed)) return true;
+  const hasRootPrefix = /^(?:\.?\/|\.?\\|[A-Za-z]:[\\/]|file:\/\/\/)/i.test(trimmed);
+  if (/\s/.test(trimmed) && !hasRootPrefix) return false;
+  const match = attachmentLinkPath(trimmed);
+  if (!match) return false;
+  if (match.kind !== "document") return true;
+  return hasRootPrefix || trimmed.includes("/") || trimmed.includes("\\") || BARE_DOC_EXT.test(match.path);
+}
+
+function linkifyPlainSegment(segment: string, keyPrefix: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  let idx = 0;
+  for (const m of segment.matchAll(PROSE_MEDIA_PATH_RE)) {
+    const start = m.index ?? 0;
+    const raw = m[0];
+    // Skip UNC-prefixed matches (`//host/...` or `\\host\...`).
+    const before = segment.slice(Math.max(0, start - 2), start);
+    if (before.endsWith("//") || before.endsWith("\\\\")) continue;
+    const match = attachmentLinkPath(raw);
+    if (!match) continue;
+    if (start > cursor) out.push(segment.slice(cursor, start));
+    out.push(<ChatLink key={`${keyPrefix}:p:${idx++}`} href={raw} label={raw}>{raw}</ChatLink>);
+    cursor = start + raw.length;
+  }
+  if (out.length === 0) return [segment];
+  if (cursor < segment.length) out.push(segment.slice(cursor));
+  return out;
+}
+
 export function linkedText(text: string): ReactNode[] {
   // A standalone file path (often in a code span) has no URL scheme to linkify.
-  if (!/\s/.test(text) && /^(?:\.?\/|[\w-]+\/)/.test(text) && mediaLinkPath(text)) {
-    return [<ChatLink key={0} href={text}>{text}</ChatLink>];
+  if (isStandaloneAttachmentPath(text)) {
+    return [<ChatLink key={0} href={text.trim()}>{text}</ChatLink>];
   }
-  return textLinks(text).map((part, index) => part.href ? <ChatLink key={index} href={part.href} label={part.text}>{part.text}</ChatLink> : part.text);
+  const nodes: ReactNode[] = [];
+  for (const [index, part] of textLinks(text).entries()) {
+    if (part.href) {
+      nodes.push(<ChatLink key={index} href={part.href} label={part.text}>{part.text}</ChatLink>);
+    } else {
+      nodes.push(...linkifyPlainSegment(part.text, String(index)));
+    }
+  }
+  return nodes;
 }
 
 export const LinkedText = memo(function LinkedText({ children, ...props }: TextProps & { children: string }) {

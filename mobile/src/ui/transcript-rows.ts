@@ -1,5 +1,6 @@
 import type { Token } from "marked";
 import { callTarget, compactionStatus, swarmLaunchGoal, swarmUpdate, withoutStatusBlock, type Delivery, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
+import { attachmentLinkPath, extractMentionedMedia } from "../data/media-path";
 import { markdownBlocks, textChunks } from "./markdown-blocks";
 import { extractTurnFocus, extractTurnSteps, type RunningStepItem } from "./turn-steps";
 
@@ -21,7 +22,14 @@ export type TurnRow = { key: string; startsTurn: boolean; ts?: string } & (
   | { kind: "calls"; calls: ToolCall[] }
   /** Desktop-parity expandable work fold ("Working for 2s >" / "Worked for 13s >") with nested step details. */
   | { kind: "activity_fold"; turn: Turn; items: WorkItem[]; steps: RunningStepItem[] | null; focus: string | null }
+  /** Published session artifact card (`terminalx.artifact.publish`), kept visible outside folds. */
+  | { kind: "artifact_published"; call: ToolCall }
 );
+
+/** Whether a tool call published a session artifact that should stay visible as a standalone card. */
+export function isArtifactPublishCall(call: ToolCall): boolean {
+  return call.name.trim() === "terminalx.artifact.publish";
+}
 
 /** What became of a message of the reader's on its way to the agent, in a line (#722). */
 export function deliveryNote(delivery: Delivery): string | undefined {
@@ -47,9 +55,9 @@ export function messageDelivery(delivery: Delivery, waiting: boolean): MessageDe
   return "delivered";
 }
 
-/** A call a run folds without losing anything: one an agent's safety check held, or that returned images, keeps a row of its own (#775). */
+/** A call a run folds without losing anything: one an agent's safety check held, that returned images, or that published an artifact keeps a row of its own (#775). */
 export function folds(call: ToolCall): boolean {
-  return !call.result?.safetyCheck && !call.result?.images?.length;
+  return !call.result?.safetyCheck && !call.result?.images?.length && !isArtifactPublishCall(call);
 }
 
 const SHELL_NAMES = new Set(["Bash", "shell", "exec_command", "local_shell", "run_command", "run_shell_command", "execute", "commandExecution", "terminal"]);
@@ -189,7 +197,11 @@ function pushTextWorkItem(rows: TurnRow[], item: Extract<WorkItem, { text: strin
   }
 }
 
-function appendTurnFinal(rows: TurnRow[], turn: Turn, addMarkdown: (key: string, text: string, ts?: string) => void): void {
+function appendTurnFinal(
+  rows: TurnRow[],
+  turn: Turn,
+  addMarkdown: (key: string, text: string, seq: number, ts?: string) => void,
+): void {
   const finalText = turn.finalText;
   if (!finalText) return;
   if (isFailedTurn(turn)) {
@@ -212,7 +224,7 @@ function appendTurnFinal(rows: TurnRow[], turn: Turn, addMarkdown: (key: string,
       return;
     }
   }
-  addMarkdown(`final:${turn.key}`, finalText);
+  addMarkdown(`final:${turn.key}`, finalText, turn.completed?.seq ?? turn.seq);
 }
 
 function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
@@ -220,12 +232,49 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
   const cached = cache.get(turn);
   if (cached) return cached;
   const rows: TurnRow[] = [];
+  const seenMedia = new Set<string>();
+  const registerMedia = (paths: readonly string[]) => {
+    for (const raw of paths) {
+      const norm = attachmentLinkPath(raw)?.path ?? raw;
+      if (norm) seenMedia.add(norm);
+    }
+  };
+  // Pre-register explicit tool media items so assistant text mentions do not duplicate them.
+  for (const item of turn.work) {
+    if (item.kind === "media") registerMedia(item.paths);
+  }
+  const emitMentionedMedia = (key: string, text: string, seq: number, excludeUrls?: readonly { url: string }[]) => {
+    const mentioned = extractMentionedMedia(text);
+    if (!mentioned.length) return;
+    const excluded = new Set<string>();
+    for (const img of excludeUrls ?? []) {
+      const norm = attachmentLinkPath(img.url)?.path ?? img.url;
+      if (norm) excluded.add(norm);
+    }
+    const fresh: string[] = [];
+    for (const entry of mentioned) {
+      if (seenMedia.has(entry.path) || excluded.has(entry.path)) continue;
+      seenMedia.add(entry.path);
+      fresh.push(entry.path);
+    }
+    if (!fresh.length) return;
+    rows.push({
+      key: `media:${key}`,
+      kind: "work",
+      item: { kind: "media", key: `media:${key}`, seq, paths: fresh },
+      startsTurn: false,
+    });
+  };
+
   const goal = turn.prompt && swarmLaunchGoal(turn.prompt.text);
   const prompt = turn.prompt && goal ? { ...turn.prompt, text: goal } : turn.prompt;
-  const addMarkdown = (key: string, text: string, ts?: string) => {
+  const addMarkdown = (key: string, text: string, seq: number, ts?: string) => {
     const visible = swarmUpdate(withoutStatusBlock(text)).text;
     if (!visible.trim()) return;
-    for (const [index, token] of markdownBlocks(visible).entries()) rows.push({ key: `${key}:${index}`, kind: "markdown", token, startsTurn: false, ts: index === 0 ? ts : undefined });
+    for (const [index, token] of markdownBlocks(visible).entries()) {
+      rows.push({ key: `${key}:${index}`, kind: "markdown", token, startsTurn: false, ts: index === 0 ? ts : undefined });
+    }
+    emitMentionedMedia(key, visible, seq);
   };
   const lastTextIndex = turn.live ? turn.work.reduce((last, item, idx) => (item.kind === "text" ? idx : last), -1) : -1;
   const hasRunningTool = turn.live && turn.work.some(
@@ -240,16 +289,34 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       ? "Sent mid-turn · waiting for the current tool to finish"
       : "Sent mid-turn · waiting for the next step";
   };
-  /** The reader's words, a row per chunk: images on the first, what became of it and where it is on the last. */
-  const addMessage = (key: string, message: { text: string; messageTs?: string; images?: { url: string; name?: string }[] } & Delivery, waiting: boolean, steered?: string) => {
-    const chunks = message.text ? textChunks(message.text) : [""];
-    for (const [index, text] of chunks.entries()) rows.push({ key: `${key}:${index}`, kind: "prompt", text, startsTurn: false, ts: index === 0 ? message.messageTs : undefined, ...(index === 0 && steered ? { steered } : {}), ...(index === 0 && message.images?.length ? { images: message.images } : {}) });
-    const last = rows[rows.length - 1];
-    if (last?.kind !== "prompt") return;
+  /**
+   * The reader's words as a single unified bubble (matching desktop). Long prompts
+   * are chunked internally inside `ReaderBubble` so native text layouts stay bounded
+   * without visually splitting one user prompt into multiple right-side bubbles.
+   */
+  const addMessage = (
+    key: string,
+    message: { text: string; seq?: number; messageTs?: string; images?: { url: string; name?: string }[] } & Delivery,
+    waiting: boolean,
+    steered?: string,
+  ) => {
+    const row: Extract<TurnRow, { kind: "prompt" }> = {
+      key: `${key}:0`,
+      kind: "prompt",
+      text: message.text ?? "",
+      startsTurn: false,
+      ts: message.messageTs,
+      ...(steered ? { steered } : {}),
+      ...(message.images?.length ? { images: message.images } : {}),
+    };
     const note = deliveryNote(message);
-    if (note) last.note = note;
+    if (note) row.note = note;
     const delivery = messageDelivery(message, waiting);
-    if (delivery) last.delivery = delivery;
+    if (delivery) row.delivery = delivery;
+    rows.push(row);
+    if (message.text) {
+      emitMentionedMedia(key, message.text, message.seq ?? turn.seq, message.images);
+    }
   };
 
   if (richFold) {
@@ -264,7 +331,7 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       );
     const activityItems: WorkItem[] = [];
     const heldSafetyCalls: ToolCall[] = [];
-    const otherWork: { item: WorkItem; index: number }[] = [];
+    const otherWork: ({ kind: "work"; item: WorkItem; index: number } | { kind: "artifact_published"; call: ToolCall })[] = [];
     const hasToolOrSteps =
       turnSteps !== null ||
       turnFocus !== null ||
@@ -273,6 +340,10 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       const item = turn.work[index];
       if (item.kind === "compaction" && compactionStatus(item) === null) continue;
       if (item.kind === "tool") {
+        if (isArtifactPublishCall(item.call)) {
+          otherWork.push({ kind: "artifact_published", call: item.call });
+          continue;
+        }
         if (isSuppressedCall(item.call, item.key)) continue;
         if (!folds(item.call)) {
           heldSafetyCalls.push(item.call);
@@ -284,6 +355,10 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       if (item.kind === "tool_group") {
         const visibleCalls: ToolCall[] = [];
         for (const call of item.calls) {
+          if (isArtifactPublishCall(call)) {
+            otherWork.push({ kind: "artifact_published", call });
+            continue;
+          }
           if (isSuppressedCall(call, `${item.key}:${call.callId}`)) continue;
           if (!folds(call)) {
             heldSafetyCalls.push(call);
@@ -300,7 +375,7 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
         activityItems.push(item);
         continue;
       }
-      otherWork.push({ item, index });
+      otherWork.push({ kind: "work", item, index });
     }
 
     if (prompt) addMessage(`prompt:${prompt.seq}`, prompt, false);
@@ -323,8 +398,13 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
     for (const call of heldSafetyCalls) {
       rows.push({ key: `calls:${call.callId}`, kind: "calls", calls: [call], startsTurn: false });
     }
-    for (const { item, index } of otherWork) {
-      if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
+    for (const entry of otherWork) {
+      if (entry.kind === "artifact_published") {
+        rows.push({ key: `artifact:${entry.call.callId}`, kind: "artifact_published", call: entry.call, startsTurn: false });
+        continue;
+      }
+      const { item, index } = entry;
+      if (item.kind === "text") addMarkdown(item.key, item.text, item.seq, item.messageTs);
       else if (item.kind === "message") addMessage(item.key, item, false, steeredNoteFor(item, index));
       else if (item.kind === "queued") addMessage(item.key, item, true);
       else if ("text" in item) pushTextWorkItem(rows, item);
@@ -344,6 +424,11 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
     const calls = runCalls(item);
     if (calls) {
       for (const call of calls) {
+        if (isArtifactPublishCall(call)) {
+          rows.push({ key: `artifact:${call.callId}`, kind: "artifact_published", call, startsTurn: false });
+          run = null;
+          continue;
+        }
         if (!folds(call)) {
           // Drawn open, on its own: it ends the run before it, and nothing joins it.
           rows.push({ key: `calls:${call.callId}`, kind: "calls", calls: [call], startsTurn: false });
@@ -359,7 +444,7 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
     // A compaction that runs has no row of its own: the conversation's "Compacting context…" line stands for it.
     if (item.kind === "compaction" && compactionStatus(item) === null) continue;
     run = null;
-    if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
+    if (item.kind === "text") addMarkdown(item.key, item.text, item.seq, item.messageTs);
     // A message the agent took mid-turn, or one still queued for it, is the reader's, drawn like the prompt.
     else if (item.kind === "message") addMessage(item.key, item, false, steeredNoteFor(item, index));
     else if (item.kind === "queued") addMessage(item.key, item, true);

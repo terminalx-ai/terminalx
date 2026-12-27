@@ -1,5 +1,6 @@
 import type {
   ArtifactKind,
+  ChatArtifactKind,
   McpHealthStatus,
   SetupScriptStatus,
   TeamArtifactKind,
@@ -119,7 +120,7 @@ export function sanitizeDisplayText(raw?: string | null): string {
     .trim();
 }
 
-export function artifactKindMeta(kind: ArtifactKind | TeamArtifactKind): {
+export function artifactKindMeta(kind: ArtifactKind | TeamArtifactKind | ChatArtifactKind): {
   label: string;
   tone: HostAdminTone;
   viewerHint: string;
@@ -129,10 +130,16 @@ export function artifactKindMeta(kind: ArtifactKind | TeamArtifactKind): {
       return { label: "Markdown", tone: "info", viewerHint: "Native render" };
     case "image":
       return { label: "Image", tone: "success", viewerHint: "Fullscreen zoom" };
+    case "video":
+      return { label: "Video", tone: "accent", viewerHint: "Native player" };
     case "pdf":
       return { label: "PDF", tone: "danger", viewerHint: "Native viewer" };
     case "html":
       return { label: "Sandboxed HTML", tone: "warning", viewerHint: "CSP-locked preview" };
+    case "document":
+      return { label: "Document", tone: "info", viewerHint: "Preview & share" };
+    case "excalidraw":
+      return { label: "Diagram", tone: "accent", viewerHint: "Preview & share" };
     case "text":
     default:
       return { label: "Text", tone: "neutral", viewerHint: "Plain text" };

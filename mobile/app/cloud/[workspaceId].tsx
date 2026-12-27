@@ -54,7 +54,9 @@ import { useLargeText } from "@mobile/ui/text-size";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
-import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TurnCard } from "@mobile/ui/transcript";
+import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TranscriptToolsContext, TurnCard } from "@mobile/ui/transcript";
+import { MediaPreviewProvider } from "@mobile/ui/transcript-tools/MediaPreviewRow";
+import { useCloudMediaPreviewLoader } from "@mobile/data/use-transcript-tools";
 import { ComposerStepsPanel, latestTurnSteps } from "@mobile/ui/RunningStepsBox";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { linkedText } from "@mobile/ui/LinkedText";
@@ -675,6 +677,8 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   const notes = snapshot.collab.notes[tabId] ?? [];
   const events = tab?.events;
   // A compaction is shown as running only while the tab's live feed has caught up; otherwise its status is unknown (#644).
+  const cloudMediaLoader = useCloudMediaPreviewLoader(session, session.client);
+  const transcriptTools = useMemo(() => ({ mediaLoader: cloudMediaLoader }), [cloudMediaLoader]);
   const continuous = tab?.continuous === true;
   const transcript = useIncrementalTranscript(events ?? EMPTY_EVENTS, live, continuous);
   const outbox = snapshot.outbox.filter((entry) => entry.tabId === tabId);
@@ -927,35 +931,39 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       </View>
     </View> : null}
     {/* Opens at the newest turn, as the desktop and the session screen do; the asks and messages waiting sit at that edge. */}
-    <TranscriptList key={tabId ?? "none"} data={transcript.turns} keyExtractor={keyOfTurn}
-      earlier={tab?.truncated ? <Text style={[styles.notice, { color: palette.muted }]}>Earlier messages are not in the saved conversation.</Text> : null}
-      ListEmptyComponent={tab?.noKey ? <EmptyState title="Not readable on this phone yet" detail={codeText("no-key")!} /> : <EmptyState title="No conversation yet" detail={live ? "This tab has not published any turns." : "Nothing has been saved for this tab."} />}
-      renderItem={renderCloudTurn}
-      onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined}
-      readingItemId={readAloud.activeMessageId}
-      readingPaused={readAloud.isPaused}
-      latest={<>
-        {transcript.compacting ? <CompactingLine /> : null}
-        {transcript.pendingAsks.map((ask) => ask.kind === "questions"
-          // The question and its options are for everyone here; answering is for those who may approve.
-          ? <QuestionCard key={ask.requestId} ask={ask} stateKey={`cloud:${scope}:${tabId}`} connected={!stopped} answering={sending || session.outbox.isDeciding(ask.requestId)} readOnly={snapshot.canApprove ? null : CANNOT_ANSWER} error={refusedAnswer(ask)} onAnswer={(answers) => answer(ask, answers)} />
-          : snapshot.canApprove
-          ? <PermissionCard key={ask.requestId} ask={ask} connected={!stopped} answering={sending || session.outbox.isDeciding(ask.requestId)} onRespond={(optionId) => decide(ask, optionId)} />
-          : <Text key={ask.requestId} style={[styles.notice, { color: palette.warning }]}>The agent is waiting for a permission ({ask.title ?? ask.toolName ?? "request"}). Waiting for someone who can approve.</Text>)}
-        {followUps.map((item) => {
-          const images = item.images ? `${item.images} ${item.images === 1 ? "image" : "images"}` : "";
-          return <ReaderBubble key={item.clientCommandId} text={[item.text, images, ...(item.files ?? [])].filter(Boolean).join("\n") || "Attachment"} delivery="queued" />;
-        })}
-        {pending.map((entry) => { const line = tab?.gone ? { tone: "warn" as const, text: START_WORDS.gone } : outboxLine(entry, stopped, nameOf)!; return <View key={entry.clientCommandId} testID={tab?.gone ? "gone-message" : undefined} style={styles.pending}>
-          {entry.text ? <Text numberOfLines={3} style={[styles.pendingText, { color: palette.ink, backgroundColor: palette.selected }]}>{entry.text}</Text> : null}
-          <Text style={[styles.pendingState, { color: line.tone === "warn" ? palette.warning : palette.muted }]}>{entry.kind === "stop" ? "Stop: " : ""}{line.text}</Text>
-          {tab?.gone ? (goneHelp.kind === "button"
-            ? <Button testID="gone-new-conversation" label={START_WORDS.goneButton} kind="secondary" size="small" onPress={() => goneHelp.run(entry.text ?? "", entry.clientCommandId)} />
-            : <Text style={[styles.pendingState, styles.goneHelp, { color: palette.muted }]}>{goneHelp.text}</Text>)
-          : entry.state === "unsent" || entry.state === "queued" ? <Pressable accessibilityRole="button" accessibilityLabel={entry.text ? `Cancel the message: ${entry.text.slice(0, 60)}` : "Cancel this command"} onPress={() => void run(() => session.cancel(entry.clientCommandId))} style={styles.cancel}><Text style={[styles.pendingState, { color: palette.accent }]}>Cancel</Text></Pressable> : null}
-        </View>; })}
-        {held.length && mayWrite ? <Button label={held.length === 1 ? "Send it and start the workspace" : `Send ${held.length} messages and start the workspace`} kind="secondary" disabled={sending} onPress={sendHeld} style={styles.held} /> : null}
-      </>} />
+    <MediaPreviewProvider loader={cloudMediaLoader}>
+      <TranscriptToolsContext.Provider value={transcriptTools}>
+        <TranscriptList key={tabId ?? "none"} data={transcript.turns} keyExtractor={keyOfTurn}
+          earlier={tab?.truncated ? <Text style={[styles.notice, { color: palette.muted }]}>Earlier messages are not in the saved conversation.</Text> : null}
+          ListEmptyComponent={tab?.noKey ? <EmptyState title="Not readable on this phone yet" detail={codeText("no-key")!} /> : <EmptyState title="No conversation yet" detail={live ? "This tab has not published any turns." : "Nothing has been saved for this tab."} />}
+          renderItem={renderCloudTurn}
+          onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined}
+          readingItemId={readAloud.activeMessageId}
+          readingPaused={readAloud.isPaused}
+          latest={<>
+            {transcript.compacting ? <CompactingLine /> : null}
+            {transcript.pendingAsks.map((ask) => ask.kind === "questions"
+              // The question and its options are for everyone here; answering is for those who may approve.
+              ? <QuestionCard key={ask.requestId} ask={ask} stateKey={`cloud:${scope}:${tabId}`} connected={!stopped} answering={sending || session.outbox.isDeciding(ask.requestId)} readOnly={snapshot.canApprove ? null : CANNOT_ANSWER} error={refusedAnswer(ask)} onAnswer={(answers) => answer(ask, answers)} />
+              : snapshot.canApprove
+              ? <PermissionCard key={ask.requestId} ask={ask} connected={!stopped} answering={sending || session.outbox.isDeciding(ask.requestId)} onRespond={(optionId) => decide(ask, optionId)} />
+              : <Text key={ask.requestId} style={[styles.notice, { color: palette.warning }]}>The agent is waiting for a permission ({ask.title ?? ask.toolName ?? "request"}). Waiting for someone who can approve.</Text>)}
+            {followUps.map((item) => {
+              const images = item.images ? `${item.images} ${item.images === 1 ? "image" : "images"}` : "";
+              return <ReaderBubble key={item.clientCommandId} text={[item.text, images, ...(item.files ?? [])].filter(Boolean).join("\n") || "Attachment"} delivery="queued" />;
+            })}
+            {pending.map((entry) => { const line = tab?.gone ? { tone: "warn" as const, text: START_WORDS.gone } : outboxLine(entry, stopped, nameOf)!; return <View key={entry.clientCommandId} testID={tab?.gone ? "gone-message" : undefined} style={styles.pending}>
+              {entry.text ? <Text numberOfLines={3} style={[styles.pendingText, { color: palette.ink, backgroundColor: palette.selected }]}>{entry.text}</Text> : null}
+              <Text style={[styles.pendingState, { color: line.tone === "warn" ? palette.warning : palette.muted }]}>{entry.kind === "stop" ? "Stop: " : ""}{line.text}</Text>
+              {tab?.gone ? (goneHelp.kind === "button"
+                ? <Button testID="gone-new-conversation" label={START_WORDS.goneButton} kind="secondary" size="small" onPress={() => goneHelp.run(entry.text ?? "", entry.clientCommandId)} />
+                : <Text style={[styles.pendingState, styles.goneHelp, { color: palette.muted }]}>{goneHelp.text}</Text>)
+              : entry.state === "unsent" || entry.state === "queued" ? <Pressable accessibilityRole="button" accessibilityLabel={entry.text ? `Cancel the message: ${entry.text.slice(0, 60)}` : "Cancel this command"} onPress={() => void run(() => session.cancel(entry.clientCommandId))} style={styles.cancel}><Text style={[styles.pendingState, { color: palette.accent }]}>Cancel</Text></Pressable> : null}
+            </View>; })}
+            {held.length && mayWrite ? <Button label={held.length === 1 ? "Send it and start the workspace" : `Send ${held.length} messages and start the workspace`} kind="secondary" disabled={sending} onPress={sendHeld} style={styles.held} /> : null}
+          </>} />
+      </TranscriptToolsContext.Provider>
+    </MediaPreviewProvider>
     {failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : null}
     {(() => {
       const cloudSteps = latestTurnSteps(transcript.turns);

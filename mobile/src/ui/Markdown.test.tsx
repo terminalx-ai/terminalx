@@ -129,9 +129,11 @@ it("previews a desktop video link and Markdown image on tap using the paired ses
 });
 
 it("keeps external, malformed, executable and escaping references out of the preview loader", () => {
-  for (const href of ["file://another-mac/x.png", "//host/a.png", "data:image/png,x.png", "javascript:foo.mp4",
-    "file:///work/%2e%2e/clip.mp4", "./%2Fother/a.png", "bad%xx.png", "dir\\a.png", "a.svg", "https://a/b.mp4"]) {
+  for (const href of ["file://another-mac/x.png", "//host/a.png", "\\\\host\\share\\a.png", "data:image/png,x.png", "javascript:foo.mp4",
+    "file:///work/%2e%2e/clip.mp4", "./%2Fother/a.png", "bad%xx.png", "a.svg", "https://a/b.mp4"]) {
     expect(mediaLinkPath(href), href).toBeNull();
   }
   expect(mediaLinkPath("file://localhost/work/chart%231.png#view")).toBe("/work/chart#1.png");
+  expect(mediaLinkPath("dir\\a.png")).toBe("dir/a.png");
+  expect(mediaLinkPath("C:\\Users\\dev\\clip.mp4")).toBe("C:/Users/dev/clip.mp4");
 });

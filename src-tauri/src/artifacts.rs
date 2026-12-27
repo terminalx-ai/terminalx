@@ -38,6 +38,7 @@ pub(crate) const MAX_ARTIFACT_BYTES: usize = 25 * 1024 * 1024;
 pub enum ArtifactKind {
     Html,
     Image,
+    Video,
     Pdf,
     Markdown,
     Text,
@@ -155,6 +156,10 @@ pub fn classify_filename(name: &str) -> Option<(ArtifactKind, &'static str, &'st
         "gif" => Some((ArtifactKind::Image, "image/gif", "gif")),
         "webp" => Some((ArtifactKind::Image, "image/webp", "webp")),
         "svg" => Some((ArtifactKind::Image, "image/svg+xml", "svg")),
+        "mp4" => Some((ArtifactKind::Video, "video/mp4", "mp4")),
+        "m4v" => Some((ArtifactKind::Video, "video/mp4", "m4v")),
+        "mov" => Some((ArtifactKind::Video, "video/quicktime", "mov")),
+        "webm" => Some((ArtifactKind::Video, "video/webm", "webm")),
         "pdf" => Some((ArtifactKind::Pdf, "application/pdf", "pdf")),
         "md" | "markdown" => Some((ArtifactKind::Markdown, "text/markdown", "md")),
         "txt" | "text" => Some((ArtifactKind::Text, "text/plain", "txt")),
@@ -213,7 +218,7 @@ pub fn publish_bytes_in(
         .filter(|n| !n.is_empty())
         .ok_or_else(|| anyhow!("Artifact filename is required."))?;
     let (kind, content_type, ext) = classify_filename(clean_name).ok_or_else(|| {
-        anyhow!("Unsupported artifact type. Publish HTML, images (PNG/JPG/GIF/WebP/SVG), PDF, Markdown, Excalidraw, or text.")
+        anyhow!("Unsupported artifact type. Publish HTML, images (PNG/JPG/GIF/WebP/SVG), videos (MP4/M4V/MOV/WebM), PDF, Markdown, Excalidraw, or text.")
     })?;
 
     let derived_title = title
@@ -519,14 +524,16 @@ pub fn is_team_publish(params: &Value) -> bool {
 
 fn secret_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default();
+    let trimmed_leading = lower.trim_start_matches('.');
+    let stem = trimmed_leading.split('.').next().unwrap_or_default();
     ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|k| stem.starts_with(k))
+        || matches!(trimmed_leading, "auth.json" | "credentials.json")
         || [
             "secret", "credential", "password", "passwd", "private-key", "private_key",
             "privatekey", "api-key", "api_key", "apikey", "token",
         ]
         .iter()
-        .any(|w| stem.contains(w))
+        .any(|w| stem.contains(w) || trimmed_leading.contains(w))
         || [".env", ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx", ".npmrc", ".netrc", ".pgpass"]
             .iter()
             .any(|ending| lower.ends_with(ending) || lower.contains(&format!("{ending}.")))
@@ -1005,6 +1012,57 @@ mod tests {
         assert_eq!(
             content.text.as_deref(),
             Some(r#"{"type":"excalidraw","version":2,"elements":[]}"#)
+        );
+    }
+
+    #[test]
+    fn classifies_publishes_and_reads_video_artifacts_as_binary() {
+        assert_eq!(
+            classify_filename("demo.mp4"),
+            Some((ArtifactKind::Video, "video/mp4", "mp4"))
+        );
+        assert_eq!(
+            classify_filename("clip.M4V"),
+            Some((ArtifactKind::Video, "video/mp4", "m4v"))
+        );
+        assert_eq!(
+            classify_filename("recording.mov"),
+            Some((ArtifactKind::Video, "video/quicktime", "mov"))
+        );
+        assert_eq!(
+            classify_filename("capture.WEBM"),
+            Some((ArtifactKind::Video, "video/webm", "webm"))
+        );
+        assert_eq!(serde_json::to_value(ArtifactKind::Video).unwrap(), json!("video"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let payload = b"\x00\x00\x00\x18ftypmp42fake-video-bytes";
+        let rec = publish_bytes_in(
+            home,
+            "sess-video",
+            "june-google-e2e-simulator.mp4",
+            payload,
+            Some("Simulator Evidence"),
+            None,
+            Some("tab-1"),
+            Some("Claude Code"),
+            Some("out/june-google-e2e-simulator.mp4"),
+        )
+        .unwrap();
+        assert_eq!(rec.kind, ArtifactKind::Video);
+        assert_eq!(rec.content_type, "video/mp4");
+        assert_eq!(rec.versions[0].filename, "simulator-evidence.v1.mp4");
+
+        let content = read_content_in(home, "sess-video", &rec.slug, None).unwrap();
+        assert_eq!(content.kind, ArtifactKind::Video);
+        assert_eq!(content.content_type, "video/mp4");
+        assert!(content.text.is_none());
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(content.data_base64.as_deref().unwrap())
+                .unwrap(),
+            payload
         );
     }
 }

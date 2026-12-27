@@ -37,6 +37,7 @@ import {
   type TranscriptSearchHit,
 } from "@mobile/data/use-transcript-tools";
 import { useApp } from "@mobile/state/AppProvider";
+import { consumeMessageJump, findRowKeyForEventSeq, usePendingMessageJump } from "@mobile/state/message-jump";
 import { useHostWords, type HostWords } from "@mobile/state/host-words";
 import { connectionWords, useConnectionState, type ConnectionState } from "@mobile/state/connection-view";
 import { useMachines } from "@mobile/state/useMachines";
@@ -271,6 +272,7 @@ export function SessionDetailView({
   const [pipelineDrawerOpen, setPipelineDrawerOpen] = useState(false);
   const [deviceScope, setDeviceScope] = useState<DeviceScope | null>(null);
   const override = useSessionOverride(app.activeHost?.id ?? "", sessionId);
+  const pendingJump = usePendingMessageJump(sessionId);
 
   useEffect(() => {
     if (!linked || typeof app.api?.deviceScope !== "function") {
@@ -332,24 +334,37 @@ export function SessionDetailView({
     [app.api],
   );
 
-  if (!app.activeHost || !tabId || (propHostId && propHostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
-  const key = conversationKey(app.activeHost.id, sessionId, tabId);
-  const conversation = summary ? agentConversations(summary).find((item) => item.id === tabId) : undefined;
-  const available = !summary || !!conversation;
+  const conversation = summary && tabId ? agentConversations(summary).find((item) => item.id === tabId) : undefined;
   const label = conversation?.label ?? propTitle ?? "Session";
-  // Named as the session list names it: its branch, else its title; its project beneath.
-  const named = summary ? rowName(summary, summary.title?.trim() || label).name : label;
-  const hostId = app.activeHost.id;
-  const machine = hostDisplayName(app.activeHost);
-  const select = (next: string) => {
+  const resolvedHostId = app.activeHost?.id ?? propHostId ?? "";
+
+  const select = useCallback((next: string) => {
     setActiveShellTabId(null);
     if (embedded) {
       setEmbeddedTabId(next);
       onSelectTab?.(next);
     } else {
-      router.setParams({ sessionId, tabId: next, hostId, title: label });
+      router.setParams({ sessionId, tabId: next, hostId: resolvedHostId, title: label });
     }
-  };
+  }, [embedded, label, onSelectTab, resolvedHostId, router, sessionId]);
+
+  // Honor cross-screen "Go to message" jumps by switching to Chat mode and the target tab first.
+  useEffect(() => {
+    if (!pendingJump || !app.activeHost || !tabId || (propHostId && propHostId !== app.activeHost.id)) return;
+    if (activeShellTabId !== null) setActiveShellTabId(null);
+    if (view !== "chat") setView("chat");
+    if (pendingJump.tabId && pendingJump.tabId !== tabId) {
+      select(pendingJump.tabId);
+    }
+  }, [activeShellTabId, app.activeHost, pendingJump, propHostId, select, tabId, view]);
+
+  if (!app.activeHost || !tabId || (propHostId && propHostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
+  const key = conversationKey(app.activeHost.id, sessionId, tabId);
+  const available = !summary || !!conversation;
+  // Named as the session list names it: its branch, else its title; its project beneath.
+  const named = summary ? rowName(summary, summary.title?.trim() || label).name : label;
+  const hostId = app.activeHost.id;
+  const machine = hostDisplayName(app.activeHost);
   // Closing stops that chat's agent, as on the Mac; its history stays there. The neighbour opens in its place.
   const close = (closing: string) => {
     const tabs = summary?.tabs ?? [];
@@ -577,7 +592,7 @@ export function SessionDetailView({
             accessibilityRole="button"
             accessibilityLabel="Artifacts"
             onPress={() => {
-              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId } });
+              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId, tabId, title: named } });
             }}
             style={({ pressed }) => ({
               paddingHorizontal: 10,
@@ -647,7 +662,7 @@ export function SessionDetailView({
             accessibilityRole="button"
             accessibilityLabel="Artifacts"
             onPress={() => {
-              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId } });
+              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId, tabId, title: named } });
             }}
             style={({ pressed }) => ({
               paddingHorizontal: 10,
@@ -835,6 +850,7 @@ export function SessionDetailView({
         hostId={app.activeHost.id}
         sessionId={sessionId}
         tabId={tabId}
+        sessionTitle={named}
         available={available}
         connected={available && linked}
         state={state}
@@ -845,6 +861,7 @@ export function SessionDetailView({
         deviceScope={deviceScope}
         hasComposerExtras={hasComposerExtras}
         hasTranscriptTools={hasTranscriptTools}
+        hasArtifacts={hasArtifacts}
         hasSwarmOrchestration={hasSwarmOrchestration}
         hasVoiceDuplex={hasVoiceDuplex}
         onSelectTab={select}
@@ -918,10 +935,14 @@ function findRowKeyForSearchHit(items: readonly ConversationItem[], hit: Transcr
   return null;
 }
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab }: {
+const MAX_JUMP_BACKFILL_PAGES = 15;
+const MESSAGE_JUMP_HIGHLIGHT_MS = 3200;
+
+function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab }: {
   hostId: string;
   sessionId: string;
   tabId: string;
+  sessionTitle: string;
   available: boolean;
   connected: boolean;
   state: ConnectionState;
@@ -932,6 +953,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   deviceScope: DeviceScope | null;
   hasComposerExtras: boolean;
   hasTranscriptTools: boolean;
+  hasArtifacts: boolean;
   hasSwarmOrchestration: boolean;
   hasVoiceDuplex: boolean;
   onSelectTab?: (next: string) => void;
@@ -1142,7 +1164,158 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const [resetTargetSeq, setResetTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
   const [forkTargetSeq, setForkTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
   const [scrollTarget, setScrollTarget] = useState<{ key: string; nonce: number } | null>(null);
+  const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
+  const [jumpBackfillDoneNonce, setJumpBackfillDoneNonce] = useState<number | null>(null);
   const scrollNonceRef = useRef(0);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpBackfillNonceRef = useRef<number | null>(null);
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const beforeRef = useRef(before);
+  beforeRef.current = before;
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
+  const pendingJump = usePendingMessageJump(sessionId);
+
+  useEffect(() => () => {
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, []);
+
+  // Backfill earlier transcript pages for a "Go to message" jump without depending on
+  // `events` or `before`, so page 1 updating state never cancels subsequent page fetches.
+  useEffect(() => {
+    if (!pendingJump) return;
+    if (pendingJump.tabId && pendingJump.tabId !== tabId) return;
+    if (loading) return;
+
+    const earliestSeq = eventsRef.current[0]?.seq;
+    const needsBackfill =
+      earliestSeq !== undefined &&
+      pendingJump.seq < earliestSeq &&
+      hasMoreRef.current &&
+      connected &&
+      beforeRef.current !== undefined;
+
+    if (!needsBackfill) return;
+    if (jumpBackfillNonceRef.current === pendingJump.nonce) return;
+
+    const activeNonce = pendingJump.nonce;
+    const targetSeq = pendingJump.seq;
+    jumpBackfillNonceRef.current = activeNonce;
+    let cancelled = false;
+
+    void (async () => {
+      let cursor: number | undefined = beforeRef.current;
+      let more: boolean = hasMoreRef.current;
+      let oldest = earliestSeq;
+      try {
+        for (let pageIndex = 0; pageIndex < MAX_JUMP_BACKFILL_PAGES; pageIndex += 1) {
+          if (cancelled || cursor === undefined || !more || oldest <= targetSeq) break;
+          try {
+            const page = await app.api.tail(sessionId, tabId, cursor);
+            if (cancelled) return;
+            setEvents((existing) => mergeEvents(existing, page.events));
+            more = page.hasMore;
+            setHasMore(more);
+            const nextCursor = page.events[0]?.seq;
+            setBefore(nextCursor);
+            if (nextCursor === undefined || nextCursor >= oldest) break;
+            oldest = nextCursor;
+            cursor = nextCursor;
+          } catch {
+            break;
+          }
+        }
+      } finally {
+        if (jumpBackfillNonceRef.current === activeNonce) {
+          jumpBackfillNonceRef.current = null;
+        }
+        if (!cancelled) {
+          setJumpBackfillDoneNonce(activeNonce);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (jumpBackfillNonceRef.current === activeNonce) {
+        jumpBackfillNonceRef.current = null;
+      }
+    };
+  }, [
+    app.api,
+    connected,
+    loading,
+    pendingJump?.nonce,
+    pendingJump?.seq,
+    pendingJump?.tabId,
+    sessionId,
+    setBefore,
+    setEvents,
+    setHasMore,
+    tabId,
+  ]);
+
+  // Once the target message is loaded (or backfill finishes), scroll directly to it
+  // and highlight it smoothly for ~3.2s.
+  useEffect(() => {
+    if (!pendingJump) return;
+    if (pendingJump.tabId && pendingJump.tabId !== tabId) return;
+    if (loading) return;
+
+    const earliestSeq = events[0]?.seq;
+    const stillNeedsBackfill =
+      earliestSeq !== undefined &&
+      pendingJump.seq < earliestSeq &&
+      hasMore &&
+      connected &&
+      before !== undefined &&
+      jumpBackfillDoneNonce !== pendingJump.nonce;
+    if (stillNeedsBackfill) return;
+
+    const targetRowKey = findRowKeyForEventSeq(items, transcript.turns, pendingJump.seq);
+    if (targetRowKey) {
+      setScrollTarget({ key: targetRowKey, nonce: ++scrollNonceRef.current });
+      setHighlightedRowKey(targetRowKey);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedRowKey((current) => (current === targetRowKey ? null : current));
+      }, MESSAGE_JUMP_HIGHLIGHT_MS);
+    }
+    consumeMessageJump(sessionId, pendingJump.nonce);
+  }, [
+    before,
+    connected,
+    events,
+    hasMore,
+    items,
+    jumpBackfillDoneNonce,
+    loading,
+    pendingJump,
+    sessionId,
+    tabId,
+    transcript.turns,
+  ]);
+
+  const handleOpenArtifact = useCallback(
+    (ref: { slug: string; title?: string; version?: number }) => {
+      router.push({
+        pathname: "/artifacts/[sessionId]",
+        params: {
+          sessionId,
+          hostId,
+          tabId,
+          title: sessionTitle,
+          slug: ref.slug,
+        },
+      });
+    },
+    [hostId, router, sessionId, sessionTitle, tabId],
+  );
 
   const promptSeqs = useMemo(() => promptMap.entries.map((e) => e.seq), [promptMap.entries]);
   const activeHitRowKey = useMemo(
@@ -1156,16 +1329,37 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   }, [activeHitRowKey, chatFind.activeIndex]);
 
   const transcriptToolsValue = useMemo(
-    () => (hasTranscriptTools
-      ? {
-        highlightQuery: chatFind.open ? chatFind.query : undefined,
-        activeHitRowKey,
-        checkpointsBySeq: checkpoints.checkpointsBySeq,
-        onOpenCheckpoint: (cp: TurnCheckpointSummary) => { checkpoints.clearError(); setActiveCheckpoint(cp); },
-        mediaLoader,
-      }
-      : null),
-    [hasTranscriptTools, chatFind.open, chatFind.query, activeHitRowKey, checkpoints.checkpointsBySeq, checkpoints.clearError, mediaLoader],
+    () =>
+      hasTranscriptTools || hasArtifacts || highlightedRowKey
+        ? {
+            ...(hasTranscriptTools
+              ? {
+                  highlightQuery: chatFind.open ? chatFind.query : undefined,
+                  activeHitRowKey,
+                  checkpointsBySeq: checkpoints.checkpointsBySeq,
+                  onOpenCheckpoint: (cp: TurnCheckpointSummary) => {
+                    checkpoints.clearError();
+                    setActiveCheckpoint(cp);
+                  },
+                  mediaLoader,
+                }
+              : {}),
+            ...(hasArtifacts ? { onOpenArtifact: handleOpenArtifact } : {}),
+            highlightedRowKey,
+          }
+        : null,
+    [
+      hasTranscriptTools,
+      hasArtifacts,
+      chatFind.open,
+      chatFind.query,
+      activeHitRowKey,
+      checkpoints.checkpointsBySeq,
+      checkpoints.clearError,
+      mediaLoader,
+      handleOpenArtifact,
+      highlightedRowKey,
+    ],
   );
 
   const addNote = useCallback((note: ChatNote) => {

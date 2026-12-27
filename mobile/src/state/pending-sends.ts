@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentEvent } from "@terminalx/portable/events";
 import type { AttachmentInput, QueuedMessage } from "@mobile/data/host-api";
 import type { ConversationItem } from "@mobile/ui/conversation-items";
-import { textChunks } from "@mobile/ui/markdown-blocks";
 
 const STORAGE_PREFIX = "terminalx.pendingQueuedSends.v1.";
 /** Maximum total base64 bytes kept in AsyncStorage per persisted outbox entry. */
@@ -115,26 +114,20 @@ export function pendingSendRows(
   if (!pending.length || connected) return [];
   const serverTexts = new Set(serverQueue.map((item) => item.text.trim()));
   const visible = pending.filter((item) => !serverTexts.has(item.text.trim()));
-  return visible.flatMap<ConversationItem>((item) => {
-    const chunks = textChunks(item.text || "Attachment");
-    return chunks.map((chunk, index) => {
-      const key = `pending-send:${item.id}:${index}`;
-      return {
+  return visible.map<ConversationItem>((item) => {
+    const key = `pending-send:${item.id}:0`;
+    return {
+      key,
+      kind: "turn",
+      row: {
         key,
-        kind: "turn",
-        row: {
-          key,
-          kind: "prompt",
-          text: chunk,
-          startsTurn: index === 0,
-          delivery: index === chunks.length - 1 ? "queued" : undefined,
-          note:
-            index === chunks.length - 1
-              ? "Saved on this device. Will resend automatically when reconnected."
-              : undefined,
-        },
-      };
-    });
+        kind: "prompt",
+        text: item.text || "Attachment",
+        startsTurn: true,
+        delivery: "queued",
+        note: "Saved on this device. Will resend automatically when reconnected.",
+      },
+    };
   });
 }
 

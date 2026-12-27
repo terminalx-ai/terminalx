@@ -248,6 +248,17 @@ export function LocalArtifactViewer({
               className="max-h-full max-w-full rounded-lg border border-hairline object-contain shadow-sm"
             />
           </div>
+        ) : content.kind === "video" && dataUrl ? (
+          <div className="flex h-full w-full items-center justify-center overflow-auto bg-well p-6">
+            <video
+              src={dataUrl}
+              controls
+              preload="metadata"
+              aria-label={title}
+              data-testid="local-artifact-video"
+              className="max-h-full max-w-full rounded-lg border border-hairline bg-black shadow-sm"
+            />
+          </div>
         ) : content.kind === "pdf" && content.dataBase64 ? (
           <div data-testid="local-artifact-pdf" className="flex h-full w-full flex-col">
             <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading PDF…</div>}>

@@ -12,6 +12,7 @@ import {
   isSafeWorktreeRelativePath,
   TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE,
   useChatFind,
+  useCloudMediaPreviewLoader,
   useMediaPreviewLoader,
   useSideQuestion,
   useTurnCheckpoints,
@@ -20,6 +21,7 @@ import {
   type SideQuestionController,
   type TurnCheckpointsController,
 } from "./use-transcript-tools";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 
 vi.mock("expo-crypto", () => {
   let n = 0;
@@ -381,5 +383,91 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
       const big = await latest.load("huge.png");
       expect(big).toEqual({ status: "oversized", message: "Image exceeds 5 MiB wire limit." });
     });
+
+    // Documents and opaque chat-media tokens automatically request allowDocuments: true.
+    await act(async () => {
+      const doc = await latest.load("docs/report.pdf");
+      expect(doc.status).toBe("loaded");
+      const token = await latest.load("chat-media:t1:4:0");
+      expect(token.status).toBe("loaded");
+    });
+    expect(request).toHaveBeenCalledWith("session.mediaPreview", {
+      sessionId: "s1",
+      path: "docs/report.pdf",
+      allowDocuments: true,
+    });
+    expect(request).toHaveBeenCalledWith("session.mediaPreview", {
+      sessionId: "s1",
+      path: "chat-media:t1:4:0",
+      allowDocuments: true,
+    });
+  });
+
+  it("streams images, videos, and documents for cloud workspaces via useCloudMediaPreviewLoader", async () => {
+    const call = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === "fs.read" && params.path === "out/demo.mp4") {
+        return {
+          path: "out/demo.mp4",
+          size: 3,
+          version: "v1",
+          offset: 0,
+          eof: true,
+          binary: true,
+          mediaType: "video/mp4",
+          dataB64: "QUJD",
+        };
+      }
+      if (method === "fs.read" && params.path === "docs/summary.md") {
+        return {
+          path: "docs/summary.md",
+          size: 5,
+          version: "v1",
+          offset: 0,
+          eof: true,
+          binary: false,
+          text: "# Hi!",
+        };
+      }
+      throw Object.assign(new Error("Not found"), { code: "not_found" });
+    });
+    const client = { call } as unknown as WorkspaceRpcClient;
+    const session = {
+      client,
+      subscribe: () => () => {},
+      getSnapshot: () => ({ connection: { state: "connected" }, capabilities: { hasFiles: true } }),
+    };
+
+    let latest!: MediaPreviewLoader;
+    function Harness() {
+      latest = useCloudMediaPreviewLoader(session, client);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    expect(latest.supported).toBe(true);
+
+    await act(async () => {
+      const bad = await latest.load("../secret.png");
+      expect(bad.status).toBe("forbidden");
+      const video = await latest.load("out/demo.mp4");
+      expect(video).toEqual({
+        status: "loaded",
+        path: "out/demo.mp4",
+        mediaType: "video/mp4",
+        sizeBytes: 3,
+        uri: "data:video/mp4;base64,QUJD",
+      });
+      const doc = await latest.load("docs/summary.md");
+      expect(doc).toEqual({
+        status: "loaded",
+        path: "docs/summary.md",
+        mediaType: "text/markdown",
+        sizeBytes: 5,
+        uri: `data:text/markdown;base64,${Buffer.from("# Hi!", "utf8").toString("base64")}`,
+      });
+    });
+    expect(call).toHaveBeenCalledTimes(2);
   });
 });

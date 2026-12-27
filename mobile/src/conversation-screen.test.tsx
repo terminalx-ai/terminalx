@@ -62,7 +62,7 @@ vi.mock("@mobile/ui/choices", () => ({
   showChoices: (_title: string, choices: readonly string[], choose: (choice: string) => void) => { mocks.offered = [...choices]; if (choices.includes(mocks.sheetChoice)) choose(mocks.sheetChoice); },
 }));
 vi.mock("react-native", () => {
-  const Box = ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => <div role={accessibilityRole === "link" ? "link" : undefined}>{children}</div>;
+  const Box = ({ children, accessibilityRole, testID }: { children?: ReactNode; accessibilityRole?: string; testID?: string }) => <div data-testid={testID} role={accessibilityRole === "link" ? "link" : undefined}>{children}</div>;
   return {
     useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     AppState: { currentState: "active" },
@@ -1874,5 +1874,59 @@ describe("one quiet connection state in a session (#983)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("backfills multiple earlier pages for a Go-to-message jump without deadlocking after page 1", async () => {
+    const { requestMessageJump, clearAllMessageJumps } = await import("@mobile/state/message-jump");
+    clearAllMessageJumps();
+    const mkPrompt = (seq: number, text: string) => ({
+      id: `ev-${seq}`,
+      seq,
+      sessionId: "worktree",
+      tabId: "claude",
+      harness: "claude",
+      ts: `2026-12-27T00:00:${String(seq).padStart(2, "0")}Z`,
+      payload: { type: "user_message", text, queued: false },
+    });
+
+    // Latest page starts at seq 30; target seq 5 is 3 tail pages back.
+    const tailMock = vi.fn(async (_sessionId: string, _tabId: string, before?: number) => {
+      if (before === undefined) return { events: [mkPrompt(30, "Latest message")], hasMore: true };
+      if (before === 30) return { events: [mkPrompt(20, "Page 1 message")], hasMore: true };
+      if (before === 20) return { events: [mkPrompt(10, "Page 2 message")], hasMore: true };
+      if (before === 10) return { events: [mkPrompt(5, "Target message 3 pages back")], hasMore: false };
+      return { events: [], hasMore: false };
+    });
+    mocks.app.api.tail = tailMock;
+
+    await render();
+    await act(async () => {
+      requestMessageJump({ sessionId: "worktree", tabId: "claude", seq: 5, label: "clip.mp4" });
+    });
+
+    await waitFor(() => {
+      expect(tailMock).toHaveBeenCalledTimes(4);
+      expect(container.textContent).toContain("Target message 3 pages back");
+    });
+
+    expect(tailMock).toHaveBeenNthCalledWith(1, "worktree", "claude");
+    expect(tailMock).toHaveBeenNthCalledWith(2, "worktree", "claude", 30);
+    expect(tailMock).toHaveBeenNthCalledWith(3, "worktree", "claude", 20);
+    expect(tailMock).toHaveBeenNthCalledWith(4, "worktree", "claude", 10);
+    expect(container.querySelector('[data-testid="transcript-highlighted-row"]')).not.toBeNull();
+    clearAllMessageJumps();
+  });
+
+  it("renders a long multi-paragraph user prompt as a single unified bubble instead of splitting it into multiple messages", async () => {
+    const longPrompt = Array.from({ length: 45 }, (_, i) => `Line ${i + 1}: verifying long user prompt stays in one bubble.`).join("\n");
+    mocks.app.api.tail.mockResolvedValueOnce({
+      events: [event("claude", longPrompt, 1)],
+      hasMore: false,
+    });
+    await render();
+    const bubbles = container.querySelectorAll('[data-testid="reader-prompt-bubble"]');
+    expect(bubbles).toHaveLength(1);
+    expect(bubbles[0]?.textContent).toContain("Line 1:");
+    expect(bubbles[0]?.textContent).toContain("Line 45:");
   });
 });

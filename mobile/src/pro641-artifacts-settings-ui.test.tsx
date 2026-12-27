@@ -8,6 +8,7 @@ import type {
   ActionsListResult,
   ArtifactContent,
   ArtifactSummary,
+  ChatArtifactItem,
   CustomizationsListResult,
   DeviceScope,
   DevicesListResult,
@@ -18,6 +19,8 @@ import type {
   TeamArtifactSummary,
   UpdaterStatusResult,
 } from "@mobile/data/host-api";
+import { clearAllMessageJumps, peekMessageJump } from "@mobile/state/message-jump";
+import { MediaLinkContext } from "@mobile/ui/mediaLink";
 import { themePalette } from "@mobile/ui/theme";
 import { defaultSettings } from "@mobile/notifications/model";
 import {
@@ -36,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
   back: vi.fn(),
+  canGoBack: vi.fn(() => true),
   copy: vi.fn(async () => undefined),
   share: vi.fn(async () => ({ action: "sharedAction" })),
   notifications: null as any,
@@ -70,6 +74,7 @@ vi.mock("expo-router", async () => {
       push: mocks.push,
       replace: mocks.replace,
       back: mocks.back,
+      canGoBack: mocks.canGoBack,
     }),
     useFocusEffect: (cb: () => void) => {
       useEffect(() => {
@@ -118,8 +123,40 @@ vi.mock("@mobile/ui/glass", () => ({
   ),
   LargeTitle: ({ title }: { title: string }) => <h1>{title}</h1>,
 }));
-vi.mock("@mobile/ui/Markdown", () => ({
-  Markdown: ({ text }: { text: string }) => <div data-testid="native-markdown">{text}</div>,
+vi.mock("@mobile/ui/Markdown", async () => {
+  const { useContext } = await import("react");
+  const { MediaLinkContext: Ctx } = await import("@mobile/ui/mediaLink");
+  return {
+    Markdown: ({ text }: { text: string }) => {
+      const openMedia = useContext(Ctx);
+      return (
+        <div data-testid="native-markdown" data-has-media-provider={openMedia ? "true" : "false"}>
+          {text}
+          {openMedia ? (
+            <button
+              type="button"
+              data-testid="markdown-embedded-media-link"
+              onClick={() => openMedia("evidence/clip.mp4")}
+            >
+              evidence/clip.mp4
+            </button>
+          ) : null}
+        </div>
+      );
+    },
+  };
+});
+vi.mock("@mobile/ui/transcript-tools/VideoPreview", () => ({
+  default: ({ uri, mediaType }: { uri: string; mediaType: string }) => (
+    <div data-testid="mock-video-player" data-uri={uri} data-media-type={mediaType}>
+      Video player
+    </div>
+  ),
+}));
+vi.mock("@mobile/ui/transcript-tools/VideoThumbnail", () => ({
+  default: ({ uri }: { uri: string }) => (
+    <div data-testid="mock-video-thumbnail-frame" data-uri={uri} />
+  ),
 }));
 vi.mock("@mobile/ui/primitives", () => ({
   Button: ({ label, onPress, disabled, testID }: any) => (
@@ -215,6 +252,9 @@ const localArtifactsFixture: ArtifactSummary[] = [
     contentType: "text/markdown",
     latestVersion: 3,
     updatedAt: new Date(Date.now() - 120_000).toISOString(),
+    sourceTabId: "tab-main",
+    sourceSeq: 42,
+    sourceSender: "agent",
     versions: [
       {
         version: 3,
@@ -293,6 +333,54 @@ const localArtifactsFixture: ArtifactSummary[] = [
         createdAt: new Date(Date.now() - 900_000).toISOString(),
       },
     ],
+  },
+];
+
+const chatArtifactsFixture: ChatArtifactItem[] = [
+  {
+    id: "chat-media:tab-main:19:0",
+    filename: "june-google-e2e-simulator.mp4",
+    title: "june-google-e2e-simulator.mp4",
+    kind: "video",
+    contentType: "video/mp4",
+    sizeBytes: 3_400_000,
+    sender: "agent",
+    tabId: "tab-main",
+    tabTitle: "Main",
+    seq: 19,
+    createdAt: new Date(Date.now() - 60_000).toISOString(),
+    snippet: "Recorded Google connection verification clip",
+    previewPath: "chat-media:tab-main:19:0",
+  },
+  {
+    id: "chat-media:tab-main:14:0",
+    filename: "user-screenshot.png",
+    title: "user-screenshot.png",
+    kind: "image",
+    contentType: "image/png",
+    sizeBytes: 820_000,
+    sender: "user",
+    tabId: "tab-main",
+    tabTitle: "Main",
+    seq: 14,
+    createdAt: new Date(Date.now() - 180_000).toISOString(),
+    snippet: "Sending you both screenshots",
+    previewPath: "chat-media:tab-main:14:0",
+  },
+  {
+    id: "chat-media:tab-second:27:0",
+    filename: "oauth-spec.pdf",
+    title: "oauth-spec.pdf",
+    kind: "pdf",
+    contentType: "application/pdf",
+    sizeBytes: 420_000,
+    sender: "user",
+    tabId: "tab-second",
+    tabTitle: "Auth",
+    seq: 27,
+    createdAt: new Date(Date.now() - 240_000).toISOString(),
+    snippet: "Please follow this spec",
+    previewPath: "chat-media:tab-second:27:0",
   },
 ];
 
@@ -564,6 +652,8 @@ function makeHostApi(opts: {
   macSettings?: MacSettings;
   truncatedHtml?: boolean;
   updater?: UpdaterStatusResult;
+  chatItems?: ChatArtifactItem[];
+  extraLocalArtifacts?: ArtifactSummary[];
 } = {}) {
   const scope: DeviceScope = opts.scope ?? "driver";
   let currentSettings = opts.macSettings ?? macSettingsFixture();
@@ -576,17 +666,95 @@ function makeHostApi(opts: {
       artifacts: 1,
       customizations: 1,
       hostAdmin: 1,
+      transcriptTools: 1,
     })),
     deviceScope: vi.fn(async () => scope),
+    canDrive: vi.fn(async () => scope === "driver"),
+    hasTranscriptTools: vi.fn(async () => true),
     hasArtifacts: vi.fn(async () => true),
     hasCustomizations: vi.fn(async () => true),
     hasHostAdmin: vi.fn(async () => true),
     hasAutomations: vi.fn(async () => false),
+    mediaPreview: vi.fn(async (_sessionId: string, path: string) => {
+      if (path.endsWith(".mp4") || path === "chat-media:tab-main:19:0") {
+        return {
+          ok: true as const,
+          path,
+          mediaType: "video/mp4",
+          sizeBytes: 3_400_000,
+          data: "",
+          uri: "file:///cache/june-google-e2e-simulator.mp4",
+        };
+      }
+      if (path === "chat-media:tab-second:27:0") {
+        return {
+          ok: true as const,
+          path,
+          mediaType: "application/pdf",
+          sizeBytes: 420_000,
+          data: "",
+          uri: "file:///cache/oauth-spec.pdf",
+        };
+      }
+      return {
+        ok: true as const,
+        path,
+        mediaType: "image/png",
+        sizeBytes: 820_000,
+        data: "iVBORw0K",
+        uri: "file:///cache/user-screenshot.png",
+      };
+    }),
     artifactsList: vi.fn(async () => ({
       sessionId: "sess-1",
-      artifacts: localArtifactsFixture,
+      artifacts: [...localArtifactsFixture, ...(opts.extraLocalArtifacts ?? [])],
+      chatItems: opts.chatItems ?? [],
     })),
     artifactsGet: vi.fn(async ({ slug, version }: { sessionId: string; slug: string; version?: number }): Promise<ArtifactContent> => {
+      if (slug === "large-demo-video") {
+        return {
+          sessionId: "sess-1",
+          id: "art-video",
+          slug,
+          title: "Large Demo Video",
+          version: version ?? 1,
+          latestVersion: 1,
+          kind: "video",
+          contentType: "video/mp4",
+          filename: "large-demo-video.mp4",
+          relativePath: "large-demo-video.mp4",
+          sizeBytes: 4_800_000,
+          createdAt: new Date().toISOString(),
+          truncated: false,
+          inlineLimitBytes: 512_000,
+          text: null,
+          dataBase64: null,
+          sandboxCsp: null,
+          localUri: "file:///cache/large-demo-video.mp4",
+        };
+      }
+      if (slug === "large-chunked-image") {
+        return {
+          sessionId: "sess-1",
+          id: "art-big-img",
+          slug,
+          title: "Large Chunked Image",
+          version: version ?? 1,
+          latestVersion: 1,
+          kind: "image",
+          contentType: "image/png",
+          filename: "large-chunked-image.png",
+          relativePath: "large-chunked-image.png",
+          sizeBytes: 2_100_000,
+          createdAt: new Date().toISOString(),
+          truncated: false,
+          inlineLimitBytes: 512_000,
+          text: null,
+          dataBase64: null,
+          sandboxCsp: null,
+          localUri: "file:///cache/large-chunked-image.png",
+        };
+      }
       if (slug === "latency-flamegraph") {
         return {
           sessionId: "sess-1",
@@ -860,8 +1028,11 @@ beforeEach(() => {
   mocks.push.mockReset();
   mocks.replace.mockReset();
   mocks.back.mockReset();
+  mocks.canGoBack.mockReset();
+  mocks.canGoBack.mockReturnValue(true);
   mocks.copy.mockReset();
   mocks.share.mockReset();
+  clearAllMessageJumps();
   mocks.params = { sessionId: "sess-1", title: "feat/voice-pipeline" };
   mocks.theme = {
     name: "Den",
@@ -1024,6 +1195,219 @@ describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
       expect(container.querySelector("[data-testid='artifact-html-blocked']")).not.toBeNull();
     });
     expect(container.textContent).toContain("exceeds the mobile inline preview limit");
+  });
+
+  it("shows user & agent media/videos/documents with thumbnails, filter pills, MediaPreviewProvider streaming, and Go to message jump", async () => {
+    mocks.app.api = makeHostApi({ chatItems: chatArtifactsFixture });
+    await render(<ArtifactsBrowserScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifacts-chat-items-section']")).not.toBeNull();
+    });
+
+    // MediaPreviewProvider wraps the Artifacts screen so Markdown embedded links receive MediaLinkContext
+    const mdNode = container.querySelector("[data-testid='native-markdown']");
+    expect(mdNode?.getAttribute("data-has-media-provider")).toBe("true");
+    expect(MediaLinkContext).toBeDefined();
+
+    // Conversation media items from both user & agent render with thumbnails
+    expect(container.textContent).toContain("june-google-e2e-simulator.mp4");
+    expect(container.textContent).toContain("user-screenshot.png");
+    expect(container.textContent).toContain("oauth-spec.pdf");
+    expect(container.textContent).toContain("You");
+    expect(container.textContent).toContain("Agent");
+    expect(container.querySelectorAll("[data-testid='artifact-video-thumbnail']").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("[data-testid='artifact-image-thumbnail']").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("[data-testid='artifact-doc-thumbnail']").length).toBeGreaterThan(0);
+
+    // Real image thumbnail and paused video frame thumbnail load via mediaPreview loader
+    await waitFor(() => {
+      const imgs = Array.from(container.querySelectorAll("img")).map((el) => el.getAttribute("src"));
+      expect(imgs).toContain("file:///cache/user-screenshot.png");
+      const videoThumb = container.querySelector("[data-testid='mock-video-thumbnail-frame']");
+      expect(videoThumb?.getAttribute("data-uri")).toBe("file:///cache/june-google-e2e-simulator.mp4");
+    });
+
+    // Category filter pills filter Media / Docs / Published / All
+    await act(async () => {
+      (container.querySelector("[data-testid='artifacts-filter-media']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='chat-artifact-row-chat-media:tab-main:19:0']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='chat-artifact-row-chat-media:tab-second:27:0']")).toBeNull();
+    expect(container.querySelector("[data-testid='local-artifact-row-architecture-spec']")).toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid='artifacts-filter-docs']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='chat-artifact-row-chat-media:tab-second:27:0']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='chat-artifact-row-chat-media:tab-main:19:0']")).toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid='artifacts-filter-published']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='artifacts-chat-items-section']")).toBeNull();
+    expect(container.querySelector("[data-testid='local-artifact-row-architecture-spec']")).not.toBeNull();
+
+    // Reset to All and preview a chat video item inline with Go to message in preview card
+    await act(async () => {
+      (container.querySelector("[data-testid='artifacts-filter-all']") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='chat-artifact-row-chat-media:tab-main:19:0']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-video-preview']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='mock-video-player']")?.getAttribute("data-uri")).toBe(
+        "file:///cache/june-google-e2e-simulator.mp4",
+      );
+    });
+    expect(container.textContent).toContain("From agent");
+    expect(container.textContent).toContain("Recorded Google connection verification clip");
+
+    // Tap "Go to message" in preview card -> sets message-jump store and navigates back
+    await act(async () => {
+      (container.querySelector("[data-testid='artifact-go-to-message']") as HTMLButtonElement).click();
+    });
+    expect(peekMessageJump("sess-1")).toMatchObject({
+      sessionId: "sess-1",
+      tabId: "tab-main",
+      seq: 19,
+      label: "june-google-e2e-simulator.mp4",
+    });
+    expect(mocks.back).toHaveBeenCalledTimes(1);
+
+    // Tap "Go to message" directly on a user-sent document row when router cannot go back -> uses router.replace
+    mocks.canGoBack.mockReturnValue(false);
+    await act(async () => {
+      (container.querySelector("[data-testid='chat-artifact-go-to-message-chat-media:tab-second:27:0']") as HTMLButtonElement).click();
+    });
+    expect(peekMessageJump("sess-1")).toMatchObject({
+      sessionId: "sess-1",
+      tabId: "tab-second",
+      seq: 27,
+      label: "oauth-spec.pdf",
+    });
+    expect(mocks.replace).toHaveBeenCalledWith({
+      pathname: "/session/[sessionId]",
+      params: { sessionId: "sess-1", hostId: "host-studio", tabId: "tab-second" },
+    });
+  });
+
+  it("renders large chunked video & image artifacts via localUri without 512 KiB truncation and respects slug param", async () => {
+    mocks.params = { sessionId: "sess-1", title: "feat/voice-pipeline", slug: "large-demo-video" };
+    mocks.app.api = makeHostApi({
+      extraLocalArtifacts: [
+        {
+          id: "art-video",
+          slug: "large-demo-video",
+          title: "Large Demo Video",
+          sessionId: "sess-1",
+          kind: "video",
+          contentType: "video/mp4",
+          latestVersion: 1,
+          updatedAt: new Date().toISOString(),
+          sourceTabId: "tab-main",
+          sourceSeq: 88,
+          sourceSender: "agent",
+          versions: [
+            {
+              version: 1,
+              filename: "large-demo-video.mp4",
+              relativePath: "large-demo-video.mp4",
+              sizeBytes: 4_800_000,
+              contentType: "video/mp4",
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        },
+        {
+          id: "art-big-img",
+          slug: "large-chunked-image",
+          title: "Large Chunked Image",
+          sessionId: "sess-1",
+          kind: "image",
+          contentType: "image/png",
+          latestVersion: 1,
+          updatedAt: new Date().toISOString(),
+          versions: [
+            {
+              version: 1,
+              filename: "large-chunked-image.png",
+              relativePath: "large-chunked-image.png",
+              sizeBytes: 2_100_000,
+              contentType: "image/png",
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        },
+      ],
+    });
+
+    await render(<ArtifactsBrowserScreen />);
+
+    // Auto-selects the slug param and renders the large video via localUri
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-video-preview']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='mock-video-player']")?.getAttribute("data-uri")).toBe(
+        "file:///cache/large-demo-video.mp4",
+      );
+    });
+
+    // Selecting a 2.1 MB chunked image artifact renders it via localUri without hitting truncation
+    await act(async () => {
+      (container.querySelector("[data-testid='local-artifact-row-large-chunked-image']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-image-preview']")).not.toBeNull();
+    });
+    expect(container.querySelector("[data-testid='artifact-image-unavailable']")).toBeNull();
+    const previewImg = container.querySelector("[data-testid='artifact-image-preview'] img");
+    expect(previewImg?.getAttribute("src")).toBe("file:///cache/large-chunked-image.png");
+  });
+
+  it("extracts fallback chatItems from tailed transcript events when an older host omits chatItems", async () => {
+    mocks.params = { sessionId: "sess-1", tabId: "tab-legacy", title: "Older Host Session" };
+    const api = makeHostApi();
+    (api as any).artifactsList = vi.fn(async () => ({
+      sessionId: "sess-1",
+      artifacts: [],
+    }));
+    (api as any).tail = vi.fn(async () => ({
+      events: [
+        {
+          id: "ev-legacy-1",
+          sessionId: "sess-1",
+          tabId: "tab-legacy",
+          harness: "claude",
+          seq: 33,
+          ts: new Date().toISOString(),
+          payload: {
+            type: "assistant_text",
+            text: "Saved video evidence at out/june-google-e2e-simulator.mp4",
+          },
+        },
+      ],
+      hasMore: false,
+    }));
+    mocks.app.api = api;
+
+    await render(<ArtifactsBrowserScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifacts-chat-items-section']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("june-google-e2e-simulator.mp4");
+    expect(container.querySelector("[data-testid='artifact-video-thumbnail']")).not.toBeNull();
+
+    await act(async () => {
+      (container.querySelector("[data-testid='chat-artifact-go-to-message-fallback-chat:tab-legacy:33:0']") as HTMLButtonElement).click();
+    });
+    expect(peekMessageJump("sess-1")).toMatchObject({
+      sessionId: "sess-1",
+      tabId: "tab-legacy",
+      seq: 33,
+      label: "june-google-e2e-simulator.mp4",
+    });
   });
 });
 
@@ -1288,5 +1672,87 @@ describe("PRO-641 Settings tab drill-down rows", () => {
       (container.querySelector("[data-testid='settings-stats-row']") as HTMLButtonElement).click();
     });
     expect(mocks.push).toHaveBeenCalledWith("/stats");
+  });
+});
+
+describe("PRO-641 chunked file:// chat document preview in Artifacts", () => {
+  it("reads UTF-8 text from file:// cache URIs for multi-chunk Markdown chat documents", async () => {
+    vi.doMock("expo-file-system", () => ({
+      Paths: { cache: "file:///cache" },
+      File: class MockDocFile {
+        uri: string;
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+        async text() {
+          return "# Multi-chunk Report\n\nLoaded cleanly from local cache file.";
+        }
+      },
+    }));
+
+    try {
+      const api = makeHostApi({
+        chatItems: [
+          {
+            id: "chat-media:tab-1:12:0",
+            filename: "large-report.md",
+            title: "large-report.md",
+            kind: "markdown",
+            contentType: "text/markdown",
+            sizeBytes: 620_000,
+            sender: "agent",
+            tabId: "tab-1",
+            tabTitle: "Main",
+            seq: 12,
+            createdAt: new Date().toISOString(),
+            snippet: "Full multi-chunk report",
+            previewPath: "chat-media:tab-1:12:0",
+          },
+        ],
+      });
+      api.artifactsList = vi.fn(async () => ({
+        sessionId: "sess-1",
+        artifacts: [],
+        chatItems: [
+          {
+            id: "chat-media:tab-1:12:0",
+            filename: "large-report.md",
+            title: "large-report.md",
+            kind: "markdown",
+            contentType: "text/markdown",
+            sizeBytes: 620_000,
+            sender: "agent",
+            tabId: "tab-1",
+            tabTitle: "Main",
+            seq: 12,
+            createdAt: new Date().toISOString(),
+            snippet: "Full multi-chunk report",
+            previewPath: "chat-media:tab-1:12:0",
+          },
+        ],
+      }));
+      api.mediaPreview = vi.fn(async () => ({
+        ok: true as const,
+        path: "chat-media:tab-1:12:0",
+        mediaType: "text/markdown",
+        sizeBytes: 620_000,
+        data: "",
+        uri: "file:///cache/large-report.md",
+      }));
+      mocks.app = {
+        ...mocks.app,
+        api,
+      };
+      mocks.params = { sessionId: "sess-1", hostId: "host-1", tabId: "tab-1" };
+
+      await render(<ArtifactsBrowserScreen />);
+
+      await waitFor(() => {
+        expect(container.textContent).toContain("Multi-chunk Report");
+        expect(container.textContent).toContain("Loaded cleanly from local cache file.");
+      });
+    } finally {
+      vi.doUnmock("expo-file-system");
+    }
   });
 });

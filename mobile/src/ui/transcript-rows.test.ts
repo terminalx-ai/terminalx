@@ -123,20 +123,18 @@ describe("large individual messages", () => {
 });
 
 describe("what became of a message on its way to the agent (#722)", () => {
-  it("says it under the last row of the message, and nowhere else", () => {
+  it("keeps even a long prompt in one single bubble with its delivery note", () => {
     const long = "word ".repeat(2_000).trim();
     const rows = turnRows({ ...turn, prompt: { text: long, seq: 1, ts: "", replaced: true }, work: [
       { kind: "message", key: "m3", seq: 3, text: "what the agent received", sent: "what was sent" },
       { kind: "message", key: "m4", seq: 4, text: "as sent" },
     ] });
     const prompts = rows.filter((row) => row.kind === "prompt");
-    const notes = prompts.map((row) => (row.kind === "prompt" ? row.note : undefined));
-    const promptRows = textChunks(long).length;
-    expect(promptRows).toBeGreaterThan(1);
-    expect(notes.slice(0, promptRows - 1).every((note) => note === undefined)).toBe(true);
-    expect(notes[promptRows - 1]).toMatch(/^Not answered/);
-    expect(notes[promptRows]).toMatch(/^Changed on the way/);
-    expect(notes[promptRows + 1]).toBeUndefined();
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toMatchObject({ key: "prompt:1:0", text: long });
+    expect(prompts[0].kind === "prompt" && prompts[0].note).toMatch(/^Not answered/);
+    expect(prompts[1].kind === "prompt" && prompts[1].note).toMatch(/^Changed on the way/);
+    expect(prompts[2].kind === "prompt" && prompts[2].note).toBeUndefined();
   });
 
   it("puts what is in the agent's input box ahead of a change, and a replacement ahead of both", () => {
@@ -157,13 +155,13 @@ describe("what became of a message on its way to the agent (#722)", () => {
 });
 
 describe("a prompt's images", () => {
-  it("ride on the first of its rows, and only there", () => {
+  it("stay on the single unified prompt row even for long prompts", () => {
     const images = [{ url: "/Users/me/.terminalx/attachments/s/shot.png", name: "shot.png" }];
-    const rows = turnRows({ ...turn, prompt: { text: `${"word ".repeat(4000)}`, seq: 1, ts: "", images } });
+    const long = `${"word ".repeat(4000)}`;
+    const rows = turnRows({ ...turn, prompt: { text: long, seq: 1, ts: "", images } });
     const prompts = rows.filter((row) => row.kind === "prompt");
-    expect(prompts.length).toBeGreaterThan(1);
-    expect(prompts[0]).toMatchObject({ images });
-    expect(prompts.slice(1).some((row) => row.kind === "prompt" && row.images)).toBe(false);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ key: "prompt:1:0", text: long, images });
     // An image sent with no words is still a row.
     expect(turnRows({ ...turn, prompt: { text: "", seq: 1, ts: "", images } })[0]).toMatchObject({ kind: "prompt", images });
   });
@@ -249,11 +247,10 @@ describe("what a folded run says", () => {
 describe("where the reader's message is", () => {
   const deliveries = (rows: TurnRow[]) => rows.flatMap((row) => row.kind === "prompt" ? [row.delivery ?? null] : []);
 
-  it("ticks a prompt and a message the agent took, on the last of their rows only", () => {
+  it("ticks a prompt and a message the agent took once per unified bubble", () => {
     const long = "word ".repeat(2_000).trim();
     const rows = turnRows({ ...turn, prompt: { text: long, seq: 1, ts: "" }, work: [{ kind: "message", key: "m3", seq: 3, text: "use staging" }] });
-    const chunks = textChunks(long).length;
-    expect(deliveries(rows)).toEqual([...Array(chunks - 1).fill(null), "delivered", "delivered"]);
+    expect(deliveries(rows)).toEqual(["delivered", "delivered"]);
   });
 
   it("says Queued under a message waiting for the agent, and under one waiting on the agent's input box", () => {
@@ -338,5 +335,63 @@ describe("failed turns deduplicate and style error output", () => {
       const rendered = rows.filter((r) => r.kind === "markdown").map((r) => visibleText(r.token));
       expect(rendered).toEqual(["Resumed after the update."]);
     }
+  });
+});
+
+describe("inline media mentions and artifact_published cards", () => {
+  it("emits deduplicated media rows directly after assistant text, finalText, and prompts referencing local media/documents", () => {
+    const mediaTurn: Turn = {
+      ...turn,
+      prompt: {
+        text: "Compare C:\\Users\\dev\\before.png with docs/spec.pdf",
+        seq: 1,
+        ts: "",
+      },
+      work: [
+        {
+          kind: "text",
+          key: "a2",
+          seq: 2,
+          text: "Recorded [simulator clip](file:///Users/dev/june-google-e2e-simulator.mp4) and saved `out\\after.png`.",
+        },
+      ],
+      finalText: "Re-attaching june-google-e2e-simulator.mp4 and [Report](docs/report.md) plus C:\\Users\\dev\\before.png.",
+    };
+    for (const rows of [turnRows(mediaTurn), richTurnRows(mediaTurn)]) {
+      const mediaRows = rows.filter((r): r is Extract<TurnRow, { kind: "work" }> => r.kind === "work" && r.item.kind === "media");
+      expect(mediaRows.map((r) => (r.item.kind === "media" ? r.item.paths : []))).toEqual([
+        ["C:/Users/dev/before.png", "docs/spec.pdf"],
+        ["/Users/dev/june-google-e2e-simulator.mp4", "out/after.png"],
+        ["june-google-e2e-simulator.mp4", "docs/report.md"],
+      ]);
+    }
+  });
+
+  it("keeps terminalx.artifact.publish calls unfolded as artifact_published rows in both turnRows and richTurnRows", () => {
+    const publishCall: ToolCall = {
+      callId: "pub-1",
+      name: "terminalx.artifact.publish",
+      toolType: "tool",
+      input: { slug: "e2e-demo", title: "E2E Demo", version: 1, kind: "video", sizeBytes: 12345 },
+      seq: 3,
+      result: { text: "ok", isError: false },
+    };
+    const artifactTurn: Turn = {
+      ...turn,
+      toolCount: 3,
+      work: [
+        tool(bash("a", "pnpm test")),
+        tool(publishCall),
+        tool(bash("b", "git status")),
+      ],
+    };
+
+    const plain = turnRows(artifactTurn);
+    expect(shape(plain)).toEqual(["prompt", "calls:a", "artifact_published", "calls:b"]);
+
+    const rich = richTurnRows(artifactTurn);
+    expect(rich.map((r) => r.kind)).toEqual(["prompt", "activity_fold", "artifact_published"]);
+    const fold = rich.find((r) => r.kind === "activity_fold");
+    expect(fold?.kind === "activity_fold" ? fold.items.length : 0).toBe(2);
   });
 });
