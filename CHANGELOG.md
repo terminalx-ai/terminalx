@@ -1,5 +1,11 @@
 # TerminalX changelog
 
+## 0.2.85
+
+- Mobile media, artifacts & chat UX: added inline video, image, and document thumbnails and published artifact cards in mobile chat and cloud workspaces, unified user and agent media and artifacts in the mobile Artifacts tab with Go-to-message jump and highlight, added chunked Rust artifact, document, and Windows-path streaming with hardened path-scope checks, added desktop video support in `LocalArtifactViewer` and `LocalArtifactsTab`, kept long user prompts in a single unified bubble on mobile, and fixed a native iOS `Uint8Array` JSI crash (#2187).
+- Merge-gate settings: added a default-on `allowSessionsToMergePrs` toggle under **Settings** → **Git** so interactive coding sessions may merge pull requests directly unless the user opts into enforcing the merge-gate prompt policy, while keeping cloud workspaces, unattended automations, outside-work/ticket runs, person-only projects, and gate-held pipelines restricted and failing closed on unreadable settings (#2186).
+- Mobile release: bumped mobile to `0.1.19` (build `23`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.84
 
 - Phone pairing & servers: computers now ask for approval before a new phone on the same account pairs, every server page supports pairing a phone and lists its paired phones with provenance, and the phone clarifies QR provenance and missing server commands (#2183). Legacy SSH server installs upgrade cleanly, running servers hand over cleanly on reinstall and prefer newer signed copies beside them, idle Linux servers stop burning CPU on file-watch reads, and missing signed server releases report clear guidance (#2172, #2175, #2182).
