@@ -64,9 +64,9 @@ const STORES: [(&str, usize); 12] = [
 /// agents' files, other programs' own homes, caches, and what is made anew.
 /// A folder on neither list fails `every_folder_is_a_store_or_known_not_to_be`.
 #[cfg(test)]
-const NOT_STORES: [&str; 32] = [
+const NOT_STORES: [&str; 33] = [
     "Chats", "artifacts", "attachments", "backups", "bot-team", "bots", "cloud-agent-keys", "cloud-mirrors", "codex", "codex-native", "composer-drafts", "computer", "data", "diagnostics", "duty-checks", "imports",
-    "inputs", "install", "local-vm", "lock-held", "models", "orchestration-archives", "pr-attachments", "quick", "run", "run-workers", "schemas", "skill-installs", "startup", "swarms", "tools", "trash",
+    "inputs", "install", "local-vm", "lock-held", "models", "orchestration-archives", "outside-antigravity", "pr-attachments", "quick", "run", "run-workers", "schemas", "skill-installs", "startup", "swarms", "tools", "trash",
 ];
 
 /// Whether this version can read a store's bytes.

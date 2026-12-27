@@ -129,7 +129,7 @@ try {
   await page.waitForFunction(()=>window.automationCalls.some(c=>c.kind==='create'));
   const created=await page.evaluate(()=>window.automationCalls.find(c=>c.kind==='create').input);
   const githubTrigger={repositoryId:'row1',event:'opened',filters:Array.from({length:5},()=>({field:'label',operator:'is',value:'main'})),allowForkPullRequests:true};
-  assert.deepEqual(created,{workspaceId:'w1',workspaceMode:'fresh',completionPolicy:'suspend',maxRunMinutes:60,githubTrigger,archiveAfterDays:365,archiveOnPrMerge:false,name:'PR report',prompt:'Review the change.',agent:'claude',mode:'acceptEdits',missedRunPolicy:'skip'},'exact accepted create payload');
+  assert.deepEqual(created,{workspaceId:'w1',workspaceMode:'fresh',completionPolicy:'suspend',maxRunMinutes:60,githubTrigger,archiveAfterDays:365,archiveOnPrMerge:false,name:'PR report',prompt:'Review the change.',agent:'claude',mode:'bypassPermissions',missedRunPolicy:'skip'},'exact accepted create payload');
   const quoted=await page.evaluate(()=>window.automationCalls.filter(c=>c.kind==='estimate').at(-1).input);
   assert.deepEqual(quoted,{workspaceId:'w1',workspaceMode:'fresh',completionPolicy:'suspend',maxRunMinutes:60,githubTrigger},'exact quote excludes all create-only fields');
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/cloud-automation-test?webhook`);
