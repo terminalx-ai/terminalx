@@ -123,20 +123,18 @@ describe("large individual messages", () => {
 });
 
 describe("what became of a message on its way to the agent (#722)", () => {
-  it("says it under the last row of the message, and nowhere else", () => {
+  it("keeps even a long prompt in one single bubble with its delivery note", () => {
     const long = "word ".repeat(2_000).trim();
     const rows = turnRows({ ...turn, prompt: { text: long, seq: 1, ts: "", replaced: true }, work: [
       { kind: "message", key: "m3", seq: 3, text: "what the agent received", sent: "what was sent" },
       { kind: "message", key: "m4", seq: 4, text: "as sent" },
     ] });
     const prompts = rows.filter((row) => row.kind === "prompt");
-    const notes = prompts.map((row) => (row.kind === "prompt" ? row.note : undefined));
-    const promptRows = textChunks(long).length;
-    expect(promptRows).toBeGreaterThan(1);
-    expect(notes.slice(0, promptRows - 1).every((note) => note === undefined)).toBe(true);
-    expect(notes[promptRows - 1]).toMatch(/^Not answered/);
-    expect(notes[promptRows]).toMatch(/^Changed on the way/);
-    expect(notes[promptRows + 1]).toBeUndefined();
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toMatchObject({ key: "prompt:1:0", text: long });
+    expect(prompts[0].kind === "prompt" && prompts[0].note).toMatch(/^Not answered/);
+    expect(prompts[1].kind === "prompt" && prompts[1].note).toMatch(/^Changed on the way/);
+    expect(prompts[2].kind === "prompt" && prompts[2].note).toBeUndefined();
   });
 
   it("puts what is in the agent's input box ahead of a change, and a replacement ahead of both", () => {
@@ -157,13 +155,13 @@ describe("what became of a message on its way to the agent (#722)", () => {
 });
 
 describe("a prompt's images", () => {
-  it("ride on the first of its rows, and only there", () => {
+  it("stay on the single unified prompt row even for long prompts", () => {
     const images = [{ url: "/Users/me/.terminalx/attachments/s/shot.png", name: "shot.png" }];
-    const rows = turnRows({ ...turn, prompt: { text: `${"word ".repeat(4000)}`, seq: 1, ts: "", images } });
+    const long = `${"word ".repeat(4000)}`;
+    const rows = turnRows({ ...turn, prompt: { text: long, seq: 1, ts: "", images } });
     const prompts = rows.filter((row) => row.kind === "prompt");
-    expect(prompts.length).toBeGreaterThan(1);
-    expect(prompts[0]).toMatchObject({ images });
-    expect(prompts.slice(1).some((row) => row.kind === "prompt" && row.images)).toBe(false);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ key: "prompt:1:0", text: long, images });
     // An image sent with no words is still a row.
     expect(turnRows({ ...turn, prompt: { text: "", seq: 1, ts: "", images } })[0]).toMatchObject({ kind: "prompt", images });
   });
@@ -249,11 +247,10 @@ describe("what a folded run says", () => {
 describe("where the reader's message is", () => {
   const deliveries = (rows: TurnRow[]) => rows.flatMap((row) => row.kind === "prompt" ? [row.delivery ?? null] : []);
 
-  it("ticks a prompt and a message the agent took, on the last of their rows only", () => {
+  it("ticks a prompt and a message the agent took once per unified bubble", () => {
     const long = "word ".repeat(2_000).trim();
     const rows = turnRows({ ...turn, prompt: { text: long, seq: 1, ts: "" }, work: [{ kind: "message", key: "m3", seq: 3, text: "use staging" }] });
-    const chunks = textChunks(long).length;
-    expect(deliveries(rows)).toEqual([...Array(chunks - 1).fill(null), "delivered", "delivered"]);
+    expect(deliveries(rows)).toEqual(["delivered", "delivered"]);
   });
 
   it("says Queued under a message waiting for the agent, and under one waiting on the agent's input box", () => {

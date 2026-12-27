@@ -1165,9 +1165,16 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const [forkTargetSeq, setForkTargetSeq] = useState<{ open: boolean; seq: number | null }>({ open: false, seq: null });
   const [scrollTarget, setScrollTarget] = useState<{ key: string; nonce: number } | null>(null);
   const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
+  const [jumpBackfillDoneNonce, setJumpBackfillDoneNonce] = useState<number | null>(null);
   const scrollNonceRef = useRef(0);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpBackfillNonceRef = useRef<number | null>(null);
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const beforeRef = useRef(before);
+  beforeRef.current = before;
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
   const pendingJump = usePendingMessageJump(sessionId);
 
   useEffect(() => () => {
@@ -1177,31 +1184,36 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     }
   }, []);
 
-  // Messaging-app style "Go to message": backfill earlier transcript pages if needed,
-  // scroll directly to the matching row, and highlight it smoothly for ~3.2s.
+  // Backfill earlier transcript pages for a "Go to message" jump without depending on
+  // `events` or `before`, so page 1 updating state never cancels subsequent page fetches.
   useEffect(() => {
     if (!pendingJump) return;
     if (pendingJump.tabId && pendingJump.tabId !== tabId) return;
     if (loading) return;
 
-    const earliestSeq = events[0]?.seq;
+    const earliestSeq = eventsRef.current[0]?.seq;
     const needsBackfill =
       earliestSeq !== undefined &&
       pendingJump.seq < earliestSeq &&
-      hasMore &&
+      hasMoreRef.current &&
       connected &&
-      before !== undefined;
+      beforeRef.current !== undefined;
 
-    if (needsBackfill) {
-      if (jumpBackfillNonceRef.current === pendingJump.nonce) return;
-      jumpBackfillNonceRef.current = pendingJump.nonce;
-      let cancelled = false;
-      void (async () => {
-        let cursor: number | undefined = before;
-        let more: boolean = hasMore;
-        let oldest = earliestSeq;
+    if (!needsBackfill) return;
+    if (jumpBackfillNonceRef.current === pendingJump.nonce) return;
+
+    const activeNonce = pendingJump.nonce;
+    const targetSeq = pendingJump.seq;
+    jumpBackfillNonceRef.current = activeNonce;
+    let cancelled = false;
+
+    void (async () => {
+      let cursor: number | undefined = beforeRef.current;
+      let more: boolean = hasMoreRef.current;
+      let oldest = earliestSeq;
+      try {
         for (let pageIndex = 0; pageIndex < MAX_JUMP_BACKFILL_PAGES; pageIndex += 1) {
-          if (cancelled || cursor === undefined || !more || oldest <= pendingJump.seq) break;
+          if (cancelled || cursor === undefined || !more || oldest <= targetSeq) break;
           try {
             const page = await app.api.tail(sessionId, tabId, cursor);
             if (cancelled) return;
@@ -1217,14 +1229,52 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
             break;
           }
         }
-        if (!cancelled && jumpBackfillNonceRef.current === pendingJump.nonce) {
+      } finally {
+        if (jumpBackfillNonceRef.current === activeNonce) {
           jumpBackfillNonceRef.current = null;
         }
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }
+        if (!cancelled) {
+          setJumpBackfillDoneNonce(activeNonce);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (jumpBackfillNonceRef.current === activeNonce) {
+        jumpBackfillNonceRef.current = null;
+      }
+    };
+  }, [
+    app.api,
+    connected,
+    loading,
+    pendingJump?.nonce,
+    pendingJump?.seq,
+    pendingJump?.tabId,
+    sessionId,
+    setBefore,
+    setEvents,
+    setHasMore,
+    tabId,
+  ]);
+
+  // Once the target message is loaded (or backfill finishes), scroll directly to it
+  // and highlight it smoothly for ~3.2s.
+  useEffect(() => {
+    if (!pendingJump) return;
+    if (pendingJump.tabId && pendingJump.tabId !== tabId) return;
+    if (loading) return;
+
+    const earliestSeq = events[0]?.seq;
+    const stillNeedsBackfill =
+      earliestSeq !== undefined &&
+      pendingJump.seq < earliestSeq &&
+      hasMore &&
+      connected &&
+      before !== undefined &&
+      jumpBackfillDoneNonce !== pendingJump.nonce;
+    if (stillNeedsBackfill) return;
 
     const targetRowKey = findRowKeyForEventSeq(items, transcript.turns, pendingJump.seq);
     if (targetRowKey) {
@@ -1238,18 +1288,15 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     }
     consumeMessageJump(sessionId, pendingJump.nonce);
   }, [
-    app.api,
     before,
     connected,
     events,
     hasMore,
     items,
+    jumpBackfillDoneNonce,
     loading,
     pendingJump,
     sessionId,
-    setBefore,
-    setEvents,
-    setHasMore,
     tabId,
     transcript.turns,
   ]);

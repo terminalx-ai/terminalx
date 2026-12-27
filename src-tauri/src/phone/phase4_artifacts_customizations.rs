@@ -358,6 +358,19 @@ fn is_forbidden_chat_candidate_path(session: &index::SessionEntry, normalized: &
             return true;
         }
     }
+    // Never surface documents/configs from agent home config dirs (`~/.claude`, `~/.codex`).
+    let is_raster_or_video = classify_chat_artifact_filename(&filename)
+        .is_some_and(|(kind, mime)| (kind == "image" && mime != "image/svg+xml") || kind == "video");
+    if !is_raster_or_video {
+        for agent_cfg in ["/.claude/", "/.codex/"] {
+            if slash_lower.contains(agent_cfg)
+                || slash_lower.starts_with(&agent_cfg[1..])
+                || slash_lower.starts_with(&format!("~{agent_cfg}"))
+            {
+                return true;
+            }
+        }
+    }
     for sys_prefix in ["/etc/", "/private/etc/", "/var/db/", "/system/"] {
         if slash_lower.starts_with(sys_prefix) || slash_lower == sys_prefix.trim_end_matches('/') {
             return true;
@@ -488,38 +501,48 @@ fn redact_host_paths(raw: &str, session: &index::SessionEntry) -> String {
         }
     }
 
-    // Next scan every delimited chunk (handling markdown links like `](file:///...)` and inline code)
+    // Next scan every delimited chunk (handling markdown links like `](file:///...)`, inline code,
+    // and `key=value` flags like `--input=/Volumes/Private/report.pdf` or `url=file:///...`)
     // and scrub any remaining file://, Unix absolute (/a/b), or Windows drive (C:\a\b) paths.
     let mut result = String::with_capacity(out.len());
     let mut chunk_start = 0usize;
     let is_sep = |c: char| {
-        c.is_whitespace() || matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}')
+        c.is_whitespace() || matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | '=')
+    };
+    let redact_chunk = |seg: &str, buf: &mut String| {
+        let (prefix, core, suffix) = split_token_delimiters(seg);
+        if let Some(replaced) = redact_single_path_like_segment(core) {
+            buf.push_str(prefix);
+            buf.push_str(&replaced);
+            buf.push_str(suffix);
+            return;
+        }
+        // Also handle non-`=` prefixed embedded `file://` URLs (e.g. `src:file:///...`).
+        let core_lower = core.to_ascii_lowercase();
+        if let Some(file_pos) = core_lower.find("file://") {
+            if file_pos > 0 {
+                if let Some(replaced) = redact_single_path_like_segment(&core[file_pos..]) {
+                    buf.push_str(prefix);
+                    buf.push_str(&core[..file_pos]);
+                    buf.push_str(&replaced);
+                    buf.push_str(suffix);
+                    return;
+                }
+            }
+        }
+        buf.push_str(seg);
     };
     for (idx, ch) in out.char_indices() {
         if is_sep(ch) {
             if idx > chunk_start {
-                let seg = &out[chunk_start..idx];
-                let (_, core, suffix) = split_token_delimiters(seg);
-                if let Some(replaced) = redact_single_path_like_segment(core) {
-                    result.push_str(&replaced);
-                    result.push_str(suffix);
-                } else {
-                    result.push_str(seg);
-                }
+                redact_chunk(&out[chunk_start..idx], &mut result);
             }
             result.push(ch);
             chunk_start = idx + ch.len_utf8();
         }
     }
     if chunk_start < out.len() {
-        let seg = &out[chunk_start..];
-        let (_, core, suffix) = split_token_delimiters(seg);
-        if let Some(replaced) = redact_single_path_like_segment(core) {
-            result.push_str(&replaced);
-            result.push_str(suffix);
-        } else {
-            result.push_str(seg);
-        }
+        redact_chunk(&out[chunk_start..], &mut result);
     }
     result
 }

@@ -1674,3 +1674,85 @@ describe("PRO-641 Settings tab drill-down rows", () => {
     expect(mocks.push).toHaveBeenCalledWith("/stats");
   });
 });
+
+describe("PRO-641 chunked file:// chat document preview in Artifacts", () => {
+  it("reads UTF-8 text from file:// cache URIs for multi-chunk Markdown chat documents", async () => {
+    vi.doMock("expo-file-system", () => ({
+      Paths: { cache: "file:///cache" },
+      File: class MockDocFile {
+        uri: string;
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+        async text() {
+          return "# Multi-chunk Report\n\nLoaded cleanly from local cache file.";
+        }
+      },
+    }));
+
+    try {
+      const api = makeHostApi({
+        chatItems: [
+          {
+            id: "chat-media:tab-1:12:0",
+            filename: "large-report.md",
+            title: "large-report.md",
+            kind: "markdown",
+            contentType: "text/markdown",
+            sizeBytes: 620_000,
+            sender: "agent",
+            tabId: "tab-1",
+            tabTitle: "Main",
+            seq: 12,
+            createdAt: new Date().toISOString(),
+            snippet: "Full multi-chunk report",
+            previewPath: "chat-media:tab-1:12:0",
+          },
+        ],
+      });
+      api.artifactsList = vi.fn(async () => ({
+        sessionId: "sess-1",
+        artifacts: [],
+        chatItems: [
+          {
+            id: "chat-media:tab-1:12:0",
+            filename: "large-report.md",
+            title: "large-report.md",
+            kind: "markdown",
+            contentType: "text/markdown",
+            sizeBytes: 620_000,
+            sender: "agent",
+            tabId: "tab-1",
+            tabTitle: "Main",
+            seq: 12,
+            createdAt: new Date().toISOString(),
+            snippet: "Full multi-chunk report",
+            previewPath: "chat-media:tab-1:12:0",
+          },
+        ],
+      }));
+      api.mediaPreview = vi.fn(async () => ({
+        ok: true as const,
+        path: "chat-media:tab-1:12:0",
+        mediaType: "text/markdown",
+        sizeBytes: 620_000,
+        data: "",
+        uri: "file:///cache/large-report.md",
+      }));
+      mocks.app = {
+        ...mocks.app,
+        api,
+      };
+      mocks.params = { sessionId: "sess-1", hostId: "host-1", tabId: "tab-1" };
+
+      await render(<ArtifactsBrowserScreen />);
+
+      await waitFor(() => {
+        expect(container.textContent).toContain("Multi-chunk Report");
+        expect(container.textContent).toContain("Loaded cleanly from local cache file.");
+      });
+    } finally {
+      vi.doUnmock("expo-file-system");
+    }
+  });
+});

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@/lib/api";
 import { getDraft, setDraft } from "@/lib/drafts";
 
-export type LocalArtifactKind = "html" | "image" | "pdf" | "markdown" | "text" | "excalidraw";
+export type LocalArtifactKind = "html" | "image" | "video" | "pdf" | "markdown" | "text" | "excalidraw";
 
 export interface LocalArtifactVersion {
   version: number;
@@ -60,6 +60,10 @@ export const ACCEPTED_ARTIFACT_EXTENSIONS = [
   ".gif",
   ".webp",
   ".svg",
+  ".mp4",
+  ".m4v",
+  ".mov",
+  ".webm",
   ".pdf",
   ".md",
   ".txt",

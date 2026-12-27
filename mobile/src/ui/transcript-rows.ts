@@ -289,32 +289,31 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       ? "Sent mid-turn · waiting for the current tool to finish"
       : "Sent mid-turn · waiting for the next step";
   };
-  /** The reader's words, a row per chunk: images on the first, what became of it and where it is on the last. */
+  /**
+   * The reader's words as a single unified bubble (matching desktop). Long prompts
+   * are chunked internally inside `ReaderBubble` so native text layouts stay bounded
+   * without visually splitting one user prompt into multiple right-side bubbles.
+   */
   const addMessage = (
     key: string,
     message: { text: string; seq?: number; messageTs?: string; images?: { url: string; name?: string }[] } & Delivery,
     waiting: boolean,
     steered?: string,
   ) => {
-    const chunks = message.text ? textChunks(message.text) : [""];
-    for (const [index, text] of chunks.entries()) {
-      rows.push({
-        key: `${key}:${index}`,
-        kind: "prompt",
-        text,
-        startsTurn: false,
-        ts: index === 0 ? message.messageTs : undefined,
-        ...(index === 0 && steered ? { steered } : {}),
-        ...(index === 0 && message.images?.length ? { images: message.images } : {}),
-      });
-    }
-    const last = rows[rows.length - 1];
-    if (last?.kind === "prompt") {
-      const note = deliveryNote(message);
-      if (note) last.note = note;
-      const delivery = messageDelivery(message, waiting);
-      if (delivery) last.delivery = delivery;
-    }
+    const row: Extract<TurnRow, { kind: "prompt" }> = {
+      key: `${key}:0`,
+      kind: "prompt",
+      text: message.text ?? "",
+      startsTurn: false,
+      ts: message.messageTs,
+      ...(steered ? { steered } : {}),
+      ...(message.images?.length ? { images: message.images } : {}),
+    };
+    const note = deliveryNote(message);
+    if (note) row.note = note;
+    const delivery = messageDelivery(message, waiting);
+    if (delivery) row.delivery = delivery;
+    rows.push(row);
     if (message.text) {
       emitMentionedMedia(key, message.text, message.seq ?? turn.seq, message.images);
     }

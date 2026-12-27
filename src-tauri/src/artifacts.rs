@@ -524,14 +524,16 @@ pub fn is_team_publish(params: &Value) -> bool {
 
 fn secret_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default();
+    let trimmed_leading = lower.trim_start_matches('.');
+    let stem = trimmed_leading.split('.').next().unwrap_or_default();
     ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|k| stem.starts_with(k))
+        || matches!(trimmed_leading, "auth.json" | "credentials.json")
         || [
             "secret", "credential", "password", "passwd", "private-key", "private_key",
             "privatekey", "api-key", "api_key", "apikey", "token",
         ]
         .iter()
-        .any(|w| stem.contains(w))
+        .any(|w| stem.contains(w) || trimmed_leading.contains(w))
         || [".env", ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx", ".npmrc", ".netrc", ".pgpass"]
             .iter()
             .any(|ending| lower.ends_with(ending) || lower.contains(&format!("{ending}.")))

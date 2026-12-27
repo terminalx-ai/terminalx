@@ -4921,7 +4921,7 @@ pub(super) fn normalize_media_path_input(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(rest_offset) = if lower.starts_with("file://localhost/") {
+    let candidate = if let Some(rest_offset) = if lower.starts_with("file://localhost/") {
         Some("file://localhost".len())
     } else if lower.starts_with("file:///") {
         Some("file://".len())
@@ -4932,14 +4932,31 @@ pub(super) fn normalize_media_path_input(raw: &str) -> Option<String> {
     } {
         let decoded = percent_decode_path(&trimmed[rest_offset..])?;
         if decoded.starts_with('/') && is_windows_drive_path(&decoded[1..]) {
-            return Some(decoded[1..].to_string());
+            decoded[1..].to_string()
+        } else {
+            decoded
         }
-        return Some(decoded);
-    }
-    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") || is_windows_drive_relative(trimmed) {
+    } else {
+        trimmed.to_string()
+    };
+    // Enforce UNC, rooted-backslash, null-byte, and drive-relative rejection AFTER decoding
+    // `file:///` URLs so `file:////host/share/...` and `file:///%5c%5chost%5cshare` never
+    // reach `canonicalize` or initiate outbound SMB connections.
+    if candidate.is_empty()
+        || candidate.contains('\0')
+        || candidate.starts_with("\\\\")
+        || candidate.starts_with("//")
+        || candidate.starts_with("/\\")
+        || candidate.starts_with("\\/")
+        || is_windows_drive_relative(&candidate)
+    {
         return None;
     }
-    Some(trimmed.to_string())
+    // Reject decoded `file:///C:relative` where a leading slash preceded a drive-relative path.
+    if candidate.starts_with('/') && is_windows_drive_relative(&candidate[1..]) {
+        return None;
+    }
+    Some(candidate)
 }
 
 /// Strip `base` from `raw_path` using separator-normalized (and Windows drive-case-insensitive)
@@ -5072,6 +5089,25 @@ fn session_transcript_mentions_path(
     false
 }
 
+pub(super) fn is_forbidden_external_document_path(canonical: &Path) -> bool {
+    if is_forbidden_external_media_path(canonical) {
+        return true;
+    }
+    if let Some(home) = dirs::home_dir() {
+        let home_canon = crate::paths::canonicalize(&home)
+            .map(|p| p.to_path_buf())
+            .unwrap_or(home);
+        // Never serve documents/configs/credentials out of agent home config roots
+        // (`~/.claude`, `~/.codex`) even if referenced in a transcript.
+        for agent_config in [".claude", ".codex"] {
+            if canonical.starts_with(home_canon.join(agent_config)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn preview_mime_for_path(path: &Path, allow_documents: bool) -> Option<String> {
     if let Some(mt) = crate::media_types::media_type(path) {
         if (mt.mime.starts_with("image/") && mt.mime != "image/svg+xml")
@@ -5092,6 +5128,11 @@ fn preview_mime_for_path(path: &Path, allow_documents: bool) -> Option<String> {
         "json" => "application/json",
         "csv" => "text/csv",
         "svg" => "image/svg+xml",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "rtf" => "application/rtf",
+        "excalidraw" => "application/vnd.excalidraw+json",
         _ => return None,
     };
     Some(mime.to_string())
@@ -5145,6 +5186,17 @@ fn read_session_media_preview_chunk_inner(
     let normalized = normalize_media_path_input(&raw_target).ok_or_else(forbidden)?;
     let path = Path::new(&normalized);
     let is_abs_path = path.is_absolute() || is_windows_drive_path(&normalized);
+    let is_raster_or_video = preview_mime_for_path(path, false).is_some();
+
+    // Enforce secret filename denial across every branch (workspace, attachments, agent roots,
+    // and transcript-mentioned external files) before opening or probing any path.
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(crate::artifacts::is_secret_filename)
+    {
+        return Err(forbidden());
+    }
 
     // A file:// link from the desktop can name a full path. Strip a known root
     // before resolving it, so arbitrary host paths are never probed.
@@ -5171,22 +5223,56 @@ fn read_session_media_preview_chunk_inner(
             .or_else(|| strip_prefix_cross_platform(&normalized, &session.cwd))
         {
             (ws_root, std::path::PathBuf::from(rel))
-        } else if let Some((artifact_root, rel)) = allowed_agent_media_roots().into_iter().find_map(|root| {
-            let root_str = root.to_string_lossy();
-            let rel = path
-                .strip_prefix(&root)
-                .ok()
-                .map(Path::to_path_buf)
-                .or_else(|| strip_prefix_cross_platform(&normalized, &root_str).map(std::path::PathBuf::from))?;
-            let canon_root = crate::paths::canonicalize(&root).ok()?;
-            Some((canon_root, rel))
-        }) {
-            (artifact_root, rel)
+        } else if is_raster_or_video {
+            if let Some((artifact_root, rel)) = allowed_agent_media_roots().into_iter().find_map(|root| {
+                let root_str = root.to_string_lossy();
+                let rel = path
+                    .strip_prefix(&root)
+                    .ok()
+                    .map(Path::to_path_buf)
+                    .or_else(|| strip_prefix_cross_platform(&normalized, &root_str).map(std::path::PathBuf::from))?;
+                let canon_root = crate::paths::canonicalize(&root).ok()?;
+                Some((canon_root, rel))
+            }) {
+                (artifact_root, rel)
+            } else {
+                // Allow an absolute media file outside the workspace only when the session's
+                // own transcript explicitly references it and it is outside sensitive/store paths.
+                if normalized.starts_with("\\\\") || normalized.starts_with("//") {
+                    return Err(forbidden());
+                }
+                let canonical_target = crate::paths::canonicalize(path).map_err(|_| forbidden())?;
+                if is_forbidden_external_media_path(&canonical_target)
+                    || canonical_target
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(crate::artifacts::is_secret_filename)
+                    || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
+                {
+                    return Err(forbidden());
+                }
+                let Some(file_name) = canonical_target.file_name().map(std::path::PathBuf::from) else {
+                    return Err(forbidden());
+                };
+                let Some(parent) = canonical_target.parent() else {
+                    return Err(forbidden());
+                };
+                let parent_root = crate::paths::canonicalize(parent).map_err(|_| forbidden())?;
+                (parent_root, file_name)
+            }
         } else {
-            // Allow an absolute media file outside the workspace only when the session's
-            // own transcript explicitly references it and it is outside sensitive/store paths.
+            // Documents (`allowDocuments: true`) outside the session workspace or attachments
+            // never get blanket access to `~/.claude` or `~/.codex`. They must pass document
+            // path restrictions, secret filename checks, and explicit session transcript mention.
+            if normalized.starts_with("\\\\") || normalized.starts_with("//") {
+                return Err(forbidden());
+            }
             let canonical_target = crate::paths::canonicalize(path).map_err(|_| forbidden())?;
-            if is_forbidden_external_media_path(&canonical_target)
+            if is_forbidden_external_document_path(&canonical_target)
+                || canonical_target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(crate::artifacts::is_secret_filename)
                 || !session_transcript_mentions_path(&session, &raw_target, &normalized, &canonical_target)
             {
                 return Err(forbidden());
@@ -5214,7 +5300,7 @@ fn read_session_media_preview_chunk_inner(
     }
     let mime = preview_mime_for_path(&relative, allow_documents).ok_or_else(|| {
         let message = if allow_documents {
-            "Preview an image, video, or supported document (PDF, Markdown, HTML, text, JSON, CSV, SVG)."
+            "Preview an image, video, or supported document (PDF, Markdown, HTML, text, JSON, CSV, SVG, RTF, Excalidraw, Office)."
         } else {
             "Preview a raster image, MP4, M4V, MOV or WebM video."
         };
@@ -5223,6 +5309,13 @@ fn read_session_media_preview_chunk_inner(
     let canonical = crate::paths::canonicalize(root.join(&relative)).map_err(|_| {
         anyhow::Error::new(PhoneRpcError(RpcError::not_found("Media file not found.")))
     })?;
+    if canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(crate::artifacts::is_secret_filename)
+    {
+        return Err(forbidden());
+    }
     if !canonical.starts_with(&root) {
         return Err(forbidden());
     }
@@ -10563,6 +10656,11 @@ mod tests {
         }
 
         // With `allowDocuments: true`, all supported document MIME types preview cleanly.
+        std::fs::write(repo.join("out/brief.docx"), b"PK\x03\x04docx").unwrap();
+        std::fs::write(repo.join("out/deck.pptx"), b"PK\x03\x04pptx").unwrap();
+        std::fs::write(repo.join("out/sheet.xlsx"), b"PK\x03\x04xlsx").unwrap();
+        std::fs::write(repo.join("out/memo.rtf"), b"{\\rtf1 hi}").unwrap();
+        std::fs::write(repo.join("out/arch.excalidraw"), b"{\"type\":\"excalidraw\"}").unwrap();
         for (doc_path, expected_mime) in [
             ("out/spec.pdf", "application/pdf"),
             ("out/readme.md", "text/markdown"),
@@ -10571,6 +10669,11 @@ mod tests {
             ("out/data.json", "application/json"),
             ("out/table.csv", "text/csv"),
             ("out/icon.svg", "image/svg+xml"),
+            ("out/brief.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("out/deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            ("out/sheet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            ("out/memo.rtf", "application/rtf"),
+            ("out/arch.excalidraw", "application/vnd.excalidraw+json"),
         ] {
             let reply = dispatch_req(
                 &host,
@@ -10583,6 +10686,90 @@ mod tests {
             assert_eq!(reply["mediaType"], expected_mime, "path={doc_path}");
             assert!(!reply["data"].as_str().unwrap().is_empty());
         }
+
+        // Security: secret filenames are refused everywhere (even in workspace or when transcript-mentioned).
+        std::fs::write(repo.join("out/auth.json"), b"{\"token\":\"nope\"}").unwrap();
+        std::fs::write(repo.join("out/.credentials.json"), b"{\"secret\":\"nope\"}").unwrap();
+        let ext_secret = outside.join("credentials.json");
+        std::fs::write(&ext_secret, b"{\"apiKey\":\"secret\"}").unwrap();
+        let log_path = store::log_path("s-docs", "t-docs").unwrap();
+        if let Some(parent) = log_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(
+            &log_path,
+            format!(
+                "{{\"id\":\"e1\",\"seq\":1,\"sessionId\":\"s-docs\",\"tabId\":\"t-docs\",\"ts\":\"2026-12-27T00:00:00Z\",\"payload\":{{\"type\":\"assistant_text\",\"text\":\"Check --input=/Volumes/Private/report.pdf and url=file:///Volumes/Private/spec.pdf and {}\"}}}}\n",
+                ext_secret.display()
+            ),
+        )
+        .unwrap();
+        for forbidden_secret in [
+            "out/auth.json".to_string(),
+            "out/.credentials.json".to_string(),
+            ext_secret.to_string_lossy().into_owned(),
+        ] {
+            let err = dispatch_req(
+                &host,
+                &conn,
+                &viewer,
+                "session.mediaPreview",
+                json!({ "sessionId": "s-docs", "path": forbidden_secret, "allowDocuments": true }),
+            )
+            .unwrap_err();
+            assert_eq!(
+                super::super::error_response("1", &err)["error"]["code"],
+                "path_forbidden",
+                "secret must be denied: {forbidden_secret}"
+            );
+        }
+
+        // Security: `allowDocuments: true` never grants read access to `~/.claude` or `~/.codex` configs/credentials.
+        if let Some(home) = dirs::home_dir() {
+            for agent_path in [
+                home.join(".codex").join("auth.json"),
+                home.join(".claude").join(".credentials.json"),
+                home.join(".claude").join("settings.json"),
+            ] {
+                assert!(
+                    is_forbidden_external_document_path(&agent_path),
+                    "agent config must be forbidden for document preview: {}",
+                    agent_path.display()
+                );
+                let err = dispatch_req(
+                    &host,
+                    &conn,
+                    &viewer,
+                    "session.mediaPreview",
+                    json!({
+                        "sessionId": "s-docs",
+                        "path": agent_path.to_string_lossy(),
+                        "allowDocuments": true
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(
+                    super::super::error_response("1", &err)["error"]["code"],
+                    "path_forbidden",
+                    "agent config must be denied over RPC: {}",
+                    agent_path.display()
+                );
+            }
+        }
+
+        // Security: `artifacts.list` redacts `key=value` absolute paths and `file://` URLs in snippets.
+        let listed_docs = dispatch_req(
+            &host,
+            &conn,
+            &viewer,
+            "artifacts.list",
+            json!({ "sessionId": "s-docs" }),
+        )
+        .unwrap();
+        assert!(
+            !listed_docs.to_string().contains("/Volumes/Private"),
+            "artifacts.list leaked =prefixed private host path: {listed_docs}"
+        );
 
         // Windows relative backslash separator resolves cleanly inside workspace.
         let win_rel = dispatch_req(
@@ -10611,12 +10798,16 @@ mod tests {
         .unwrap();
         assert_eq!(from_url["mediaType"], "video/mp4");
 
-        // Windows traversal, UNC shares, rooted backslash, and unrelated Windows drive paths are forbidden.
+        // Windows traversal, UNC shares (including `file:///` encoded variants), rooted backslash, and unrelated Windows drive paths are forbidden.
         for bad in [
             r"..\outside\secret.png",
             r"\Windows\System32\drivers\etc\hosts.txt",
             r"\\server\share\video.mp4",
             "file://server/share/video.mp4",
+            "file:////attacker.com/share/clip.mp4",
+            "file:///%5c%5cattacker.com%5cshare%5cclip.mp4",
+            "file://localhost//attacker.com/share/clip.mp4",
+            "file:///C:relative/clip.mp4",
             r"C:\Users\other\secret.png",
             "file:///C:/Users/other/secret.png",
             "C:relative.png",
@@ -10646,6 +10837,10 @@ mod tests {
             Some("C:/Users/Dev/My Videos/clip.mp4")
         );
         assert!(normalize_media_path_input("file://server/share/clip.mp4").is_none());
+        assert!(normalize_media_path_input("file:////attacker.com/share/clip.mp4").is_none());
+        assert!(normalize_media_path_input("file:///%5c%5cattacker.com%5cshare%5cclip.mp4").is_none());
+        assert!(normalize_media_path_input("file://localhost//attacker.com/share/clip.mp4").is_none());
+        assert!(normalize_media_path_input("file:///C:relative/clip.mp4").is_none());
         assert!(normalize_media_path_input(r"\\server\share\clip.mp4").is_none());
         assert!(normalize_media_path_input("C:relative.mp4").is_none());
         assert!(is_windows_drive_path(r"C:\Users\Dev\clip.mp4"));

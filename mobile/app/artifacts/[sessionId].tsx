@@ -142,19 +142,43 @@ function decodeDataUriText(uri: string): string | null {
   }
 }
 
+async function readChatDocumentFileText(uri: string): Promise<string | null> {
+  if (uri.startsWith("data:")) return decodeDataUriText(uri);
+  if (!uri.startsWith("file:")) return null;
+  try {
+    const fsMod = (await import("expo-file-system")) as {
+      File?: new (fileUri: string) => { text?: () => Promise<string> | string };
+    };
+    if (!fsMod.File) return null;
+    const file = new fsMod.File(uri);
+    if (typeof file.text !== "function") return null;
+    return await file.text();
+  } catch {
+    return null;
+  }
+}
+
+function shouldDecodeChatItemText(item: ChatArtifactItem, contentType: string): boolean {
+  return (
+    item.kind === "markdown" ||
+    item.kind === "html" ||
+    item.kind === "text" ||
+    (item.kind === "document" && isTextualContentType(contentType))
+  );
+}
+
 function buildChatItemPreviewArtifact(
   sessionId: string,
   item: ChatArtifactItem,
   entry: MediaPreviewEntry,
+  resolvedFileText?: string | null,
 ): LocalPreviewArtifact {
   const loaded = entry.status === "loaded" ? entry : null;
   const contentType = loaded?.mediaType || item.contentType;
-  const shouldDecodeText =
-    item.kind === "markdown" ||
-    item.kind === "html" ||
-    item.kind === "text" ||
-    (item.kind === "document" && isTextualContentType(contentType));
-  const text = loaded && shouldDecodeText ? decodeDataUriText(loaded.uri) : null;
+  const shouldDecodeText = shouldDecodeChatItemText(item, contentType);
+  const text = loaded && shouldDecodeText
+    ? decodeDataUriText(loaded.uri) ?? resolvedFileText ?? null
+    : null;
 
   return {
     sessionId,
@@ -701,12 +725,45 @@ function ArtifactsBrowserScreen() {
     ? mediaLoader.get(selectedChatItem.previewPath)
     : { status: "idle" };
 
+  // Multi-chunk chat documents arrive as local `file://` cache URIs; read their UTF-8
+  // text asynchronously so Markdown, HTML, text, JSON, CSV, and SVG preview cleanly.
+  const [loadedChatDocText, setLoadedChatDocText] = useState<{ uri: string; text: string | null } | null>(null);
+  const selectedChatLoadedUri = selectedChatEntry.status === "loaded" ? selectedChatEntry.uri : null;
+  const selectedChatMediaType = selectedChatEntry.status === "loaded"
+    ? selectedChatEntry.mediaType
+    : selectedChatItem?.contentType ?? "";
+  const needsFileTextRead = Boolean(
+    selectedChatItem &&
+      selectedChatLoadedUri &&
+      selectedChatLoadedUri.startsWith("file:") &&
+      shouldDecodeChatItemText(selectedChatItem, selectedChatMediaType),
+  );
+
+  useEffect(() => {
+    if (!needsFileTextRead || !selectedChatLoadedUri) {
+      setLoadedChatDocText(null);
+      return;
+    }
+    let active = true;
+    void readChatDocumentFileText(selectedChatLoadedUri).then((text) => {
+      if (active) setLoadedChatDocText({ uri: selectedChatLoadedUri, text });
+    });
+    return () => {
+      active = false;
+    };
+  }, [needsFileTextRead, selectedChatLoadedUri]);
+
+  const resolvedChatFileText =
+    selectedChatLoadedUri && loadedChatDocText?.uri === selectedChatLoadedUri
+      ? loadedChatDocText.text
+      : null;
+
   const selectedChatPreview = useMemo(
     () =>
       selectedChatItem
-        ? buildChatItemPreviewArtifact(sessionId, selectedChatItem, selectedChatEntry)
+        ? buildChatItemPreviewArtifact(sessionId, selectedChatItem, selectedChatEntry, resolvedChatFileText)
         : null,
-    [selectedChatEntry, selectedChatItem, sessionId],
+    [resolvedChatFileText, selectedChatEntry, selectedChatItem, sessionId],
   );
 
   const activePreview =

@@ -625,4 +625,35 @@ describe("PRO-641 hooks: useArtifacts, useCustomizations & useHostAdmin", () => 
     expect(state.actionRuns).toHaveLength(1);
     expect(state.setup?.status).toBe("running");
   });
+
+  it("extractChatArtifactsFromEvents skips inline data: and remote https: image URIs without creating broken rows", () => {
+    const items = extractChatArtifactsFromEvents(
+      [
+        {
+          id: "ev-data-uri",
+          seq: 1,
+          sessionId: "s1",
+          tabId: "t1",
+          harness: "claude",
+          ts: "2026-12-27T00:00:00Z",
+          payload: {
+            type: "user_message",
+            text: "Attached inline screenshot and local clip out/demo.mp4",
+            images: [
+              { url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==" },
+              { url: "https://example.com/remote.png", name: "remote.png" },
+              { url: "file:///workspace/shot.png", name: "shot.png" },
+            ],
+            queued: false,
+          },
+        } as unknown as import("@terminalx/portable/events").AgentEvent,
+      ],
+      "t1",
+      "Main",
+    );
+
+    expect(items.map((item) => item.filename)).toEqual(["shot.png", "demo.mp4"]);
+    expect(items.every((item) => !item.previewPath.startsWith("data:"))).toBe(true);
+    expect(items.every((item) => !item.previewPath.startsWith("https:"))).toBe(true);
+  });
 });

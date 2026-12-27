@@ -297,9 +297,13 @@ export function extractChatArtifactsFromEvents(
         snippet?: string | null;
       } = {},
     ) => {
-      const normalized = attachmentLinkPath(rawPath);
-      const previewPath = normalized?.path ?? rawPath.trim();
-      if (!previewPath) return;
+      const trimmed = rawPath.trim();
+      // Skip inline data/blob URIs and remote web/executable schemes: only local session
+      // media/documents can be fetched via `session.mediaPreview`.
+      if (!trimmed || /^(?:data|blob|https?|javascript|vbscript|mailto|tel):/i.test(trimmed)) return;
+      const normalized = attachmentLinkPath(trimmed);
+      if (!normalized?.path) return;
+      const previewPath = normalized.path;
       const dedupeKey = previewPath.toLowerCase();
       if (seenInSeq.has(dedupeKey)) return;
       seenInSeq.add(dedupeKey);
@@ -307,7 +311,7 @@ export function extractChatArtifactsFromEvents(
       const filename = opts.name?.trim() || basenameOfPath(previewPath);
       const classified = classifyChatArtifactFile(
         filename,
-        opts.hintKind ?? normalized?.kind,
+        opts.hintKind ?? normalized.kind,
         opts.contentType,
       );
 

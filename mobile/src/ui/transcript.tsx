@@ -10,6 +10,7 @@ import { useTranscriptReveal } from "./TranscriptList";
 import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
+import { textChunks } from "./markdown-blocks";
 import { LinkedText, linkedText } from "./LinkedText";
 import { deliveryNote, isArtifactPublishCall, messageDelivery, richTurnRows, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
 import { WorkGroup } from "./WorkGroup";
@@ -189,10 +190,17 @@ export function CompactingLine() {
  */
 export function ReaderBubble({ text, ts, note, steered, images, delivery }: { text: string; ts?: string; note?: string; steered?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
   const { palette } = useTheme();
+  const chunks = useMemo(() => (text ? textChunks(text) : [""]), [text]);
   return <View style={styles.reader}>
     {steered ? <Text style={[styles.deliveryNote, { color: palette.muted }]}>{steered}</Text> : null}
     {images?.length ? <PromptImages images={images} /> : null}
-    {text.trim() || !images?.length ? <View style={[styles.promptBubble, { backgroundColor: palette.selected }]}><LinkedText style={[styles.body, { color: palette.ink }]}>{text}</LinkedText></View> : null}
+    {text.trim() || !images?.length ? (
+      <View testID="reader-prompt-bubble" style={[styles.promptBubble, { backgroundColor: palette.selected }]}>
+        {chunks.map((chunk, index) => (
+          <LinkedText key={index} style={[styles.body, { color: palette.ink }]}>{chunk}</LinkedText>
+        ))}
+      </View>
+    ) : null}
     {note ? <Text style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
     <View style={styles.readerFoot}>
       <MessageTime ts={ts} align="right" />
