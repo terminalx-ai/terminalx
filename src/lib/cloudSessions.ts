@@ -13,6 +13,7 @@ import { getSessionStore, openWelcome } from "@/lib/sessions";
 import { clearSessionTabsUnder } from "@/lib/terminal";
 import { remoteLayoutKey } from "@/lib/sessionTabs";
 import { NO_LAYOUT, saveTabLayout } from "@/lib/tabLayouts";
+import type { SessionDeletion } from "@/lib/worktreeConfirm";
 import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudKey, type CloudWorkspaceNode } from "@/types/target";
 import type { TabStatus } from "@/types/session";
 
@@ -610,14 +611,14 @@ export const NEEDS_SECOND_CONFIRMATION = "This workspace needs a second confirma
  * only when no other session runs there, and, when it is not clean and
  * merged, only with `confirmedUnsafe`.
  */
-export function deleteCloudSession(row: CloudSessionRow, options: { confirmedUnsafe?: boolean } = {}): Promise<string[]> {
+export function deleteCloudSession(row: CloudSessionRow, options: { confirmedUnsafe?: boolean } = {}): Promise<SessionDeletion> {
   return onRuntime(row, async (client) => {
     const result = await client.deleteSession(row.sessionId, { removeWorktree: !!row.worktreeName, confirmedUnsafe: options.confirmedUnsafe });
     const deleted = result.deleted?.length ? result.deleted : [row.sessionId];
     applySession(row, null, deleted);
     // What this viewer arranged of each deleted session's tabs goes with it (#1325).
     for (const sessionId of deleted) saveTabLayout(remoteLayoutKey(cloudSessionKey(row.orgId, row.workspaceId, sessionId)), NO_LAYOUT);
-    return deleted;
+    return { keptBranch: result.keptBranch, worktreeKept: result.worktreeKept };
   });
 }
 

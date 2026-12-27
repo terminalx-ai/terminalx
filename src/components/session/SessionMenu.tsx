@@ -18,6 +18,9 @@ import { archiveCloudSessionByKey } from "@/lib/cloudSessions";
 import { workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { readChangesChoice } from "@/lib/changesScope";
 import type { CloudSessionModel } from "@/lib/cloudSession";
+import { linkMachineSessionIssue } from "@/lib/machineCatalog";
+import { setMachineSessionArchived } from "@/lib/machineSessionActions";
+import { machineFeatureMessage } from "@/lib/machineFeatures";
 import { useDataPrivacy, PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import { openLinkIssue, openRenameSession } from "@/lib/dialogs";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
@@ -175,22 +178,27 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
     });
   };
   const cloudSessionKeyParsed = cloud && cloudModel && !cloudModel.machine ? parseCloudWorkspaceKey(session.id) : null;
-  const canManageCloudSession = Boolean(cloudSessionKeyParsed?.sessionId && cloudModel?.manage);
-  const canLinkCloudIssue = Boolean(
-    cloudSessionKeyParsed?.sessionId &&
-    cloudModel?.client?.hasCapability("session/7") &&
-    !cloudModel.backend.readOnlyReason,
-  );
+  // Where the session is kept: a cloud workspace's runtime, or a paired machine's. Both serve the same calls.
+  const machine = cloud ? cloudModel?.machine ?? null : null;
+  const remoteSessionId = machine ? parseMachineKey(session.id)?.sessionId ?? null : cloudSessionKeyParsed?.sessionId ?? null;
+  const canManageRemote = Boolean(remoteSessionId && cloudModel?.manage);
+  const canAskRemote = Boolean(remoteSessionId && cloudModel?.client && !cloudModel.backend.readOnlyReason);
+  const canLinkRemote = canAskRemote && !!cloudModel?.client?.hasCapability("session/7");
+  // A machine keeps the TerminalX its owner put there: what an older one cannot do is said where one looks for it.
+  const linkNeedsUpdate = machine && canAskRemote && !canLinkRemote
+    ? machineFeatureMessage(machine.name, machine.record?.version ?? null, { id: "issueLinks", label: "Linking issues", capability: "session/7", action: "link issues" })
+    : undefined;
   const target = chosen ?? defaultBranch;
   const linkIssue = () => openLinkIssue(session.id);
-  const unlinkCloudIssue = () => {
-    if (!cloudSessionKeyParsed?.sessionId || !cloudModel?.client) return;
-    void cloudModel.client
-      .unlinkSessionIssue(cloudSessionKeyParsed.sessionId)
+  const unlinkRemoteIssue = () => {
+    if (!remoteSessionId || !cloudModel?.client) return;
+    void (machine ? linkMachineSessionIssue(session.id, null) : cloudModel.client.unlinkSessionIssue(remoteSessionId))
       .catch(failed("Could not unlink the issue"));
   };
+  const archiveRemote = () => void (machine ? setMachineSessionArchived(session.id, true) : archiveCloudSessionByKey(session.id))
+    .catch(failed("Could not archive the session"));
   const copyLink = () => void copyShareLink(session.id).catch(failed("Could not copy a link to the session"));
-  useShortcut("session.linkIssue", linkIssue, { enabled: ((!cloud && !quick) || canLinkCloudIssue) && !session.issue });
+  useShortcut("session.linkIssue", linkIssue, { enabled: ((!cloud && !quick) || canLinkRemote) && !session.issue });
   useShortcut("session.copyLink", copyLink, { enabled: !cloud && !privacy.enabled });
   useShortcut("session.copyLink", copyCloudLink, { enabled: cloud && !!cloudModel && !cloudModel.machine && !!cloudWebUrl && !privacy.enabled });
   return (
@@ -261,15 +269,24 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               </DropdownMenuItem>
             </>
           )}
-          {cloud && cloudModel && !cloudModel.machine && (
+          {cloud && cloudModel && (
             <>
-              {canManageCloudSession && (
+              {canManageRemote && (
                 <DropdownMenuItem data-row="rename-session" onSelect={() => openRenameSession(session.id)}>
                   <Pencil /> Rename session…
                 </DropdownMenuItem>
               )}
-              {canLinkCloudIssue && (session.issue ? (
-                <DropdownMenuItem data-row="link-issue" onSelect={unlinkCloudIssue}>
+              {linkNeedsUpdate && (
+                <DropdownMenuItem data-row="link-issue" disabled title={linkNeedsUpdate} className="items-start">
+                  <CircleDot className="mt-0.5" />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span>Link issue</span>
+                    <span className="text-2xs">{linkNeedsUpdate}</span>
+                  </span>
+                </DropdownMenuItem>
+              )}
+              {canLinkRemote && (session.issue ? (
+                <DropdownMenuItem data-row="link-issue" onSelect={unlinkRemoteIssue}>
                   <Unplug /> Unlink {session.issue.identifier}
                 </DropdownMenuItem>
               ) : (
@@ -284,10 +301,11 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
                   {shortcut("session.copyLink")}
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={openCloudShare}>
+              {/* Sharing is an organization's: a paired machine belongs to none. */}
+              {!machine && <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={openCloudShare}>
                 <UserPlus /> Share workspace…
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
+              </DropdownMenuItem>}
+              {(!machine || canManageRemote || canAskRemote) && <DropdownMenuSeparator />}
             </>
           )}
           {/* A running mirror is in the title bar, where it is stopped; the menu only starts one. */}
@@ -331,11 +349,8 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               {shortcut("session.archive")}
             </DropdownMenuItem>
           )}
-          {canManageCloudSession && (
-            <DropdownMenuItem
-              data-row="archive"
-              onSelect={() => void archiveCloudSessionByKey(session.id).catch(failed("Could not archive the session"))}
-            >
+          {canManageRemote && (
+            <DropdownMenuItem data-row="archive" onSelect={archiveRemote}>
               <Archive /> Archive session
               {shortcut("session.archive")}
             </DropdownMenuItem>

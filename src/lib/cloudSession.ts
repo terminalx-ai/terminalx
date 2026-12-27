@@ -1001,6 +1001,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
       modified: runtimeSession?.modified ?? ownTabs[0]?.info.modified ?? "",
       archived: runtimeSession?.archived ?? false,
       pinned: runtimeSession?.pinned ?? false,
+      issue: locked ? undefined : runtimeSession?.issue ?? undefined,
       // A tab added to the session has no title of its own until its first message: it reads as its agent.
       tabs: locked
         ? NO_TABS

@@ -16,6 +16,7 @@ const machineMocks = vi.hoisted(() => ({
   projectCall: vi.fn(),
   client: null as unknown as WorkspaceRpcClient,
   stateListeners: new Set<(state: WorkspaceConnectionState) => void>(),
+  session: { id: "s1", projectId: "p1", cwd: "/Users/me/code/terminalx", title: "Session 1", tabs: [], activeTab: null } as Partial<RuntimeSession>,
   tabs: [] as unknown[],
 }));
 
@@ -52,7 +53,7 @@ vi.mock("@/lib/machineCatalog", () => ({
   useMachineProjects: () => ({
     entry: {
       projects: [{ projectId: "p1", name: "terminalx", path: "/Users/me/code/terminalx", kind: "git", defaultBranch: "main", archived: false }],
-      sessions: [{ id: "s1", projectId: "p1", cwd: "/Users/me/code/terminalx", title: "Session 1", tabs: [], activeTab: null }],
+      sessions: [machineMocks.session],
     },
   }),
 }));
@@ -199,6 +200,7 @@ describe("the Ports tab and forward chip of a machine session (PRO-355)", () => 
 
 describe("useMachineSession repository discovery retry (S13)", () => {
   beforeEach(() => {
+    machineMocks.session = { id: "s1", projectId: "p1", cwd: "/Users/me/code/terminalx", title: "Session 1", tabs: [], activeTab: null };
     machineMocks.stateListeners.clear();
     machineMocks.connectionState = {
       state: "connected",
@@ -349,6 +351,17 @@ describe("useMachineSession repository discovery retry (S13)", () => {
     expect(attempts).toBe(1);
 
     unmount();
+  });
+
+  it("exposes the linked issue from the machine session and clears it when unlinked", () => {
+    const issue = { provider: "linear" as const, id: "i7", identifier: "ENG-7", title: "Fix the date", url: "https://linear.app/acme/issue/ENG-7" };
+    machineMocks.session = { id: "s1", projectId: "p1", cwd: "/Users/me/code/terminalx", title: "Session 1", tabs: [], activeTab: null, issue };
+    const { result, rerender } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+    expect(result.current?.session.issue).toEqual(issue);
+
+    machineMocks.session = { ...machineMocks.session, issue: null };
+    rerender();
+    expect(result.current?.session.issue).toBeUndefined();
   });
 
   it("exposes tab historyError through the session backend so failed machine history surfaces instead of spinning forever", async () => {

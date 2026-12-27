@@ -29,11 +29,12 @@ class FakeMachine {
   sessions: RuntimeSession[] = [];
   tabs: AgentTabInfo[] = [];
   updates: { sessionId: string; patch: unknown }[] = [];
+  bareSessionResponses = false;
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
   private notificationListeners = new Set<(notification: WorkspaceNotification) => void>();
 
   hasCapability(capability: string) {
-    return this.connection.state === "connected" && capability === "machine/1";
+    return this.connection.state === "connected" && this.connection.capabilities.includes(capability);
   }
   onState(listener: (state: WorkspaceConnectionState) => void) {
     this.stateListeners.add(listener);
@@ -58,18 +59,37 @@ class FakeMachine {
   async listAgentTabs() {
     return this.tabs;
   }
+  private stripWireFields(session: RuntimeSession): RuntimeSession {
+    if (!this.bareSessionResponses) return session;
+    const { projectId: _projectId, fileRoot: _fileRoot, fileRepository: _fileRepository, rowStatus: _rowStatus, ...rest } = session;
+    return {
+      ...rest,
+      tabs: session.tabs.map(({ accountLabel: _accountLabel, ...tab }) => tab),
+    };
+  }
   async updateSession(sessionId: string, patch: Record<string, unknown>) {
     this.updates.push({ sessionId, patch });
     const session = { ...this.sessions.find((item) => item.id === sessionId)!, ...patch } as RuntimeSession;
     this.sessions = this.sessions.map((item) => (item.id === sessionId ? session : item));
-    return session;
+    return this.stripWireFields(session);
+  }
+  async linkSessionIssue(sessionId: string, issue: NonNullable<RuntimeSession["issue"]>) {
+    const session = { ...this.sessions.find((item) => item.id === sessionId)!, issue } as RuntimeSession;
+    this.sessions = this.sessions.map((item) => (item.id === sessionId ? session : item));
+    return this.stripWireFields(session);
+  }
+  async unlinkSessionIssue(sessionId: string) {
+    const { issue: _issue, ...rest } = this.sessions.find((item) => item.id === sessionId)!;
+    const session = rest as RuntimeSession;
+    this.sessions = this.sessions.map((item) => (item.id === sessionId ? session : item));
+    return this.stripWireFields(session);
   }
   setState(state: WorkspaceConnectionState) {
     this.connection = state;
     for (const listener of [...this.stateListeners]) listener(state);
   }
-  connect() {
-    this.setState({ state: "connected", capabilities: ["machine/1", "session/2"], authority: "manage" } as unknown as WorkspaceConnectionState);
+  connect(capabilities = ["machine/1", "session/2", "session/7"]) {
+    this.setState({ state: "connected", capabilities, authority: "manage" } as unknown as WorkspaceConnectionState);
   }
   notify(event: string, params: Record<string, unknown>) {
     for (const listener of [...this.notificationListeners]) listener({ event, params } as WorkspaceNotification);
@@ -264,6 +284,62 @@ describe("machine catalog", () => {
 
     mini.setState({ state: "reconnecting" } as WorkspaceConnectionState);
     await expect(catalog.updateMachineSession("machine:m1:P1:s1", { archived: true })).rejects.toThrow(/not connected/);
+  });
+
+  it("keeps wire-enriched fields when session update, link, or unlink returns a bare session", async () => {
+    const mini = new FakeMachine();
+    mini.bareSessionResponses = true;
+    mini.projects = [project("P1", "terminalx")];
+    const rowStatus = { tabs: [{ status: "idle" as const }], branch: "feat/menu", started: true };
+    const issue = { provider: "linear" as const, id: "i7", identifier: "ENG-7", title: "Fix the date", url: "https://linear.app/acme/issue/ENG-7" };
+    mini.sessions = [
+      session("s1", "P1", "Worktree session", {
+        fileRoot: ".raccoon/worktrees/menu",
+        fileRepository: ".raccoon/worktrees/menu",
+        rowStatus,
+        tabs: [{ id: "s1-tab", harness: "claude", model: "opus", permissionMode: "default", status: "idle", created: "2026-11-14T10:00:00Z", modified: "2026-11-14T10:00:00Z", accountLabel: "Work" }],
+      }),
+      session("s2", "P1", "Folder session", {
+        fileRoot: "",
+        fileRepository: null,
+      }),
+    ];
+    catalog.getMachineCatalog();
+    hold({ m1: mini });
+    mini.connect();
+    await flush();
+
+    await catalog.updateMachineSession("machine:m1:P1:s1", { title: "Renamed" });
+    expect(catalog.findMachineSession("machine:m1:P1:s1")).toMatchObject({ key: "machine:m1:P1:s1", title: "Renamed", rowStatus });
+    expect(catalog.getMachineCatalog().machines.m1.sessions.find((s) => s.id === "s1")).toMatchObject({
+      projectId: "P1",
+      fileRoot: ".raccoon/worktrees/menu",
+      fileRepository: ".raccoon/worktrees/menu",
+      rowStatus,
+      tabs: [expect.objectContaining({ id: "s1-tab", accountLabel: "Work" })],
+    });
+
+    await catalog.linkMachineSessionIssue("machine:m1:P1:s1", issue);
+    expect(catalog.findMachineSession("machine:m1:P1:s1")).toMatchObject({ key: "machine:m1:P1:s1" });
+    expect(catalog.getMachineCatalog().machines.m1.sessions.find((s) => s.id === "s1")).toMatchObject({
+      projectId: "P1",
+      fileRoot: ".raccoon/worktrees/menu",
+      fileRepository: ".raccoon/worktrees/menu",
+      issue,
+    });
+
+    await catalog.linkMachineSessionIssue("machine:m1:P1:s1", null);
+    expect(catalog.findMachineSession("machine:m1:P1:s1")).toMatchObject({ key: "machine:m1:P1:s1" });
+    const unlinked = catalog.getMachineCatalog().machines.m1.sessions.find((s) => s.id === "s1")!;
+    expect(unlinked.issue).toBeUndefined();
+    expect(unlinked).toMatchObject({ projectId: "P1", fileRoot: ".raccoon/worktrees/menu", fileRepository: ".raccoon/worktrees/menu" });
+
+    // A folder project's explicit null fileRepository must also survive bare responses (not fall back to undefined).
+    await catalog.updateMachineSession("machine:m1:P1:s2", { pinned: true });
+    const folder = catalog.getMachineCatalog().machines.m1.sessions.find((s) => s.id === "s2")!;
+    expect(folder.projectId).toBe("P1");
+    expect(folder.fileRoot).toBe("");
+    expect(folder.fileRepository).toBeNull();
   });
 
   // PRO-406: a worktree removed on the machine takes its sessions' rows with it, before the machine's list says so.

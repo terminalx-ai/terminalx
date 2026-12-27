@@ -441,6 +441,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
       modified: runtimeSession?.modified ?? ownTabs[0]?.info.modified ?? "",
       archived: runtimeSession?.archived ?? false,
       pinned: runtimeSession?.pinned ?? false,
+      issue: runtimeSession?.issue ?? undefined,
       tabs: ownTabs.length
         ? ownTabs.map((tab, index) => {
             // What the machine keeps of the tab in its session list: its usage and the account it runs on (PRO-408).

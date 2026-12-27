@@ -73,7 +73,7 @@ import { NotificationsOffCard } from "@/components/ui/NotificationsOffCard";
 import { StarReminder, StarReminderSlot } from "@/components/ui/StarReminder";
 import { CloudEditorOpenHost } from "@/components/cloud/CloudEditorOpen";
 import { startMachineConnections } from "@/lib/machineConnections";
-import { updateMachineSession } from "@/lib/machineCatalog";
+import { setMachineSessionArchived } from "@/lib/machineSessionActions";
 import { archiveCloudSessionByKey } from "@/lib/cloudSessions";
 import { liveCloudOrgIds } from "@/lib/cloudCatalog";
 import { startAppUpdateResponder } from "@/lib/machineUpdate";
@@ -415,7 +415,7 @@ export function AppShell() {
     const id = getSessionStore().selectedSessionId;
     if (id && isLocalKey(id)) void archiveWithUndo(id).catch(reportError("Couldn't archive the session"));
     else if (id && isCloudKey(id)) void archiveCloudSessionByKey(id).catch(reportError("Couldn't archive the session"));
-    else if (machineKeyKind(id) === "session") void updateMachineSession(id as string, { archived: true }).catch(() => {});
+    else if (machineKeyKind(id) === "session") void setMachineSessionArchived(id as string, true).catch(reportError("Couldn't archive the session"));
   });
   useShortcut("app.previousSession", () => { if (!canLeave()) return; setSettingsOpen(false); stepVisibleSession(-1); });
   useShortcut("app.docs", () => { void openExternalWebUrl(repoFile("README.md")).catch(console.error); });

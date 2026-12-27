@@ -58,7 +58,13 @@ vi.mock("@/lib/cloudConnections", async (original) => ({
           connection: { state: "connected", authority: "manage" },
           hasCapability: (cap: string) => cap === "checkpoints/1" && cloudActions.canFork,
           forkAgentTab: cloudActions.forkAgentTab,
-          listAgentTabs: async () => [{ tabId: "t-1", sessionId: "s-1", lastSeq: 12 }],
+          // After a turn the runtime writes its checkpoint, at which no copy can end.
+          subscribeSession: async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => {
+            onEvent({ seq: 11, payload: { type: "turn_completed", status: "ok" } });
+            onEvent({ seq: 12, payload: { type: "turn_checkpoint" } });
+            options.onReplayed();
+            return () => {};
+          },
         } as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient)
       : null,
 }));
@@ -444,7 +450,7 @@ describe("B1 & B2: Fork and Stop in cloud session ⋮ menu", () => {
     expect(cloudActions.forkAgentTab).toHaveBeenCalledWith({
       sessionId: "s-1",
       tabId: "t-1",
-      endSeq: 12,
+      endSeq: 11,
       into: "session",
     });
   });

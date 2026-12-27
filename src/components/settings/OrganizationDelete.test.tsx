@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationDelete } from "./OrganizationDelete";
@@ -141,6 +142,16 @@ describe("OrganizationDelete", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     open();
     expect(screen.getByTestId("organization-delete-name").textContent).toBe("Beta");
+  });
+
+  it("keeps a press made the moment it appears", () => {
+    // After it is on the page and before its effects have run: where a press lands when the app is busy.
+    const PressedAtOnce = () => {
+      useLayoutEffect(() => { open(); }, []);
+      return <OrganizationDelete organization={organization} contextRevision="r1" remove={vi.fn()} onDeleted={vi.fn()} />;
+    };
+    render(<PressedAtOnce />);
+    expect(screen.getByLabelText("Organization name to delete")).toBeTruthy();
   });
 
   it("revoking the owner role removes the confirmation", () => {
