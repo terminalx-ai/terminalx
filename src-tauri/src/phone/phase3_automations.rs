@@ -414,8 +414,8 @@ pub(super) fn automations_runs(params: Value) -> Result<Value> {
     }
     let limit = p.limit.unwrap_or(DEFAULT_RUNS_LIMIT).clamp(1, MAX_RUNS_LIMIT);
     let mut runs = automation_store::list_runs(id).map_err(|e| rpc_err(RpcError::internal(e)))?;
-    // Return newest runs first, bounded by limit.
-    runs.reverse();
+    // Return newest runs first (descending by run number), bounded by limit.
+    runs.sort_by_key(|run| std::cmp::Reverse(run.run_number));
     runs.truncate(limit);
     Ok(json!({
         "automationId": id,
@@ -781,5 +781,104 @@ mod tests {
         for inside in ["src", "src/phone", "src\\phone", "."] {
             assert!(allow(inside).is_ok(), "{inside:?}");
         }
+    }
+
+    #[test]
+    fn automations_runs_returns_newest_first_and_truncates_to_newest_limit() {
+        let _home = crate::store::temp_home();
+        let now = Utc::now();
+        let automation = automations::definition_from_input(
+            AutomationInput {
+                tickets: None,
+                name: "Hourly sync".into(),
+                enabled: true,
+                project_path: "/tmp/sync-repo".into(),
+                harness: "claude".into(),
+                model: String::new(),
+                effort: None,
+                mode: index::DEFAULT_PERMISSION_MODE.into(),
+                prompt: "Sync status".into(),
+                workspace: AutomationWorkspace::NewWorktree,
+                session_id: None,
+                reuse_session: false,
+                archive_on_complete: false,
+                keep_latest_run_visible: false,
+                base_ref: None,
+                schedule: AutomationSchedule {
+                    kind: automations::ScheduleKind::Preset,
+                    preset: Some(automations::SchedulePreset::Hourly),
+                    cron: None,
+                    hour: Some(0),
+                    minute: Some(0),
+                    weekdays: Vec::new(),
+                    timezone: "UTC".into(),
+                    dtstart: now.to_rfc3339(),
+                    unknown: Default::default(),
+                },
+                precheck: None,
+                missed_run_grace_minutes: 60,
+                run_timeout_minutes: Some(30),
+                issue_trigger: None,
+                event_trigger: None,
+                pipeline: None,
+            },
+            None,
+            now,
+        )
+        .unwrap();
+        automation_store::insert(automation.clone()).unwrap();
+
+        for number in 1..=5u64 {
+            let run = automations::AutomationRun {
+                tickets: None,
+                for_upkeep: false,
+                run_id: format!("run-{number}"),
+                run_number: number,
+                automation_id: automation.id.clone(),
+                trigger: automations::AutomationTrigger::Manual,
+                scheduled_for: None,
+                started_at: Some(format!("2026-12-12T0{number}:00:00Z")),
+                ended_at: Some(format!("2026-12-12T0{number}:05:00Z")),
+                status: automations::AutomationRunStatus::Completed,
+                session_id: Some(format!("sess-{number}")),
+                tab_id: None,
+                worktree_name: None,
+                issue: None,
+                final_message: None,
+                deferred_completion: None,
+                changed_files: None,
+                usage: None,
+                precheck: None,
+                error: None,
+                reported: None,
+                awaits_pipeline: None,
+                issue_left_at: None,
+                ticket_note: None,
+                person_wrote: false,
+                asked_about: None,
+                repeat_count: 1,
+                last_repeat_at: None,
+                unknown: Default::default(),
+            };
+            automation_store::append_run(&run).unwrap();
+        }
+
+        let limited = automations_runs(json!({ "id": automation.id, "limit": 3 })).unwrap();
+        let limited_numbers: Vec<u64> = limited["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["runNumber"].as_u64().unwrap())
+            .collect();
+        assert_eq!(limited_numbers, vec![5, 4, 3]);
+
+        let all = automations_runs(json!({ "id": automation.id })).unwrap();
+        let all_numbers: Vec<u64> = all["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["runNumber"].as_u64().unwrap())
+            .collect();
+        assert_eq!(all_numbers, vec![5, 4, 3, 2, 1]);
     }
 }
