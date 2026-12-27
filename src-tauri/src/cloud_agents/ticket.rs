@@ -157,8 +157,8 @@ impl<'a> Job<'a> {
         let quoted = taint::annotate_prompt_with_taint(&crate::automations::issue_prompt(&template, &issue), &assessment);
         // The taint's note has an agent ask before it acts, which here would
         // ask nobody: the ticket's brief says what was approved already.
-        use crate::issue_pipeline::prompts::{author_brief, for_ticket, ticket_brief};
-        format!("{quoted}\n\n{}\n\n{}", ticket_brief(agent), for_ticket(&author_brief()))
+        use crate::issue_pipeline::prompts::{author_brief_with, for_ticket, ticket_brief};
+        format!("{quoted}\n\n{}\n\n{}", ticket_brief(agent), for_ticket(&author_brief_with(false)))
     }
 }
 

@@ -4697,7 +4697,12 @@ impl WorkspaceRpc {
             });
             match started {
                 Ok(started) => {
-                    let brief = if started.standby { crate::issue_pipeline::prompts::standby_brief() } else { crate::issue_pipeline::prompts::author_brief() };
+                    let require_person = crate::issue_pipeline::prompts::project_requires_person(&started.project_path);
+                    let brief = if started.standby {
+                        crate::issue_pipeline::prompts::standby_brief_for_pipeline(&started, Some(&entry), require_person)
+                    } else {
+                        crate::issue_pipeline::prompts::author_brief_for_pipeline(&started, Some(&entry), require_person)
+                    };
                     prompt = Some(match prompt {
                         Some(prompt) => format!("{prompt}\n\n{brief}"),
                         None => brief,

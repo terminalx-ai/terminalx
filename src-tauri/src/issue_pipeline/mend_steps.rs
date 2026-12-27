@@ -54,7 +54,7 @@ impl Step<'_> {
         let pr_url = self.p.pr.as_ref().map(|link| link.url.clone()).unwrap_or_default();
         let count = small.len();
         let findings = if count == 1 { "small finding" } else { "small findings" };
-        let prompt = prompts::mend_small(&small, &verdict.commit, &pr_url);
+        let prompt = prompts::mend_small_for_pipeline(&self.p, self.author.as_ref(), self.settings_error.is_some() || self.settings.require_person, &small, &verdict.commit, &pr_url);
         let author = self.p.author.clone();
         self.p.mended_round = verdict.round;
         self.p.findings_sent_round = verdict.round;

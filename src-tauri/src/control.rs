@@ -3062,7 +3062,10 @@ impl ControlService {
     fn start_pipeline(&self, session_id: &str, tab_id: &str, switches: crate::issue_pipeline::Switches, issue_body: Option<&str>, actor: &crate::issue_pipeline::SwitchActor) -> Result<(Value, String), String> {
         if !cfg!(feature = "desktop") && self.local_lifetime.is_none() { return Err("Autopilot needs a local desktop owner.".into()); }
         let pipeline = crate::issue_pipeline::engine::start_with_switches(&self.pipeline_host(), session_id, tab_id, switches, issue_body, actor).map_err(|error| format!("{error:#}"))?;
-        Ok((json!(pipeline), crate::issue_pipeline::prompts::author_brief()))
+        let session = crate::store::index::get(session_id).ok();
+        let require_person = crate::issue_pipeline::prompts::project_requires_person(&pipeline.project_path);
+        let brief = crate::issue_pipeline::prompts::author_brief_for_pipeline(&pipeline, session.as_ref(), require_person);
+        Ok((json!(pipeline), brief))
     }
 
     fn pipelines(&self, command: &str, params: Value) -> Result<Value, ControlError> {
@@ -3079,7 +3082,9 @@ impl ControlService {
             let pipeline = engine::start_existing(&self.pipeline_host(), &target.session.id, &target.tab.id,
                 params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false),
                 pipeline_actor(&params["caller"])).map_err(pipeline_refusal)?;
-            return Ok(json!({"pipeline": pipeline, "authorBrief": crate::issue_pipeline::prompts::author_brief()}));
+            let require_person = crate::issue_pipeline::prompts::project_requires_person(&pipeline.project_path);
+            let brief = crate::issue_pipeline::prompts::author_brief_for_pipeline(&pipeline, Some(&target.session), require_person);
+            return Ok(json!({"pipeline": pipeline, "authorBrief": brief}));
         }
         if command == "pipelines.list" {
             let mut pipelines = store::list().map_err(ControlError::internal)?;

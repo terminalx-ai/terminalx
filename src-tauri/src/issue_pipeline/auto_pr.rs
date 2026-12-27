@@ -249,7 +249,10 @@ pub fn stand_by(manager: &SessionManager, session_id: &str, tab_id: &str, new: s
     let knew = run.as_ref().is_some_and(told);
     let host = super::host::LocalHost::new(manager.sink().clone(), manager.clone());
     let pipeline = super::engine::start_with_switches(&host, session_id, tab_id, switches, None, &super::SwitchActor::Person)?;
-    let brief = (pipeline.standby && !pipeline.stopped && pipeline.author.tab_id == tab_id && told(&pipeline) && !knew).then(super::prompts::standby_brief);
+    let brief = (pipeline.standby && !pipeline.stopped && pipeline.author.tab_id == tab_id && told(&pipeline) && !knew).then(|| {
+        let require_person = super::prompts::project_requires_person(&pipeline.project_path);
+        super::prompts::standby_brief_for_pipeline(&pipeline, Some(&session), require_person)
+    });
     Ok((pipeline, brief))
 }
 

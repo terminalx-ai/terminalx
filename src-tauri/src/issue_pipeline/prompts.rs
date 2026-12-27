@@ -24,24 +24,113 @@ pub fn issue_prompt(issue: &crate::issues::Issue) -> String {
     format!("Work on {provider} issue {}: {}{body}\n\nIssue link: {}\nWhen done, summarise what changed.", issue.identifier, issue.title, issue.url)
 }
 
-/// Who reviews and merges, and what an author may ask for with the CLI.
+/// Who reviews and merges, and what an author may ask for with the CLI, when
+/// `preferences.allowSessionsToMergePrs` is turned off (merge-gate policy on),
+/// or for cloud workspaces, unattended automations, and gate-held pipelines.
 const OWNS_REVIEW: &str = "TerminalX owns review and merge. Do not review your own work or run `gh pr merge`. Find this session's pipeline id with `terminalx pipelines list`; use `terminalx pipelines review <id>` after later committed and pushed fixes, and `terminalx pipelines merge <id>` when asked to merge. After requesting a review, finish your turn so the reviewer can run once your tab is idle; do not keep polling from an active turn. These commands preserve review, security, local-check and CI gates. Person-only or protected changes need Merge on the issue page; cloud merges require the desktop issue page and the user's GitHub authority. A refusal is not permission to bypass the gate.";
+/// Who reviews, and how an author may merge, for interactive local sessions when
+/// `preferences.allowSessionsToMergePrs` is on (the default): TerminalX still
+/// handles independent review and preserves pipeline holds/refusals, while the
+/// session may run `gh pr merge` directly when asked on unheld pull requests.
+const OWNS_REVIEW_ALLOW_MERGE: &str = "TerminalX handles independent review for this session's branch (do not review your own work). Find this session's pipeline id with `terminalx pipelines list` and use `terminalx pipelines review <id>` after later committed and pushed fixes; finish your turn after requesting a review so the reviewer can run once your tab is idle. When asked to merge a pull request, you may run `gh pr merge` directly, or use `terminalx pipelines merge <id>` when a pipeline is tracking it. Do not use `gh pr merge` to bypass a TerminalX pipeline hold or refusal (person-only, protected-category, security, local-check, required CI, or Trial holds; cloud merges require the desktop issue page and the user's GitHub authority). A refusal is not permission to bypass the gate.";
 /// The same for a ticket, whose agent does not get those commands
 /// ([`crate::outside_work`]): one told to use them would look for the reason
 /// they fail.
 const OWNS_REVIEW_OF_TICKET: &str = "TerminalX owns review and merge, and starts the review by itself when you finish your turn. Do not review your own work, do not push and do not run `gh pr merge`. Where a person has to decide something, TerminalX asks them. A refusal is not permission to bypass the gate.";
 
+/// Whether user settings allow local interactive sessions to run `gh pr merge`
+/// directly. Defaults to `true` when unset, and fails closed (`false`) if
+/// `settings.json` exists but cannot be parsed or read.
+pub fn allow_sessions_to_merge_prs() -> bool {
+    // Unit tests without an isolated TERMINALX_HOME must not read ~/.raccoon.
+    #[cfg(test)]
+    if crate::store::state_home_env().is_none() {
+        return true;
+    }
+    crate::store::settings::allow_sessions_to_merge_prs_fresh()
+}
+
+/// Whether `project_path` requires a person to merge its pull requests. Fails
+/// closed (`true`) if the project store cannot be read or the project is gone.
+pub fn project_requires_person(project_path: &str) -> bool {
+    #[cfg(test)]
+    if crate::store::state_home_env().is_none() {
+        return false;
+    }
+    crate::store::projects::issue_pipeline_settings(project_path)
+        .map(|settings| settings.require_person)
+        .unwrap_or(true)
+}
+
+/// Whether `pipeline` may receive the direct-merge prompt policy. Never true
+/// for cloud workspaces, unattended ticket or automation runs, outside-work
+/// tabs, person-only projects, or pipelines already held by a merge gate.
+pub fn allow_direct_merge_for_pipeline(
+    pipeline: &super::Pipeline,
+    session: Option<&crate::store::index::SessionEntry>,
+    require_person: bool,
+) -> bool {
+    if pipeline.cloud
+        || pipeline.ticket_run.is_some()
+        || pipeline.task.is_some()
+        || require_person
+        || session.is_some_and(|entry| {
+            entry.automation.is_some()
+                || entry.tab(&pipeline.author.tab_id).is_some_and(crate::outside_work::marked)
+        })
+        || matches!(
+            pipeline.reason,
+            Some(
+                super::StopReason::PersonRequired
+                    | super::StopReason::CloudWorkspace
+                    | super::StopReason::ProtectedCategory { .. }
+                    | super::StopReason::SecurityPassMissing { .. }
+                    | super::StopReason::ReviewChecksFailed { .. }
+                    | super::StopReason::ChecksFailed { .. }
+                    | super::StopReason::ChecksUnreadable { .. }
+                    | super::StopReason::ReviewRequired
+                    | super::StopReason::Blocked
+            )
+        )
+    {
+        return false;
+    }
+    allow_sessions_to_merge_prs()
+}
+
+fn review_policy(allow_session_merge: bool) -> &'static str {
+    if allow_session_merge { OWNS_REVIEW_ALLOW_MERGE } else { OWNS_REVIEW }
+}
+
 /// A prompt to the author as a ticket's author gets it.
 pub fn for_ticket(prompt: &str) -> String {
-    prompt.replace(OWNS_REVIEW, OWNS_REVIEW_OF_TICKET)
+    prompt
+        .replace(OWNS_REVIEW, OWNS_REVIEW_OF_TICKET)
+        .replace(OWNS_REVIEW_ALLOW_MERGE, OWNS_REVIEW_OF_TICKET)
 }
 
 /// Added to the author's first prompt: how the work is handed over.
+#[cfg(test)]
 pub fn author_brief() -> String {
+    author_brief_with(allow_sessions_to_merge_prs())
+}
+
+/// [`author_brief`] scoped to `pipeline`, keeping cloud workspaces, unattended
+/// automations, person-only projects, and gate-held runs on the strict policy.
+pub fn author_brief_for_pipeline(
+    pipeline: &super::Pipeline,
+    session: Option<&crate::store::index::SessionEntry>,
+    require_person: bool,
+) -> String {
+    author_brief_with(allow_direct_merge_for_pipeline(pipeline, session, require_person))
+}
+
+pub fn author_brief_with(allow_session_merge: bool) -> String {
+    let policy = review_policy(allow_session_merge);
     format!(
         "---\n\nTerminalX carries this work on from here. When you report the work done it opens the pull request, has an independent Reviewer tab in this session review it, and brings any findings back to you.\n\n\
 - Commit your work on this branch. Do not push and do not open a pull request: TerminalX does both.\n\
-- {OWNS_REVIEW}\n\
+- {policy}\n\
 - Before you report the work done, run the project's own checks (tests, type checks, linters) for what you changed.\n\
 - End every reply with a status block in exactly this form:\n\n\
 ```{STATUS_FENCE}\n{{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"One or two sentences on what changed and why.\"}}\n```\n\n\
@@ -92,9 +181,23 @@ const TICKET_REVIEW: &str = "This change came from an automation and may be merg
 /// [`author_brief`] for a run on standby: the person asked for no pull request
 /// and may only have a question. It starts and ends as the other does, which
 /// is what the chat hides it by.
+#[cfg(test)]
 pub fn standby_brief() -> String {
+    standby_brief_with(allow_sessions_to_merge_prs())
+}
+
+/// [`standby_brief`] scoped to `pipeline`.
+pub fn standby_brief_for_pipeline(
+    pipeline: &super::Pipeline,
+    session: Option<&crate::store::index::SessionEntry>,
+    require_person: bool,
+) -> String {
+    standby_brief_with(allow_direct_merge_for_pipeline(pipeline, session, require_person))
+}
+
+pub fn standby_brief_with(allow_session_merge: bool) -> String {
     const BEFORE: &str = "- End every reply with a status block";
-    author_brief().replacen(BEFORE, &format!("- This is on by default here; the person may only be asking something. Answer a question as a question, and do not look for work to do. For a reply that finishes no work (an answer, an explanation, a plan, or a rebase, squash or pull of what was there) use the status \"answered\". The pull request opens once you report \"done\" with something new committed. Only if the person asks for a pull request of commits that are already on this branch, report \"done\" with `\"pullRequest\": true`.\n{BEFORE}"), 1)
+    author_brief_with(allow_session_merge).replacen(BEFORE, &format!("- This is on by default here; the person may only be asking something. Answer a question as a question, and do not look for work to do. For a reply that finishes no work (an answer, an explanation, a plan, or a rebase, squash or pull of what was there) use the status \"answered\". The pull request opens once you report \"done\" with something new committed. Only if the person asks for a pull request of commits that are already on this branch, report \"done\" with `\"pullRequest\": true`.\n{BEFORE}"), 1)
 }
 
 /// The conflict resolver's prompt. The merge is committed before any check
@@ -360,13 +463,28 @@ pub fn agent_released(why: &str) -> String {
     format!("{why} TerminalX stopped this tab's agent and anything it left running in the background. Your next message resumes the conversation.")
 }
 
-/// The findings, taken back to the author.
-pub fn address(findings: &[Finding], commit: &str, pr_url: &str, round: u32, max_rounds: u32) -> String {
+/// The findings, taken back to the author, scoped to `pipeline`.
+#[allow(clippy::too_many_arguments)]
+pub fn address_for_pipeline(
+    pipeline: &super::Pipeline,
+    session: Option<&crate::store::index::SessionEntry>,
+    require_person: bool,
+    findings: &[Finding],
+    commit: &str,
+    pr_url: &str,
+    round: u32,
+    max_rounds: u32,
+) -> String {
+    address_with(findings, commit, pr_url, round, max_rounds, allow_direct_merge_for_pipeline(pipeline, session, require_person))
+}
+
+fn address_with(findings: &[Finding], commit: &str, pr_url: &str, round: u32, max_rounds: u32, allow_session_merge: bool) -> String {
+    let policy = review_policy(allow_session_merge);
     format!(
         "The independent reviewer read commit {} of the pull request ({pr_url}) and asks for changes. This was review {round} of {max_rounds}.\n\n\
 {}\n\n\
 Fix each finding on this branch. Where you are sure a finding is wrong, leave the code as it is and say why in your reply. Then run the project's checks and commit. Do not push: TerminalX pushes and has the new commit reviewed.\n\n\
-{OWNS_REVIEW}\n\n\
+{policy}\n\n\
 End your reply with the `{STATUS_FENCE}` block as before.",
         short(commit),
         findings_markdown(findings),
@@ -375,12 +493,24 @@ End your reply with the `{STATUS_FENCE}` block as before.",
 
 /// The review passed, and what it found is too small to hold the merge. The
 /// author may leave all of it: the reviewed commit is merged then.
-pub fn mend_small(findings: &[Finding], commit: &str, pr_url: &str) -> String {
+pub fn mend_small_for_pipeline(
+    pipeline: &super::Pipeline,
+    session: Option<&crate::store::index::SessionEntry>,
+    require_person: bool,
+    findings: &[Finding],
+    commit: &str,
+    pr_url: &str,
+) -> String {
+    mend_small_with(findings, commit, pr_url, allow_direct_merge_for_pipeline(pipeline, session, require_person))
+}
+
+fn mend_small_with(findings: &[Finding], commit: &str, pr_url: &str, allow_session_merge: bool) -> String {
+    let policy = review_policy(allow_session_merge);
     format!(
         "The independent reviewer passed commit {} of the pull request ({pr_url}). Before it is merged, look at the small findings it left:\n\n\
 {}\n\n\
 Fix those that are right and small, on this branch, and nothing else. Leave a finding as it is when it is wrong, or when fixing it needs more than a few lines or a decision, and say why in your reply. If you change code, run the project's checks and commit. Do not push: TerminalX pushes and has the new commit reviewed. If you change nothing, commit nothing, and end with `done`: the reviewed commit is merged as it is. If you find something that has to hold the merge after all, or a person tells you here to wait, end with `blocked` and the reason: then nothing is merged and a person is asked.\n\n\
-{OWNS_REVIEW}\n\n\
+{policy}\n\n\
 End your reply with the `{STATUS_FENCE}` block as before.",
         short(commit),
         findings_markdown(findings),
@@ -491,14 +621,17 @@ mod tests {
             let line = window.lines().find(|line| line.starts_with(&format!("const {name} = "))).unwrap();
             serde_json::from_str::<String>(line.split_once(" = ").unwrap().1.trim_end_matches(';')).unwrap()
         };
-        let brief = author_brief();
-        assert!(brief.starts_with(&word("AUTHOR_BRIEF_START")));
-        assert!(brief.ends_with(&word("AUTHOR_BRIEF_END")));
-        assert_eq!(brief.matches(&word("AUTHOR_BRIEF_END")).count(), 1);
-        let standing = standby_brief();
-        assert!(standing.starts_with(&word("AUTHOR_BRIEF_START")) && standing.ends_with(&word("AUTHOR_BRIEF_END")));
-        assert!(standing.contains("\"pullRequest\": true") && !brief.contains("pullRequest"));
-        assert!(!crate::issue_pipeline::verdict::asks_for_pull_request(&standing), "its example asks for none");
+        for brief in [author_brief_with(true), author_brief_with(false)] {
+            assert!(brief.starts_with(&word("AUTHOR_BRIEF_START")));
+            assert!(brief.ends_with(&word("AUTHOR_BRIEF_END")));
+            assert_eq!(brief.matches(&word("AUTHOR_BRIEF_END")).count(), 1);
+            assert!(!brief.contains("pullRequest"));
+        }
+        for standing in [standby_brief_with(true), standby_brief_with(false)] {
+            assert!(standing.starts_with(&word("AUTHOR_BRIEF_START")) && standing.ends_with(&word("AUTHOR_BRIEF_END")));
+            assert!(standing.contains("\"pullRequest\": true"));
+            assert!(!crate::issue_pipeline::verdict::asks_for_pull_request(&standing), "its example asks for none");
+        }
     }
 
     use crate::issue_pipeline::verdict::{author_report, review as read_review, AuthorReport, Decision, LocalChecks, ReviewChecks, Severity};
@@ -527,9 +660,29 @@ mod tests {
     }
 
     #[test]
-    fn author_and_address_prompts_route_review_and_merge_through_the_pipeline() {
-        for prompt in [author_brief(), address(&[], "head", "https://example.test/pr/1", 1, 3)] {
-            // A ticket's workspace serves none of the commands, so its author hears of none.
+    fn author_and_address_prompts_allow_direct_pr_merge_by_default_and_enforce_gate_when_disabled() {
+        for prompt in [
+            author_brief_with(true),
+            standby_brief_with(true),
+            address_with(&[], "head", "https://example.test/pr/1", 1, 3, true),
+            mend_small_with(&[], "head", "https://example.test/pr/1", true),
+        ] {
+            // A ticket's workspace serves none of the commands, and unattended tickets still forbid direct merges.
+            let ticket = for_ticket(&prompt);
+            assert!(!ticket.contains("terminalx pipelines") && ticket.contains("starts the review by itself") && ticket.contains("Do not push") && ticket.contains("do not run `gh pr merge`"), "{ticket}");
+            assert!(prompt.contains("terminalx pipelines review <id>"));
+            assert!(prompt.contains("you may run `gh pr merge` directly"));
+            assert!(!prompt.contains("Do not review your own work or run `gh pr merge`"));
+            // Pipeline holds/refusals and cloud desktop-only merges remain protected even when direct merge is on.
+            assert!(prompt.contains("Do not use `gh pr merge` to bypass a TerminalX pipeline hold or refusal"));
+            assert!(prompt.contains("A refusal is not permission to bypass the gate."));
+        }
+        for prompt in [
+            author_brief_with(false),
+            standby_brief_with(false),
+            address_with(&[], "head", "https://example.test/pr/1", 1, 3, false),
+            mend_small_with(&[], "head", "https://example.test/pr/1", false),
+        ] {
             let ticket = for_ticket(&prompt);
             assert!(!ticket.contains("terminalx pipelines") && ticket.contains("starts the review by itself") && ticket.contains("Do not push"), "{ticket}");
             assert!(prompt.contains("terminalx pipelines review <id>"));
@@ -537,13 +690,153 @@ mod tests {
             assert!(prompt.contains("Do not review your own work or run `gh pr merge`"));
             assert!(prompt.contains("Person-only or protected changes need Merge on the issue page"));
         }
-        assert!(author_brief().contains("independent Reviewer tab"));
+        assert!(author_brief_with(true).contains("independent Reviewer tab"));
+    }
+
+    #[test]
+    fn author_and_standby_briefs_follow_allow_sessions_to_merge_prs_setting_and_fail_closed() {
+        // Test the disk-backed reader directly on a private tempdir first (no process-wide env mutation).
+        let dir = tempfile::tempdir().unwrap();
+        let private_settings = dir.path().join("settings.json");
+        assert!(crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, r#"{"preferences":{"allowSessionsToMergePrs":false}}"#).unwrap();
+        assert!(!crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, "{not valid json").unwrap();
+        assert!(!crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, r#"{"preferences":{"allowSessionsToMergePrs":"no"}}"#).unwrap();
+        assert!(!crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+        std::fs::write(&private_settings, r#"{"preferences":{"allowSessionsToMergePrs":true}}"#).unwrap();
+        assert!(crate::store::settings::file::allow_sessions_to_merge_prs_at(&private_settings));
+
+        // Verify end-to-end wiring through TERMINALX_HOME while holding temp_home's lock.
+        let _home = crate::store::temp_home();
+        let settings_path = crate::store::root().unwrap().join("settings.json");
+        assert!(allow_sessions_to_merge_prs());
+        assert!(author_brief().contains("you may run `gh pr merge` directly"));
+        assert!(standby_brief().contains("you may run `gh pr merge` directly"));
+
+        std::fs::write(&settings_path, r#"{"preferences":{"allowSessionsToMergePrs":false}}"#).unwrap();
+        assert!(!allow_sessions_to_merge_prs());
+        assert!(author_brief().contains("Do not review your own work or run `gh pr merge`"));
+        assert!(standby_brief().contains("Do not review your own work or run `gh pr merge`"));
+
+        // Corrupt JSON or an invalid preference type must fail closed instead of relaxing to true.
+        std::fs::write(&settings_path, "{not valid json").unwrap();
+        assert!(!allow_sessions_to_merge_prs());
+        assert!(author_brief().contains("Do not review your own work or run `gh pr merge`"));
+
+        std::fs::write(&settings_path, r#"{"preferences":{"allowSessionsToMergePrs":"no"}}"#).unwrap();
+        assert!(!allow_sessions_to_merge_prs());
+        assert!(standby_brief().contains("Do not review your own work or run `gh pr merge`"));
+
+        std::fs::write(&settings_path, r#"{"preferences":{"allowSessionsToMergePrs":true}}"#).unwrap();
+        assert!(allow_sessions_to_merge_prs());
+        assert!(author_brief().contains("you may run `gh pr merge` directly"));
+        assert!(standby_brief().contains("you may run `gh pr merge` directly"));
+    }
+
+    #[test]
+    fn direct_merge_policy_is_never_granted_to_cloud_unattended_or_held_pipelines() {
+        let _home = crate::store::temp_home();
+        let mut base = super::super::Pipeline {
+            id: "p1".into(),
+            project_path: "/repo".into(),
+            issue: None,
+            branch: "feature".into(),
+            author: super::super::SessionRef { session_id: "s1".into(), tab_id: "t1".into() },
+            reviewer: None,
+            auto_merge: false,
+            trial: None,
+            resolve_conflicts: false,
+            fix_checks: false,
+            standby: false,
+            standby_from: None,
+            told: Vec::new(),
+            ci_fix: None,
+            resolutions: 0,
+            resolver: None,
+            resolution: None,
+            interrupted_resolution: None,
+            preserve_resolution_edits: false,
+            author_followed: false,
+            cloud: false,
+            ticket_run: None,
+            continued: 0,
+            issue_body: None,
+            task: None,
+            stopped: false,
+            stage: super::super::Stage::Work,
+            state: super::super::State::Working,
+            reason: None,
+            note: None,
+            answered: None,
+            pr: None,
+            round: 0,
+            max_rounds: 3,
+            review_commit: None,
+            review_requested_at: None,
+            merge_check: None,
+            review_pending_since: None,
+            moved_reviews: 0,
+            head_wait: None,
+            findings_sent_round: 0,
+            mended_round: 0,
+            person_spoke: false,
+            follow_up: None,
+            verdict: None,
+            failed_local_checks: Vec::new(),
+            local_check: None,
+            quiet_apps: None,
+            base_moved: None,
+            checking_locally: false,
+            security_areas: Vec::new(),
+            summary: None,
+            reminded: false,
+            waiting_since: None,
+            checks: None,
+            merge_requested: None,
+            merge_refused: None,
+            merged: None,
+            releasing: Vec::new(),
+            events: Vec::new(),
+            created: String::new(),
+            modified: String::new(),
+        };
+        assert!(allow_direct_merge_for_pipeline(&base, None, false));
+
+        // Cloud workspace.
+        let mut cloud = base.clone();
+        cloud.cloud = true;
+        assert!(!allow_direct_merge_for_pipeline(&cloud, None, false));
+        assert!(author_brief_for_pipeline(&cloud, None, false).contains("Do not review your own work or run `gh pr merge`"));
+
+        // Unattended local automation (task set on pipeline).
+        let mut automation = base.clone();
+        automation.task = Some("Run nightly fixes".into());
+        assert!(!allow_direct_merge_for_pipeline(&automation, None, false));
+
+        // Person-only project.
+        assert!(!allow_direct_merge_for_pipeline(&base, None, true));
+
+        // Gate-held pipeline reasons.
+        for reason in [
+            super::super::StopReason::PersonRequired,
+            super::super::StopReason::CloudWorkspace,
+            super::super::StopReason::ProtectedCategory { hits: Vec::new() },
+            super::super::StopReason::SecurityPassMissing { areas: vec!["auth".into()] },
+            super::super::StopReason::ChecksFailed { names: vec!["ci".into()] },
+        ] {
+            base.reason = Some(reason);
+            assert!(!allow_direct_merge_for_pipeline(&base, None, false));
+        }
     }
 
     #[test]
     fn the_examples_in_the_prompts_are_ones_the_pipeline_can_read() {
         // What a session copies from its instructions must parse as a report.
-        assert_eq!(author_report(&author_brief()), AuthorReport::Done { checks: LocalChecks::Passed, summary: Some("One or two sentences on what changed and why.".into()) });
+        for brief in [author_brief_with(true), author_brief_with(false)] {
+            assert_eq!(author_report(&brief), AuthorReport::Done { checks: LocalChecks::Passed, summary: Some("One or two sentences on what changed and why.".into()) });
+        }
         assert!(matches!(author_report(&author_reminder()), AuthorReport::Done { .. }));
         for prompt in [resolver_reminder(), resolver_deadline(30)] {
             assert!(matches!(author_report(&prompt), AuthorReport::Done { checks: LocalChecks::Passed, .. }), "{prompt}");
@@ -650,7 +943,7 @@ mod tests {
             Finding { severity: Severity::Low, title: "Rename the helper".into(), detail: None, file: None, line: None, security: false },
             Finding { severity: Severity::High, title: "Token is logged".into(), detail: None, file: Some("src/auth.rs".into()), line: Some(42), security: true },
         ];
-        let prompt = address(&findings, "abc1234def5678", "https://github.com/acme/widgets/pull/7", 1, 3);
+        let prompt = address_with(&findings, "abc1234def5678", "https://github.com/acme/widgets/pull/7", 1, 3, true);
         assert!(prompt.contains("commit abc1234def of the pull request"));
         assert!(prompt.contains("review 1 of 3"));
         assert!(prompt.find("Token is logged").unwrap() < prompt.find("Rename the helper").unwrap());

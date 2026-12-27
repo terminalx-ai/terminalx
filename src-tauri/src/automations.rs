@@ -1417,7 +1417,8 @@ fn start_run(
             // The saved prompt: `prompt` has the issue's text filled in.
             crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
             prompt.push_str("\n\n");
-            let brief = crate::issue_pipeline::prompts::author_brief();
+            // Unattended automations never receive direct `gh pr merge` permission.
+            let brief = crate::issue_pipeline::prompts::author_brief_with(false);
             prompt.push_str(&if outside.is_some() { crate::issue_pipeline::prompts::for_ticket(&brief) } else { brief });
         }
         manager.send(&entry.id, &tab.id, prompt, Vec::new())?;

@@ -187,6 +187,8 @@ export interface Prefs {
   renameSessionWithBranch: boolean;
   /** Show a GitHub Automerge toggle button in the PR panel (PRO-255). */
   showAutomergeButton: boolean;
+  /** Allow coding sessions to run `gh pr merge` directly; off enforces TerminalX's merge-gate prompt policy. */
+  allowSessionsToMergePrs: boolean;
   /** Tell agents they may split work into stacked pull requests (PRO-257). */
   useStackedPrs: boolean;
   /** Prompts saved from a turn's menu (PRO-379), offered by name under / in the composer. */
@@ -413,6 +415,7 @@ const DEFAULTS: Prefs = {
   nameBranchesFromFirstMessage: false,
   renameSessionWithBranch: false,
   showAutomergeButton: false,
+  allowSessionsToMergePrs: true,
   useStackedPrs: false,
   promptSnippets: [],
   favouriteSlots: [],

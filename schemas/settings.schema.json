@@ -1307,6 +1307,10 @@
           ],
           "type": "string"
         },
+        "allowSessionsToMergePrs": {
+          "description": "Let coding sessions run gh pr merge directly when asked. Turn off to enforce TerminalX's merge-gate policy in session prompts.",
+          "type": "boolean"
+        },
         "animations": {
           "description": "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
           "type": "boolean"

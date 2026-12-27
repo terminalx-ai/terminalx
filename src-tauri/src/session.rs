@@ -7503,7 +7503,12 @@ impl SessionManager {
         self.accepting_work()?;
         let host = LocalHost::new(self.sink.clone(),self.clone());
         let string = |key: &str| params[key].as_str().with_context(|| format!("{key} is required"));
-        let started = |pipeline| serde_json::json!({"pipeline":pipeline,"authorBrief":crate::issue_pipeline::prompts::author_brief()});
+        let started = |pipeline: crate::issue_pipeline::Pipeline| {
+            let session = crate::store::index::get(&pipeline.author.session_id).ok();
+            let require_person = crate::issue_pipeline::prompts::project_requires_person(&pipeline.project_path);
+            let brief = crate::issue_pipeline::prompts::author_brief_for_pipeline(&pipeline, session.as_ref(), require_person);
+            serde_json::json!({"pipeline":pipeline,"authorBrief":brief})
+        };
         // What a person switches on a run is their choice for its session, here as in the chat box.
         let kept = |pipeline: crate::issue_pipeline::Pipeline, choice: crate::issue_pipeline::auto_pr::Choice| {
             crate::issue_pipeline::auto_pr::remember(self, &pipeline, choice);

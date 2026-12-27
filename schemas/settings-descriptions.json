@@ -106,6 +106,7 @@
   "preferences.accent": "Buttons, focus rings and the working indicator.",
   "preferences.aiEditor": "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
   "preferences.aiEditorModel": "Writing model used when you check your text. Only providers whose CLI has a verified no-tools, one-shot mode are offered. Your draft is sent to that provider.",
+  "preferences.allowSessionsToMergePrs": "Let coding sessions run gh pr merge directly when asked. Turn off to enforce TerminalX's merge-gate policy in session prompts.",
   "preferences.animations": "The raccoon forages in an empty session and runs along the composer while an agent is working. Off hides the raccoon only; working marks keep moving unless your system's Reduce motion is on.",
   "preferences.appZoom": "Scales every window. Window controls stay where they are.",
   "preferences.autocorrect": "Underlines misspelled words so you can right-click to fix them. On macOS this also turns on smart quotes, smart dashes and text replacements, which can change code such as --dry-run. Off by default.",
