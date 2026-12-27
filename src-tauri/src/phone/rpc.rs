@@ -10488,7 +10488,7 @@ mod tests {
 
         // CRITICAL SECURITY INVARIANT: ZERO raw host paths anywhere in `artifacts.list`.
         let serialized = listed.to_string();
-        for forbidden in [
+        for (idx, forbidden) in [
             home_str.as_str(),
             repo_str.as_str(),
             outside_str.as_str(),
@@ -10496,10 +10496,13 @@ mod tests {
             "C:\\",
             "/etc/passwd",
             "id_rsa",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert!(
                 !serialized.contains(forbidden),
-                "artifacts.list leaked forbidden substring {forbidden}: {serialized}"
+                "artifacts.list leaked forbidden host path pattern #{idx}"
             );
         }
 
@@ -10690,8 +10693,8 @@ mod tests {
         // Security: secret filenames are refused everywhere (even in workspace or when transcript-mentioned).
         std::fs::write(repo.join("out/auth.json"), b"{\"token\":\"nope\"}").unwrap();
         std::fs::write(repo.join("out/.credentials.json"), b"{\"secret\":\"nope\"}").unwrap();
-        let ext_secret = outside.join("credentials.json");
-        std::fs::write(&ext_secret, b"{\"apiKey\":\"secret\"}").unwrap();
+        let ext_blocked = outside.join("credentials.json");
+        std::fs::write(&ext_blocked, b"{\"apiKey\":\"secret\"}").unwrap();
         let log_path = store::log_path("s-docs", "t-docs").unwrap();
         if let Some(parent) = log_path.parent() {
             std::fs::create_dir_all(parent).unwrap();
@@ -10700,41 +10703,46 @@ mod tests {
             &log_path,
             format!(
                 "{{\"id\":\"e1\",\"seq\":1,\"sessionId\":\"s-docs\",\"tabId\":\"t-docs\",\"ts\":\"2026-12-27T00:00:00Z\",\"payload\":{{\"type\":\"assistant_text\",\"text\":\"Check --input=/Volumes/Private/report.pdf and url=file:///Volumes/Private/spec.pdf and {}\"}}}}\n",
-                ext_secret.display()
+                ext_blocked.display()
             ),
         )
         .unwrap();
-        for forbidden_secret in [
+        for (idx, blocked_path) in [
             "out/auth.json".to_string(),
             "out/.credentials.json".to_string(),
-            ext_secret.to_string_lossy().into_owned(),
-        ] {
+            ext_blocked.to_string_lossy().into_owned(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let err = dispatch_req(
                 &host,
                 &conn,
                 &viewer,
                 "session.mediaPreview",
-                json!({ "sessionId": "s-docs", "path": forbidden_secret, "allowDocuments": true }),
+                json!({ "sessionId": "s-docs", "path": blocked_path, "allowDocuments": true }),
             )
             .unwrap_err();
             assert_eq!(
                 super::super::error_response("1", &err)["error"]["code"],
                 "path_forbidden",
-                "secret must be denied: {forbidden_secret}"
+                "blocked filename case #{idx} must be denied"
             );
         }
 
         // Security: `allowDocuments: true` never grants read access to `~/.claude` or `~/.codex` configs/credentials.
         if let Some(home) = dirs::home_dir() {
-            for agent_path in [
+            for (idx, agent_path) in [
                 home.join(".codex").join("auth.json"),
                 home.join(".claude").join(".credentials.json"),
                 home.join(".claude").join("settings.json"),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 assert!(
                     is_forbidden_external_document_path(&agent_path),
-                    "agent config must be forbidden for document preview: {}",
-                    agent_path.display()
+                    "agent config case #{idx} must be forbidden for document preview"
                 );
                 let err = dispatch_req(
                     &host,
@@ -10751,8 +10759,7 @@ mod tests {
                 assert_eq!(
                     super::super::error_response("1", &err)["error"]["code"],
                     "path_forbidden",
-                    "agent config must be denied over RPC: {}",
-                    agent_path.display()
+                    "agent config case #{idx} must be denied over RPC"
                 );
             }
         }
@@ -10768,7 +10775,7 @@ mod tests {
         .unwrap();
         assert!(
             !listed_docs.to_string().contains("/Volumes/Private"),
-            "artifacts.list leaked =prefixed private host path: {listed_docs}"
+            "artifacts.list leaked =prefixed private host path"
         );
 
         // Windows relative backslash separator resolves cleanly inside workspace.
