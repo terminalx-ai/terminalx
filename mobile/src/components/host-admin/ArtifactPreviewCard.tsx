@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -13,15 +13,18 @@ import {
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   Code2,
   Copy,
   FileSpreadsheet,
   FileText,
+  Film,
   History,
   Image as ImageIcon,
   Maximize2,
+  MessageSquare,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -32,7 +35,9 @@ import {
 } from "lucide-react-native";
 import type {
   ArtifactContent,
+  ArtifactKind,
   ArtifactVersionSummary,
+  ChatArtifactKind,
   TeamArtifactContent,
   TeamArtifactVersionSummary,
 } from "@mobile/data/host-api";
@@ -52,8 +57,12 @@ import {
 } from "./format";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
+const VideoPreview = lazy(() => import("@mobile/ui/transcript-tools/VideoPreview"));
 
-export type PreviewableArtifact = ArtifactContent | TeamArtifactContent;
+export type LocalPreviewArtifact = Omit<ArtifactContent, "kind"> & {
+  kind: ArtifactKind | ChatArtifactKind;
+};
+export type PreviewableArtifact = LocalPreviewArtifact | TeamArtifactContent;
 export type PreviewVersionItem = ArtifactVersionSummary | TeamArtifactVersionSummary;
 
 export interface ArtifactPreviewCardProps {
@@ -61,11 +70,18 @@ export interface ArtifactPreviewCardProps {
   versions?: readonly PreviewVersionItem[];
   loadingVersion?: boolean;
   canDrive?: boolean;
+  /** Optional message provenance for sender chip, snippet, and "Go to message". */
+  sourceSeq?: number | null;
+  sourceSender?: "user" | "agent" | null;
+  sourceSnippet?: string | null;
+  /** Hides the version switcher pill for unversioned conversation media/documents. */
+  hideVersionSwitcher?: boolean;
+  onGoToMessage?: () => void;
   onSelectVersion?: (version: number) => void;
   onStartFromTemplate?: (artifact: TeamArtifactContent) => void;
 }
 
-function isLocalArtifact(artifact: PreviewableArtifact): artifact is ArtifactContent {
+function isLocalArtifact(artifact: PreviewableArtifact): artifact is LocalPreviewArtifact {
   return "sessionId" in artifact;
 }
 
@@ -75,17 +91,23 @@ function isTeamArtifact(artifact: PreviewableArtifact): artifact is TeamArtifact
 
 /**
  * Reusable artifact preview card supporting:
- * - Markdown native rendering (`@mobile/ui/Markdown`)
- * - Image inline preview + fullscreen zoom modal
- * - PDF native metadata + share/export preview
+ * - Markdown native rendering (`@mobile/ui/Markdown`) with `MediaPreviewProvider` streaming
+ * - Image inline preview + fullscreen zoom modal (including chunked `localUri` payloads)
+ * - Video inline native player + fullscreen playback via `VideoPreview`
+ * - PDF & document metadata + native share/export preview
  * - HTML strictly guarded by `buildHtmlArtifactSandboxGuard` (CSP-locked, zero unsandboxed injection)
- * - Version switcher (`v3 · Latest`)
+ * - Version switcher (`v3 · Latest`) and messaging-app style "Go to message" provenance action
  */
 export function ArtifactPreviewCard({
   artifact,
   versions = [],
   loadingVersion = false,
   canDrive = true,
+  sourceSeq = null,
+  sourceSender = null,
+  sourceSnippet = null,
+  hideVersionSwitcher = false,
+  onGoToMessage,
   onSelectVersion,
   onStartFromTemplate,
 }: ArtifactPreviewCardProps) {
@@ -101,6 +123,7 @@ export function ArtifactPreviewCard({
   const kindColors = hostAdminTone(palette, kindMeta.tone);
   const successColors = hostAdminTone(palette, "success");
   const accentColors = hostAdminTone(palette, "accent");
+  const senderColors = hostAdminTone(palette, sourceSender === "user" ? "info" : "neutral");
 
   const isLatest = artifact.version >= artifact.latestVersion;
   const versionLabel = isLatest ? `v${artifact.version} · Latest` : `v${artifact.version}`;
@@ -109,14 +132,36 @@ export function ArtifactPreviewCard({
     ? artifact.filename || artifact.title || artifact.slug
     : artifact.title || artifact.slug;
 
+  const canGoToMessage = Boolean(onGoToMessage && sourceSeq !== null && sourceSeq !== undefined);
+  const senderLabel =
+    sourceSender === "user"
+      ? "Sent by you"
+      : sourceSender === "agent"
+        ? "From agent"
+        : null;
+  const showOriginBar = Boolean(senderLabel || sourceSnippet?.trim() || canGoToMessage);
+
   const htmlGuard = useMemo(
-    () => (artifact.kind === "html" ? buildHtmlArtifactSandboxGuard(artifact) : null),
+    () =>
+      artifact.kind === "html"
+        ? buildHtmlArtifactSandboxGuard({
+            kind: "html",
+            truncated: artifact.truncated,
+            inlineLimitBytes: artifact.inlineLimitBytes,
+            text: artifact.text,
+            sandboxCsp: artifact.sandboxCsp,
+          })
+        : null,
     [artifact],
   );
 
   const mediaDataUri = useMemo(
     () => (isLocalArtifact(artifact) ? buildArtifactDataUri(artifact) : null),
     [artifact],
+  );
+  const mediaUri = useMemo(
+    () => (isLocalArtifact(artifact) ? artifact.localUri?.trim() || mediaDataUri : null),
+    [artifact, mediaDataUri],
   );
 
   const sortedVersions = useMemo(() => {
@@ -148,12 +193,14 @@ export function ArtifactPreviewCard({
   const handleShare = async () => {
     setShareNote(null);
     const message = artifact.text?.trim()
-      ? `${displayTitle} (${versionLabel})\n\n${artifact.text.slice(0, 4000)}`
-      : `${displayTitle} (${versionLabel}, ${artifact.contentType}, ${formatBytes(artifact.sizeBytes)})`;
+      ? `${displayTitle}${hideVersionSwitcher ? "" : ` (${versionLabel})`}\n\n${artifact.text.slice(0, 4000)}`
+      : `${displayTitle} (${artifact.contentType}, ${formatBytes(artifact.sizeBytes)})`;
     try {
+      const shareUrl = mediaUri && mediaUri.startsWith("file://") ? mediaUri : undefined;
       await Share.share({
         title: displayTitle,
         message,
+        ...(shareUrl ? { url: shareUrl } : {}),
       });
     } catch {
       setShareNote("Share sheet is unavailable on this device.");
@@ -164,11 +211,15 @@ export function ArtifactPreviewCard({
     switch (artifact.kind) {
       case "image":
         return <ImageIcon size={17} color={kindColors.fg} />;
+      case "video":
+        return <Film size={17} color={kindColors.fg} />;
       case "pdf":
         return <FileSpreadsheet size={17} color={kindColors.fg} />;
       case "html":
         return <Code2 size={17} color={kindColors.fg} />;
       case "markdown":
+      case "document":
+      case "excalidraw":
       case "text":
       default:
         return <FileText size={17} color={kindColors.fg} />;
@@ -278,8 +329,57 @@ export function ArtifactPreviewCard({
       );
     }
 
+    if (artifact.kind === "video") {
+      if (!mediaUri) {
+        return (
+          <View style={styles.bodyStack} testID="artifact-video-unavailable">
+            <Notice
+              tone="warning"
+              title="Video unavailable inline"
+              text={
+                artifact.truncated
+                  ? `This video (${formatBytes(artifact.sizeBytes)}) could not be streamed inline. Open it on desktop.`
+                  : "Video payload is not available for playback."
+              }
+            />
+          </View>
+        );
+      }
+
+      return (
+        <View style={styles.bodyStack} testID="artifact-video-preview">
+          <View
+            style={[
+              styles.videoFrame,
+              { backgroundColor: "#080808", borderColor: palette.border },
+            ]}
+          >
+            {fullscreenOpen ? (
+              <View style={styles.videoPlaceholder}>
+                <Film size={22} color="#b4b4bc" />
+                <Text style={styles.videoPlaceholderText}>Playing in fullscreen</Text>
+              </View>
+            ) : (
+              <Suspense
+                fallback={
+                  <View style={styles.videoPlaceholder}>
+                    <ActivityIndicator color="#ffffff" />
+                  </View>
+                }
+              >
+                <VideoPreview
+                  uri={mediaUri}
+                  mediaType={artifact.contentType || "video/mp4"}
+                />
+              </Suspense>
+            )}
+          </View>
+        </View>
+      );
+    }
+
     if (artifact.kind === "image") {
-      if (!mediaDataUri) {
+      if (!mediaUri) {
         return (
           <View style={styles.bodyStack} testID="artifact-image-unavailable">
             <Notice
@@ -311,7 +411,7 @@ export function ArtifactPreviewCard({
             ]}
           >
             <Image
-              source={{ uri: mediaDataUri }}
+              source={{ uri: mediaUri }}
               accessibilityLabel={displayTitle}
               resizeMode="contain"
               style={styles.inlineImage}
@@ -347,10 +447,11 @@ export function ArtifactPreviewCard({
                 {displayTitle}
               </Text>
               <Text style={[styles.metaText, { color: palette.muted }]}>
-                PDF document · {formatBytes(artifact.sizeBytes)} · {versionLabel}
+                PDF document · {formatBytes(artifact.sizeBytes)}
+                {hideVersionSwitcher ? "" : ` · ${versionLabel}`}
               </Text>
-              <Text style={[styles.metaText, { color: mediaDataUri ? palette.success : palette.warning }]}>
-                {mediaDataUri
+              <Text style={[styles.metaText, { color: mediaUri ? palette.success : palette.warning }]}>
+                {mediaUri
                   ? "Ready for native share or preview"
                   : artifact.truncated
                     ? "Exceeds mobile inline preview limit — open on desktop"
@@ -358,7 +459,7 @@ export function ArtifactPreviewCard({
               </Text>
             </View>
           </View>
-          {artifact.truncated ? (
+          {!mediaUri && artifact.truncated ? (
             <Notice
               tone="info"
               text={`This PDF (${formatBytes(artifact.sizeBytes)}) is larger than the ${formatBytes(artifact.inlineLimitBytes)} inline limit. Open it on your computer for full multi-page rendering.`}
@@ -368,7 +469,7 @@ export function ArtifactPreviewCard({
       );
     }
 
-    // Markdown or plain text
+    // Markdown or plain text / document
     if (artifact.kind === "markdown") {
       return (
         <View style={styles.bodyStack} testID="artifact-markdown-preview">
@@ -383,6 +484,39 @@ export function ArtifactPreviewCard({
           ) : (
             <Text style={[styles.metaText, { color: palette.muted }]}>This document is empty.</Text>
           )}
+        </View>
+      );
+    }
+
+    if (artifact.kind === "document" && (!artifact.text || !artifact.text.trim())) {
+      return (
+        <View style={styles.bodyStack} testID="artifact-document-preview">
+          <View
+            style={[
+              styles.pdfCard,
+              { backgroundColor: palette.raised, borderColor: palette.border },
+            ]}
+          >
+            <View
+              style={[
+                styles.pdfIconBox,
+                { backgroundColor: kindColors.bg, borderColor: kindColors.border },
+              ]}
+            >
+              <FileText size={22} color={kindColors.fg} />
+            </View>
+            <View style={styles.flex}>
+              <Text numberOfLines={2} style={[styles.pdfTitle, { color: palette.ink }]}>
+                {displayTitle}
+              </Text>
+              <Text style={[styles.metaText, { color: palette.muted }]}>
+                {artifact.contentType} · {formatBytes(artifact.sizeBytes)}
+              </Text>
+              <Text style={[styles.metaText, { color: mediaUri ? palette.success : palette.muted }]}>
+                {mediaUri ? "Ready to share or open on device" : "Document metadata"}
+              </Text>
+            </View>
+          </View>
         </View>
       );
     }
@@ -444,29 +578,85 @@ export function ArtifactPreviewCard({
           </View>
 
           {/* Version Switcher Pill */}
-          <Pressable
-            testID="artifact-version-button"
-            accessibilityRole="button"
-            accessibilityLabel={`Switch artifact version, currently ${versionLabel}`}
-            disabled={sortedVersions.length <= 1 && !onSelectVersion}
-            onPress={() => setVersionMenuOpen((prev) => !prev)}
-            style={({ pressed }) => [
-              styles.versionPill,
-              {
-                backgroundColor: palette.card,
-                borderColor: versionMenuOpen ? palette.accent : palette.border,
-                opacity: pressed ? 0.75 : 1,
-              },
-            ]}
-          >
-            <History size={13} color={palette.accent} />
-            <Text style={[styles.versionText, { color: palette.ink }]}>{versionLabel}</Text>
-            <ChevronDown size={14} color={palette.muted} />
-          </Pressable>
+          {!hideVersionSwitcher ? (
+            <Pressable
+              testID="artifact-version-button"
+              accessibilityRole="button"
+              accessibilityLabel={`Switch artifact version, currently ${versionLabel}`}
+              disabled={sortedVersions.length <= 1 && !onSelectVersion}
+              onPress={() => setVersionMenuOpen((prev) => !prev)}
+              style={({ pressed }) => [
+                styles.versionPill,
+                {
+                  backgroundColor: palette.card,
+                  borderColor: versionMenuOpen ? palette.accent : palette.border,
+                  opacity: pressed ? 0.75 : 1,
+                },
+              ]}
+            >
+              <History size={13} color={palette.accent} />
+              <Text style={[styles.versionText, { color: palette.ink }]}>{versionLabel}</Text>
+              <ChevronDown size={14} color={palette.muted} />
+            </Pressable>
+          ) : null}
         </View>
 
+        {/* Origin & Go to message provenance bar */}
+        {showOriginBar ? (
+          <View
+            testID="artifact-origin-bar"
+            style={[
+              styles.originBar,
+              { backgroundColor: palette.page, borderBottomColor: palette.border },
+            ]}
+          >
+            <View style={styles.originMeta}>
+              {senderLabel ? (
+                <View
+                  style={[
+                    styles.senderChip,
+                    { backgroundColor: senderColors.bg, borderColor: senderColors.border },
+                  ]}
+                >
+                  <Text style={[styles.senderChipText, { color: senderColors.fg }]}>
+                    {senderLabel}
+                  </Text>
+                </View>
+              ) : null}
+              {sourceSnippet?.trim() ? (
+                <Text numberOfLines={1} style={[styles.originSnippet, { color: palette.muted }]}>
+                  {sourceSnippet.trim()}
+                </Text>
+              ) : null}
+            </View>
+
+            {canGoToMessage ? (
+              <Pressable
+                testID="artifact-go-to-message"
+                accessibilityRole="button"
+                accessibilityLabel="Go to message"
+                onPress={onGoToMessage}
+                style={({ pressed }) => [
+                  styles.goToMessageBtn,
+                  {
+                    backgroundColor: accentColors.bg,
+                    borderColor: accentColors.border,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <MessageSquare size={13} color={accentColors.fg} />
+                <Text style={[styles.goToMessageText, { color: accentColors.fg }]}>
+                  Go to message
+                </Text>
+                <ArrowUpRight size={13} color={accentColors.fg} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
         {/* Version Switcher Drawer */}
-        {versionMenuOpen ? (
+        {!hideVersionSwitcher && versionMenuOpen ? (
           <View
             testID="artifact-version-list"
             style={[
@@ -619,7 +809,7 @@ export function ArtifactPreviewCard({
       <Modal
         visible={fullscreenOpen}
         animationType="fade"
-        transparent={artifact.kind === "image"}
+        transparent={artifact.kind === "image" || artifact.kind === "video"}
         onRequestClose={() => setFullscreenOpen(false)}
       >
         <View
@@ -628,7 +818,9 @@ export function ArtifactPreviewCard({
             styles.fullscreenRoot,
             {
               backgroundColor:
-                artifact.kind === "image" ? "rgba(0,0,0,0.94)" : palette.page,
+                artifact.kind === "image" || artifact.kind === "video"
+                  ? "rgba(0,0,0,0.94)"
+                  : palette.page,
             },
           ]}
         >
@@ -637,7 +829,9 @@ export function ArtifactPreviewCard({
               styles.fullscreenHeader,
               {
                 borderBottomColor:
-                  artifact.kind === "image" ? "rgba(255,255,255,0.14)" : palette.border,
+                  artifact.kind === "image" || artifact.kind === "video"
+                    ? "rgba(255,255,255,0.14)"
+                    : palette.border,
               },
             ]}
           >
@@ -646,7 +840,12 @@ export function ArtifactPreviewCard({
                 numberOfLines={1}
                 style={[
                   styles.fullscreenTitle,
-                  { color: artifact.kind === "image" ? "#ffffff" : palette.ink },
+                  {
+                    color:
+                      artifact.kind === "image" || artifact.kind === "video"
+                        ? "#ffffff"
+                        : palette.ink,
+                  },
                 ]}
               >
                 {displayTitle}
@@ -654,14 +853,20 @@ export function ArtifactPreviewCard({
               <Text
                 style={[
                   styles.metaText,
-                  { color: artifact.kind === "image" ? "#b4b4bc" : palette.muted },
+                  {
+                    color:
+                      artifact.kind === "image" || artifact.kind === "video"
+                        ? "#b4b4bc"
+                        : palette.muted,
+                  },
                 ]}
               >
-                {kindMeta.label} · {versionLabel}
+                {kindMeta.label}
+                {hideVersionSwitcher ? "" : ` · ${versionLabel}`}
               </Text>
             </View>
 
-            {artifact.kind === "image" && mediaDataUri ? (
+            {artifact.kind === "image" && mediaUri ? (
               <Pressable
                 testID="artifact-fullscreen-zoom-toggle"
                 accessibilityRole="button"
@@ -686,15 +891,33 @@ export function ArtifactPreviewCard({
                 styles.modalIconBtn,
                 {
                   backgroundColor:
-                    artifact.kind === "image" ? "rgba(255,255,255,0.14)" : palette.raised,
+                    artifact.kind === "image" || artifact.kind === "video"
+                      ? "rgba(255,255,255,0.14)"
+                      : palette.raised,
                 },
               ]}
             >
-              <X size={18} color={artifact.kind === "image" ? "#ffffff" : palette.ink} />
+              <X
+                size={18}
+                color={
+                  artifact.kind === "image" || artifact.kind === "video"
+                    ? "#ffffff"
+                    : palette.ink
+                }
+              />
             </Pressable>
           </View>
 
-          {artifact.kind === "image" && mediaDataUri ? (
+          {artifact.kind === "video" && mediaUri ? (
+            <View style={styles.fullscreenVideoWrap}>
+              <Suspense fallback={<ActivityIndicator color="#ffffff" />}>
+                <VideoPreview
+                  uri={mediaUri}
+                  mediaType={artifact.contentType || "video/mp4"}
+                />
+              </Suspense>
+            </View>
+          ) : artifact.kind === "image" && mediaUri ? (
             <ScrollView
               maximumZoomScale={4}
               minimumZoomScale={1}
@@ -702,7 +925,7 @@ export function ArtifactPreviewCard({
               contentContainerStyle={styles.fullscreenImageScroll}
             >
               <Image
-                source={{ uri: mediaDataUri }}
+                source={{ uri: mediaUri }}
                 accessibilityLabel={displayTitle}
                 resizeMode="contain"
                 style={imageZoomed ? styles.fullscreenImageZoomed : styles.fullscreenImage}
@@ -849,6 +1072,62 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     position: "relative",
+  },
+  videoFrame: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+    height: 224,
+    width: "100%",
+  },
+  videoPlaceholder: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  videoPlaceholderText: { color: "#b4b4bc", fontSize: 12.5, fontWeight: "500" },
+  originBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    flexWrap: "wrap",
+  },
+  originMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flex: 1,
+    minWidth: 140,
+  },
+  senderChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  senderChipText: { fontSize: 11, fontWeight: "600" },
+  originSnippet: { fontSize: 12, flex: 1 },
+  goToMessageBtn: {
+    minHeight: 32,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  goToMessageText: { fontSize: 12, fontWeight: "600" },
+  fullscreenVideoWrap: {
+    flex: 1,
+    width: "100%",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 12,
   },
   inlineImage: { width: "100%", height: 220 },
   imageOverlayBadge: {

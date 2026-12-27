@@ -340,3 +340,61 @@ describe("failed turns deduplicate and style error output", () => {
     }
   });
 });
+
+describe("inline media mentions and artifact_published cards", () => {
+  it("emits deduplicated media rows directly after assistant text, finalText, and prompts referencing local media/documents", () => {
+    const mediaTurn: Turn = {
+      ...turn,
+      prompt: {
+        text: "Compare C:\\Users\\dev\\before.png with docs/spec.pdf",
+        seq: 1,
+        ts: "",
+      },
+      work: [
+        {
+          kind: "text",
+          key: "a2",
+          seq: 2,
+          text: "Recorded [simulator clip](file:///Users/dev/june-google-e2e-simulator.mp4) and saved `out\\after.png`.",
+        },
+      ],
+      finalText: "Re-attaching june-google-e2e-simulator.mp4 and [Report](docs/report.md) plus C:\\Users\\dev\\before.png.",
+    };
+    for (const rows of [turnRows(mediaTurn), richTurnRows(mediaTurn)]) {
+      const mediaRows = rows.filter((r): r is Extract<TurnRow, { kind: "work" }> => r.kind === "work" && r.item.kind === "media");
+      expect(mediaRows.map((r) => (r.item.kind === "media" ? r.item.paths : []))).toEqual([
+        ["C:/Users/dev/before.png", "docs/spec.pdf"],
+        ["/Users/dev/june-google-e2e-simulator.mp4", "out/after.png"],
+        ["june-google-e2e-simulator.mp4", "docs/report.md"],
+      ]);
+    }
+  });
+
+  it("keeps terminalx.artifact.publish calls unfolded as artifact_published rows in both turnRows and richTurnRows", () => {
+    const publishCall: ToolCall = {
+      callId: "pub-1",
+      name: "terminalx.artifact.publish",
+      toolType: "tool",
+      input: { slug: "e2e-demo", title: "E2E Demo", version: 1, kind: "video", sizeBytes: 12345 },
+      seq: 3,
+      result: { text: "ok", isError: false },
+    };
+    const artifactTurn: Turn = {
+      ...turn,
+      toolCount: 3,
+      work: [
+        tool(bash("a", "pnpm test")),
+        tool(publishCall),
+        tool(bash("b", "git status")),
+      ],
+    };
+
+    const plain = turnRows(artifactTurn);
+    expect(shape(plain)).toEqual(["prompt", "calls:a", "artifact_published", "calls:b"]);
+
+    const rich = richTurnRows(artifactTurn);
+    expect(rich.map((r) => r.kind)).toEqual(["prompt", "activity_fold", "artifact_published"]);
+    const fold = rich.find((r) => r.kind === "activity_fold");
+    expect(fold?.kind === "activity_fold" ? fold.items.length : 0).toBe(2);
+  });
+});

@@ -235,7 +235,8 @@ function inline(tokens: Token[] | undefined, palette: Palette, linkify = true): 
         return <ChatLink key={index} href={token.href} label={token.text}>{inline(token.tokens, palette, false)}</ChatLink>;
       }
       case "image": {
-        const label = token.text || "Image";
+        const fallbackName = token.href.split(/[?#]/, 1)[0]?.split(/[\\/]/).pop() || "Image";
+        const label = token.text || fallbackName;
         if (!linkify || /^(javascript|data|vbscript|blob):/i.test(token.href)) return <Text key={index}>{label}</Text>;
         return <ChatLink key={index} href={token.href} label={label}>{label}</ChatLink>;
       }

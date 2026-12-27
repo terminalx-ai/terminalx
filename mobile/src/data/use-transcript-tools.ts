@@ -9,11 +9,14 @@
  * All host RPCs are capability-gated on `sync.capabilities.transcriptTools === 1`,
  * and mutating actions are strictly Driver-gated (`canDrive`).
  */
-import { isSessionMediaPath } from "./media-path";
+import { Buffer } from "buffer";
+import { documentLinkPath, isChatMediaToken, isSessionMediaPath } from "./media-path";
 import * as Crypto from "expo-crypto";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { withoutStatusBlock } from "@terminalx/portable/transcript";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import { readRemoteFile, RemotePathError } from "@terminalx/portable/workspaceFiles";
 import type {
   ControlResult,
   DeviceScope,
@@ -1103,7 +1106,10 @@ export function useMediaPreviewLoader(
 
       const task = (async (): Promise<MediaPreviewEntry> => {
         try {
-          const res: MediaPreviewResult = await api.mediaPreview(sessionId, path);
+          const allowDocuments = Boolean(documentLinkPath(path) || isChatMediaToken(path));
+          const res: MediaPreviewResult = allowDocuments
+            ? await api.mediaPreview(sessionId, path, { allowDocuments: true })
+            : await api.mediaPreview(sessionId, path);
           let nextEntry: MediaPreviewEntry;
           if (res.ok) {
             nextEntry = {
@@ -1139,6 +1145,286 @@ export function useMediaPreviewLoader(
       return task;
     },
     [api, supported, sessionId, setEntry],
+  );
+
+  const clear = useCallback(() => {
+    inFlightRef.current = new Map();
+    releaseAllEntries();
+    entriesRef.current = new Map();
+    setEntries(new Map());
+  }, [releaseAllEntries]);
+
+  return { supported, get, load, clear };
+}
+
+// ---------------------------------------------------------------------------
+// Cloud Workspace Media Preview Loader (`fs/1` `readRemoteFile`)
+// ---------------------------------------------------------------------------
+
+export interface CloudMediaSnapshotLike {
+  connection?: { state?: string };
+  capabilities?: { hasFiles?: boolean };
+}
+
+export interface CloudMediaSessionLike {
+  client?: WorkspaceRpcClient | null;
+  getSnapshot?: () => CloudMediaSnapshotLike;
+  subscribe?: (listener: () => void) => () => void;
+}
+
+function inferMediaTypeFromPath(path: string): string {
+  const ext = path.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase() ?? "";
+  switch (ext) {
+    case "png": case "apng": return "image/png";
+    case "jpg": case "jpeg": case "jfif": return "image/jpeg";
+    case "gif": return "image/gif";
+    case "webp": return "image/webp";
+    case "avif": return "image/avif";
+    case "bmp": return "image/bmp";
+    case "ico": return "image/x-icon";
+    case "tif": case "tiff": return "image/tiff";
+    case "heic": return "image/heic";
+    case "heif": return "image/heif";
+    case "mp4": case "m4v": return "video/mp4";
+    case "mov": return "video/quicktime";
+    case "webm": return "video/webm";
+    case "pdf": return "application/pdf";
+    case "md": case "markdown": return "text/markdown";
+    case "html": case "htm": return "text/html";
+    case "txt": return "text/plain";
+    case "json": return "application/json";
+    case "csv": return "text/csv";
+    case "svg": return "image/svg+xml";
+    case "rtf": return "application/rtf";
+    default: return "application/octet-stream";
+  }
+}
+
+function cacheExtForMediaType(mediaType: string): string {
+  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  switch (mime) {
+    case "video/mp4": return "mp4";
+    case "video/quicktime": return "mov";
+    case "video/webm": return "webm";
+    case "image/png": return "png";
+    case "image/jpeg": return "jpg";
+    case "image/gif": return "gif";
+    case "image/webp": return "webp";
+    case "application/pdf": return "pdf";
+    case "text/markdown": return "md";
+    case "text/html": return "html";
+    case "text/plain": return "txt";
+    case "application/json": return "json";
+    case "text/csv": return "csv";
+    case "image/svg+xml": return "svg";
+    default: return "bin";
+  }
+}
+
+async function writeBytesToCacheUri(bytes: Uint8Array, mediaType: string): Promise<string | null> {
+  try {
+    const fsMod = (await import("expo-file-system")) as {
+      File?: new (...args: unknown[]) => {
+        uri: string;
+        exists?: boolean;
+        create?: (options?: { overwrite?: boolean }) => void;
+        open?: () => { writeBytes?: (chunk: Uint8Array) => Promise<void> | void; close?: () => void };
+        delete?: () => void;
+      };
+      Paths?: { cache?: unknown };
+    };
+    if (!fsMod.File || !fsMod.Paths?.cache) return null;
+    const ext = cacheExtForMediaType(mediaType);
+    const file = new fsMod.File(fsMod.Paths.cache, `cloud-media-${Crypto.randomUUID()}.${ext}`);
+    if (typeof file.open !== "function" || typeof file.uri !== "string" || !file.uri) return null;
+    file.create?.({ overwrite: true });
+    const handle = file.open();
+    if (!handle || typeof handle.writeBytes !== "function") {
+      handle?.close?.();
+      try { if (file.exists) file.delete?.(); } catch { /* ignore */ }
+      return null;
+    }
+    try {
+      // ExpoModulesJSI expects a plain native Uint8Array (not a polyfilled Buffer or offset slice).
+      const plain = Object.getPrototypeOf(bytes) === Uint8Array.prototype
+        && bytes.byteOffset === 0
+        && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes
+        : new Uint8Array(bytes);
+      await handle.writeBytes(plain);
+      handle.close?.();
+      return file.uri;
+    } catch {
+      handle.close?.();
+      try { if (file.exists) file.delete?.(); } catch { /* ignore */ }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+
+/**
+ * Lazy media & document preview loader for cloud workspaces backed by `fs/1`
+ * (`readRemoteFile` from `@terminalx/portable/workspaceFiles`).
+ */
+export function useCloudMediaPreviewLoader(
+  session: CloudMediaSessionLike | null | undefined,
+  workspaceClient?: WorkspaceRpcClient | null,
+  options: { maxEntries?: number; supported?: boolean } = {},
+): MediaPreviewLoader {
+  const { maxEntries, supported: supportedOverride } = options;
+  const client = workspaceClient ?? session?.client ?? null;
+  const subscribe = session?.subscribe ?? NOOP_SUBSCRIBE;
+  const getLiveFs = useCallback((): boolean => {
+    if (!session?.getSnapshot) return true;
+    const snap = session.getSnapshot();
+    return snap.connection?.state === "connected" && snap.capabilities?.hasFiles !== false;
+  }, [session]);
+  const hasLiveFs = useSyncExternalStore(subscribe, getLiveFs, getLiveFs);
+  const supported = supportedOverride !== undefined ? (supportedOverride && Boolean(client)) : (Boolean(client) && hasLiveFs);
+
+  const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
+
+  const releaseAllEntries = useCallback(() => {
+    for (const entry of entriesRef.current.values()) releaseCachedMediaUri(entry);
+  }, []);
+
+  useEffect(() => {
+    inFlightRef.current = new Map();
+    releaseAllEntries();
+    setEntries(new Map());
+  }, [client, releaseAllEntries]);
+
+  useEffect(() => () => {
+    releaseAllEntries();
+  }, [releaseAllEntries]);
+
+  const setEntry = useCallback(
+    (path: string, entry: MediaPreviewEntry) => {
+      const current = entriesRef.current;
+      const replaced = current.get(path);
+      if (replaced && replaced !== entry) releaseCachedMediaUri(replaced);
+      const next = new Map(current);
+      next.delete(path);
+      next.set(path, entry);
+      if (maxEntries !== undefined) {
+        while (next.size > maxEntries) {
+          const oldest = next.keys().next().value;
+          if (oldest === undefined) break;
+          releaseCachedMediaUri(next.get(oldest));
+          next.delete(oldest);
+        }
+      }
+      entriesRef.current = next;
+      setEntries(next);
+    },
+    [maxEntries],
+  );
+
+  const get = useCallback((path: string): MediaPreviewEntry => {
+    return entries.get(path) ?? { status: "idle" };
+  }, [entries]);
+
+  const load = useCallback(
+    async (rawPath: string, loadOptions: { force?: boolean } = {}): Promise<MediaPreviewEntry> => {
+      const path = rawPath.trim();
+      if (!isSessionMediaPath(path) || isChatMediaToken(path) || /^[A-Za-z]:[\\/]/.test(path)) {
+        const forbidden: MediaPreviewEntry = {
+          status: "forbidden",
+          message: "Preview a file inside this cloud workspace.",
+        };
+        setEntry(rawPath, forbidden);
+        return forbidden;
+      }
+      if (!client || !supported) {
+        const unavailable: MediaPreviewEntry = {
+          status: "error",
+          message: "Connect to this workspace to preview files.",
+        };
+        setEntry(path, unavailable);
+        return unavailable;
+      }
+
+      const cached = entriesRef.current.get(path);
+      if (!loadOptions.force && cached && cached.status === "loaded") {
+        return cached;
+      }
+
+      const requests = inFlightRef.current;
+      const existing = requests.get(path);
+      if (existing) return existing;
+
+      setEntry(path, { status: "loading" });
+
+      const task = (async (): Promise<MediaPreviewEntry> => {
+        try {
+          const normalized = path.replace(/\\/g, "/");
+          let file;
+          if (normalized.startsWith("/")) {
+            if (normalized.startsWith("/workspace/")) {
+              const rel = normalized.slice("/workspace/".length);
+              try {
+                file = await readRemoteFile(client, rel);
+              } catch {
+                file = await readRemoteFile(client, normalized, { absolute: true });
+              }
+            } else {
+              file = await readRemoteFile(client, normalized, { absolute: true });
+            }
+          } else {
+            file = await readRemoteFile(client, normalized);
+          }
+
+          const mediaType = file.mediaType || inferMediaTypeFromPath(file.path || normalized);
+          let uri: string | null = null;
+          if (mediaType.startsWith("video/") || file.bytes.byteLength > 512 * 1024) {
+            uri = await writeBytesToCacheUri(file.bytes, mediaType);
+          }
+          if (!uri) {
+            uri = `data:${mediaType};base64,${Buffer.from(file.bytes).toString("base64")}`;
+          }
+          const loaded: MediaPreviewEntry = {
+            status: "loaded",
+            path: file.path || normalized,
+            mediaType,
+            sizeBytes: file.size ?? file.bytes.byteLength,
+            uri,
+          };
+          if (requests === inFlightRef.current) setEntry(path, loaded);
+          else releaseCachedMediaUri(loaded);
+          return loaded;
+        } catch (cause) {
+          const code = cause instanceof RemotePathError
+            ? cause.code
+            : (cause && typeof cause === "object" && "code" in cause && typeof (cause as { code?: unknown }).code === "string"
+              ? (cause as { code: string }).code
+              : undefined);
+          const message = cause instanceof Error ? cause.message : "Could not load workspace file.";
+          let nextEntry: MediaPreviewEntry;
+          if (code === "path_forbidden" || code === "forbidden") {
+            nextEntry = { status: "forbidden", message: "Preview a file inside this cloud workspace." };
+          } else if (isOversizedMediaCode(code, message)) {
+            nextEntry = { status: "oversized", message };
+          } else {
+            nextEntry = { status: "error", message };
+          }
+          if (requests === inFlightRef.current) setEntry(path, nextEntry);
+          return nextEntry;
+        } finally {
+          requests.delete(path);
+        }
+      })();
+
+      requests.set(path, task);
+      return task;
+    },
+    [client, supported, setEntry],
   );
 
   const clear = useCallback(() => {

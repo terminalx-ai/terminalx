@@ -17,7 +17,8 @@ export default function VideoPreview({ uri, mediaType }: { uri: string; mediaTyp
       return;
     }
     setSource(null);
-    const ext = mediaType === "video/quicktime" ? "mov" : mediaType === "video/webm" ? "webm" : "mp4";
+    const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    const ext = mime === "video/quicktime" ? "mov" : mime === "video/webm" ? "webm" : "mp4";
     const file = new File(Paths.cache, `preview-${randomUUID()}.${ext}`);
     let active = true;
     const write = file.write(uri.slice(uri.indexOf(",") + 1), { encoding: "base64" });

@@ -11,8 +11,25 @@
 // PRO-641 — Artifacts (`artifacts: 1`)
 // ---------------------------------------------------------------------------
 
-export type ArtifactKind = "html" | "image" | "pdf" | "markdown" | "text";
+export type ArtifactKind = "html" | "image" | "video" | "pdf" | "markdown" | "text" | "excalidraw";
 export type TeamArtifactKind = "markdown" | "html" | "text";
+export type ChatArtifactKind = "image" | "video" | "pdf" | "html" | "markdown" | "document" | "text";
+
+export interface ChatArtifactItem {
+  id: string;
+  filename: string;
+  title: string;
+  kind: ChatArtifactKind;
+  contentType: string;
+  sizeBytes?: number | null;
+  sender: "user" | "agent";
+  tabId: string;
+  tabTitle?: string | null;
+  seq: number;
+  createdAt: string;
+  snippet?: string | null;
+  previewPath: string;
+}
 
 export interface ArtifactVersionSummary {
   version: number;
@@ -36,6 +53,8 @@ export interface ArtifactSummary {
   updatedAt: string;
   sourceTabId?: string;
   sourceTabTitle?: string;
+  sourceSeq?: number;
+  sourceSender?: "user" | "agent";
   versions: ArtifactVersionSummary[];
 }
 
@@ -46,12 +65,16 @@ export interface ArtifactsListParams {
 export interface ArtifactsListResult {
   sessionId: string;
   artifacts: ArtifactSummary[];
+  chatItems?: ChatArtifactItem[];
 }
 
 export interface ArtifactsGetParams {
   sessionId: string;
   slug: string;
   version?: number;
+  chunked?: boolean;
+  offset?: number;
+  maxBytes?: number;
 }
 
 export interface ArtifactContent {
@@ -72,6 +95,7 @@ export interface ArtifactContent {
   text: string | null;
   dataBase64: string | null;
   sandboxCsp: string | null;
+  localUri?: string | null;
 }
 
 export interface TeamArtifactVersionSummary {

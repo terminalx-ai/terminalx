@@ -1860,7 +1860,11 @@ export class HostApi {
     return Array.isArray(result.value?.checkpoints) ? result.value.checkpoints.filter(isTurnCheckpointSummary) : [];
   }
 
-  async mediaPreview(sessionId: string, path: string): Promise<MediaPreviewResult> {
+  async mediaPreview(
+    sessionId: string,
+    path: string,
+    options?: { allowDocuments?: boolean },
+  ): Promise<MediaPreviewResult> {
     type PreviewPayload = {
       path?: unknown;
       mediaType?: unknown;
@@ -1869,7 +1873,16 @@ export class HostApi {
       nextOffset?: unknown;
       hasMore?: unknown;
     };
-    const result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path });
+    let useAllowDocuments = options?.allowDocuments === true;
+    let result = await this.connection.request<PreviewPayload>(
+      "session.mediaPreview",
+      useAllowDocuments ? { sessionId, path, allowDocuments: true } : { sessionId, path },
+    );
+    // Older hosts enforce `deny_unknown_fields` on `session.mediaPreview` and reject `allowDocuments`.
+    if (!result.ok && useAllowDocuments && isUnknownFieldRefusal(result.refusal, ["allowDocuments"])) {
+      useAllowDocuments = false;
+      result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path });
+    }
     if (!result.ok) return { ok: false, message: result.refusal.message, code: result.refusal.code };
     const value = result.value;
     if (
@@ -1881,6 +1894,19 @@ export class HostApi {
       return { ok: false, message: "The computer sent an invalid media preview." };
     }
     if (value.hasMore !== true) {
+      if (value.mediaType.startsWith("video/")) {
+        const cachedUri = await writeSingleChunkCacheMedia(value.mediaType, value.data);
+        if (cachedUri) {
+          return {
+            ok: true,
+            path: value.path,
+            mediaType: value.mediaType,
+            sizeBytes: value.sizeBytes,
+            data: "",
+            uri: cachedUri,
+          };
+        }
+      }
       return {
         ok: true,
         path: value.path,
@@ -1895,7 +1921,10 @@ export class HostApi {
       value.data,
       value.nextOffset,
       async (offset) => {
-        const next = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path, offset });
+        const next = await this.connection.request<PreviewPayload>(
+          "session.mediaPreview",
+          useAllowDocuments ? { sessionId, path, offset, allowDocuments: true } : { sessionId, path, offset },
+        );
         if (!next.ok) return { ok: false as const, message: next.refusal.message, code: next.refusal.code };
         return { ok: true as const, value: next.value };
       },
@@ -3225,12 +3254,161 @@ export class HostApi {
     });
   }
 
-  artifactsGet(params: ArtifactsGetParams): Promise<ArtifactContent> {
-    return this.phase2Read<ArtifactContent>("artifacts.get", {
+  async artifactsGet(params: ArtifactsGetParams): Promise<ArtifactContent> {
+    type ArtifactChunkPayload = ArtifactContent & {
+      offset?: unknown;
+      nextOffset?: unknown;
+      hasMore?: unknown;
+    };
+    const baseParams: Record<string, unknown> = {
       sessionId: params.sessionId,
       slug: params.slug,
       version: params.version,
-    });
+    };
+    const explicitChunked = params.chunked === true;
+    const firstParams = explicitChunked
+      ? { ...baseParams, chunked: true, offset: params.offset, maxBytes: params.maxBytes }
+      : { ...baseParams, offset: params.offset, maxBytes: params.maxBytes };
+    let firstRes = await this.connection.request<ArtifactChunkPayload>("artifacts.get", compactParams(firstParams));
+    if (
+      !firstRes.ok
+      && (explicitChunked || params.offset !== undefined || params.maxBytes !== undefined)
+      && isUnknownFieldRefusal(firstRes.refusal, ["chunked", "offset", "maxBytes"])
+    ) {
+      // Older hosts reject `chunked` via `deny_unknown_fields`; fall back to the legacy inline request.
+      const legacyRes = await this.connection.request<ArtifactChunkPayload>("artifacts.get", compactParams(baseParams));
+      if (!legacyRes.ok) throw new HostRefusal(legacyRes.refusal.message, legacyRes.refusal.code);
+      firstRes = legacyRes;
+    } else if (!firstRes.ok) {
+      throw new HostRefusal(firstRes.refusal.message, firstRes.refusal.code);
+    }
+
+    let first = firstRes.value;
+    // If a default inline request hit the host's inline truncation limit, upgrade to chunked streaming.
+    if (!explicitChunked && params.chunked !== false && first?.truncated === true && first.hasMore !== true) {
+      const upgradedRes = await this.connection.request<ArtifactChunkPayload>(
+        "artifacts.get",
+        compactParams({ ...baseParams, chunked: true, offset: 0, maxBytes: params.maxBytes }),
+      );
+      if (upgradedRes.ok) {
+        first = upgradedRes.value;
+      } else if (!isUnknownFieldRefusal(upgradedRes.refusal, ["chunked", "offset", "maxBytes"])) {
+        throw new HostRefusal(upgradedRes.refusal.message, upgradedRes.refusal.code);
+      }
+    }
+
+    if (!first || typeof first !== "object") {
+      return first;
+    }
+    const baseContent = stripArtifactChunkFields(first);
+    const contentType = typeof first.contentType === "string" ? first.contentType : "";
+    const isVideo = first.kind === "video" || contentType.startsWith("video/");
+    if (first.hasMore !== true) {
+      if (isVideo && typeof first.dataBase64 === "string" && first.dataBase64.length > 0 && !first.localUri) {
+        const cachedUri = await writeSingleChunkCacheMedia(contentType || "video/mp4", first.dataBase64);
+        if (cachedUri) {
+          return { ...baseContent, localUri: cachedUri };
+        }
+      }
+      return baseContent;
+    }
+
+    const initialOffset = typeof first.offset === "number" && Number.isFinite(first.offset) ? first.offset : 0;
+    if (typeof first.nextOffset !== "number" || !Number.isFinite(first.nextOffset) || first.nextOffset <= initialOffset) {
+      throw new HostRefusal("The computer sent an invalid artifact chunk.", "invalid_response");
+    }
+
+    const fetchNext = async (offset: number): Promise<ArtifactChunkPayload> => {
+      const nextRes = await this.connection.request<ArtifactChunkPayload>(
+        "artifacts.get",
+        compactParams({ ...baseParams, chunked: true, offset, maxBytes: params.maxBytes }),
+      );
+      if (!nextRes.ok) throw new HostRefusal(nextRes.refusal.message, nextRes.refusal.code);
+      return nextRes.value;
+    };
+
+    if (typeof first.text === "string" && first.dataBase64 === null) {
+      const textParts: string[] = [first.text];
+      let offset = first.nextOffset;
+      while (true) {
+        const chunk = await fetchNext(offset);
+        if (typeof chunk.text === "string") {
+          textParts.push(chunk.text);
+        } else if (typeof chunk.dataBase64 === "string" && chunk.dataBase64.length > 0) {
+          textParts.push(Buffer.from(chunk.dataBase64, "base64").toString("utf8"));
+        }
+        if (chunk.hasMore !== true) break;
+        if (typeof chunk.nextOffset !== "number" || !Number.isFinite(chunk.nextOffset) || chunk.nextOffset <= offset) {
+          throw new HostRefusal("The computer sent a non-advancing artifact chunk.", "invalid_response");
+        }
+        offset = chunk.nextOffset;
+      }
+      return {
+        ...baseContent,
+        truncated: false,
+        text: textParts.join(""),
+        dataBase64: null,
+      };
+    }
+
+    const inlineLimit = first.inlineLimitBytes > 0 ? first.inlineLimitBytes : 512 * 1024;
+    const writer = await openCacheMediaWriter(contentType);
+    const keepInlineBuffer = !writer || (!isVideo && first.sizeBytes > 0 && first.sizeBytes <= inlineLimit);
+    const parts: Buffer[] = [];
+    let totalBytes = 0;
+
+    const appendBase64 = async (chunkBase64: string) => {
+      const decoded = Buffer.from(chunkBase64, "base64");
+      totalBytes += decoded.length;
+      if (writer) await writer.write(decoded);
+      if (keepInlineBuffer && totalBytes <= inlineLimit) {
+        parts.push(decoded);
+      } else if (!writer) {
+        parts.push(decoded);
+      }
+    };
+
+    try {
+      if (typeof first.dataBase64 === "string" && first.dataBase64.length > 0) {
+        await appendBase64(first.dataBase64);
+      }
+      let offset = first.nextOffset;
+      while (true) {
+        const chunk = await fetchNext(offset);
+        if (typeof chunk.dataBase64 === "string" && chunk.dataBase64.length > 0) {
+          await appendBase64(chunk.dataBase64);
+        } else if (chunk.dataBase64 !== "" && chunk.dataBase64 !== null) {
+          throw new HostRefusal("The computer sent an invalid binary artifact chunk.", "invalid_response");
+        }
+        if (chunk.hasMore !== true) break;
+        if (typeof chunk.nextOffset !== "number" || !Number.isFinite(chunk.nextOffset) || chunk.nextOffset <= offset) {
+          throw new HostRefusal("The computer sent a non-advancing artifact chunk.", "invalid_response");
+        }
+        offset = chunk.nextOffset;
+      }
+      if (writer) {
+        writer.close();
+        const inlineData = keepInlineBuffer && totalBytes <= inlineLimit
+          ? Buffer.concat(parts).toString("base64")
+          : null;
+        return {
+          ...baseContent,
+          truncated: false,
+          text: null,
+          dataBase64: inlineData,
+          localUri: writer.uri,
+        };
+      }
+      return {
+        ...baseContent,
+        truncated: false,
+        text: null,
+        dataBase64: Buffer.concat(parts).toString("base64"),
+      };
+    } catch (cause) {
+      writer?.remove();
+      throw cause;
+    }
   }
 
   teamArtifactsList(params: TeamArtifactsListParams = {}): Promise<TeamArtifactsListResult> {
@@ -3779,6 +3957,23 @@ function isShellTerminalTab(value: unknown): value is ShellTerminalTab {
     && (r.exitCode === null || typeof r.exitCode === "number");
 }
 
+function isUnknownFieldRefusal(
+  refusal: { code?: string; message?: string },
+  fieldNames: readonly string[],
+): boolean {
+  if (refusal.code !== "invalid_params") return false;
+  const message = refusal.message ?? "";
+  if (/unknown field/i.test(message)) return true;
+  return fieldNames.some((name) => message.includes(name));
+}
+
+function stripArtifactChunkFields(
+  payload: ArtifactContent & { offset?: unknown; nextOffset?: unknown; hasMore?: unknown },
+): ArtifactContent {
+  const { offset: _offset, nextOffset: _nextOffset, hasMore: _hasMore, ...rest } = payload;
+  return rest;
+}
+
 function mediaExtensionForMime(mediaType: string): string {
   const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   switch (mime) {
@@ -3794,7 +3989,28 @@ function mediaExtensionForMime(mediaType: string): string {
     case "image/heif": return "heif";
     case "image/bmp": return "bmp";
     case "image/tiff": return "tiff";
+    case "image/svg+xml": return "svg";
+    case "application/pdf": return "pdf";
+    case "text/markdown": return "md";
+    case "text/html": return "html";
+    case "text/plain": return "txt";
+    case "application/json": return "json";
+    case "text/csv": return "csv";
+    case "application/rtf": return "rtf";
     default: return "bin";
+  }
+}
+
+async function writeSingleChunkCacheMedia(mediaType: string, dataBase64: string): Promise<string | null> {
+  const writer = await openCacheMediaWriter(mediaType);
+  if (!writer) return null;
+  try {
+    await writer.write(Buffer.from(dataBase64, "base64"));
+    writer.close();
+    return writer.uri;
+  } catch {
+    writer.remove();
+    return null;
   }
 }
 
@@ -3832,7 +4048,14 @@ async function openCacheMediaWriter(mediaType: string): Promise<MediaChunkWriter
     return {
       uri: file.uri,
       async write(bytes: Uint8Array) {
-        await handle.writeBytes!(bytes);
+        // ExpoModulesJSI expects a plain native Uint8Array; polyfilled Buffer instances
+        // (with Buffer.prototype or pooled ArrayBuffer offsets) crash JavaScriptTypedArray.init on iOS.
+        const plain = Object.getPrototypeOf(bytes) === Uint8Array.prototype
+          && bytes.byteOffset === 0
+          && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes
+          : new Uint8Array(bytes);
+        await handle.writeBytes!(plain);
       },
       close() {
         if (closed) return;

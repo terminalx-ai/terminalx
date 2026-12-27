@@ -1,8 +1,8 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { Check, CheckCheck } from "lucide-react-native";
+import { Check, CheckCheck, Eye, FileCode2, FileText, Film, Image as ImageIcon } from "lucide-react-native";
 import { askAgentNote, COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
-import type { PendingAsk, QuestionChoices, Turn, WorkItem } from "@terminalx/portable/transcript";
+import type { PendingAsk, QuestionChoices, ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
 import type { TurnCheckpointSummary } from "../data/host-api";
 import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
@@ -11,7 +11,7 @@ import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
 import { LinkedText, linkedText } from "./LinkedText";
-import { deliveryNote, messageDelivery, richTurnRows, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
+import { deliveryNote, isArtifactPublishCall, messageDelivery, richTurnRows, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
 import { WorkGroup } from "./WorkGroup";
 import { TurnActivityFold } from "./TurnActivityFold";
 import { ShellBlock } from "./ShellBlock";
@@ -24,10 +24,14 @@ export interface TranscriptToolsContextValue {
   highlightQuery?: string;
   /** Row key currently focused by ChatFind prev/next navigation. */
   activeHitRowKey?: string | null;
+  /** Row key highlighted temporarily after a "Go to message" jump from the Artifacts tab. */
+  highlightedRowKey?: string | null;
   /** Map of prompt event `seq` -> turn checkpoint summary (PRO-631). */
   checkpointsBySeq?: ReadonlyMap<number, TurnCheckpointSummary>;
   /** Invoked when the user taps a turn's checkpoint badge. */
   onOpenCheckpoint?(checkpoint: TurnCheckpointSummary): void;
+  /** Invoked when the user taps Open on an in-chat `ArtifactPublishedCard`. */
+  onOpenArtifact?(ref: { slug: string; title?: string; version?: number }): void;
   /** Lazy worktree-confined host media preview loader (PRO-631). */
   mediaLoader?: MediaPreviewLoader | null;
 }
@@ -46,6 +50,11 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
   if (!needle) return false;
   if (row.kind === "prompt") return row.text.toLowerCase().includes(needle);
   if (row.kind === "markdown") return ("raw" in row.token && typeof row.token.raw === "string" ? row.token.raw : "").toLowerCase().includes(needle);
+  if (row.kind === "artifact_published") {
+    const input = (row.call.input && typeof row.call.input === "object" ? row.call.input : {}) as { title?: unknown; slug?: unknown };
+    const text = [typeof input.title === "string" ? input.title : "", typeof input.slug === "string" ? input.slug : ""].join(" ").toLowerCase();
+    return text.includes(needle);
+  }
   if (row.kind === "work" && "text" in row.item && typeof row.item.text === "string") return row.item.text.toLowerCase().includes(needle);
   return false;
 }
@@ -219,14 +228,16 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
   const tools = useContext(TranscriptToolsContext);
   const promptSeq = row.kind === "prompt" && row.startsTurn ? parsePromptSeq(row.key) : null;
   const checkpoint = promptSeq !== null ? tools?.checkpointsBySeq?.get(promptSeq) ?? null : null;
+  const isJumpHighlighted = Boolean(tools?.highlightedRowKey && tools.highlightedRowKey === row.key);
   const isActiveHit = Boolean(tools?.activeHitRowKey && tools.activeHitRowKey === row.key);
-  const isMatchedHit = !isActiveHit && Boolean(tools?.highlightQuery && rowContainsQuery(row, tools.highlightQuery));
+  const isMatchedHit = !isActiveHit && !isJumpHighlighted && Boolean(tools?.highlightQuery && rowContainsQuery(row, tools.highlightQuery));
 
   return <View
-    testID={isActiveHit ? "transcript-active-hit" : isMatchedHit ? "transcript-search-hit" : undefined}
+    testID={isJumpHighlighted ? "transcript-highlighted-row" : isActiveHit ? "transcript-active-hit" : isMatchedHit ? "transcript-search-hit" : undefined}
     style={[
       row.startsTurn ? styles.turnStart : styles.row,
-      isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: `${palette.accent}18` }],
+      isJumpHighlighted && [styles.jumpHighlightedRow, { borderColor: palette.accent, backgroundColor: `${palette.accent}1f` }],
+      !isJumpHighlighted && isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: `${palette.accent}18` }],
       isMatchedHit && [styles.matchedHitRow, { backgroundColor: `${palette.accent}0c` }],
     ]}
   >
@@ -247,11 +258,70 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
             ? <WorkGroup calls={row.calls} />
             : row.kind === "activity_fold"
               ? <TurnActivityFold turn={row.turn} items={row.items} steps={row.steps} focus={row.focus} />
-              : <WorkRow item={row.item} />}
+              : row.kind === "artifact_published"
+                ? <ArtifactPublishedCard call={row.call} />
+                : <WorkRow item={row.item} />}
       </View>
     )}
   </View>;
 });
+
+function formatArtifactCardBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** In-chat card for `terminalx.artifact.publish` calls (never displays raw host paths). */
+export function ArtifactPublishedCard({ call }: { call: ToolCall }) {
+  const { palette } = useTheme();
+  const tools = useContext(TranscriptToolsContext);
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as {
+    slug?: unknown;
+    title?: unknown;
+    version?: unknown;
+    kind?: unknown;
+    sizeBytes?: unknown;
+  };
+  const slug = typeof input.slug === "string" ? input.slug.trim() : "";
+  const title = typeof input.title === "string" && input.title.trim() ? input.title.trim() : (slug || "Artifact");
+  const version = typeof input.version === "number" && Number.isFinite(input.version) ? input.version : 1;
+  const kind = typeof input.kind === "string" && input.kind.trim() ? input.kind.trim().toLowerCase() : "";
+  const sizeLabel = typeof input.sizeBytes === "number" ? formatArtifactCardBytes(input.sizeBytes) : "";
+  const kindLabel = kind ? kind.toUpperCase() : "";
+  const metaText = [kindLabel, sizeLabel].filter(Boolean).join(" · ");
+  const Icon = kind === "video" ? Film : kind === "image" ? ImageIcon : kind === "pdf" || kind === "markdown" || kind === "text" ? FileText : FileCode2;
+  const canOpen = Boolean(slug && tools?.onOpenArtifact);
+
+  return (
+    <Card testID="artifact-published-card" style={[styles.artifactCard, { borderColor: palette.border }]}>
+      <View style={[styles.artifactHeader, { borderBottomColor: palette.border }]}>
+        <Icon size={15} color={palette.accent} />
+        <Text style={[styles.artifactHeaderLabel, { color: palette.muted }]}>Artifact published</Text>
+        <View style={[styles.artifactVersionBadge, { backgroundColor: palette.raised }]}>
+          <Text testID="artifact-card-version" style={[styles.artifactVersionText, { color: palette.ink }]}>{`v${version}`}</Text>
+        </View>
+        {metaText ? <Text style={[styles.artifactMeta, { color: palette.faint }]}>{metaText}</Text> : null}
+      </View>
+      <View style={styles.artifactBody}>
+        <Text numberOfLines={2} testID="artifact-card-title" style={[styles.artifactTitle, { color: palette.ink }]}>{title}</Text>
+        {canOpen ? (
+          <Pressable
+            testID="artifact-card-open"
+            accessibilityRole="button"
+            accessibilityLabel={`Open artifact ${title}`}
+            onPress={() => tools?.onOpenArtifact?.({ slug, title, version })}
+            style={[styles.artifactOpenBtn, { backgroundColor: palette.accent }]}
+          >
+            <Eye size={14} color={palette.accentInk} />
+            <Text style={[styles.artifactOpenLabel, { color: palette.accentInk }]}>Open</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </Card>
+  );
+}
 
 function WorkRow({ item }: { item: WorkItem }) {
   const { palette } = useTheme();
@@ -259,7 +329,7 @@ function WorkRow({ item }: { item: WorkItem }) {
   if (item.kind === "text") return <View><Markdown text={item.text} /><MessageTime ts={item.messageTs} /></View>;
   if (item.kind === "reasoning") return <View style={[styles.thought, { borderLeftColor: palette.border }]}><LinkedText style={[styles.thoughtText, { color: palette.muted }]}>{item.text}</LinkedText></View>;
   // `turnRows` folds calls into runs before they get here; a call drawn on its own is a run of one.
-  if (item.kind === "tool") return <WorkGroup calls={[item.call]} />;
+  if (item.kind === "tool") return isArtifactPublishCall(item.call) ? <ArtifactPublishedCard call={item.call} /> : <WorkGroup calls={[item.call]} />;
   if (item.kind === "tool_group") return <WorkGroup calls={item.calls} />;
   if (item.kind === "error") {
     const detail = item.detail?.trim();
@@ -350,6 +420,17 @@ const styles = StyleSheet.create({
   questionAction: { minHeight: 44, flexGrow: 1 },
   monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 11, lineHeight: 16 },
   activeHitRow: { borderLeftWidth: 3, borderRadius: 10, paddingLeft: 8, paddingRight: 4, paddingBottom: 4 },
+  jumpHighlightedRow: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6 },
   matchedHitRow: { borderRadius: 8, paddingHorizontal: 4, paddingBottom: 2 },
   checkpointWrap: { alignItems: "flex-end" },
+  artifactCard: { overflow: "hidden", padding: 0 },
+  artifactHeader: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  artifactHeaderLabel: { fontSize: 12, fontWeight: "600" },
+  artifactVersionBadge: { borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1 },
+  artifactVersionText: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  artifactMeta: { marginLeft: "auto", fontSize: 11, fontWeight: "500" },
+  artifactBody: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, paddingHorizontal: 12, paddingVertical: 10 },
+  artifactTitle: { flex: 1, fontSize: 14, fontWeight: "600", lineHeight: 19 },
+  artifactOpenBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 9, paddingHorizontal: 11, paddingVertical: 7 },
+  artifactOpenLabel: { fontSize: 12.5, fontWeight: "600" },
 });

@@ -1,11 +1,27 @@
+import { Buffer } from "buffer";
 import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AlertTriangle, FileImage, Play, RefreshCw, X } from "lucide-react-native";
+import * as Clipboard from "expo-clipboard";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  FileCode2,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  Film,
+  Play,
+  RefreshCw,
+  Share2,
+  X,
+} from "lucide-react-native";
 import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
-import { mediaLinkPath } from "@mobile/data/media-path";
+import { attachmentLinkPath, type AttachmentMediaKind } from "@mobile/data/media-path";
+import { Markdown } from "../Markdown";
 import { MediaLinkContext } from "../mediaLink";
-import { useTheme } from "@mobile/ui/theme";
+import { useTheme, type Palette } from "@mobile/ui/theme";
 
 export interface MediaPreviewRowProps {
   paths: readonly string[];
@@ -13,6 +29,145 @@ export interface MediaPreviewRowProps {
 }
 
 const VideoPreview = lazy(() => import("./VideoPreview"));
+const VideoThumbnail = lazy(() => import("./VideoThumbnail"));
+
+function fileBaseName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+function fileExtension(fileName: string): string {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot === fileName.length - 1) return "";
+  return fileName.slice(dot + 1).toLowerCase();
+}
+
+function classifyMediaEntry(path: string, mediaType?: string): AttachmentMediaKind {
+  const mime = mediaType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("image/") && mime !== "image/svg+xml") return "image";
+  if (mime) return "document";
+  return attachmentLinkPath(path)?.kind ?? "image";
+}
+
+function isTextDocument(mediaType: string, ext: string): boolean {
+  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (
+    mime === "text/markdown"
+    || mime === "text/plain"
+    || mime === "text/html"
+    || mime === "text/csv"
+    || mime === "application/json"
+    || mime === "image/svg+xml"
+  ) {
+    return true;
+  }
+  return ["md", "markdown", "txt", "html", "htm", "json", "csv", "svg"].includes(ext);
+}
+
+function isMarkdownDocument(mediaType: string, ext: string): boolean {
+  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return mime === "text/markdown" || ext === "md" || ext === "markdown";
+}
+
+function documentKindStyle(ext: string, mediaType: string, palette: Palette) {
+  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mime === "application/pdf" || ext === "pdf") {
+    return { label: "PDF", color: palette.danger, icon: FileText, description: "PDF document" };
+  }
+  if (mime === "text/markdown" || ext === "md" || ext === "markdown") {
+    return { label: "MD", color: palette.info, icon: FileText, description: "Markdown document" };
+  }
+  if (mime === "text/html" || ext === "html" || ext === "htm") {
+    return { label: "HTML", color: palette.accent, icon: FileCode2, description: "HTML document" };
+  }
+  if (mime === "application/json" || ext === "json") {
+    return { label: "JSON", color: palette.accent, icon: FileCode2, description: "JSON file" };
+  }
+  if (mime === "image/svg+xml" || ext === "svg") {
+    return { label: "SVG", color: palette.accent, icon: FileCode2, description: "SVG graphic" };
+  }
+  if (mime === "text/csv" || ext === "csv" || ext === "xlsx") {
+    return { label: ext ? ext.toUpperCase().slice(0, 5) : "CSV", color: palette.success, icon: FileSpreadsheet, description: "Spreadsheet" };
+  }
+  return {
+    label: ext ? ext.toUpperCase().slice(0, 5) : "DOC",
+    color: palette.muted,
+    icon: FileText,
+    description: "Document",
+  };
+}
+
+function decodeDataUriUtf8(uri: string): string | null {
+  if (!uri.startsWith("data:")) return null;
+  const comma = uri.indexOf(",");
+  if (comma < 0) return null;
+  const meta = uri.slice(0, comma);
+  const payload = uri.slice(comma + 1);
+  try {
+    if (/;base64$/i.test(meta)) {
+      return Buffer.from(payload, "base64").toString("utf8");
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+}
+
+async function readEntryText(uri: string): Promise<string | null> {
+  const inline = decodeDataUriUtf8(uri);
+  if (inline !== null) return inline;
+  if (!uri.startsWith("file:")) return null;
+  try {
+    const fsMod = (await import("expo-file-system")) as {
+      File?: new (fileUri: string) => { text?: () => Promise<string> };
+    };
+    if (!fsMod.File) return null;
+    const file = new fsMod.File(uri);
+    if (typeof file.text === "function") return await file.text();
+  } catch {
+    // Fall back when file reading is unavailable.
+  }
+  return null;
+}
+
+async function shareDocumentEntry(uri: string, fileName: string, textContent: string | null): Promise<void> {
+  let shareUri: string | null = uri.startsWith("file:") ? uri : null;
+  if (!shareUri && uri.startsWith("data:")) {
+    try {
+      const comma = uri.indexOf(",");
+      const fsMod = (await import("expo-file-system")) as {
+        File?: new (...args: unknown[]) => {
+          uri: string;
+          write?: (data: string, options?: { encoding?: string }) => Promise<void> | void;
+        };
+        Paths?: { cache?: unknown };
+      };
+      if (comma > 0 && fsMod.File && fsMod.Paths?.cache) {
+        const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "document";
+        const file = new fsMod.File(fsMod.Paths.cache, `share-${Date.now()}-${safeName}`);
+        if (typeof file.write === "function") {
+          await file.write(uri.slice(comma + 1), { encoding: "base64" });
+          shareUri = file.uri;
+        }
+      }
+    } catch {
+      shareUri = null;
+    }
+  }
+  if (shareUri) {
+    await Share.share(
+      Platform.OS === "ios"
+        ? { url: shareUri, title: fileName }
+        : { title: fileName, message: textContent ?? fileName, url: shareUri },
+    );
+    return;
+  }
+  if (textContent !== null) {
+    await Share.share({ title: fileName, message: textContent });
+    return;
+  }
+  await Share.share({ title: fileName, message: fileName });
+}
 
 /** One viewer per conversation so a virtualized row can scroll away without closing it. */
 export function MediaPreviewProvider({ children, loader }: { children: ReactNode; loader: MediaPreviewLoader }) {
@@ -24,6 +179,8 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   }, [load, path, supported]);
   const entry = path && supported ? loader.get(path) : null;
   const close = () => setPath(null);
+  const displayName = entry?.status === "loaded" ? fileBaseName(entry.path) : path ? fileBaseName(path) : "";
+
   return <MediaLinkContext.Provider value={supported ? setPath : null}>
     {children}
     {path && entry ? (
@@ -31,7 +188,7 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
         <View style={[styles.lightbox, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16 }]}>
           <View style={styles.lightboxBar}>
             <View style={styles.flex}>
-              <Text numberOfLines={1} style={styles.lightboxTitle}>{path.split("/").pop()}</Text>
+              <Text numberOfLines={1} style={styles.lightboxTitle}>{displayName}</Text>
               {entry.status === "loaded" && <Text style={styles.lightboxMeta}>{formatBytes(entry.sizeBytes)}</Text>}
             </View>
             <Pressable accessibilityRole="button" accessibilityLabel="Close media preview" hitSlop={10} onPress={close} style={styles.closeBtn}>
@@ -47,6 +204,133 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   </MediaLinkContext.Provider>;
 }
 
+function DocumentLightboxView({ entry }: { entry: Extract<MediaPreviewEntry, { status: "loaded" }> }) {
+  const { palette } = useTheme();
+  const fileName = fileBaseName(entry.path);
+  const ext = fileExtension(fileName);
+  const meta = documentKindStyle(ext, entry.mediaType, palette);
+  const Icon = meta.icon;
+  const textBased = isTextDocument(entry.mediaType, ext);
+  const markdown = isMarkdownDocument(entry.mediaType, ext);
+  const [textContent, setTextContent] = useState<string | null>(() => (textBased ? decodeDataUriUtf8(entry.uri) : null));
+  const [loadingText, setLoadingText] = useState<boolean>(() => textBased && textContent === null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!textBased) {
+      setTextContent(null);
+      setLoadingText(false);
+      return;
+    }
+    const inline = decodeDataUriUtf8(entry.uri);
+    if (inline !== null) {
+      setTextContent(inline);
+      setLoadingText(false);
+      return;
+    }
+    let active = true;
+    setLoadingText(true);
+    void readEntryText(entry.uri).then((value) => {
+      if (!active) return;
+      setTextContent(value);
+      setLoadingText(false);
+    });
+    return () => { active = false; };
+  }, [entry.uri, textBased]);
+
+  const formattedText = (() => {
+    if (textContent === null) return null;
+    if ((ext === "json" || entry.mediaType.startsWith("application/json")) && textContent.length <= 100_000) {
+      try {
+        return JSON.stringify(JSON.parse(textContent), null, 2);
+      } catch {
+        return textContent;
+      }
+    }
+    return textContent;
+  })();
+
+  const onCopy = () => {
+    if (formattedText === null) return;
+    void Clipboard.setStringAsync(formattedText)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      })
+      .catch(() => undefined);
+  };
+
+  const onShare = () => {
+    void shareDocumentEntry(entry.uri, fileName, formattedText).catch(() => undefined);
+  };
+
+  if (loadingText) {
+    return <ActivityIndicator color="white" accessibilityLabel="Loading document preview" />;
+  }
+
+  if (textBased && formattedText !== null) {
+    return (
+      <View testID="document-lightbox-preview" style={[styles.docSheet, { backgroundColor: palette.page, borderColor: palette.border }]}>
+        <View style={[styles.docSheetBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
+          <View style={[styles.docKindPill, { backgroundColor: `${meta.color}22` }]}>
+            <Icon size={13} color={meta.color} />
+            <Text style={[styles.docKindPillText, { color: meta.color }]}>{meta.label}</Text>
+          </View>
+          <View style={styles.docActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={copied ? "Copied text" : "Copy text"}
+              onPress={onCopy}
+              style={[styles.docActionBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+            >
+              {copied ? <Check size={14} color={palette.success} /> : <Copy size={14} color={palette.ink} />}
+              <Text style={[styles.docActionLabel, { color: palette.ink }]}>{copied ? "Copied" : "Copy"}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Share ${fileName}`}
+              onPress={onShare}
+              style={[styles.docActionBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+            >
+              <Share2 size={14} color={palette.ink} />
+              <Text style={[styles.docActionLabel, { color: palette.ink }]}>Share</Text>
+            </Pressable>
+          </View>
+        </View>
+        <ScrollView style={styles.flex} contentContainerStyle={styles.docScrollContent}>
+          {markdown ? (
+            <Markdown text={formattedText} />
+          ) : (
+            <Text selectable style={[styles.docSource, { color: palette.ink }]}>{formattedText}</Text>
+          )}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <View testID="document-lightbox-summary" style={[styles.docSummaryCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+      <View style={[styles.docSummaryIcon, { backgroundColor: `${meta.color}20` }]}>
+        <Icon size={34} color={meta.color} />
+      </View>
+      <Text numberOfLines={2} style={[styles.docSummaryTitle, { color: palette.ink }]}>{fileName}</Text>
+      <Text style={[styles.docSummaryMeta, { color: palette.muted }]}>
+        {`${meta.description} · ${formatBytes(entry.sizeBytes)}`}
+      </Text>
+      <Pressable
+        testID="document-share-button"
+        accessibilityRole="button"
+        accessibilityLabel={`Share ${fileName}`}
+        onPress={onShare}
+        style={[styles.sharePrimaryBtn, { backgroundColor: palette.accent }]}
+      >
+        <Share2 size={16} color={palette.accentInk} />
+        <Text style={[styles.sharePrimaryLabel, { color: palette.accentInk }]}>Share document</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () => void }) {
   const [broken, setBroken] = useState(false);
   if ("message" in entry) {
@@ -59,8 +343,12 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
   }
   const spinner = <ActivityIndicator color="white" accessibilityLabel="Loading preview" />;
   if (entry.status !== "loaded") return spinner;
-  if (entry.mediaType.startsWith("video/")) {
+  const kind = classifyMediaEntry(entry.path, entry.mediaType);
+  if (kind === "video") {
     return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} /></Suspense>;
+  }
+  if (kind === "document") {
+    return <DocumentLightboxView entry={entry} />;
   }
   if (broken) return <Text style={styles.lightboxTitle}>This device couldn’t display the image.</Text>;
   return (
@@ -70,15 +358,15 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
   );
 }
 
-/** Tool results show image thumbnails. A video opens its native player on tap. */
+/** Inline chat preview cards for images, videos (with live paused frame thumbnails), and documents. */
 export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
   const { palette } = useTheme();
   const preview = useContext(MediaLinkContext);
   const { supported, load } = loader;
   useEffect(() => {
     if (!supported) return;
-    for (const path of paths) {
-      void load(mediaLinkPath(path) ?? path);
+    for (const raw of paths) {
+      void load(attachmentLinkPath(raw)?.path ?? raw);
     }
   }, [paths, supported, load]);
 
@@ -86,27 +374,90 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
     <View testID="media-preview-row" style={styles.wrap}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
         {paths.map((raw) => {
-          const path = mediaLinkPath(raw) ?? raw;
+          const path = attachmentLinkPath(raw)?.path ?? raw;
           const entry = loader.get(path);
-          const fileName = path.split(/[\\/]/).pop() || path;
-          const ext = fileName.includes(".") ? fileName.split(".").pop()!.toUpperCase().slice(0, 5) : "IMG";
+          const resolvedPath = entry.status === "loaded" ? entry.path : path;
+          const fileName = fileBaseName(resolvedPath);
+          const ext = fileExtension(fileName);
+          const kind = classifyMediaEntry(resolvedPath, entry.status === "loaded" ? entry.mediaType : undefined);
+          const badge = ext ? ext.toUpperCase().slice(0, 5) : kind === "video" ? "VIDEO" : kind === "document" ? "DOC" : "IMG";
 
           if (entry.status === "loaded") {
             const sizeLabel = formatBytes(entry.sizeBytes);
+            if (kind === "video") {
+              return (
+                <Pressable
+                  key={raw}
+                  testID={`media-video-card-${fileName}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Play video ${fileName} (${sizeLabel})`}
+                  onPress={() => preview?.(path)}
+                  style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+                >
+                  <View style={[styles.thumb, styles.videoThumb, { backgroundColor: palette.terminal }]}>
+                    <Suspense fallback={null}>
+                      <VideoThumbnail uri={entry.uri} mediaType={entry.mediaType} />
+                    </Suspense>
+                    <View pointerEvents="none" style={styles.playOverlay}>
+                      <View style={styles.playBadge}>
+                        <Play color="#ffffff" fill="#ffffff" size={18} />
+                      </View>
+                    </View>
+                    <View pointerEvents="none" style={styles.videoCornerBadge}>
+                      <Text style={styles.videoCornerText}>{badge}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.cardFoot}>
+                    <Film size={12} color={palette.accent} />
+                    <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
+                  </View>
+                  <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
+                </Pressable>
+              );
+            }
+
+            if (kind === "document") {
+              const docMeta = documentKindStyle(ext, entry.mediaType, palette);
+              const DocIcon = docMeta.icon;
+              return (
+                <Pressable
+                  key={raw}
+                  testID={`media-doc-card-${fileName}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Preview document ${fileName} (${sizeLabel})`}
+                  onPress={() => preview?.(path)}
+                  style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+                >
+                  <View style={[styles.thumb, styles.docThumb, { backgroundColor: `${docMeta.color}16`, borderColor: `${docMeta.color}33` }]}>
+                    <DocIcon size={28} color={docMeta.color} />
+                    <View style={[styles.docCornerBadge, { backgroundColor: `${docMeta.color}26` }]}>
+                      <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.cardFoot}>
+                    <View style={[styles.extBadge, { backgroundColor: `${docMeta.color}20` }]}>
+                      <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
+                    </View>
+                    <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
+                  </View>
+                  <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
+                </Pressable>
+              );
+            }
+
             return (
               <Pressable
                 key={raw}
+                testID={`media-image-card-${fileName}`}
                 accessibilityRole="button"
                 accessibilityLabel={`Preview ${fileName} (${sizeLabel})`}
                 onPress={() => preview?.(path)}
                 style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
               >
-                {entry.mediaType.startsWith("video/") ? (
-                  <View style={[styles.thumb, styles.play, { backgroundColor: palette.raised }]}><Play color={palette.accent} size={28} /></View>
-                ) : <Image source={{ uri: entry.uri }} accessibilityLabel={fileName} style={[styles.thumb, { backgroundColor: palette.raised }]} />}
+                <Image source={{ uri: entry.uri }} resizeMode="cover" accessibilityLabel={fileName} style={[styles.thumb, { backgroundColor: palette.raised }]} />
                 <View style={styles.cardFoot}>
                   <View style={[styles.extBadge, { backgroundColor: palette.raised }]}>
-                    <Text style={[styles.extText, { color: palette.accent }]}>{ext}</Text>
+                    <Text style={[styles.extText, { color: palette.accent }]}>{badge}</Text>
                   </View>
                   <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
                 </View>
@@ -162,12 +513,13 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
             );
           }
 
+          const LoadingIcon = kind === "video" ? Film : kind === "document" ? FileText : FileImage;
           return (
             <View
               key={raw}
               style={[styles.card, styles.fallbackCard, { backgroundColor: palette.card, borderColor: palette.border }]}
             >
-              <FileImage size={18} color={palette.faint} />
+              <LoadingIcon size={18} color={palette.faint} />
               <Text numberOfLines={1} style={[styles.fileName, { color: palette.muted }]}>{fileName}</Text>
               <Text style={[styles.fallbackMsg, { color: palette.faint }]}>Loading preview…</Text>
             </View>
@@ -188,15 +540,39 @@ function formatBytes(bytes: number): string {
 const styles = StyleSheet.create({
   wrap: { paddingVertical: 4 },
   row: { gap: 10 },
-  card: { width: 148, borderRadius: 13, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", padding: 7, gap: 5 },
-  play: { alignItems: "center", justifyContent: "center" },
-  thumb: { width: "100%", height: 96, borderRadius: 8 },
+  card: { width: 160, borderRadius: 13, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", padding: 7, gap: 5 },
+  thumb: { width: "100%", height: 100, borderRadius: 8, overflow: "hidden" },
+  videoThumb: { position: "relative", alignItems: "center", justifyContent: "center" },
+  playOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.18)" },
+  playBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(0,0,0,0.62)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.34)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingLeft: 2,
+  },
+  videoCornerBadge: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    backgroundColor: "rgba(0,0,0,0.68)",
+  },
+  videoCornerText: { color: "#ffffff", fontSize: 9.5, fontWeight: "700", letterSpacing: 0.3 },
+  docThumb: { position: "relative", alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth },
+  docCornerBadge: { position: "absolute", top: 6, right: 6, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 2 },
   cardFoot: { flexDirection: "row", alignItems: "center", gap: 5 },
   extBadge: { borderRadius: 5, paddingHorizontal: 5, paddingVertical: 1 },
   extText: { fontSize: 10, fontWeight: "700" },
   fileName: { flex: 1, fontSize: 12, fontWeight: "600" },
   sizeText: { fontSize: 11 },
-  fallbackCard: { minHeight: 118, justifyContent: "center", alignItems: "flex-start", padding: 10, gap: 6 },
+  fallbackCard: { minHeight: 122, justifyContent: "center", alignItems: "flex-start", padding: 10, gap: 6 },
   fallbackMsg: { fontSize: 11, lineHeight: 15 },
   content: { flex: 1, justifyContent: "center", alignItems: "center", gap: 20 },
   lightbox: { flex: 1, backgroundColor: "#080808", paddingHorizontal: 16, gap: 12 },
@@ -205,5 +581,20 @@ const styles = StyleSheet.create({
   lightboxMeta: { color: "rgba(255,255,255,0.65)", fontSize: 12 },
   closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(255,255,255,0.16)", alignItems: "center", justifyContent: "center" },
   lightboxImage: { flex: 1, width: "100%" },
+  docSheet: { flex: 1, width: "100%", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  docSheetBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 9, borderBottomWidth: StyleSheet.hairlineWidth },
+  docKindPill: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 3 },
+  docKindPillText: { fontSize: 11, fontWeight: "700" },
+  docActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  docActionBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 6 },
+  docActionLabel: { fontSize: 12, fontWeight: "600" },
+  docScrollContent: { padding: 14 },
+  docSource: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12.5, lineHeight: 19 },
+  docSummaryCard: { width: "100%", maxWidth: 340, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 22, alignItems: "center", gap: 10 },
+  docSummaryIcon: { width: 68, height: 68, borderRadius: 18, alignItems: "center", justifyContent: "center", marginBottom: 4 },
+  docSummaryTitle: { fontSize: 16, fontWeight: "700", textAlign: "center" },
+  docSummaryMeta: { fontSize: 13, textAlign: "center" },
+  sharePrimaryBtn: { flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 11, paddingHorizontal: 16, paddingVertical: 11, marginTop: 6 },
+  sharePrimaryLabel: { fontSize: 14, fontWeight: "600" },
   flex: { flex: 1 },
 });

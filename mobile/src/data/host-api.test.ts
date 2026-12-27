@@ -833,4 +833,186 @@ describe("Phase 1 Phone RPC HostApi wire contract (PRO-629, PRO-630, PRO-631, PR
     await expect(api.renameShellTerminal("s1", "sh-1", "   ")).resolves.toMatchObject({ done: false, code: "invalid_params" });
     await expect(api.killShellTerminal("s1", "sh-1")).resolves.toEqual({ done: true });
   });
+
+  it("supports allowDocuments in mediaPreview with legacy fallback and chunked artifactsGet reassembly", async () => {
+    const docRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.mediaPreview" && params?.allowDocuments === true) {
+        return { ok: true, value: { path: "docs/report.pdf", mediaType: "application/pdf", sizeBytes: 4, data: "JVBERg==" } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    const docApi = hostApi(docRequest);
+    await expect(docApi.mediaPreview("s1", "docs/report.pdf", { allowDocuments: true })).resolves.toEqual({
+      ok: true,
+      path: "docs/report.pdf",
+      mediaType: "application/pdf",
+      sizeBytes: 4,
+      data: "JVBERg==",
+      uri: "data:application/pdf;base64,JVBERg==",
+    });
+
+    // Legacy host rejecting unknown field `allowDocuments` triggers a clean retry without it.
+    const legacyDocRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.mediaPreview" && "allowDocuments" in (params ?? {})) {
+        return { ok: false, refusal: { code: "invalid_params", message: "unknown field `allowDocuments`" } };
+      }
+      if (method === "session.mediaPreview") {
+        return { ok: true, value: { path: "img.png", mediaType: "image/png", sizeBytes: 3, data: "QUJD" } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    const legacyDocApi = hostApi(legacyDocRequest);
+    await expect(legacyDocApi.mediaPreview("s1", "img.png", { allowDocuments: true })).resolves.toMatchObject({
+      ok: true,
+      path: "img.png",
+      mediaType: "image/png",
+    });
+    expect(legacyDocRequest).toHaveBeenCalledTimes(2);
+    expect(legacyDocRequest).toHaveBeenNthCalledWith(2, "session.mediaPreview", { sessionId: "s1", path: "img.png" });
+
+    // Chunked binary `artifacts.get` reassembles across offsets.
+    const artifactBase = {
+      sessionId: "s1",
+      id: "art-1",
+      slug: "demo-video",
+      title: "Demo video",
+      version: 1,
+      latestVersion: 1,
+      kind: "video" as const,
+      contentType: "video/mp4",
+      filename: "demo.mp4",
+      relativePath: "demo.mp4",
+      sizeBytes: 6,
+      createdAt: "2026-12-27T00:00:00Z",
+      truncated: false,
+      inlineLimitBytes: 512 * 1024,
+      text: null,
+      sandboxCsp: null,
+    };
+    const chunkedArtRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "artifacts.get") {
+        if (!params?.chunked) {
+          return { ok: true, value: { ...artifactBase, truncated: true, dataBase64: null } };
+        }
+        if (params?.offset === 0) {
+          return { ok: true, value: { ...artifactBase, offset: 0, nextOffset: 3, hasMore: true, dataBase64: "QUJD" } };
+        }
+        return { ok: true, value: { ...artifactBase, offset: 3, nextOffset: 6, hasMore: false, dataBase64: "REVG" } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    const chunkedArtApi = hostApi(chunkedArtRequest);
+    await expect(chunkedArtApi.artifactsGet({ sessionId: "s1", slug: "demo-video" })).resolves.toEqual({
+      ...artifactBase,
+      dataBase64: "QUJDREVG",
+    });
+    expect(chunkedArtRequest).toHaveBeenNthCalledWith(1, "artifacts.get", { sessionId: "s1", slug: "demo-video" });
+    expect(chunkedArtRequest).toHaveBeenNthCalledWith(2, "artifacts.get", { sessionId: "s1", slug: "demo-video", chunked: true, offset: 0 });
+    expect(chunkedArtRequest).toHaveBeenNthCalledWith(3, "artifacts.get", { sessionId: "s1", slug: "demo-video", chunked: true, offset: 3 });
+
+    // Chunked text `artifacts.get` reassembles markdown text chunks when requested with `chunked: true`.
+    const textArtRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "artifacts.get") {
+        const textBase = { ...artifactBase, kind: "markdown" as const, contentType: "text/markdown", filename: "notes.md", relativePath: "notes.md", dataBase64: null };
+        if (params?.offset === undefined) {
+          return { ok: true, value: { ...textBase, offset: 0, nextOffset: 6, hasMore: true, text: "# Plan" } };
+        }
+        return { ok: true, value: { ...textBase, offset: 6, nextOffset: 12, hasMore: false, text: "\nDone." } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    await expect(hostApi(textArtRequest).artifactsGet({ sessionId: "s1", slug: "notes", chunked: true })).resolves.toMatchObject({
+      text: "# Plan\nDone.",
+      truncated: false,
+      dataBase64: null,
+    });
+
+    // Older host rejecting `chunked` falls back cleanly (both on explicit `chunked: true` and on truncated auto-upgrade).
+    const legacyArtRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "artifacts.get" && "chunked" in (params ?? {})) {
+        return { ok: false, refusal: { code: "invalid_params", message: "unknown field `chunked`" } };
+      }
+      if (method === "artifacts.get") {
+        return { ok: true, value: { ...artifactBase, kind: "text", contentType: "text/plain", text: "legacy", dataBase64: null } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    await expect(hostApi(legacyArtRequest).artifactsGet({ sessionId: "s1", slug: "old-doc", version: 1, chunked: true })).resolves.toMatchObject({
+      text: "legacy",
+    });
+    expect(legacyArtRequest).toHaveBeenCalledTimes(2);
+    expect(legacyArtRequest).toHaveBeenNthCalledWith(2, "artifacts.get", { sessionId: "s1", slug: "old-doc", version: 1 });
+
+    // Older host returning `truncated: true` and rejecting upgraded `chunked: true` keeps the truncated response gracefully.
+    const legacyTruncatedRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "artifacts.get" && "chunked" in (params ?? {})) {
+        return { ok: false, refusal: { code: "invalid_params", message: "unknown field `chunked`" } };
+      }
+      if (method === "artifacts.get") {
+        return { ok: true, value: { ...artifactBase, kind: "text", contentType: "text/plain", truncated: true, text: null, dataBase64: null } };
+      }
+      return { ok: false, refusal: { code: "unknown", message: method } };
+    });
+    await expect(hostApi(legacyTruncatedRequest).artifactsGet({ sessionId: "s1", slug: "huge-doc" })).resolves.toMatchObject({
+      truncated: true,
+      text: null,
+    });
+    expect(legacyTruncatedRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("writes plain native Uint8Array chunks to expo-file-system handles instead of polyfilled Buffers", async () => {
+    const written: Uint8Array[] = [];
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { cache: "file:///cache" },
+      File: class MockFile {
+        uri: string;
+        exists = true;
+        constructor(dir: string, name: string) {
+          this.uri = `${dir}/${name}`;
+        }
+        create() {}
+        open() {
+          return {
+            writeBytes: async (chunk: Uint8Array) => {
+              written.push(chunk);
+            },
+            close: () => {},
+          };
+        }
+        delete() {
+          this.exists = false;
+        }
+      },
+    }));
+    try {
+      const { HostApi: FreshHostApi } = await import("./host-api");
+      const req = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "session.mediaPreview" && params?.path === "clip.mp4") {
+          return { ok: true, value: { path: "clip.mp4", mediaType: "video/mp4", sizeBytes: 3, data: "QUJD" } };
+        }
+        if (method === "session.mediaPreview" && params?.path === "big.mp4") {
+          if (params.offset === undefined) {
+            return { ok: true, value: { path: "big.mp4", mediaType: "video/mp4", sizeBytes: 6, offset: 0, nextOffset: 3, hasMore: true, data: "QUJD" } };
+          }
+          return { ok: true, value: { path: "big.mp4", mediaType: "video/mp4", sizeBytes: 6, offset: 3, nextOffset: 6, hasMore: false, data: "REVG" } };
+        }
+        return { ok: false, refusal: { code: "unknown", message: method } };
+      });
+      const freshApi = new FreshHostApi({ request: req, onEvent: () => () => {}, reassemblesFragments: async () => false } as unknown as HostConnection);
+      const single = await freshApi.mediaPreview("s1", "clip.mp4");
+      const chunked = await freshApi.mediaPreview("s1", "big.mp4");
+      expect(single.ok && single.uri).toMatch(/^file:\/\/\/cache\/media-.*\.mp4$/);
+      expect(chunked.ok && chunked.uri).toMatch(/^file:\/\/\/cache\/media-.*\.mp4$/);
+      expect(written.length).toBe(3);
+      for (const chunk of written) {
+        expect(Object.getPrototypeOf(chunk)).toBe(Uint8Array.prototype);
+        expect(chunk.byteOffset).toBe(0);
+        expect(chunk.byteLength).toBe(chunk.buffer.byteLength);
+      }
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.resetModules();
+    }
+  });
 });

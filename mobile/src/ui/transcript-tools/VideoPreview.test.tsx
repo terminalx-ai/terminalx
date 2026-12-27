@@ -3,8 +3,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import VideoPreview from "./VideoPreview";
+import VideoThumbnail from "./VideoThumbnail";
 
-const files = vi.hoisted(() => ({ write: vi.fn(async () => undefined), remove: vi.fn(), play: vi.fn() }));
+const files = vi.hoisted(() => ({ write: vi.fn(async () => undefined), remove: vi.fn(), play: vi.fn(), pause: vi.fn() }));
 vi.mock("react-native", () => vi.importActual("react-native-web"));
 vi.mock("expo", () => ({ useEvent: () => ({ status: "readyToPlay" }) }));
 vi.mock("expo-file-system", () => ({
@@ -18,9 +19,11 @@ vi.mock("expo-file-system", () => ({
   },
 }));
 vi.mock("expo-video", () => ({
-  VideoView: ({ player }: { player: { source: string } }) => <video src={player.source} />,
-  useVideoPlayer: (source: string, setup: (player: unknown) => void) => {
-    const player = { source, play: files.play, status: "readyToPlay" };
+  VideoView: ({ player, nativeControls }: { player: { source: string }; nativeControls?: boolean }) => (
+    <video data-controls={String(nativeControls)} src={player.source} />
+  ),
+  useVideoPlayer: (source: string, setup: (player: Record<string, unknown>) => void) => {
+    const player = { source, muted: false, loop: false, currentTime: 0, play: files.play, pause: files.pause, status: "readyToPlay" };
     setup(player);
     return player;
   },
@@ -52,4 +55,23 @@ it("plays an already-cached local file URI directly without duplicating or delet
   expect(files.play).toHaveBeenCalled();
   await act(async () => root.unmount());
   expect(files.remove).not.toHaveBeenCalled();
+});
+
+it("renders a paused muted VideoThumbnail for local file URIs and falls back cleanly for data URIs", async () => {
+  files.pause.mockClear();
+  files.play.mockClear();
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  await act(async () => root.render(<VideoThumbnail uri="file:///cache/demo.mp4" mediaType="video/mp4" />));
+  const video = container.querySelector("video");
+  expect(video?.getAttribute("src")).toBe("file:///cache/demo.mp4");
+  expect(video?.getAttribute("data-controls")).toBe("false");
+  expect(files.pause).toHaveBeenCalled();
+  expect(files.play).not.toHaveBeenCalled();
+
+  await act(async () => root.render(<VideoThumbnail uri="data:video/mp4;base64,AAAA" mediaType="video/mp4" />));
+  expect(container.querySelector("video")).toBeNull();
+  await act(async () => root.unmount());
 });

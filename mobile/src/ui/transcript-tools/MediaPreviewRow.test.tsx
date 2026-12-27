@@ -1,0 +1,224 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
+import { ArtifactPublishedCard, TranscriptRow, TranscriptToolsContext } from "../transcript";
+import { MediaPreviewProvider, MediaPreviewRow } from "./MediaPreviewRow";
+
+const mocks = vi.hoisted(() => ({
+  clipboardSet: vi.fn(async () => true),
+  share: vi.fn(async () => ({ action: "sharedAction" })),
+  pause: vi.fn(),
+  play: vi.fn(),
+}));
+
+vi.mock("react-native", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("react-native-web");
+  return {
+    ...actual,
+    Share: { share: mocks.share },
+  };
+});
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.clipboardSet }));
+vi.mock("expo-haptics", () => ({
+  impactAsync: vi.fn(async () => undefined),
+  ImpactFeedbackStyle: { Light: "light" },
+}));
+vi.mock("expo", () => ({ useEvent: () => ({ status: "readyToPlay" }) }));
+vi.mock("expo-video", () => ({
+  VideoView: ({ player, nativeControls }: { player: { source: string }; nativeControls?: boolean }) => (
+    <video data-testid="expo-video-view" data-controls={String(nativeControls)} src={player.source} />
+  ),
+  useVideoPlayer: (source: string, setup?: (player: Record<string, unknown>) => void) => {
+    const player = { source, muted: false, loop: false, currentTime: 0, status: "readyToPlay", pause: mocks.pause, play: mocks.play };
+    setup?.(player);
+    return player;
+  },
+}));
+vi.mock("@mobile/ui/theme", () => ({
+  useTheme: () => ({
+    palette: {
+      page: "#111113",
+      card: "#1a1a1d",
+      raised: "#212124",
+      selected: "#2c2c30",
+      ink: "#f2f2f3",
+      muted: "#a0a0a6",
+      faint: "#6b6b72",
+      accent: "#e3b45e",
+      accentInk: "#1a1204",
+      success: "#55b979",
+      warning: "#d6a744",
+      info: "#5b8def",
+      danger: "#db695f",
+      border: "#ffffff1a",
+      terminal: "#050506",
+    },
+  }),
+}));
+
+function makeStaticLoader(entries: Record<string, MediaPreviewEntry>): MediaPreviewLoader {
+  const load = vi.fn(async (path: string) => entries[path] ?? { status: "idle" as const });
+  return {
+    supported: true,
+    load,
+    get: (path: string) => entries[path] ?? { status: "idle" as const },
+    clear: vi.fn(),
+  };
+}
+
+describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.clearAllMocks();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it("renders image, video thumbnail, and document cards and opens markdown & PDF previews in the lightbox", async () => {
+    const mdBase64 = Buffer.from("# Release Notes\n\nAll checks passed.", "utf8").toString("base64");
+    const loader = makeStaticLoader({
+      "out/shot.png": {
+        status: "loaded",
+        path: "out/shot.png",
+        mediaType: "image/png",
+        sizeBytes: 2048,
+        uri: "data:image/png;base64,iVBORw0KGgo=",
+      },
+      "out/e2e.mp4": {
+        status: "loaded",
+        path: "out/e2e.mp4",
+        mediaType: "video/mp4",
+        sizeBytes: 2 * 1024 * 1024,
+        uri: "file:///cache/e2e.mp4",
+      },
+      "docs/notes.md": {
+        status: "loaded",
+        path: "docs/notes.md",
+        mediaType: "text/markdown",
+        sizeBytes: 512,
+        uri: `data:text/markdown;base64,${mdBase64}`,
+      },
+      "docs/report.pdf": {
+        status: "loaded",
+        path: "docs/report.pdf",
+        mediaType: "application/pdf",
+        sizeBytes: 4096,
+        uri: "file:///cache/report.pdf",
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <MediaPreviewProvider loader={loader}>
+          <MediaPreviewRow paths={["out/shot.png", "out/e2e.mp4", "docs/notes.md", "docs/report.pdf"]} loader={loader} />
+        </MediaPreviewProvider>,
+      );
+    });
+    // Allow lazy VideoThumbnail import to resolve.
+    await vi.waitFor(() => {
+      expect(mocks.pause).toHaveBeenCalled();
+    });
+
+    expect(container.querySelector('[data-testid="media-image-card-shot.png"]')).not.toBeNull();
+    const videoCard = container.querySelector('[data-testid="media-video-card-e2e.mp4"]') as HTMLElement | null;
+    expect(videoCard).not.toBeNull();
+    expect(videoCard?.textContent).toContain("MP4");
+    expect(videoCard?.textContent).toContain("e2e.mp4");
+
+    // Open Markdown document in lightbox.
+    const mdCard = container.querySelector('[data-testid="media-doc-card-notes.md"]') as HTMLElement;
+    expect(mdCard).not.toBeNull();
+    await act(async () => {
+      mdCard.click();
+    });
+    expect(document.body.textContent).toContain("Release Notes");
+    expect(document.body.textContent).toContain("All checks passed.");
+
+    // Close lightbox and open PDF document summary with Share button.
+    await act(async () => {
+      (document.querySelector('[aria-label="Close media preview"]') as HTMLElement).click();
+    });
+    const pdfCard = container.querySelector('[data-testid="media-doc-card-report.pdf"]') as HTMLElement;
+    await act(async () => {
+      pdfCard.click();
+    });
+    const shareBtn = document.querySelector('[data-testid="document-share-button"]') as HTMLElement | null;
+    expect(shareBtn).not.toBeNull();
+    await act(async () => {
+      shareBtn!.click();
+    });
+    expect(mocks.share).toHaveBeenCalled();
+  });
+
+  it("renders ArtifactPublishedCard without raw PC paths and highlights jumped rows", async () => {
+    const onOpenArtifact = vi.fn();
+    const call = {
+      callId: "pub-1",
+      name: "terminalx.artifact.publish",
+      toolType: "tool",
+      seq: 7,
+      input: {
+        slug: "e2e-video",
+        title: "Google E2E recording",
+        version: 2,
+        kind: "video",
+        sizeBytes: 3_500_000,
+        path: "C:\\Users\\secret\\private\\recording.mp4",
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        <TranscriptToolsContext.Provider value={{ onOpenArtifact, highlightedRowKey: "artifact:pub-1" }}>
+          <TranscriptRow row={{ key: "artifact:pub-1", kind: "artifact_published", call, startsTurn: false }} />
+        </TranscriptToolsContext.Provider>,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="transcript-highlighted-row"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="artifact-published-card"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="artifact-card-title"]')?.textContent).toBe("Google E2E recording");
+    expect(container.querySelector('[data-testid="artifact-card-version"]')?.textContent).toBe("v2");
+    expect(container.textContent).toContain("VIDEO");
+    // Must never leak raw PC path into the card UI.
+    expect(container.textContent).not.toContain("C:\\Users\\secret");
+
+    const openBtn = container.querySelector('[data-testid="artifact-card-open"]') as HTMLElement;
+    await act(async () => {
+      openBtn.click();
+    });
+    expect(onOpenArtifact).toHaveBeenCalledWith({ slug: "e2e-video", title: "Google E2E recording", version: 2 });
+  });
+
+  it("renders ArtifactPublishedCard safely even without an onOpenArtifact callback", async () => {
+    await act(async () => {
+      root.render(
+        <ArtifactPublishedCard
+          call={{
+            callId: "pub-2",
+            name: "terminalx.artifact.publish",
+            toolType: "tool",
+            seq: 8,
+            input: { slug: "plan", title: "Migration plan", version: 1, kind: "markdown" },
+          }}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="artifact-card-title"]')?.textContent).toBe("Migration plan");
+    expect(container.querySelector('[data-testid="artifact-card-open"]')).toBeNull();
+  });
+});
