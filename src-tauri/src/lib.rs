@@ -1105,6 +1105,12 @@ pub fn run() {
             external_apps::external_apps_list,
             external_apps::external_apps_open,
             cloud_remote::cloud_remote_send,
+            machines::phones::machine_phone_code,
+            machines::phones::machine_phone_status,
+            machines::phones::machine_phone_decide,
+            machines::phones::machine_phone_end,
+            machines::phones::machine_phones,
+            machines::phones::machine_phones_remove,
             cloud_remote::cloud_remote_activate,
             cloud_remote::cloud_remote_detach,
             #[cfg(unix)]
@@ -2205,6 +2211,12 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "ssh_remote_account_login"
             | "ssh_start_phone_pair"
             | "ssh_approve_phone_pair"
+            | "machine_phone_code"
+            | "machine_phone_status"
+            | "machine_phone_decide"
+            | "machine_phone_end"
+            | "machine_phones"
+            | "machine_phones_remove"
             | "transfer_pack_local"
             | "transfer_read_local_chunk"
             | "transfer_begin_apply_local"
@@ -2321,6 +2333,12 @@ mod navigation_guard_tests {
             "ssh_remote_account_login",
             "ssh_start_phone_pair",
             "ssh_approve_phone_pair",
+            "machine_phone_code",
+            "machine_phone_status",
+            "machine_phone_decide",
+            "machine_phone_end",
+            "machine_phones",
+            "machine_phones_remove",
             "transfer_pack_local",
             "transfer_read_local_chunk",
             "transfer_begin_apply_local",

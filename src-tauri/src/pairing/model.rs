@@ -71,6 +71,22 @@ pub struct DeviceEntry {
     /// to suppress unwanted APNs/FCM cloud pushes while the phone is offline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification_filter: Option<DeviceNotificationFilter>,
+    /// Where the person was who allowed this phone. Absent when that is not
+    /// known: a phone let in before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_in_by: Option<LetInBy>,
+}
+
+/// Where a phone was let in from: a paired computer (`machine/11`), or with
+/// neither field this computer itself. The name is kept as it was then, for
+/// when that computer is no longer paired.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LetInBy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 /// Persisted copy of a paired phone's notification filter (`devices.json`).
@@ -139,7 +155,7 @@ pub struct PairedDeviceConnection {
     pub since: String,
 }
 
-/// A phone has scanned the code and waits for the person to approve it on this Mac.
+/// A phone has scanned the code, or came through the account, and waits for the person to approve it on this Mac.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingApprovalRequest {
@@ -147,6 +163,8 @@ pub struct PairingApprovalRequest {
     pub device_id: String,
     pub fingerprint: String,
     pub transport: PairingTransport,
+    /// It scanned nothing here: it is signed in to the account, which alone lets no phone in.
+    pub from_account: bool,
     /// Epoch milliseconds.
     pub requested_at: i64,
     /// Epoch milliseconds; declined automatically after this.

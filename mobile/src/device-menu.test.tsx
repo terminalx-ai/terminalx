@@ -374,7 +374,7 @@ describe("one list of machines (#987)", () => {
     const server = account(10, { displayName: "Build server", capabilities: [HEADLESS_PHONE_PAIRING_CAPABILITY] });
     signedIn([host()], [server]);
     await show(<MachinesScreen />);
-    expect(container.textContent).toContain("Run terminalx-serve pair --phone on the server");
+    expect(container.textContent).toContain("Pair with a QR code");
     if (source === "menu") {
       await click("Device options for Build server");
       expect(menuItems()).toEqual(["Rename", "Scan pairing QR", "Hide on this phone"]);
@@ -383,7 +383,10 @@ describe("one list of machines (#987)", () => {
       await click("Pair Build server");
     }
     expect(container.querySelector("[data-pairing-scanner]")).not.toBeNull();
-    expect(container.querySelector("[data-modal]")?.textContent).toContain("Run terminalx-serve pair --phone on the server");
+    const sheet = container.querySelector("[data-modal]")?.textContent;
+    expect(sheet).toContain("choose Pair Phone (QR)");
+    expect(sheet).toContain("in your own terminal app, not in TerminalX, and run:~/.terminalx/current/terminalx-serve pair --phone");
+    expect(sheet).toContain("Not found? Run the install command there first:curl -fsSL https://terminalx.ai/install.sh | sh");
     expect(mocks.app.pairAvailable).not.toHaveBeenCalled();
   });
 

@@ -193,7 +193,7 @@ describe("signed-in missing credential recovery", () => {
     await mount();
 
     expect(fake.discover).toHaveBeenCalledWith(SESSION);
-    expect(fake.pairDiscovered).toHaveBeenCalledExactlyOnceWith(SESSION, accountHost);
+    expect(fake.pairDiscovered).toHaveBeenCalledExactlyOnceWith(SESSION, accountHost, expect.any(Function));
     expect(app.error).toBeNull();
     expect(app.activeHost?.id).toBe(HOST.id);
     expect(fake.start).toHaveBeenCalledExactlyOnceWith(
@@ -225,7 +225,7 @@ describe("signed-in missing credential recovery", () => {
     await act(async () => { await app.refreshMachines(); });
     await settle();
 
-    expect(fake.pairDiscovered).toHaveBeenCalledExactlyOnceWith(SESSION, liveHost);
+    expect(fake.pairDiscovered).toHaveBeenCalledExactlyOnceWith(SESSION, liveHost, expect.any(Function));
     expect(app.error).toBeNull();
     expect(app.activeHost?.id).toBe(HOST.id);
     expect(fake.start).toHaveBeenCalledWith(
@@ -256,7 +256,7 @@ describe("signed-in missing credential recovery", () => {
     await act(async () => { await app.refreshMachines(); });
     await settle();
 
-    expect(fake.pairDiscovered).toHaveBeenCalledExactlyOnceWith(SESSION, liveHost);
+    expect(fake.pairDiscovered).toHaveBeenCalledExactlyOnceWith(SESSION, liveHost, expect.any(Function));
     expect(app.error).toBeNull();
     expect(app.activeHost?.id).toBe(HOST.id);
     expect(fake.start).toHaveBeenCalledWith(
@@ -314,5 +314,23 @@ describe("signed-in missing credential recovery", () => {
     });
     expect(app.error).toBeNull();
     expect(fake.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows what to compare while the computer asks about this phone, and nothing once it has answered", async () => {
+    const asked = { fingerprint: "CEF4\u00B72468\u00B7FE26\u00B79E4B", waitingForApproval: true };
+    let answer!: (cause?: Error) => void;
+    fake.pairDiscovered.mockImplementation((_session: unknown, _host: unknown, onProgress: (progress: typeof asked) => void) => {
+      onProgress(asked);
+      return new Promise<void>((resolve, reject) => { answer = (cause) => (cause ? reject(cause) : resolve()); });
+    });
+    fake.discover.mockResolvedValue({ hosts: [makeAccountHost()], installationState: "ready" });
+    await mount();
+    let pairing!: Promise<void>;
+    await act(async () => { pairing = app.pairAvailable(makeAccountHost()); });
+    await settle();
+    expect(app.pairingProgress).toEqual(asked);
+    await act(async () => { answer(new Error("The computer didn’t let this phone in.")); await pairing; });
+    expect(app.pairingProgress).toBeNull();
+    expect(app.error).toBe("The computer didn’t let this phone in.");
   });
 });

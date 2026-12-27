@@ -224,7 +224,10 @@ pub fn served(machine: bool) -> Vec<&'static str> {
     if !machine {
         return CAPABILITIES.to_vec();
     }
-    CAPABILITIES.iter().copied().filter(|capability| !super::machine::WITHHELD.contains(capability)).chain([super::machine::MACHINE, super::machine::MACHINE_2, super::machine::MACHINE_3, super::machine::MACHINE_4, super::machine::MACHINE_5, super::machine::MACHINE_6, super::machine::MACHINE_7, super::machine::MACHINE_8, super::machine::MACHINE_9, super::machine::MACHINE_10, AUTOMATIONS]).collect()
+    CAPABILITIES.iter().copied().filter(|capability| !super::machine::WITHHELD.contains(capability)).chain([super::machine::MACHINE, super::machine::MACHINE_2, super::machine::MACHINE_3, super::machine::MACHINE_4, super::machine::MACHINE_5, super::machine::MACHINE_6, super::machine::MACHINE_7, super::machine::MACHINE_8, super::machine::MACHINE_9, super::machine::MACHINE_10, super::machine::MACHINE_11, AUTOMATIONS])
+        // Only a runtime on Unix serves phones itself.
+        .filter(|capability| cfg!(unix) || *capability != super::machine::MACHINE_11)
+        .collect()
 }
 
 /// Authority an attachment grants, from the API's `authority` (`manage` →
@@ -590,6 +593,15 @@ pub const METHODS: &[Method] = &[
     // callers. It opens or closes ports there, so it is the manager's.
     method("machine.setListen", "machine/9", Manage, false, Served),
     method("machine.setKeepUpToDate", "machine/10", Manage, false, Served),
+    // Letting a phone in is the person's at a paired computer: the manager's,
+    // and refused to every caller this machine did not pair as a computer.
+    // Never replayed: each code is new, and an Allow answers one phone.
+    method("machine.phoneCode", "machine/11", Manage, false, Served),
+    method("machine.phoneStatus", "machine/11", Manage, false, Served),
+    method("machine.phoneAllow", "machine/11", Manage, false, Served),
+    method("machine.phoneDecline", "machine/11", Manage, false, Served),
+    method("machine.phones", "machine/11", Manage, false, Served),
+    method("machine.phoneRemove", "machine/11", Manage, false, Served),
     method("session.handoffFence", "handoff/1", Manage, true, Served),
     // Live multi-agent swarm boards (`swarm/1`).
     method("swarm.list", "swarm/1", Participate, false, Served),
@@ -678,6 +690,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "machine/8" => &["session.usage", "session.prepareContinuation", "session.checkFailures"],
         "machine/9" => &["machine.setListen"],
         "machine/10" => &["machine.setKeepUpToDate"],
+        super::machine::MACHINE_11 => &super::machine::PHONE_PAIRING,
         "agent-commands/1" => &["session.steer", "session.stop", "session.decide"],
         FOLLOW_UPS | FOLLOW_UPS_2 => &[FOLLOW_UP_METHOD],
         SWARM => &["swarm."],
@@ -1201,6 +1214,21 @@ mod tests {
         assert_eq!((method.capability, method.authority, method.idempotent), ("machine/10", Manage, false));
         let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["machine/1", "machine/9"]}), &machine).unwrap();
         assert_eq!(older, vec!["machine/1", "machine/9"]);
+    }
+
+    /// Pairing a phone from another computer is a machine's to offer, its
+    /// manager's to do, and never answered from the replay cache.
+    #[cfg(unix)]
+    #[test]
+    fn machine_11_pairs_a_phone_for_the_manager_only() {
+        let (workspace, machine) = (served(false), served(true));
+        assert!(machine.contains(&"machine/11") && !workspace.contains(&"machine/11"));
+        for name in super::super::machine::PHONE_PAIRING {
+            let method = find_method(name).unwrap();
+            assert_eq!((method.capability, method.authority, method.idempotent), ("machine/11", Manage, false), "{name}");
+        }
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["machine/1", "machine/10"]}), &machine).unwrap();
+        assert_eq!(older, vec!["machine/1", "machine/10"], "an older desktop is not handed machine/11");
     }
 
     /// PRO-351: `machine/6` is offered by a machine only, and every one of

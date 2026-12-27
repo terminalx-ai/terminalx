@@ -5507,6 +5507,7 @@ mod tests {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         }
     }
 
@@ -9508,6 +9509,7 @@ mod tests {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
             revoked_at: None,
             connection: None,
         };

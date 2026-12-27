@@ -16,7 +16,7 @@ import {
   type LiveStatusGroup,
 } from "@mobile/data/session-list";
 import { useApp } from "@mobile/state/AppProvider";
-import { TERMINAL_PAIRING, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
+import { SERVER_INSTALL_COMMAND, SERVER_QR_COMMAND, SERVER_QR_HELP, SERVER_QR_NOT_FOUND, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
 import { requestSplitSession } from "@mobile/state/split-session-handoff";
 import { useConnectionState, type ConnectionState } from "@mobile/state/connection-view";
 import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
@@ -177,6 +177,8 @@ function MachinesScreen() {
   const add = <GlassIconButton label="Add a machine" icon={<Plus size={22} color={palette.ink} />} onPress={openPairing} testID="add-machine" />;
   const sheet = <PairingSheet key={pairing ?? "closed"} visible={pairingOpen} server={pairing === "server"} progress={app.pairingProgress ?? null} error={app.error} onClearError={app.clearError} onClose={closePairing} onPair={async (code) => { await app.pairCode(code); setPairing(null); }} />;
   const retry = () => session ? app.refreshMachines() : app.retryPairing().catch(() => undefined);
+  // A machine of the account asks before it lets this phone in: what to compare there, with no pairing sheet open.
+  const approvalCard = app.pairingProgress && !pairingOpen ? <PairingApproval progress={app.pairingProgress} /> : null;
   const errorCard = app.error && !pairingOpen ? <Card style={[styles.errorPanel, { borderColor: `${palette.danger}66` }]}><Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t finish that</Text><Text style={[styles.detail, { color: palette.muted }]}>{app.error}</Text><Button label="Retry" kind="secondary" onPress={() => void retry()} /></Card> : null;
 
   if (!app.ready) return <Screen title="Machines" maxWidth={520}><EmptyState title="Loading" detail="Reading this phone’s saved machines." /></Screen>;
@@ -186,7 +188,7 @@ function MachinesScreen() {
         <Text maxFontSizeMultiplier={HERO_TITLE_MAX_SCALE} style={[styles.heroTitle, { color: palette.ink }]}>Your work, away from your desk</Text>
         <Text maxFontSizeMultiplier={HERO_DETAIL_MAX_SCALE} style={[styles.heroDetail, { color: palette.muted }]}>Sign in to see the machines on your TerminalX account, or tap + to pair with a QR code.</Text>
         <Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />
-        {errorCard}
+        {approvalCard}{errorCard}
       </Screen>
       {menu.element}
       {sheet}
@@ -214,7 +216,7 @@ function MachinesScreen() {
 
   const masterList = (
     <Screen title="Machines" titleActions={add} refreshControl={session ? <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} /> : undefined}>
-      {errorCard}
+      {approvalCard}{errorCard}
       {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} compact={layout.isSplit} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
         if (layout.isSplit) {
           setSelectedMachineId(machine.id);
@@ -237,7 +239,7 @@ function MachinesScreen() {
         else void app.pairAvailable(machine.host);
       }} onMenu={() => menu.open(machine)} />)}</Card></> : null}
       {hidden.length ? <Pressable accessibilityRole="button" onPress={() => setShowHidden((value) => !value)} hitSlop={8} style={styles.link}><Text style={[styles.linkText, { color: palette.accent }]}>{showHidden ? "Hide the hidden machines" : `Show ${hidden.length} hidden ${hidden.length === 1 ? "machine" : "machines"}`}</Text></Pressable> : null}
-      {!paired.length && !shownAvailable.length && !(session && app.loadingMachines) ? <EmptyState title="No machines yet" detail="Tap + to pair with the QR code in TerminalX on your computer or run terminalx-serve pair --phone on your server." /> : null}
+      {!paired.length && !shownAvailable.length && !(session && app.loadingMachines) ? <EmptyState title="No machines yet" detail="Tap + to pair with the QR code in TerminalX on your computer. For a server, open its page there and choose Pair Phone (QR)." /> : null}
       {!session ? <Card style={styles.stateCard}><Text style={[styles.rowTitle, { color: palette.ink }]}>See every machine on your account</Text><Text style={[styles.detail, { color: palette.muted }]}>Sign in with the account you use in TerminalX on your computer.</Text><Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} kind="secondary" onPress={() => void app.signIn()} /></Card> : null}
 
       {paired.length ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
@@ -656,7 +658,7 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
           <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={close} hitSlop={12}><X color={palette.ink} /></Pressable>
         </View>
         <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.modalBody, { paddingBottom: insets.bottom + 16 }]}>
-          {server && !progress ? <Text style={[styles.detail, { color: palette.muted }]}>{TERMINAL_PAIRING}. Scan the QR over Relay or on a network that can reach the server.</Text> : null}
+          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_NOT_FOUND}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_INSTALL_COMMAND}</Text></> : null}
           <View style={[styles.segment, { backgroundColor: palette.raised }]}>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("scan")} style={[styles.segmentItem, mode === "scan" && { backgroundColor: palette.card }]}><QrCode size={16} color={mode === "scan" ? palette.ink : palette.muted} /><Text style={{ color: mode === "scan" ? palette.ink : palette.muted }}>Scan</Text></Pressable>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("type")} style={[styles.segmentItem, mode === "type" && { backgroundColor: palette.card }]}><Keyboard size={16} color={mode === "type" ? palette.ink : palette.muted} /><Text style={{ color: mode === "type" ? palette.ink : palette.muted }}>Type code</Text></Pressable>

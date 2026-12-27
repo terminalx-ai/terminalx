@@ -3,7 +3,7 @@ import { ThisComputer, thisComputer } from "@/lib/platform";
 import { Check, ChevronRight, Copy, EllipsisVertical, Info, Plus, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/controls";
+import { Checkbox, Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { RegisteredSetting } from "@/components/settings/settingsRegistry";
 import { minutesSeconds, useSecondsLeft } from "@/components/pairing/pairingText";
@@ -15,6 +15,7 @@ import { clearMachineHostError, setMachineHostError, openMachineHost, createMach
 import { MachineHosting } from "./MachineHosting";
 import { machineConnection, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
 import { useMachineVersion } from "@/lib/machineUpdate";
+import { revokePairing, usePairing } from "@/lib/pairing";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { openCloudWorkspace } from "@/lib/sessions";
 import { MachinesGuideLink as GuideLink, SettingsDescription } from "@/components/settings/SettingsDescription";
@@ -542,6 +543,13 @@ function computerLine(computer: PairedComputer): string {
  */
 function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boolean }) {
   const [confirming, setConfirming] = useState(false);
+  const [phonesToo, setPhonesToo] = useState(false);
+  const phones = usePairing().status.devices.filter((device) => !device.revokedAt && device.letInBy?.computerId === computer.id);
+  const revoke = async () => {
+    const revoked = await revokeComputer(computer.id);
+    if (revoked && phonesToo) for (const phone of phones) await revokePairing(phone.id);
+    setConfirming(false);
+  };
   const label = keyLabel(computer.keyId);
   const held = computer.disconnectedAt != null;
   return (
@@ -573,8 +581,13 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
           <span className="mr-auto min-w-0 text-xs text-muted-foreground">
             Ends {computer.label}’s credential and closes its connection. It does not undo what it already did on {thisComputer}.
           </span>
+          {phones.length > 0 && (
+            <Checkbox label="Remove its phones too" checked={phonesToo} disabled={busy} onChange={setPhonesToo} className="w-full text-xs">
+              Also remove {phones.length === 1 ? "the phone" : "the phones"} let in from it: {phones.map((phone) => phone.label).join(", ")}
+            </Checkbox>
+          )}
           <Button size="sm" variant="outline" onClick={() => setConfirming(false)}>Keep</Button>
-          <Button size="sm" variant="destructive" disabled={busy} onClick={() => void revokeComputer(computer.id).then(() => setConfirming(false))}>
+          <Button size="sm" variant="destructive" disabled={busy} onClick={() => void revoke()}>
             Revoke
           </Button>
         </div>
@@ -635,6 +648,10 @@ export function activityText(entry: MachineActivityEntry): string {
       return `${who} was disconnected until let back`;
     case "letBack":
       return `${who} was let back`;
+    case "phoneLetIn":
+      return `${who} let a phone in`;
+    case "phoneRemoved":
+      return detail ? `${who} removed the phone ${detail}` : `${who} removed a phone`;
     default:
       return `${who}: an event from a newer TerminalX`;
   }

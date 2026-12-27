@@ -1245,3 +1245,30 @@ async fn ssh_tunnel_lease_is_released_on_disconnect_promotion_and_shutdown() {
     watch.until("idle on shutdown", |said| machine_state(said, |s| *s == MachineConnectionState::Idle)).await;
     assert_eq!(script.leases_dropped(), 3, "lease #3 must be released on supervisor shutdown");
 }
+
+/// Everything that sends for an agent or a command goes through `send`; only
+/// the button on the machine's page goes through `send_for_person`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_calls_that_let_a_phone_in_leave_only_through_the_persons_own_door() {
+    let script = Script::new(Duration::from_millis(1), &[(LAN, Answer::Connect)]);
+    let env = Env::new(target(&[LAN], MachineRoute::ThisNetwork, None, None), None);
+    let (supervisor, mut watch) = start(env, script.clone());
+    watch.until("connected", |said| machine_state(said, |state| state.is_connected())).await;
+    for method in crate::remote::machine::PHONE_PAIRING {
+        assert!(!supervisor.send(json!({ "id": "agent", "method": method, "params": {} })), "{method}");
+    }
+    assert!(!supervisor.send_for_person(json!({ "id": "other", "method": "session.send" })), "the door is for nothing else");
+    assert!(supervisor.send_for_person(json!({ "id": "person", "method": "machine.phoneCode" })));
+    assert!(supervisor.send(json!({ "id": "last", "method": "session.list" })));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let sent = loop {
+        let sent: Vec<Value> = script.sent.lock().unwrap().iter().map(|(_, frame)| frame["id"].clone()).collect();
+        if sent.contains(&json!("last")) {
+            break sent;
+        }
+        assert!(std::time::Instant::now() < deadline, "{sent:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(sent, vec![json!("person"), json!("last")]);
+    supervisor.stop();
+}

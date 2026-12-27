@@ -316,3 +316,14 @@ describe("machine control", () => {
     resetCloudAgents();
   });
 });
+
+describe("letting a phone in (machine/11)", () => {
+  it("is no command's to ask", async () => {
+    const { answerMachineControl } = await import("./machineControl");
+    for (const action of ["phoneCode", "phoneStatus", "phoneAllow", "phoneDecline", "phones", "phoneRemove"]) {
+      for (const name of [action, `machine.${action}`]) {
+        expect(await answerMachineControl(name, { machine: "dev-server", codeId: "c", requestId: "r", fingerprint: "f" })).toMatchObject({ ok: false, error: { code: "unsupported" } });
+      }
+    }
+  });
+});

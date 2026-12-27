@@ -17,7 +17,7 @@ use subtle::ConstantTimeEq;
 
 use crate::local_runtime::mobile::model::{
     AccountMirror, DeviceEntry, DeviceFile, DeviceNotificationFilter, DeviceProvenance,
-    DeviceScope, PairingTransport,
+    DeviceScope, LetInBy, PairingTransport,
 };
 use crate::relay_e2ee::token_hash;
 
@@ -154,10 +154,71 @@ impl DeviceRegistry {
         })
     }
 
+    /// Admit `device_id` without a question when the phone holding `public_key`
+    /// is let in here already, on a pairing by code or through the account
+    /// `user_id`: one that lost its credential comes back without being asked
+    /// about again. A key that was ever revoked is asked about. When the prior
+    /// pairing was approved (or made by code), carries that approval onto
+    /// `device_id` so the returning phone is not treated as an unapproved
+    /// legacy account pairing.
+    pub fn admit_known(&self, device_id: &str, public_key: &str, fingerprint: &str, user_id: Option<&str>) -> Result<bool> {
+        rewrite(|file| {
+            let mut found = false;
+            let mut approved_at: Option<String> = None;
+            let mut let_in_by: Option<LetInBy> = None;
+            for existing in file.devices.iter().filter(|device| !public_key.is_empty() && device.public_key == public_key) {
+                if existing.revoked_at.is_some() {
+                    return Ok((false, false));
+                }
+                let allowed = existing.scope == DeviceScope::Driver
+                    && (existing.approved_at.is_some() || existing.last_seen_at.is_some())
+                    && (existing.provenance == DeviceProvenance::Explicit || user_id.is_some() && existing.bound_user_id.as_deref() == user_id);
+                if allowed {
+                    found = true;
+                    // A prior approved pairing or explicit code pairing was let in by a person,
+                    // not by the account alone; carry that approval onto the recovered entry.
+                    let prior_approval = existing.approved_at.clone().or_else(|| {
+                        (existing.provenance == DeviceProvenance::Explicit).then(|| existing.last_seen_at.clone()).flatten()
+                    });
+                    if approved_at.is_none() && prior_approval.is_some() {
+                        approved_at = prior_approval;
+                        let_in_by = existing.let_in_by.clone();
+                    }
+                }
+            }
+            if !found {
+                return Ok((false, false));
+            }
+            if let Some(approved_at) = approved_at {
+                let target = file
+                    .devices
+                    .iter_mut()
+                    .find(|device| device.id == device_id && device.revoked_at.is_none())
+                    .ok_or_else(|| anyhow!("paired device was revoked"))?;
+                if !target.public_key.is_empty() && target.public_key != public_key {
+                    return Err(anyhow!("paired device public key changed"));
+                }
+                target.public_key = public_key.into();
+                target.approved_at.get_or_insert(approved_at);
+                target.fingerprint.get_or_insert_with(|| fingerprint.into());
+                if target.let_in_by.is_none() {
+                    target.let_in_by = let_in_by;
+                }
+                return Ok((true, true));
+            }
+            Ok((true, false))
+        })
+    }
+
     /// The person approved this pairing on the Mac, for the phone key whose
     /// fingerprint they compared: the device is pinned to that key at once,
     /// so the code's token alone, with another key, cannot claim it.
     pub fn approve(&self, device_id: &str, fingerprint: &str, public_key: &str) -> Result<()> {
+        self.approve_from(device_id, fingerprint, public_key, LetInBy::default())
+    }
+
+    /// [`Self::approve`], by the person at `let_in_by`.
+    pub fn approve_from(&self, device_id: &str, fingerprint: &str, public_key: &str, let_in_by: LetInBy) -> Result<()> {
         self.update(device_id, |device| {
             if !device.public_key.is_empty() && device.public_key != public_key {
                 return Err(anyhow!("paired device public key changed"));
@@ -165,6 +226,7 @@ impl DeviceRegistry {
             device.public_key = public_key.into();
             device.approved_at = Some(Utc::now().to_rfc3339());
             device.fingerprint = Some(fingerprint.into());
+            device.let_in_by = Some(let_in_by);
             Ok(())
         })
     }
@@ -424,6 +486,7 @@ mod tests {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         }
     }
 

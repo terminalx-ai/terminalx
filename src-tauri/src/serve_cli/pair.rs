@@ -188,6 +188,11 @@ fn pair(args: &[String]) -> Result<i32> {
     let machine_id = status.machine_id.clone().context("the runtime has no machine id")?;
     let attachment = runtime.attach()?;
     if phone {
+        let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "terminalx-serve".into());
+        if let Some(why) = unreachable_by_phone(&status, &program) {
+            eprintln!("{why}");
+            return Ok(1);
+        }
         return pair_phone(&runtime, &attachment, &machine_id);
     }
     let mut first = true;
@@ -448,6 +453,20 @@ fn wait(runtime: &Runtime, attachment: &Attachment, expires_at: i64) -> Result<O
         out.flush()?;
         std::thread::sleep(POLL);
     }
+}
+
+/// Why no phone could use a code made now: the server listens to itself only
+/// and is not registered with Relay. `None` when one could, or when that is
+/// not known (an older runtime does not say where it listens).
+fn unreachable_by_phone(status: &Status, program: &str) -> Option<String> {
+    let listen = status.listen.as_ref()?;
+    let beyond = listen.addresses.iter().any(|address| address.parse::<std::net::SocketAddr>().map_or(true, |address| !address.ip().is_loopback()));
+    if beyond || status.relay_state == machine_wire::RelayState::Registered {
+        return None;
+    }
+    Some(format!(
+        "No phone can reach this server: it listens to itself only and is not connected to TerminalX Relay.\nEither sign it in, so that phones reach it through Relay:\n  {program} login\nor let it listen on your network:\n  {program} hosting --listen lan\nThen run `{program} pair --phone` again."
+    ))
 }
 
 /// `pair --phone`: a QR for the phone, then the person's answer.
@@ -1149,6 +1168,22 @@ mod terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_no_phone_can_reach_says_so_instead_of_showing_a_code() {
+        let status = |addresses: &[&str], relay: &str| -> Status {
+            serde_json::from_value(json!({
+                "enabled": true, "hostKey": "ready", "machineId": "m", "listening": null, "phoneRoute": false, "computers": [], "error": null, "relayState": relay,
+                "listen": { "choice": "loopback", "chosen": true, "addresses": addresses, "allowPublic": false, "askPublic": false, "refusedPublicAt": null },
+            })).unwrap()
+        };
+        let why = unreachable_by_phone(&status(&["127.0.0.1:6768"], "signedOut"), "/home/dev/.terminalx/current/terminalx-serve").expect("says so");
+        assert!(why.contains("listens to itself only") && why.contains("/home/dev/.terminalx/current/terminalx-serve login"), "{why}");
+        assert!(unreachable_by_phone(&status(&[], "off"), "x").is_some());
+        assert!(unreachable_by_phone(&status(&["127.0.0.1:6768"], "registered"), "x").is_none(), "through Relay");
+        assert!(unreachable_by_phone(&status(&["127.0.0.1:6768", "192.168.1.20:6768"], "off"), "x").is_none(), "over its network");
+        assert!(unreachable_by_phone(&Status { listen: None, ..status(&[], "off") }, "x").is_none(), "an older runtime does not say");
+    }
 
     #[test]
     fn pairing_waits_for_a_headless_key_and_reports_an_unready_key_at_the_deadline() {
