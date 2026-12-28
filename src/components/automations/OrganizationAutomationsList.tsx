@@ -26,7 +26,7 @@ interface Props {
   /** This computer's and its paired machines' automations. */
   locals: AutomationRowModel[];
   localLoading: boolean;
-  /** At the end of the first heading. */
+  /** At the end of the first heading, or above the empty list. */
   actions?: ReactNode;
   /** Stands in for the list while there is nothing in it. */
   empty: ReactNode;
@@ -260,6 +260,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, actions
         <InlineError retry={{ label: "Try again", onAction: () => setRefreshVersion((version) => version + 1) }}>Couldn’t load cloud automations.</InlineError>
       )}
       {loading && <p role="status" className="sr-only">Reading automations…</p>}
+      {rows.length === 0 && actions && <div className="flex items-center justify-end gap-1">{actions}</div>}
       {rows.length > 0 && (
         <AutomationList
           rows={rows}
