@@ -55,7 +55,7 @@ export function BranchSheet({ repository, onDone, onRemove, onClose }: { reposit
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const [ref, setRef] = useState(repository.ref);
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <KeyboardAvoidingView style={styles.fill} behavior={keyboardAvoidingBehavior()}>
       <Pressable testID="branch-sheet-backdrop" accessibilityRole="button" accessibilityLabel="Close Branch or tag" onPress={onClose} style={[styles.fill, styles.backdrop]} />
       <View testID="branch-sheet" accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.page, borderColor: palette.border, paddingBottom: insets.bottom + 16 }]}>

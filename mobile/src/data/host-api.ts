@@ -375,6 +375,26 @@ export interface QueuedMessage { id: string; text: string }
 export interface MessageQueue { seq: number; held: HeldQueue; phone: QueuedMessage[] }
 export type SendResult = { sent: true; queued: boolean } | { sent: false; message: string; code?: string };
 export interface AttachmentInput { mediaType: string; data: string; name?: string }
+export interface UploadedAttachmentRef { uploadId: string; name?: string; mediaType?: string }
+export interface AttachmentUploadInitResult {
+  uploadId: string;
+  receivedBytes: number;
+  totalBytes: number;
+  chunkBytes: number;
+  alreadyComplete: boolean;
+}
+export interface AttachmentUploadChunkResult {
+  uploadId: string;
+  receivedBytes: number;
+  totalBytes: number;
+  complete: boolean;
+}
+export interface AttachmentUploadFinishResult {
+  uploadId: string;
+  name: string;
+  mediaType: string;
+  sizeBytes: number;
+}
 /**
  * What the Mac understands beyond the first protocol. `sendIds`: sends and notes take a `clientMessageId` (#675).
  * `sessionControls`: stop, interrupt, recovery, settings and continuing in a new tab, as on the desktop.
@@ -444,6 +464,10 @@ export interface HostFeatures {
   statsResources?: number;
   /** PRO-643: Preview URLs / forwarded ports and read-only remote visual snapshots (`ports.list`, `visual.snapshot`). */
   previewsSnapshots?: number;
+  /** Chunked, resumable mobile attachment uploads (`attachments.uploadInit/uploadChunk/uploadFinish/uploadCancel`). */
+  resumableUploads?: number;
+  /** Host-side lightweight video poster thumbnails (`session.mediaPreview` with `thumbnail: true`). */
+  videoThumbnails?: number;
 }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
@@ -722,6 +746,16 @@ export interface TurnCheckpointSummary {
 export type MediaPreviewResult =
   | { ok: true; path: string; mediaType: string; sizeBytes: number; data: string; uri: string }
   | { ok: false; message: string; code?: string };
+
+export type MediaPreviewThumbnailResult =
+  | { ok: true; path: string; mediaType: string; sizeBytes: number; uri: string }
+  | { ok: false; message: string; code?: string; unsupported?: boolean; unavailable?: boolean; sizeBytes?: number };
+
+export interface MediaPreviewOptions {
+  allowDocuments?: boolean;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  signal?: AbortSignal;
+}
 
 /** PRO-631: Ephemeral side question request/result (`sideQuestion.ask`). */
 export interface AskSideQuestionInput {
@@ -1206,6 +1240,7 @@ export class HostApi {
     tabId: string,
     messageIds: string[],
     attachments: AttachmentInput[] = [],
+    uploadedAttachments: UploadedAttachmentRef[] = [],
   ): Promise<PromoteNotesResult> {
     if (messageIds.length === 0) {
       return { sent: false, message: "Select at least one note to promote.", code: "invalid_params" };
@@ -1221,6 +1256,7 @@ export class HostApi {
       tabId,
       messageIds,
       ...(attachments.length ? { attachments } : {}),
+      ...(uploadedAttachments.length ? { uploadedAttachments } : {}),
     });
     if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
     if (result.value?.status === "sent" && typeof result.value.queued === "boolean") {
@@ -1234,11 +1270,19 @@ export class HostApi {
    * that shows the Auto PR menu (so its Mac names it), and may start what the
    * menu says; a message a button sends never does.
    */
-  async sendSession(tabId: string, text: string, attachments: AttachmentInput[] = [], messageId?: string, autoPr = false): Promise<SendResult> {
+  async sendSession(
+    tabId: string,
+    text: string,
+    attachments: AttachmentInput[] = [],
+    messageId?: string,
+    autoPr = false,
+    uploadedAttachments: UploadedAttachmentRef[] = [],
+  ): Promise<SendResult> {
     const result = await this.connection.request<{ status?: unknown; queued?: unknown }>("session.send", {
       tabId,
       text,
       ...(attachments.length ? { attachments } : {}),
+      ...(uploadedAttachments.length ? { uploadedAttachments } : {}),
       ...await this.messageId(messageId),
       // Asked of the Mac that takes it: a message held while offline can meet an older one, which refuses what it does not know.
       ...(autoPr && (await this.features()).autoPr === 1 ? { autoPr: true } : {}),
@@ -1246,6 +1290,105 @@ export class HostApi {
     if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
     if (result.value.status === "sent" && typeof result.value.queued === "boolean") return { sent: true, queued: result.value.queued };
     return { sent: false, message: "The host did not send this message to the agent." };
+  }
+
+  /** Whether this computer supports chunked, resumable mobile uploads (`resumableUploads: 1`). */
+  async hasResumableUploads(): Promise<boolean> {
+    return (await this.features()).resumableUploads === 1;
+  }
+
+  /** Whether this computer supports lightweight host-extracted video thumbnails (`videoThumbnails: 1`). */
+  async hasVideoThumbnails(): Promise<boolean> {
+    return (await this.features()).videoThumbnails === 1;
+  }
+
+  async attachmentUploadInit(params: {
+    sessionId: string;
+    uploadId?: string;
+    name: string;
+    mediaType: string;
+    totalBytes: number;
+  }): Promise<AttachmentUploadInitResult> {
+    const result = await this.connection.request<Record<string, unknown>>("attachments.uploadInit", {
+      sessionId: params.sessionId,
+      ...(params.uploadId ? { uploadId: params.uploadId } : {}),
+      name: params.name,
+      mediaType: params.mediaType,
+      totalBytes: params.totalBytes,
+    });
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code);
+    const v = result.value;
+    if (
+      typeof v?.uploadId !== "string"
+      || typeof v.receivedBytes !== "number"
+      || typeof v.totalBytes !== "number"
+      || typeof v.chunkBytes !== "number"
+    ) {
+      throw new HostRefusal("The computer returned an invalid upload initialization response.", "invalid_response");
+    }
+    return {
+      uploadId: v.uploadId,
+      receivedBytes: v.receivedBytes,
+      totalBytes: v.totalBytes,
+      chunkBytes: v.chunkBytes,
+      alreadyComplete: v.alreadyComplete === true,
+    };
+  }
+
+  async attachmentUploadChunk(params: {
+    sessionId: string;
+    uploadId: string;
+    offset: number;
+    data: string;
+  }): Promise<AttachmentUploadChunkResult> {
+    const result = await this.connection.request<Record<string, unknown>>("attachments.uploadChunk", params);
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code, result.refusal.data);
+    const v = result.value;
+    if (
+      typeof v?.uploadId !== "string"
+      || typeof v.receivedBytes !== "number"
+      || typeof v.totalBytes !== "number"
+    ) {
+      throw new HostRefusal("The computer returned an invalid upload chunk acknowledgement.", "invalid_response");
+    }
+    return {
+      uploadId: v.uploadId,
+      receivedBytes: v.receivedBytes,
+      totalBytes: v.totalBytes,
+      complete: v.complete === true,
+    };
+  }
+
+  async attachmentUploadFinish(params: {
+    sessionId: string;
+    uploadId: string;
+  }): Promise<AttachmentUploadFinishResult> {
+    const result = await this.connection.request<Record<string, unknown>>("attachments.uploadFinish", params);
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code, result.refusal.data);
+    const v = result.value;
+    if (
+      typeof v?.uploadId !== "string"
+      || typeof v.name !== "string"
+      || typeof v.mediaType !== "string"
+      || typeof v.sizeBytes !== "number"
+    ) {
+      throw new HostRefusal("The computer did not confirm the finished upload.", "invalid_response");
+    }
+    return {
+      uploadId: v.uploadId,
+      name: v.name,
+      mediaType: v.mediaType,
+      sizeBytes: v.sizeBytes,
+    };
+  }
+
+  async attachmentUploadCancel(params: {
+    sessionId: string;
+    uploadId: string;
+  }): Promise<{ cancelled: boolean }> {
+    const result = await this.connection.request<{ cancelled?: unknown }>("attachments.uploadCancel", params);
+    if (!result.ok) return { cancelled: false };
+    return { cancelled: result.value?.cancelled === true };
   }
 
   /** Auto PR of a session; null from a Mac that does not name `autoPr`. */
@@ -1860,10 +2003,64 @@ export class HostApi {
     return Array.isArray(result.value?.checkpoints) ? result.value.checkpoints.filter(isTurnCheckpointSummary) : [];
   }
 
+  async mediaPreviewThumbnail(sessionId: string, path: string): Promise<MediaPreviewThumbnailResult> {
+    type ThumbPayload = {
+      path?: unknown;
+      mediaType?: unknown;
+      sizeBytes?: unknown;
+      data?: unknown;
+      thumbnailUnavailable?: unknown;
+    };
+    const result = await this.connection.request<ThumbPayload>("session.mediaPreview", {
+      sessionId,
+      path,
+      thumbnail: true,
+    });
+    if (!result.ok) {
+      if (isUnknownFieldRefusal(result.refusal, ["thumbnail"])) {
+        return { ok: false, message: "Host does not support video thumbnails.", code: "unsupported", unsupported: true };
+      }
+      return { ok: false, message: result.refusal.message, code: result.refusal.code };
+    }
+    const value = result.value;
+    if (
+      typeof value?.path !== "string"
+      || typeof value.mediaType !== "string"
+      || typeof value.sizeBytes !== "number"
+    ) {
+      return { ok: false, message: "The computer sent an invalid video thumbnail." };
+    }
+    if (value.thumbnailUnavailable === true || typeof value.data !== "string" || value.data.length === 0) {
+      return {
+        ok: false,
+        message: "Video thumbnail is unavailable.",
+        code: "unavailable",
+        unavailable: true,
+        sizeBytes: value.sizeBytes,
+      };
+    }
+    if (!value.mediaType.startsWith("image/")) {
+      return {
+        ok: false,
+        message: "Video thumbnail is unavailable.",
+        code: "unavailable",
+        unavailable: true,
+        sizeBytes: value.sizeBytes,
+      };
+    }
+    return {
+      ok: true,
+      path: value.path,
+      mediaType: value.mediaType,
+      sizeBytes: value.sizeBytes,
+      uri: `data:${value.mediaType};base64,${value.data}`,
+    };
+  }
+
   async mediaPreview(
     sessionId: string,
     path: string,
-    options?: { allowDocuments?: boolean },
+    options?: MediaPreviewOptions,
   ): Promise<MediaPreviewResult> {
     type PreviewPayload = {
       path?: unknown;
@@ -1873,6 +2070,9 @@ export class HostApi {
       nextOffset?: unknown;
       hasMore?: unknown;
     };
+    if (options?.signal?.aborted) {
+      return { ok: false, message: "Download cancelled.", code: "cancelled" };
+    }
     let useAllowDocuments = options?.allowDocuments === true;
     let result = await this.connection.request<PreviewPayload>(
       "session.mediaPreview",
@@ -1894,6 +2094,7 @@ export class HostApi {
       return { ok: false, message: "The computer sent an invalid media preview." };
     }
     if (value.hasMore !== true) {
+      options?.onProgress?.(value.sizeBytes, value.sizeBytes);
       if (value.mediaType.startsWith("video/")) {
         const cachedUri = await writeSingleChunkCacheMedia(value.mediaType, value.data);
         if (cachedUri) {
@@ -1916,17 +2117,43 @@ export class HostApi {
         uri: `data:${value.mediaType};base64,${value.data}`,
       };
     }
+    const totalSize = value.sizeBytes;
     const assembled = await reassembleChunkedMedia(
       value.mediaType,
       value.data,
       value.nextOffset,
       async (offset) => {
-        const next = await this.connection.request<PreviewPayload>(
-          "session.mediaPreview",
-          useAllowDocuments ? { sessionId, path, offset, allowDocuments: true } : { sessionId, path, offset },
-        );
-        if (!next.ok) return { ok: false as const, message: next.refusal.message, code: next.refusal.code };
-        return { ok: true as const, value: next.value };
+        for (let attempt = 0; attempt < 4; attempt++) {
+          if (options?.signal?.aborted) {
+            return { ok: false as const, message: "Download cancelled.", code: "cancelled" };
+          }
+          try {
+            const next = await this.connection.request<PreviewPayload>(
+              "session.mediaPreview",
+              useAllowDocuments ? { sessionId, path, offset, allowDocuments: true } : { sessionId, path, offset },
+            );
+            if (!next.ok) return { ok: false as const, message: next.refusal.message, code: next.refusal.code };
+            return { ok: true as const, value: next.value };
+          } catch (cause) {
+            if (options?.signal?.aborted) {
+              return { ok: false as const, message: "Download cancelled.", code: "cancelled" };
+            }
+            // Wait for reconnect and resume from this exact offset instead of discarding downloaded chunks.
+            const reconnected = attempt < 3 && typeof this.connection.awaitConnected === "function"
+              ? await this.connection.awaitConnected(20_000).catch(() => false)
+              : false;
+            if (!reconnected) {
+              const message = cause instanceof Error ? cause.message : "Connection lost while downloading media.";
+              return { ok: false as const, message, code: "disconnected" };
+            }
+          }
+        }
+        return { ok: false as const, message: "Connection lost while downloading media.", code: "disconnected" };
+      },
+      {
+        totalBytes: totalSize,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
       },
     );
     if (!assembled.ok) return { ok: false, message: assembled.message, code: assembled.code };
@@ -4087,21 +4314,36 @@ async function reassembleChunkedMedia(
     | { ok: true; value: { data?: unknown; nextOffset?: unknown; hasMore?: unknown } | undefined }
     | { ok: false; message: string; code?: string }
   >,
+  progressOpts?: {
+    totalBytes?: number;
+    onProgress?: (loadedBytes: number, totalBytes: number) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<{ ok: true; data: string; uri: string } | { ok: false; message: string; code?: string }> {
   if (typeof firstNextOffset !== "number" || !Number.isFinite(firstNextOffset) || firstNextOffset <= 0) {
     return { ok: false, message: "The computer sent an invalid media preview chunk." };
   }
   const writer = await openCacheMediaWriter(mediaType);
   const parts: Buffer[] = [];
+  let loadedBytes = 0;
+  const totalBytes = progressOpts?.totalBytes ?? 0;
   const appendChunk = async (chunkBase64: string) => {
     const decoded = Buffer.from(chunkBase64, "base64");
+    loadedBytes += decoded.byteLength;
     if (writer) await writer.write(decoded);
     else parts.push(decoded);
+    if (progressOpts?.onProgress) {
+      progressOpts.onProgress(loadedBytes, Math.max(totalBytes, loadedBytes));
+    }
   };
   try {
     await appendChunk(firstData);
     let offset = firstNextOffset;
     while (true) {
+      if (progressOpts?.signal?.aborted) {
+        writer?.remove();
+        return { ok: false, message: "Download cancelled.", code: "cancelled" };
+      }
       const next = await fetchNext(offset);
       if (!next.ok) {
         writer?.remove();

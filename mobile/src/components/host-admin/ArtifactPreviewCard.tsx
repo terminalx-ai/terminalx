@@ -11,8 +11,8 @@ import {
   Text,
   View,
 } from "react-native";
-import * as Clipboard from "expo-clipboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as Clipboard from "expo-clipboard";
 import {
   Check,
   ChevronDown,
@@ -75,6 +75,15 @@ export interface ArtifactPreviewCardProps {
   sourceSnippet?: string | null;
   /** Hides the version switcher pill for unversioned conversation media/documents. */
   hideVersionSwitcher?: boolean;
+  /** Non-null when loading the selected payload failed (prevents false "This document is empty."). */
+  loadError?: string | null;
+  /** True when the host connection is down so missing payloads show a reconnect hint instead of empty. */
+  disconnected?: boolean;
+  /** Live chunked download progress for large videos/documents. */
+  downloadProgress?: { loadedBytes: number; totalBytes: number } | null;
+  onRetryLoad?: () => void;
+  onCancelLoad?: () => void;
+  onRequestLoad?: () => void;
   onGoToMessage?: () => void;
   onSelectVersion?: (version: number) => void;
   onStartFromTemplate?: (artifact: TeamArtifactContent) => void;
@@ -106,6 +115,12 @@ export function ArtifactPreviewCard({
   sourceSender = null,
   sourceSnippet = null,
   hideVersionSwitcher = false,
+  loadError = null,
+  disconnected = false,
+  downloadProgress = null,
+  onRetryLoad,
+  onCancelLoad,
+  onRequestLoad,
   onGoToMessage,
   onSelectVersion,
   onStartFromTemplate,
@@ -227,10 +242,77 @@ export function ArtifactPreviewCard({
 
   const renderPreviewBody = () => {
     if (loadingVersion) {
+      const hasProgress =
+        downloadProgress &&
+        Number.isFinite(downloadProgress.totalBytes) &&
+        downloadProgress.totalBytes > 0;
+      const pct = hasProgress
+        ? Math.min(100, Math.round((downloadProgress.loadedBytes / downloadProgress.totalBytes) * 100))
+        : null;
       return (
         <View style={styles.loadingWrap} testID="artifact-preview-loading">
           <ActivityIndicator color={palette.accent} />
-          <Text style={[styles.metaText, { color: palette.muted }]}>Loading artifact version…</Text>
+          <Text style={[styles.metaText, { color: palette.muted }]}>
+            {hasProgress
+              ? `Downloading ${formatBytes(downloadProgress.loadedBytes)} / ${formatBytes(downloadProgress.totalBytes)} (${pct}%)`
+              : artifact.kind === "video"
+                ? `Loading video (${formatBytes(artifact.sizeBytes)})…`
+                : "Loading artifact…"}
+          </Text>
+          {hasProgress ? (
+            <View style={{ width: "100%", maxWidth: 260, height: 6, borderRadius: 3, backgroundColor: palette.raised, overflow: "hidden" }}>
+              <View style={{ width: `${pct}%`, height: "100%", backgroundColor: palette.accent }} />
+            </View>
+          ) : null}
+          {onCancelLoad ? (
+            <Pressable
+              testID="artifact-preview-cancel-load"
+              accessibilityRole="button"
+              accessibilityLabel="Cancel download"
+              onPress={onCancelLoad}
+              style={[styles.smallPillButton, { backgroundColor: palette.raised, borderColor: palette.border }]}
+            >
+              <X size={13} color={palette.ink} />
+              <Text style={[styles.smallPillText, { color: palette.ink }]}>Cancel</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
+
+    if (loadError && !mediaUri && !artifact.text?.trim()) {
+      return (
+        <View style={styles.bodyStack} testID="artifact-preview-error">
+          <Notice
+            tone="warning"
+            title="Could not load preview"
+            text={loadError}
+          />
+          {onRetryLoad ? (
+            <View style={styles.inlineActionRow}>
+              <Pressable
+                testID="artifact-preview-retry"
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading artifact"
+                onPress={onRetryLoad}
+                style={[styles.smallPillButton, { backgroundColor: palette.raised, borderColor: palette.border }]}
+              >
+                <Text style={[styles.smallPillText, { color: palette.ink }]}>Try again</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      );
+    }
+
+    if (disconnected && !mediaUri && !artifact.text?.trim()) {
+      return (
+        <View style={styles.bodyStack} testID="artifact-preview-disconnected">
+          <Notice
+            tone="warning"
+            title="Machine disconnected"
+            text="Reconnect to your computer to load this file."
+          />
         </View>
       );
     }
@@ -330,6 +412,29 @@ export function ArtifactPreviewCard({
 
     if (artifact.kind === "video") {
       if (!mediaUri) {
+        if (onRequestLoad && !artifact.truncated) {
+          return (
+            <View style={styles.bodyStack} testID="artifact-video-ready-to-load">
+              <Pressable
+                testID="artifact-video-download-play"
+                accessibilityRole="button"
+                accessibilityLabel={`Download and play ${displayTitle}`}
+                onPress={onRequestLoad}
+                style={[
+                  styles.videoFrame,
+                  { backgroundColor: "#0c0d10", borderColor: palette.border, alignItems: "center", justifyContent: "center" },
+                ]}
+              >
+                <View style={styles.videoPlaceholder}>
+                  <Film size={28} color="#ffffff" />
+                  <Text style={styles.videoPlaceholderText}>
+                    Tap to load & play ({formatBytes(artifact.sizeBytes)})
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
+          );
+        }
         return (
           <View style={styles.bodyStack} testID="artifact-video-unavailable">
             <Notice
@@ -480,6 +585,10 @@ export function ArtifactPreviewCard({
           ) : null}
           {artifact.text && artifact.text.trim().length > 0 ? (
             <Markdown text={artifact.text} />
+          ) : artifact.sizeBytes > 0 && artifact.text === null ? (
+            <Text style={[styles.metaText, { color: palette.muted }]}>
+              Preview not loaded yet.
+            </Text>
           ) : (
             <Text style={[styles.metaText, { color: palette.muted }]}>This document is empty.</Text>
           )}

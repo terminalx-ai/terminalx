@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentEvent } from "@terminalx/portable/events";
-import type { AttachmentInput, QueuedMessage } from "@mobile/data/host-api";
+import type { AttachmentInput, QueuedMessage, UploadedAttachmentRef } from "@mobile/data/host-api";
 import type { ConversationItem } from "@mobile/ui/conversation-items";
 
 const STORAGE_PREFIX = "terminalx.pendingQueuedSends.v1.";
@@ -15,6 +15,8 @@ export interface PendingQueuedSend {
   id: string;
   text: string;
   inputs: AttachmentInput[];
+  /** Finalized resumable upload references (`resumableUploads: 1`) preserved across reconnect resends. */
+  uploadedRefs?: UploadedAttachmentRef[];
   createdAt: number;
 }
 
@@ -43,7 +45,18 @@ function parseStored(raw: string | null, now: number): PendingQueuedSend[] {
       const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : now;
       if (now - createdAt > MAX_ENTRY_AGE_MS) continue;
       const inputs = Array.isArray(obj.inputs) ? (obj.inputs as AttachmentInput[]) : [];
-      out.push({ id: obj.id, text: obj.text, inputs, createdAt });
+      const uploadedRefs = Array.isArray(obj.uploadedRefs)
+        ? (obj.uploadedRefs as UploadedAttachmentRef[]).filter(
+            (ref) => ref && typeof ref === "object" && typeof ref.uploadId === "string" && ref.uploadId.length > 0,
+          )
+        : undefined;
+      out.push({
+        id: obj.id,
+        text: obj.text,
+        inputs,
+        ...(uploadedRefs?.length ? { uploadedRefs } : {}),
+        createdAt,
+      });
     }
     return out;
   } catch {

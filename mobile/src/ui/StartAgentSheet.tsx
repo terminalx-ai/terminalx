@@ -161,7 +161,7 @@ export function StartAgentSheet({ kind, session, snapshot, sessionId, from, text
 
   const locked = busy;
   const dismiss = busy ? undefined : onClose;
-  return <Modal visible transparent animationType="slide" onRequestClose={picker ? () => setPicker(null) : onClose}>
+  return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={picker ? () => setPicker(null) : onClose}>
     <Pressable testID="start-sheet-backdrop" accessibilityRole="button" accessibilityLabel="Close" onPress={dismiss} style={styles.backdrop} />
     <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
       <View testID="start-sheet" accessibilityViewIsModal onAccessibilityEscape={dismiss} style={[styles.sheet, { backgroundColor: palette.page, borderColor: palette.border, paddingBottom: insets.bottom + 16 }]}>

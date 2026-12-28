@@ -16,6 +16,7 @@ import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
 import { CloudShareDialog } from "@/components/cloud/CloudShareDialog";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
+import { GrokBuildAgentsSection } from "@/components/cloud/GrokBuildAgentsSection";
 import { WorkspaceActionItems, WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { useAccount } from "@/lib/account";
 import { useHeldOrder } from "@/lib/heldOrder";
@@ -483,6 +484,14 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
               </Notice>
             ))}
           </div>
+        )}
+
+        {signedIn && accountStatus.grokBuildCloudAgents === true && (
+          <GrokBuildAgentsSection
+            organizationId={effectiveOrgScope !== "all" ? effectiveOrgScope : (defaultOrgId(accountStatus) ?? organizations[0]?.id ?? null)}
+            enabled
+            onOpenComputeSettings={onOpenSettings ? () => onOpenSettings("organizations") : undefined}
+          />
         )}
 
         {!signedIn ? (

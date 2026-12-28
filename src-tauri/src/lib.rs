@@ -93,6 +93,8 @@ mod agent_local_login;
 mod codex_device_login;
 #[cfg(feature = "desktop")]
 mod cloud_workspaces;
+#[cfg(feature = "desktop")]
+mod grok_build;
 #[allow(dead_code)]
 mod workspace_ssh;
 #[cfg(all(feature = "desktop", unix))]
@@ -374,6 +376,7 @@ use tauri::{Emitter, Manager};
 pub struct AppState {
     pub account: Arc<account::AccountManager>,
     pub cloud_workspaces: Arc<cloud_workspaces::CloudWorkspaceService>,
+    pub grok_build: Arc<grok_build::GrokBuildService>,
     pub cloud_sync: Arc<cloud_sync::SyncWatchers>,
     pub organization_members: Arc<organization_members::OrganizationMembersService>,
     pub organization_invites: Arc<organization_invites::OrganizationInvitesService>,
@@ -518,6 +521,7 @@ pub fn run() {
     let machines = Arc::new(machines::Machines::default());
     pairing.attach_models(codex_models.clone());
     let cloud_workspaces = Arc::new(cloud_workspaces::CloudWorkspaceService::new(account.clone()));
+    let grok_build = Arc::new(grok_build::GrokBuildService::new(account.clone()));
     let paired = pairing.clone();
     let work_claims = Arc::new(work_claims::WorkClaims::new(account.clone(), move || paired.host_id()));
     let organization_members = Arc::new(organization_members::OrganizationMembersService::new(account.clone()));
@@ -548,6 +552,7 @@ pub fn run() {
     let state = AppState {
         account: account.clone(),
         cloud_workspaces,
+        grok_build,
         cloud_sync: Arc::new(cloud_sync::SyncWatchers::new()),
         organization_members,
         organization_invites,
@@ -971,6 +976,26 @@ pub fn run() {
             commands::cloud_teardown_request,
             commands::cloud_provider_set_creation_enabled,
             commands::cloud_provider_revalidate,
+            commands::grok_build_providers,
+            commands::grok_build_provider,
+            commands::grok_build_connect,
+            commands::grok_build_revalidate,
+            commands::grok_build_disconnect,
+            commands::grok_build_models,
+            commands::grok_build_environments,
+            commands::grok_build_ensure_environment,
+            commands::grok_build_launch_agent,
+            commands::grok_build_list_agents,
+            commands::grok_build_get_agent,
+            commands::grok_build_send_follow_up,
+            commands::grok_build_list_runs,
+            commands::grok_build_get_run,
+            commands::grok_build_cancel_agent,
+            commands::grok_build_archive_agent,
+            commands::grok_build_list_artifacts,
+            commands::grok_build_download_artifact,
+            commands::grok_build_stream_start,
+            commands::grok_build_stream_stop,
             commands::cloud_agent_logins,
             commands::cloud_agent_login_affected_workspaces,
             commands::cloud_agent_login_connect,

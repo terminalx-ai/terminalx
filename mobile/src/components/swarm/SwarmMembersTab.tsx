@@ -456,7 +456,7 @@ export function SwarmMembersTab({
       {/* Switch model Bottom Sheet */}
       <Modal
         visible={switchTarget !== null}
-        transparent
+        transparent statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setSwitchTarget(null)}
       >
@@ -717,7 +717,7 @@ export function SwarmMembersTab({
       {/* Kill worker Confirmation Dialog */}
       <Modal
         visible={killTarget !== null}
-        transparent
+        transparent statusBarTranslucent
         animationType="fade"
         onRequestClose={() => setKillTarget(null)}
       >

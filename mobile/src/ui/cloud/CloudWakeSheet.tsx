@@ -106,7 +106,7 @@ export function CloudWakeSheet({
   const dismiss = waking ? undefined : onClose;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable
         testID="cloud-wake-backdrop"
         accessibilityRole="button"
