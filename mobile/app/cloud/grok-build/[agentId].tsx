@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Linking, StyleSheet, Text, View } from "react-native";
+import { Alert, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { CloudApiError } from "@mobile/cloud/api";
@@ -16,6 +16,7 @@ import {
   grokBuildRepoShortName,
   grokBuildStatusLabel,
   isGrokBuildActiveStatus,
+  isSafeHttpsUrl,
   type GrokBuildAgent,
   type GrokBuildArtifact,
   type GrokBuildRun,
@@ -148,7 +149,11 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
     setBusy(path);
     try {
       const download = await catalog.api.grokBuildArtifactDownload(orgId, agentId, path);
-      await Linking.openURL(download.url);
+      if (!isSafeHttpsUrl(download.url)) {
+        setError(grokBuildErrorMessage("cloud_provider_invalid_response"));
+        return;
+      }
+      await WebBrowser.openBrowserAsync(download.url);
     } catch (failure) {
       const code = failure instanceof CloudApiError ? failure.code : null;
       setError(grokBuildErrorMessage(code));
@@ -173,8 +178,10 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
             <Text style={[styles.meta, { color: palette.muted }]}>Branch: {agent.pushedBranch}</Text>
           ) : null}
           <View style={styles.actions}>
-            <Button label="Open Cloud Desktop" onPress={() => void WebBrowser.openBrowserAsync(agent.webUrl)} />
-            {agent.prUrl ? (
+            {isSafeHttpsUrl(agent.webUrl) ? (
+              <Button label="Open Cloud Desktop" onPress={() => void WebBrowser.openBrowserAsync(agent.webUrl)} />
+            ) : null}
+            {isSafeHttpsUrl(agent.prUrl) ? (
               <Button label="Open pull request" kind="secondary" onPress={() => void WebBrowser.openBrowserAsync(agent.prUrl!)} />
             ) : null}
             {agent.canManage && active ? (

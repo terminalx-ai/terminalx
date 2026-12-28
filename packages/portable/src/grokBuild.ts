@@ -7,6 +7,8 @@
 export const GROK_BUILD_PROVIDER_ID = "grok-build" as const;
 export const GROK_BUILD_CAPABILITY = "cloud.agents.grok-build.v1" as const;
 export const GROK_BUILD_DISCLOSURE_VERSION = "cloud-provider-connections-2026-08-13" as const;
+// Grok Build Cloud Agents (formerly Cursor Cloud Agents, rebranded Nov 2026)
+// continues to host its Cloud Agents dashboard and API key page on cursor.com.
 export const GROK_BUILD_WEB_URL = "https://cursor.com/agents" as const;
 export const GROK_BUILD_API_KEY_HELP_URL = "https://cursor.com/dashboard?tab=cloud-agents" as const;
 export const GROK_BUILD_PROMPT_MAX_CHARS = 100_000;
@@ -329,6 +331,23 @@ export function grokBuildRepoShortName(repositoryUrl: string): string {
 }
 
 /**
+ * Validate that a server-supplied URL uses strict HTTPS with a non-empty host
+ * and no embedded whitespace or control characters before handing it to OS
+ * openers (`openUrl`, `Linking.openURL`, or `WebBrowser.openBrowserAsync`).
+ */
+export function isSafeHttpsUrl(value: string | null | undefined): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Map a server error code to plain, actionable copy for Desktop and Mobile.
  */
 export function grokBuildErrorMessage(code: string | null | undefined, options?: { retryAfterSeconds?: number | null }): string {
@@ -347,6 +366,8 @@ export function grokBuildErrorMessage(code: string | null | undefined, options?:
       return "API key entry was cancelled. The saved connection was not changed.";
     case "cloud_provider_operation_in_progress":
       return "Another Grok Build connection change is already in progress. Wait a moment and try again.";
+    case "cloud_provider_secure_input_unavailable":
+      return "Secure system credential input is unavailable right now. Restart TerminalX or check system security permissions and try again.";
     case "cloud_provider_rate_limited": {
       const retry = options?.retryAfterSeconds;
       return retry && retry > 0
@@ -391,6 +412,18 @@ export function grokBuildErrorMessage(code: string | null | undefined, options?:
       return "Check the repository URL, operating system, and prompt, then try again.";
     case "cloud_workspace_not_found":
       return "This organization was not found or you are no longer a member.";
+    case "cloud_workspace_unavailable":
+      return "Could not reach the TerminalX cloud service. Check your connection and retry with the same launch so a duplicate agent is not started.";
+    case "cloud_organization_unavailable":
+    case "account_organization_unavailable":
+      return "This organization is no longer available to your account. Switch organizations or refresh your account.";
+    case "account_context_changed":
+      return "Your signed-in account or organization changed while completing the request. Try again.";
+    case "sso_required":
+    case "sso_reauth_required":
+    case "sso_session_expired":
+      return "Your organization requires a fresh SSO sign-in before using Grok Build Cloud Agents. Sign in again and retry.";
+    case "account_signed_out":
     case "invalid_access_token":
     case "unauthorized":
     case "access_revoked":

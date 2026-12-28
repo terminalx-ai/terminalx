@@ -9,6 +9,7 @@ import {
   grokBuildStatusTone,
   isGrokBuildActiveStatus,
   isGrokBuildTerminalStatus,
+  isSafeHttpsUrl,
   normalizeGrokBuildRepository,
   parseGrokBuildSseBuffer,
   validateGrokBuildLaunch,
@@ -79,6 +80,19 @@ describe("grokBuild portable helpers", () => {
     expect(grokBuildErrorMessage("grok_build_branch_unsupported")).toMatch(/Ubuntu/);
     expect(grokBuildErrorMessage("grok_build_platform_unavailable")).toMatch(/beta operating system/);
     expect(grokBuildErrorMessage("cloud_provider_rate_limited", { retryAfterSeconds: 30 })).toMatch(/30 seconds/);
+    expect(grokBuildErrorMessage("cloud_provider_secure_input_unavailable")).toMatch(/Secure system credential input/);
+    expect(grokBuildErrorMessage("account_signed_out")).toMatch(/Sign in/);
+    expect(grokBuildErrorMessage("account_context_changed")).toMatch(/account or organization changed/);
+    expect(grokBuildErrorMessage("cloud_organization_unavailable")).toMatch(/organization is no longer available/);
+    expect(grokBuildErrorMessage("cloud_workspace_unavailable")).toMatch(/retry with the same launch/);
+    expect(grokBuildErrorMessage("sso_reauth_required")).toMatch(/SSO sign-in/);
+
+    expect(isSafeHttpsUrl("https://cursor.com/agents")).toBe(true);
+    expect(isSafeHttpsUrl("http://cursor.com/agents")).toBe(false);
+    expect(isSafeHttpsUrl("tel:+15551234567")).toBe(false);
+    expect(isSafeHttpsUrl("file:///etc/passwd")).toBe(false);
+    expect(isSafeHttpsUrl("https://example.com/a b")).toBe(false);
+    expect(isSafeHttpsUrl(null)).toBe(false);
   });
 
   it("parses incremental SSE frames and describes events cleanly", () => {

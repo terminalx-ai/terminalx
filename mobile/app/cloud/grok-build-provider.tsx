@@ -13,7 +13,9 @@ import { TextField, type TextFieldHandle } from "@mobile/ui/TextField";
 import { useTheme } from "@mobile/ui/theme";
 import {
   GROK_BUILD_API_KEY_HELP_URL,
+  GROK_BUILD_DISCLOSURE_VERSION,
   grokBuildErrorMessage,
+  isSafeHttpsUrl,
   type GrokBuildProviderSummary,
 } from "@terminalx/portable/grokBuild";
 
@@ -83,7 +85,8 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
 
   const connected = provider?.availability === "available";
   const showForm = Boolean(provider?.canManage && (!connected || replacing));
-  const helpUrl = provider?.credentialFields?.[0]?.helpUrl || GROK_BUILD_API_KEY_HELP_URL;
+  const rawHelpUrl = provider?.credentialFields?.[0]?.helpUrl;
+  const helpUrl = isSafeHttpsUrl(rawHelpUrl) ? rawHelpUrl : GROK_BUILD_API_KEY_HELP_URL;
 
   const handleConnect = async () => {
     const key = keyFieldRef.current?.read().trim() ?? "";
@@ -94,7 +97,11 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
     setError(null);
     setNotice(null);
     try {
-      const updated = await catalog.api.grokBuildConnect(orgId, key);
+      const updated = await catalog.api.grokBuildConnect(orgId, key, {
+        version: GROK_BUILD_DISCLOSURE_VERSION,
+        providerBillingAccepted: billingAccepted,
+        organizationUseAccepted: orgUseAccepted,
+      });
       setProvider(updated);
       setReplacing(false);
       setNotice("Grok Build API key connected and validated.");
@@ -210,7 +217,9 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
               <Button
                 label="Open Grok Build dashboard"
                 kind="secondary"
-                onPress={() => void WebBrowser.openBrowserAsync(helpUrl)}
+                onPress={() => {
+                  if (isSafeHttpsUrl(helpUrl)) void WebBrowser.openBrowserAsync(helpUrl);
+                }}
               />
             </View>
           </View>
@@ -218,7 +227,12 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
       ) : provider?.canManage ? (
         <View style={styles.actions}>
           <Button
+            label="View Grok Build agents"
+            onPress={() => router.push({ pathname: "/cloud/grok-build", params: { orgId } })}
+          />
+          <Button
             label="Launch Grok Build agent"
+            kind="secondary"
             onPress={() => router.push({ pathname: "/cloud/grok-build-new", params: { orgId } })}
           />
           <Button

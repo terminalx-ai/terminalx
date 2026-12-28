@@ -610,12 +610,17 @@ export const api = {
     invoke<GrokBuildArtifactsResponse>("grok_build_list_artifacts", { orgId: orgId ?? null, agentId }),
   grokBuildDownloadArtifact: (agentId: string, path: string, orgId?: string | null) =>
     invoke<GrokBuildArtifactDownloadResponse>("grok_build_download_artifact", { orgId: orgId ?? null, agentId, path }),
-  grokBuildStreamStart: (agentId: string, runId: string, options?: { lastEventId?: string | null; orgId?: string | null }) =>
+  grokBuildStreamStart: (
+    agentId: string,
+    runId: string,
+    options?: { lastEventId?: string | null; orgId?: string | null; streamId?: string | null },
+  ) =>
     invoke<string>("grok_build_stream_start", {
       orgId: options?.orgId ?? null,
       agentId,
       runId,
       lastEventId: options?.lastEventId ?? null,
+      streamId: options?.streamId ?? null,
     }),
   grokBuildStreamStop: (streamId: string) =>
     invoke<void>("grok_build_stream_stop", { streamId }),

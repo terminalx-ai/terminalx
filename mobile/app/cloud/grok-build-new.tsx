@@ -59,6 +59,7 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
   const [autoCreatePr, setAutoCreatePr] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retrySameKey, setRetrySameKey] = useState(false);
   const idempotencyKeyRef = useRef(`gb-${Crypto.randomUUID()}`);
   const signatureRef = useRef("");
 
@@ -104,6 +105,7 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
     const sig = JSON.stringify(payload);
     if (signatureRef.current && signatureRef.current !== sig) {
       idempotencyKeyRef.current = `gb-${Crypto.randomUUID()}`;
+      setRetrySameKey(false);
     }
     signatureRef.current = sig;
 
@@ -111,14 +113,20 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
     setError(null);
     try {
       const launched = await catalog.api.grokBuildLaunchAgent(orgId, idempotencyKeyRef.current, payload);
+      setRetrySameKey(false);
       router.replace({
         pathname: "/cloud/grok-build/[agentId]",
         params: { orgId, agentId: launched.agent.id },
       });
     } catch (failure) {
       const code = failure instanceof CloudApiError ? failure.code : null;
-      const status = failure instanceof CloudApiError ? failure.status : 0;
-      if (status !== 502 && status !== 503) {
+      const status = failure instanceof CloudApiError ? failure.status : null;
+      // Keep the same Idempotency-Key when the outcome is ambiguous (network
+      // timeout/drop where status is null, or 502/503/504 gateway failures) so
+      // retrying does not launch and bill a duplicate cloud VM.
+      const keepKey = status === null || status === 502 || status === 503 || status === 504;
+      setRetrySameKey(keepKey);
+      if (!keepKey) {
         idempotencyKeyRef.current = `gb-${Crypto.randomUUID()}`;
       }
       setError(grokBuildErrorMessage(code));
@@ -234,7 +242,7 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
       </Card>
 
       <Button
-        label={submitting ? "Launching…" : `Launch on ${grokBuildPlatformLabel(platform)}`}
+        label={submitting ? "Launching…" : retrySameKey ? "Retry launch" : `Launch on ${grokBuildPlatformLabel(platform)}`}
         disabled={!canLaunch}
         onPress={() => void handleLaunch()}
         testID="grok-build-mobile-launch-btn"

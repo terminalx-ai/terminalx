@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GrokBuildAgentsSection } from "./GrokBuildAgentsSection";
@@ -150,5 +151,49 @@ describe("GrokBuildAgentsSection", () => {
     fireEvent.change(screen.getByTestId("grok-build-followup-input"), { target: { value: "Re-run dark theme checks" } });
     fireEvent.click(screen.getByTestId("grok-build-followup-submit"));
     await waitFor(() => expect(followUpSpy).toHaveBeenCalledWith("gbagent_mac1", { prompt: "Re-run dark theme checks" }, "org-1"));
+  });
+
+  it("receives early SSE events emitted before grokBuildStreamStart resolves", async () => {
+    const runningAgent: GrokBuildAgent = { ...MACOS_AGENT, id: "gbagent_live1", status: "running", latestRunId: "run-live" };
+    vi.spyOn(api, "grokBuildListAgents").mockResolvedValue({ agents: [runningAgent], nextCursor: null });
+    vi.spyOn(api, "grokBuildGetAgent").mockResolvedValue({
+      agent: runningAgent,
+      latestRun: { ...FINISHED_RUN, id: "run-live", status: "running", result: null },
+    });
+
+    let streamHandler: ((ev: { payload: unknown }) => void) | null = null;
+    vi.mocked(listen).mockImplementation(async (_event, handler) => {
+      streamHandler = handler as (ev: { payload: unknown }) => void;
+      return () => {
+        streamHandler = null;
+      };
+    });
+
+    let resolveStart!: (id: string) => void;
+    vi.spyOn(api, "grokBuildStreamStart").mockImplementation((_agentId, _runId, options) => {
+      const id = options?.streamId ?? "fallback";
+      // Emit an SSE chunk synchronously BEFORE the invoke promise resolves.
+      streamHandler?.({
+        payload: {
+          streamId: id,
+          eventId: "ev-early-1",
+          event: "assistant",
+          data: JSON.stringify({ delta: "Booting Apple Silicon VM..." }),
+          done: false,
+          error: null,
+        },
+      });
+      return new Promise<string>((resolve) => {
+        resolveStart = resolve;
+      });
+    });
+    vi.spyOn(api, "grokBuildStreamStop").mockResolvedValue();
+
+    render(<GrokBuildAgentsSection organizationId="org-1" enabled />);
+    await waitFor(() => expect(screen.getByTestId("grok-build-agent-row-gbagent_live1")).toBeTruthy());
+
+    fireEvent.click(screen.getByText("End-to-end macOS tests"));
+    await waitFor(() => expect(screen.getByTestId("grok-build-stream-log").textContent).toContain("Booting Apple Silicon VM..."));
+    resolveStart("done-id");
   });
 });

@@ -10,6 +10,7 @@ import {
   GROK_BUILD_API_KEY_HELP_URL,
   GROK_BUILD_DISCLOSURE_VERSION,
   grokBuildErrorMessage,
+  isSafeHttpsUrl,
 } from "@terminalx/portable/grokBuild";
 
 function errorCodeOf(error: unknown): { code: string | null; retryAfterSeconds: number | null } {
@@ -70,7 +71,7 @@ export function GrokBuildProviderCard({
   const secureDialogReady = hasSecureDialog;
 
   const handleConnect = async () => {
-    if (!disclosureAccepted || busy) return;
+    if ((!connected && !disclosureAccepted) || busy) return;
     setBusy("connect");
     setError(null);
     setNotice(null);
@@ -144,7 +145,8 @@ export function GrokBuildProviderCard({
       ? "border-warning/30 bg-warning/10 text-warning"
       : "border-hairline bg-well text-muted-foreground";
   const statusLabel = connected ? "Connected" : needsAttention ? "Needs attention" : "Not connected";
-  const helpUrl = provider?.credentialFields?.[0]?.helpUrl || GROK_BUILD_API_KEY_HELP_URL;
+  const rawHelpUrl = provider?.credentialFields?.[0]?.helpUrl;
+  const helpUrl = isSafeHttpsUrl(rawHelpUrl) ? rawHelpUrl : GROK_BUILD_API_KEY_HELP_URL;
 
   return (
     <section
@@ -271,7 +273,9 @@ export function GrokBuildProviderCard({
             <button
               type="button"
               className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => void openUrl(helpUrl)}
+              onClick={() => {
+                if (isSafeHttpsUrl(helpUrl)) void openUrl(helpUrl);
+              }}
             >
               Get API key
               <ExternalLink className="size-3" />

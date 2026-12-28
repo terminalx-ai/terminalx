@@ -896,10 +896,13 @@ pub async fn grok_build_connect(
         .try_lock()
         .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_operation_in_progress"))?;
     let service = state.grok_build.clone();
-    let ctx = tauri::async_runtime::spawn_blocking(move || service.authorize_connect(org_id.as_deref()))
+    let authorization = tauri::async_runtime::spawn_blocking(move || service.authorize_connect(org_id.as_deref()))
         .await
         .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))??;
-    let organization = dialog_name(state.account.organization_name(&ctx.organization_id), &ctx.organization_id);
+    let organization = dialog_name(
+        state.account.organization_name(&authorization.context.organization_id),
+        &authorization.context.organization_id,
+    );
     let text = format!(
         "Paste a Grok Build Cloud Agents API key for {organization}. It is sent directly to TerminalX's encrypted organization store and never exposed to the webview."
     );
@@ -918,7 +921,7 @@ pub async fn grok_build_connect(
         ProviderPromptError::Unavailable => crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"),
     })?;
     let service = state.grok_build.clone();
-    tauri::async_runtime::spawn_blocking(move || service.connect_authorized(ctx, credential, disclosure))
+    tauri::async_runtime::spawn_blocking(move || service.connect_authorized(authorization, credential, disclosure))
         .await
         .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
 }
@@ -1113,10 +1116,17 @@ pub async fn grok_build_stream_start(
     agent_id: String,
     run_id: String,
     last_event_id: Option<String>,
+    stream_id: Option<String>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<String, crate::grok_build::GrokBuildError> {
-    let stream_id = uuid::Uuid::new_v4().to_string();
+    let stream_id = match stream_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(client_id) => crate::grok_build::validate_header_value(client_id)?.to_string(),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
     let returned_id = stream_id.clone();
+    // Register cancellation handle synchronously before spawning so an
+    // immediate `grok_build_stream_stop` cannot race with thread startup.
+    let handle = state.grok_build.register_stream(stream_id);
     let service = state.grok_build.clone();
     std::thread::spawn(move || {
         let _ = service.stream_run(
@@ -1124,7 +1134,7 @@ pub async fn grok_build_stream_start(
             &agent_id,
             &run_id,
             last_event_id.as_deref(),
-            stream_id,
+            handle,
             |payload| {
                 let _ = app.emit(crate::grok_build::STREAM_EVENT, payload);
             },

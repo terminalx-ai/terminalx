@@ -96,4 +96,39 @@ describe("GrokBuildProviderCard", () => {
     await waitFor(() => expect(disconnectSpy).toHaveBeenCalledOnce());
     expect(screen.getByTestId("grok-build-provider-status").textContent).toBe("Not connected");
   });
+
+  it("replaces an existing API key immediately when the provider is already connected", async () => {
+    const connectedProvider: GrokBuildProviderSummary = {
+      ...BASE_PROVIDER,
+      availability: "available",
+      connection: {
+        state: "connected",
+        connectedAt: 1000,
+        lastValidatedAt: 1000,
+        credentialFingerprint: "sha256:oldkey11",
+        keyName: "Old Key",
+        keyOwner: "service-account",
+      },
+    };
+    vi.spyOn(api, "grokBuildProvider").mockResolvedValue(connectedProvider);
+    const connectSpy = vi.spyOn(api, "grokBuildConnect").mockResolvedValue({
+      ...connectedProvider,
+      connection: {
+        ...connectedProvider.connection!,
+        credentialFingerprint: "sha256:newkey22",
+        keyName: "New Key",
+      },
+    });
+
+    render(<GrokBuildProviderCard organizationId="org-1" enabled />);
+    await waitFor(() => expect(screen.getByTestId("grok-build-provider-status").textContent).toBe("Connected"));
+
+    const replaceBtn = screen.getByTestId("grok-build-connect-button") as HTMLButtonElement;
+    expect(replaceBtn.textContent).toContain("Replace API key");
+    expect(replaceBtn.disabled).toBe(false);
+
+    fireEvent.click(replaceBtn);
+    await waitFor(() => expect(connectSpy).toHaveBeenCalledOnce());
+    expect(screen.getByTestId("grok-build-connection-details").textContent).toContain("New Key");
+  });
 });

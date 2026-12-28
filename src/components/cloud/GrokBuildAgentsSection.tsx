@@ -11,6 +11,7 @@ import {
   grokBuildStatusLabel,
   grokBuildStatusTone,
   isGrokBuildActiveStatus,
+  isSafeHttpsUrl,
 } from "@terminalx/portable/grokBuild";
 import { GrokBuildLaunchDialog } from "./GrokBuildLaunchDialog";
 import { GrokBuildAgentDetailDialog } from "./GrokBuildAgentDetailDialog";
@@ -176,7 +177,7 @@ export function GrokBuildAgentsSection({
                 </button>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {agent.prUrl && (
+                  {isSafeHttpsUrl(agent.prUrl) && (
                     <Button
                       size="xs"
                       variant="outline"
@@ -187,15 +188,17 @@ export function GrokBuildAgentsSection({
                       PR
                     </Button>
                   )}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => void openUrl(agent.webUrl)}
-                    aria-label="Open Cloud Desktop"
-                  >
-                    <Monitor />
-                    Desktop
-                  </Button>
+                  {isSafeHttpsUrl(agent.webUrl) && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void openUrl(agent.webUrl)}
+                      aria-label="Open Cloud Desktop"
+                    >
+                      <Monitor />
+                      Desktop
+                    </Button>
+                  )}
                 </div>
               </li>
             );

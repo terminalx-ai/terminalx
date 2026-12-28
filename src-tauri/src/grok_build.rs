@@ -6,17 +6,17 @@
 //! WebView. Only allowlisted error codes are forwarded to the UI.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::account::{AccountContext, AccountManager};
+use crate::account::{AccountContext, AccountManager, OrgAccess};
 
 /// Capability flag advertised by `terminalx-server` when Grok Build Cloud
 /// Agents routes are mounted.
@@ -29,9 +29,13 @@ pub const DISCLOSURE_VERSION: &str = "cloud-provider-connections-2026-08-13";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_READ_POLL_TIMEOUT: Duration = Duration::from_secs(2);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const RESPONSE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60 * 60;
 const MAX_SSE_LINE_BYTES: usize = 256 * 1024;
+const MAX_CREDENTIAL_BYTES: usize = 64 * 1024;
+const MAX_HEADER_VALUE_BYTES: usize = 256;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +103,7 @@ fn known_error_code(code: &str) -> bool {
             | "sso_required"
             | "sso_reauth_required"
             | "sso_session_expired"
+            | "account_context_changed"
     )
 }
 
@@ -449,9 +454,23 @@ fn validate_path_segment(value: &str) -> Result<&str, GrokBuildError> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.len() > 160
+        || trimmed == "."
+        || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
+        || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err(GrokBuildError::local("cloud_workspace_request_invalid"));
+    }
+    Ok(trimmed)
+}
+
+pub(crate) fn validate_header_value(value: &str) -> Result<&str, GrokBuildError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_HEADER_VALUE_BYTES
+        || !trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b))
     {
         return Err(GrokBuildError::local("cloud_workspace_request_invalid"));
     }
@@ -466,6 +485,136 @@ fn validate_idempotency_key(value: &str) -> Result<&str, GrokBuildError> {
         return Err(GrokBuildError::local("cloud_workspace_request_invalid"));
     }
     Ok(value)
+}
+
+fn is_https_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    Url::parse(trimmed)
+        .map(|parsed| parsed.scheme() == "https" && parsed.host_str().is_some())
+        .unwrap_or(false)
+}
+
+fn require_https_url(value: &str) -> Result<(), GrokBuildError> {
+    if is_https_url(value) {
+        Ok(())
+    } else {
+        Err(GrokBuildError::local("cloud_provider_invalid_response"))
+    }
+}
+
+fn sanitize_provider_summary(mut summary: GrokBuildProviderSummary) -> Result<GrokBuildProviderSummary, GrokBuildError> {
+    require_https_url(&summary.web_url)?;
+    for field in &mut summary.credential_fields {
+        if let Some(url) = field.help_url.as_deref() {
+            if !is_https_url(url) {
+                field.help_url = None;
+            }
+        }
+    }
+    Ok(summary)
+}
+
+fn sanitize_agent(mut agent: GrokBuildAgent) -> Result<GrokBuildAgent, GrokBuildError> {
+    require_https_url(&agent.web_url)?;
+    if let Some(pr_url) = agent.pr_url.as_deref() {
+        if !is_https_url(pr_url) {
+            agent.pr_url = None;
+        }
+    }
+    Ok(agent)
+}
+
+fn sanitize_run(mut run: GrokBuildRun) -> GrokBuildRun {
+    for branch in &mut run.branches {
+        if let Some(pr_url) = branch.pr_url.as_deref() {
+            if !is_https_url(pr_url) {
+                branch.pr_url = None;
+            }
+        }
+    }
+    run
+}
+
+fn sanitize_artifact_download(
+    download: GrokBuildArtifactDownloadResponse,
+) -> Result<GrokBuildArtifactDownloadResponse, GrokBuildError> {
+    require_https_url(&download.url)?;
+    Ok(download)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BoundedLine {
+    Eof,
+    Line,
+    TooLong,
+}
+
+/// Read a single newline-delimited line into `buf` without allocating more
+/// than `max_bytes`. Oversized lines are drained up to the next newline and
+/// reported as `BoundedLine::TooLong`.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    buf.clear();
+    let mut overflow = false;
+    let mut any_bytes = false;
+
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return if !any_bytes {
+                Ok(BoundedLine::Eof)
+            } else if overflow {
+                Ok(BoundedLine::TooLong)
+            } else {
+                Ok(BoundedLine::Line)
+            };
+        }
+        any_bytes = true;
+
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let chunk = match newline_pos {
+            Some(pos) => &available[..=pos],
+            None => available,
+        };
+        if !overflow {
+            if buf.len().saturating_add(chunk.len()) <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                overflow = true;
+                buf.clear();
+            }
+        }
+        let consume_len = chunk.len();
+        reader.consume(consume_len);
+        if newline_pos.is_some() {
+            return if overflow {
+                Ok(BoundedLine::TooLong)
+            } else {
+                Ok(BoundedLine::Line)
+            };
+        }
+    }
+}
+
+/// Handle registered synchronously before spawning an SSE reader thread so
+/// `stop_stream` can cancel it without racing thread startup.
+pub(crate) struct GrokBuildStreamHandle {
+    stream_id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Verified connect authorization held across the native OS secret prompt so
+/// `connect_authorized` can check that the account and organization membership
+/// have not changed before uploading the credential.
+pub(crate) struct GrokBuildConnectAuthorization {
+    pub(crate) context: AccountContext,
+    access: OrgAccess,
 }
 
 pub struct GrokBuildService {
@@ -500,26 +649,44 @@ impl GrokBuildService {
         Url::parse(&raw).map_err(|_| GrokBuildError::local("cloud_provider_unavailable"))
     }
 
-    fn resolve_context(&self, org_id: Option<&str>) -> Result<AccountContext, GrokBuildError> {
+    fn resolve_context(
+        &self,
+        org_id: Option<&str>,
+    ) -> Result<(AccountContext, OrgAccess), GrokBuildError> {
         let resolved_org = match org_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(explicit) => explicit.to_string(),
             None => self
                 .account
                 .context()
-                .ok_or_else(|| GrokBuildError::local("invalid_access_token"))?
+                .ok_or_else(|| GrokBuildError::local("account_signed_out"))?
                 .organization_id,
         };
-        let (ctx, _) = self
+        let (ctx, access) = self
             .account
             .context_in(&resolved_org)
             .map_err(GrokBuildError::local)?;
-        Ok(ctx)
+        Ok((ctx, access))
     }
 
-    /// Returns the resolved organization id so the native secret dialog can
-    /// display the organization name before prompting the user.
-    pub(crate) fn authorize_connect(&self, org_id: Option<&str>) -> Result<AccountContext, GrokBuildError> {
-        self.resolve_context(org_id)
+    /// Pre-check organization admin capability before opening the native OS
+    /// secret dialog so non-admin members never paste a credential only to be
+    /// rejected after transmission.
+    pub(crate) fn authorize_connect(
+        &self,
+        org_id: Option<&str>,
+    ) -> Result<GrokBuildConnectAuthorization, GrokBuildError> {
+        let (context, access) = self.resolve_context(org_id)?;
+        let url = self.url(&context.organization_id, &["grok-build"], &[])?;
+        let summary: GrokBuildProviderSummary =
+            self.send_json("GET", url, &context.access_token, None, None)?;
+        let summary = sanitize_provider_summary(summary)?;
+        if !self.account.is_current_in(&context, access) {
+            return Err(GrokBuildError::local("account_context_changed"));
+        }
+        if !summary.can_manage {
+            return Err(GrokBuildError::local("organization_admin_required"));
+        }
+        Ok(GrokBuildConnectAuthorization { context, access })
     }
 
     fn url(&self, org_id: &str, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, GrokBuildError> {
@@ -624,6 +791,9 @@ impl GrokBuildService {
                 })
             }
             Err(ureq::Error::Status(status, response)) => {
+                if status == 401 {
+                    self.account.note_refused(token);
+                }
                 let retry_after = response.header("retry-after").map(str::to_string);
                 let mut buf = String::new();
                 let _ = response
@@ -645,61 +815,102 @@ impl GrokBuildService {
         &self,
         org_id: Option<&str>,
     ) -> Result<GrokBuildProviderListResponse, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &[], &[])?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let mut resp: GrokBuildProviderListResponse =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        resp.providers = resp
+            .providers
+            .into_iter()
+            .map(sanitize_provider_summary)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(resp)
     }
 
     pub fn get_provider(
         &self,
         org_id: Option<&str>,
     ) -> Result<GrokBuildProviderSummary, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build"], &[])?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let summary: GrokBuildProviderSummary =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        sanitize_provider_summary(summary)
     }
 
     pub(crate) fn connect_authorized(
         &self,
-        ctx: AccountContext,
-        credential: Zeroizing<String>,
+        authorization: GrokBuildConnectAuthorization,
+        mut credential: Zeroizing<String>,
         disclosure: GrokBuildDisclosureInput,
     ) -> Result<GrokBuildProviderSummary, GrokBuildError> {
         validate_disclosure(&disclosure)?;
-        if credential.trim().is_empty() {
+        let trimmed_len = credential.trim().len();
+        if trimmed_len == 0 || credential.len() > MAX_CREDENTIAL_BYTES {
+            credential.clear();
             return Err(GrokBuildError::local("cloud_provider_credential_invalid"));
         }
-        let url = self.url(&ctx.organization_id, &["grok-build", "connect"], &[])?;
+        if !self
+            .account
+            .is_current_in(&authorization.context, authorization.access)
+        {
+            credential.clear();
+            return Err(GrokBuildError::local("account_context_changed"));
+        }
+        let url = self.url(
+            &authorization.context.organization_id,
+            &["grok-build", "connect"],
+            &[],
+        )?;
         let body = json!({
             "credential": credential.trim(),
             "disclosure": disclosure,
         });
-        self.send_json("POST", url, &ctx.access_token, None, Some(body))
+        let result: Result<GrokBuildProviderSummary, GrokBuildError> = self.send_json(
+            "POST",
+            url,
+            &authorization.context.access_token,
+            None,
+            Some(body),
+        );
+        credential.clear();
+        let summary = result?;
+        if !self
+            .account
+            .is_current_in(&authorization.context, authorization.access)
+        {
+            return Err(GrokBuildError::local("account_context_changed"));
+        }
+        sanitize_provider_summary(summary)
     }
 
     pub fn revalidate(
         &self,
         org_id: Option<&str>,
     ) -> Result<GrokBuildProviderSummary, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build", "revalidate"], &[])?;
-        self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))
+        let summary: GrokBuildProviderSummary =
+            self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))?;
+        sanitize_provider_summary(summary)
     }
 
     pub fn disconnect(
         &self,
         org_id: Option<&str>,
     ) -> Result<GrokBuildProviderSummary, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build", "disconnect"], &[])?;
-        self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))
+        let summary: GrokBuildProviderSummary =
+            self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))?;
+        sanitize_provider_summary(summary)
     }
 
     pub fn list_models(
         &self,
         org_id: Option<&str>,
     ) -> Result<GrokBuildModelsResponse, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build", "models"], &[])?;
         self.send_json("GET", url, &ctx.access_token, None, None)
     }
@@ -709,7 +920,7 @@ impl GrokBuildService {
         org_id: Option<&str>,
         repository: Option<&str>,
     ) -> Result<GrokBuildEnvironmentsResponse, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let mut query = Vec::new();
         if let Some(repo) = repository.map(str::trim).filter(|s| !s.is_empty()) {
             query.push(("repository", repo));
@@ -723,7 +934,7 @@ impl GrokBuildService {
         org_id: Option<&str>,
         input: GrokBuildEnsureEnvironmentInput,
     ) -> Result<GrokBuildEnsureEnvironmentResponse, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build", "environments"], &[])?;
         let payload = serde_json::to_value(input)
             .map_err(|_| GrokBuildError::local("cloud_workspace_request_invalid"))?;
@@ -737,7 +948,7 @@ impl GrokBuildService {
         input: GrokBuildLaunchInput,
     ) -> Result<GrokBuildLaunchResponse, GrokBuildError> {
         let key = validate_idempotency_key(idempotency_key)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build", "agents"], &[])?;
         let mut obj = serde_json::Map::new();
         obj.insert("repository".into(), Value::String(input.repository));
@@ -752,13 +963,16 @@ impl GrokBuildService {
         if let Some(auto_create_pr) = input.auto_create_pr {
             obj.insert("autoCreatePr".into(), Value::Bool(auto_create_pr));
         }
-        self.send_json(
+        let mut resp: GrokBuildLaunchResponse = self.send_json(
             "POST",
             url,
             &ctx.access_token,
             Some(key),
             Some(Value::Object(obj)),
-        )
+        )?;
+        resp.agent = sanitize_agent(resp.agent)?;
+        resp.run = sanitize_run(resp.run);
+        Ok(resp)
     }
 
     pub fn list_agents(
@@ -767,7 +981,7 @@ impl GrokBuildService {
         limit: Option<u32>,
         cursor: Option<&str>,
     ) -> Result<GrokBuildAgentsListResponse, GrokBuildError> {
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let limit_str = limit.map(|v| v.to_string());
         let mut query = Vec::new();
         if let Some(ref value) = limit_str {
@@ -777,7 +991,14 @@ impl GrokBuildService {
             query.push(("cursor", c));
         }
         let url = self.url(&ctx.organization_id, &["grok-build", "agents"], &query)?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let mut resp: GrokBuildAgentsListResponse =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        resp.agents = resp
+            .agents
+            .into_iter()
+            .map(sanitize_agent)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(resp)
     }
 
     pub fn get_agent(
@@ -786,9 +1007,13 @@ impl GrokBuildService {
         agent_id: &str,
     ) -> Result<GrokBuildAgentDetailResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(&ctx.organization_id, &["grok-build", "agents", agent_id], &[])?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let mut resp: GrokBuildAgentDetailResponse =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        resp.agent = sanitize_agent(resp.agent)?;
+        resp.latest_run = resp.latest_run.map(sanitize_run);
+        Ok(resp)
     }
 
     pub fn send_follow_up(
@@ -798,7 +1023,7 @@ impl GrokBuildService {
         input: GrokBuildFollowUpInput,
     ) -> Result<GrokBuildFollowUpResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "runs"],
@@ -809,7 +1034,11 @@ impl GrokBuildService {
         if let Some(model) = input.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             obj.insert("model".into(), Value::String(model.to_string()));
         }
-        self.send_json("POST", url, &ctx.access_token, None, Some(Value::Object(obj)))
+        let mut resp: GrokBuildFollowUpResponse =
+            self.send_json("POST", url, &ctx.access_token, None, Some(Value::Object(obj)))?;
+        resp.agent = sanitize_agent(resp.agent)?;
+        resp.run = sanitize_run(resp.run);
+        Ok(resp)
     }
 
     pub fn list_runs(
@@ -819,7 +1048,7 @@ impl GrokBuildService {
         cursor: Option<&str>,
     ) -> Result<GrokBuildRunsListResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let mut query = Vec::new();
         if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
             query.push(("cursor", c));
@@ -829,7 +1058,10 @@ impl GrokBuildService {
             &["grok-build", "agents", agent_id, "runs"],
             &query,
         )?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let mut resp: GrokBuildRunsListResponse =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        resp.runs = resp.runs.into_iter().map(sanitize_run).collect();
+        Ok(resp)
     }
 
     pub fn get_run(
@@ -840,13 +1072,16 @@ impl GrokBuildService {
     ) -> Result<GrokBuildRunDetailResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
         let run_id = validate_path_segment(run_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "runs", run_id],
             &[],
         )?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let mut resp: GrokBuildRunDetailResponse =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        resp.run = sanitize_run(resp.run);
+        Ok(resp)
     }
 
     pub fn cancel_agent(
@@ -855,13 +1090,17 @@ impl GrokBuildService {
         agent_id: &str,
     ) -> Result<GrokBuildCancelResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "cancel"],
             &[],
         )?;
-        self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))
+        let mut resp: GrokBuildCancelResponse =
+            self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))?;
+        resp.agent = sanitize_agent(resp.agent)?;
+        resp.run = resp.run.map(sanitize_run);
+        Ok(resp)
     }
 
     pub fn archive_agent(
@@ -870,13 +1109,16 @@ impl GrokBuildService {
         agent_id: &str,
     ) -> Result<GrokBuildArchiveResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "archive"],
             &[],
         )?;
-        self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))
+        let mut resp: GrokBuildArchiveResponse =
+            self.send_json("POST", url, &ctx.access_token, None, Some(json!({})))?;
+        resp.agent = sanitize_agent(resp.agent)?;
+        Ok(resp)
     }
 
     pub fn list_artifacts(
@@ -885,7 +1127,7 @@ impl GrokBuildService {
         agent_id: &str,
     ) -> Result<GrokBuildArtifactsResponse, GrokBuildError> {
         let agent_id = validate_path_segment(agent_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "artifacts"],
@@ -905,13 +1147,27 @@ impl GrokBuildService {
         if trimmed.is_empty() {
             return Err(GrokBuildError::local("cloud_workspace_request_invalid"));
         }
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "artifacts", "download"],
             &[("path", trimmed)],
         )?;
-        self.send_json("GET", url, &ctx.access_token, None, None)
+        let resp: GrokBuildArtifactDownloadResponse =
+            self.send_json("GET", url, &ctx.access_token, None, None)?;
+        sanitize_artifact_download(resp)
+    }
+
+    /// Register a stream's cancellation flag synchronously before spawning the
+    /// reader thread so an immediate `stop_stream` never races with startup.
+    pub(crate) fn register_stream(&self, stream_id: String) -> GrokBuildStreamHandle {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.active_streams.lock() {
+            if let Some(previous) = guard.insert(stream_id.clone(), cancel.clone()) {
+                previous.store(true, Ordering::SeqCst);
+            }
+        }
+        GrokBuildStreamHandle { stream_id, cancel }
     }
 
     pub fn stop_stream(&self, stream_id: &str) {
@@ -924,41 +1180,53 @@ impl GrokBuildService {
 
     /// Open the SSE stream for a run and forward parsed frames to `emit` until
     /// the stream completes, errors, or is cancelled via `stop_stream`.
-    pub fn stream_run<F>(
+    pub(crate) fn stream_run<F>(
         &self,
         org_id: Option<&str>,
         agent_id: &str,
         run_id: &str,
         last_event_id: Option<&str>,
-        stream_id: String,
+        handle: GrokBuildStreamHandle,
         mut emit: F,
     ) -> Result<(), GrokBuildError>
     where
         F: FnMut(GrokBuildStreamPayload),
     {
+        let GrokBuildStreamHandle { stream_id, cancel } = handle;
+        if cancel.load(Ordering::SeqCst) {
+            self.stop_stream(&stream_id);
+            return Ok(());
+        }
+        let validated_last_id = match last_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(value) => Some(validate_header_value(value)?),
+            None => None,
+        };
         let agent_id = validate_path_segment(agent_id)?;
         let run_id = validate_path_segment(run_id)?;
-        let ctx = self.resolve_context(org_id)?;
+        let (ctx, _) = self.resolve_context(org_id)?;
         let url = self.url(
             &ctx.organization_id,
             &["grok-build", "agents", agent_id, "runs", run_id, "stream"],
             &[],
         )?;
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.active_streams.lock() {
-            guard.insert(stream_id.clone(), cancel.clone());
+        if cancel.load(Ordering::SeqCst) {
+            self.stop_stream(&stream_id);
+            return Ok(());
         }
 
+        // Short per-read timeout allows the loop to observe `cancel` promptly
+        // and prevents idle or half-open sockets from leaking threads forever.
         let agent = crate::data_privacy::http_agent()
             .timeout_connect(STREAM_CONNECT_TIMEOUT)
+            .timeout_read(STREAM_READ_POLL_TIMEOUT)
             .redirects(0)
             .build();
         let mut req = agent
             .get(url.as_str())
             .set("authorization", &format!("Bearer {}", ctx.access_token))
             .set("accept", "text/event-stream");
-        if let Some(last_id) = last_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(last_id) = validated_last_id {
             req = req.set("last-event-id", last_id);
         }
 
@@ -969,16 +1237,103 @@ impl GrokBuildService {
                     .header("x-terminalx-stream-retention-seconds")
                     .and_then(|v| v.trim().parse::<u64>().ok());
                 let mut reader = BufReader::new(response.into_reader());
-                let mut line = String::new();
+                let mut raw_line = Vec::new();
                 let mut cur_id: Option<String> = None;
                 let mut cur_event: Option<String> = None;
                 let mut cur_data: Vec<String> = Vec::new();
                 let mut first = true;
+                let mut last_activity = Instant::now();
 
                 while !cancel.load(Ordering::SeqCst) {
-                    line.clear();
-                    let read = match reader.read_line(&mut line) {
-                        Ok(n) => n,
+                    match read_bounded_line(&mut reader, &mut raw_line, MAX_SSE_LINE_BYTES) {
+                        Ok(BoundedLine::Eof) => {
+                            if !cur_data.is_empty() || cur_event.is_some() {
+                                emit(GrokBuildStreamPayload {
+                                    stream_id: stream_id.clone(),
+                                    event_id: cur_id.take(),
+                                    event: cur_event.take().or_else(|| Some("message".to_string())),
+                                    data: Some(cur_data.join("\n")),
+                                    retention_seconds: if first { retention_seconds } else { None },
+                                    done: false,
+                                    error: None,
+                                });
+                                cur_data.clear();
+                            }
+                            emit(GrokBuildStreamPayload {
+                                stream_id: stream_id.clone(),
+                                event_id: None,
+                                event: Some("done".to_string()),
+                                data: None,
+                                retention_seconds: None,
+                                done: true,
+                                error: None,
+                            });
+                            break;
+                        }
+                        Ok(BoundedLine::TooLong) => {
+                            last_activity = Instant::now();
+                            continue;
+                        }
+                        Ok(BoundedLine::Line) => {
+                            last_activity = Instant::now();
+                            let line = String::from_utf8_lossy(&raw_line);
+                            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                            if trimmed.is_empty() {
+                                if !cur_data.is_empty() || cur_event.is_some() || cur_id.is_some() {
+                                    let event_name =
+                                        cur_event.take().unwrap_or_else(|| "message".to_string());
+                                    let is_done = event_name == "done";
+                                    emit(GrokBuildStreamPayload {
+                                        stream_id: stream_id.clone(),
+                                        event_id: cur_id.take(),
+                                        event: Some(event_name),
+                                        data: Some(cur_data.join("\n")),
+                                        retention_seconds: if first { retention_seconds } else { None },
+                                        done: is_done,
+                                        error: None,
+                                    });
+                                    first = false;
+                                    cur_data.clear();
+                                    if is_done {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                            if trimmed.starts_with(':') {
+                                continue;
+                            }
+                            let (field, raw_val) = match trimmed.split_once(':') {
+                                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+                                None => (trimmed, ""),
+                            };
+                            match field {
+                                "id" => cur_id = Some(raw_val.to_string()),
+                                "event" => cur_event = Some(raw_val.to_string()),
+                                "data" => cur_data.push(raw_val.to_string()),
+                                _ => {}
+                            }
+                        }
+                        Err(err)
+                            if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                        {
+                            if cancel.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if last_activity.elapsed() >= STREAM_IDLE_TIMEOUT {
+                                emit(GrokBuildStreamPayload {
+                                    stream_id: stream_id.clone(),
+                                    event_id: None,
+                                    event: None,
+                                    data: None,
+                                    retention_seconds: None,
+                                    done: true,
+                                    error: Some(GrokBuildError::local("cloud_provider_unavailable")),
+                                });
+                                break;
+                            }
+                            continue;
+                        }
                         Err(_) => {
                             if !cancel.load(Ordering::SeqCst) {
                                 emit(GrokBuildStreamPayload {
@@ -993,68 +1348,6 @@ impl GrokBuildService {
                             }
                             break;
                         }
-                    };
-                    if read == 0 {
-                        if !cur_data.is_empty() || cur_event.is_some() {
-                            emit(GrokBuildStreamPayload {
-                                stream_id: stream_id.clone(),
-                                event_id: cur_id.take(),
-                                event: cur_event.take().or_else(|| Some("message".to_string())),
-                                data: Some(cur_data.join("\n")),
-                                retention_seconds: if first { retention_seconds } else { None },
-                                done: false,
-                                error: None,
-                            });
-                            cur_data.clear();
-                        }
-                        emit(GrokBuildStreamPayload {
-                            stream_id: stream_id.clone(),
-                            event_id: None,
-                            event: Some("done".to_string()),
-                            data: None,
-                            retention_seconds: None,
-                            done: true,
-                            error: None,
-                        });
-                        break;
-                    }
-                    if line.len() > MAX_SSE_LINE_BYTES {
-                        continue;
-                    }
-                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-                    if trimmed.is_empty() {
-                        if !cur_data.is_empty() || cur_event.is_some() || cur_id.is_some() {
-                            let event_name = cur_event.take().unwrap_or_else(|| "message".to_string());
-                            let is_done = event_name == "done";
-                            emit(GrokBuildStreamPayload {
-                                stream_id: stream_id.clone(),
-                                event_id: cur_id.take(),
-                                event: Some(event_name),
-                                data: Some(cur_data.join("\n")),
-                                retention_seconds: if first { retention_seconds } else { None },
-                                done: is_done,
-                                error: None,
-                            });
-                            first = false;
-                            cur_data.clear();
-                            if is_done {
-                                break;
-                            }
-                        }
-                        continue;
-                    }
-                    if trimmed.starts_with(':') {
-                        continue;
-                    }
-                    let (field, raw_val) = match trimmed.split_once(':') {
-                        Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-                        None => (trimmed, ""),
-                    };
-                    match field {
-                        "id" => cur_id = Some(raw_val.to_string()),
-                        "event" => cur_event = Some(raw_val.to_string()),
-                        "data" => cur_data.push(raw_val.to_string()),
-                        _ => {}
                     }
                 }
                 self.stop_stream(&stream_id);
@@ -1062,6 +1355,9 @@ impl GrokBuildService {
             }
             Err(ureq::Error::Status(status, response)) => {
                 self.stop_stream(&stream_id);
+                if status == 401 {
+                    self.account.note_refused(&ctx.access_token);
+                }
                 let retry_after = response.header("retry-after").map(str::to_string);
                 let mut buf = String::new();
                 let _ = response
@@ -1069,29 +1365,33 @@ impl GrokBuildService {
                     .take(64 * 1024)
                     .read_to_string(&mut buf);
                 let err = Self::map_http_error(status, retry_after.as_deref(), &buf, false);
-                emit(GrokBuildStreamPayload {
-                    stream_id,
-                    event_id: None,
-                    event: None,
-                    data: None,
-                    retention_seconds: None,
-                    done: true,
-                    error: Some(err.clone()),
-                });
+                if !cancel.load(Ordering::SeqCst) {
+                    emit(GrokBuildStreamPayload {
+                        stream_id,
+                        event_id: None,
+                        event: None,
+                        data: None,
+                        retention_seconds: None,
+                        done: true,
+                        error: Some(err.clone()),
+                    });
+                }
                 Err(err)
             }
             Err(ureq::Error::Transport(_)) => {
                 self.stop_stream(&stream_id);
                 let err = GrokBuildError::local("cloud_provider_unavailable");
-                emit(GrokBuildStreamPayload {
-                    stream_id,
-                    event_id: None,
-                    event: None,
-                    data: None,
-                    retention_seconds: None,
-                    done: true,
-                    error: Some(err.clone()),
-                });
+                if !cancel.load(Ordering::SeqCst) {
+                    emit(GrokBuildStreamPayload {
+                        stream_id,
+                        event_id: None,
+                        event: None,
+                        data: None,
+                        retention_seconds: None,
+                        done: true,
+                        error: Some(err.clone()),
+                    });
+                }
                 Err(err)
             }
         }
@@ -1203,6 +1503,30 @@ mod tests {
             assert_eq!(auth, Some("Bearer desktop-token-1"));
 
             match (method.as_str(), path.as_str()) {
+                ("GET", "/v1/desktop/orgs/org_1/cloud-agent-providers/grok-build") => (
+                    "200 OK".into(),
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({
+                        "id": "grok-build",
+                        "displayName": "Grok Build",
+                        "kind": "cloud-agent",
+                        "availability": "not-connected",
+                        "canManage": true,
+                        "connection": null,
+                        "credentialFields": [],
+                        "platforms": [
+                            { "id": "ubuntu", "label": "Ubuntu", "beta": false, "branchSelection": true },
+                            { "id": "windows", "label": "Windows", "beta": true, "branchSelection": false },
+                            { "id": "macos", "label": "macOS", "beta": true, "branchSelection": false }
+                        ],
+                        "capabilities": {
+                            "followUp": true, "cancel": true, "archive": true,
+                            "stream": true, "artifacts": true, "autoCreatePr": true, "webDesktop": true
+                        },
+                        "webUrl": "https://cursor.com/agents"
+                    })
+                    .to_string(),
+                ),
                 ("POST", "/v1/desktop/orgs/org_1/cloud-agent-providers/grok-build/connect") => {
                     let v: Value = serde_json::from_str(&body).unwrap();
                     assert_eq!(v["credential"], "key_secret_123");
@@ -1365,8 +1689,9 @@ mod tests {
         assert_eq!(artifacts.artifacts[0].path, "recording.mp4");
 
         let mut streamed = Vec::new();
+        let handle = service.register_stream("s1".into());
         service
-            .stream_run(Some("org_1"), "gbagent_1", "run-1", None, "s1".into(), |chunk| {
+            .stream_run(Some("org_1"), "gbagent_1", "run-1", None, handle, |chunk| {
                 streamed.push(chunk);
             })
             .unwrap();
@@ -1374,6 +1699,145 @@ mod tests {
         assert_eq!(streamed[0].retention_seconds, Some(3600));
         assert_eq!(streamed[1].event.as_deref(), Some("assistant"));
         assert!(streamed[2].done);
+    }
+
+    #[test]
+    fn grok_build_connect_prechecks_admin_and_fences_stale_context() {
+        let connect_called = Arc::new(AtomicBool::new(false));
+        let connect_called_clone = connect_called.clone();
+        let can_manage = Arc::new(AtomicBool::new(false));
+        let can_manage_clone = can_manage.clone();
+
+        let base = spawn_server(move |method, path, _headers, _body| match (method.as_str(), path.as_str()) {
+            ("GET", "/v1/desktop/orgs/org_1/cloud-agent-providers/grok-build") => (
+                "200 OK".into(),
+                vec![("Content-Type".into(), "application/json".into())],
+                json!({
+                    "id": "grok-build",
+                    "displayName": "Grok Build",
+                    "kind": "cloud-agent",
+                    "availability": "not-connected",
+                    "canManage": can_manage_clone.load(Ordering::SeqCst),
+                    "connection": null,
+                    "credentialFields": [],
+                    "platforms": [],
+                    "capabilities": {
+                        "followUp": true, "cancel": true, "archive": true,
+                        "stream": true, "artifacts": true, "autoCreatePr": true, "webDesktop": true
+                    },
+                    "webUrl": "https://cursor.com/agents"
+                })
+                .to_string(),
+            ),
+            ("POST", "/v1/desktop/orgs/org_1/cloud-agent-providers/grok-build/connect") => {
+                connect_called_clone.store(true, Ordering::SeqCst);
+                ("200 OK".into(), vec![], "{}".into())
+            }
+            _ => ("404 Not Found".into(), vec![], "{}".into()),
+        });
+
+        let account = signed_in_account("org_1");
+        let service = GrokBuildService::with_base_url(account.clone(), base);
+
+        // Non-admin is refused before opening the native secret prompt.
+        let err = service
+            .authorize_connect(Some("org_1"))
+            .err()
+            .expect("non-admin must be rejected");
+        assert_eq!(err.code, "organization_admin_required");
+
+        // Admin pre-check succeeds, but signing out before submit blocks upload.
+        can_manage.store(true, Ordering::SeqCst);
+        let auth = service.authorize_connect(Some("org_1")).unwrap();
+        account.set_context_for_test(None);
+        let stale_err = service
+            .connect_authorized(
+                auth,
+                Zeroizing::new("secret-key".into()),
+                GrokBuildDisclosureInput {
+                    version: DISCLOSURE_VERSION.into(),
+                    provider_billing_accepted: true,
+                    organization_use_accepted: true,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(stale_err.code, "account_context_changed");
+        assert!(!connect_called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn grok_build_validates_paths_headers_urls_and_bounded_sse_lines() {
+        assert!(validate_path_segment(".").is_err());
+        assert!(validate_path_segment("..").is_err());
+        assert!(validate_path_segment("a/b").is_err());
+        assert!(validate_path_segment("agent\r\n1").is_err());
+        assert!(validate_path_segment("gbagent_1").is_ok());
+
+        assert!(validate_header_value("ev-1\r\nX-Injected: 1").is_err());
+        assert!(validate_header_value("ev-123").is_ok());
+
+        assert!(is_https_url("https://cursor.com/agents"));
+        assert!(!is_https_url("http://cursor.com/agents"));
+        assert!(!is_https_url("javascript:alert(1)"));
+        assert!(!is_https_url("file:///etc/passwd"));
+
+        // Oversized line without newline must not allocate beyond max_bytes and
+        // must still allow reading the next valid line cleanly.
+        let mut payload = vec![b'x'; 2048];
+        payload.push(b'\n');
+        payload.extend_from_slice(b"data: ok\n");
+        let mut reader = BufReader::new(std::io::Cursor::new(payload));
+        let mut buf = Vec::new();
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 128).unwrap(), BoundedLine::TooLong);
+        assert!(buf.len() <= 128);
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 128).unwrap(), BoundedLine::Line);
+        assert_eq!(String::from_utf8_lossy(&buf), "data: ok\n");
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 128).unwrap(), BoundedLine::Eof);
+
+        // Pre-registered stream cancelled before stream_run executes exits immediately.
+        let account = signed_in_account("org_1");
+        let base = spawn_server(move |_m, _p, _h, _b| {
+            panic!("cancelled stream must not connect");
+        });
+        let service = GrokBuildService::with_base_url(account, base);
+        let handle = service.register_stream("pre-cancel".into());
+        service.stop_stream("pre-cancel");
+        let mut emitted = Vec::new();
+        service
+            .stream_run(Some("org_1"), "gbagent_1", "run-1", None, handle, |chunk| {
+                emitted.push(chunk);
+            })
+            .unwrap();
+        assert!(emitted.is_empty());
+    }
+
+    #[test]
+    fn grok_build_rejects_non_https_artifact_download_and_notes_401_refusal() {
+        let base = spawn_server(move |_method, path, _headers, _body| {
+            if path.contains("/artifacts/download") {
+                return (
+                    "200 OK".into(),
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({ "url": "file:///etc/passwd", "expiresAt": 9999 }).to_string(),
+                );
+            }
+            (
+                "401 Unauthorized".into(),
+                vec![("Content-Type".into(), "application/json".into())],
+                json!({ "error": "invalid_access_token" }).to_string(),
+            )
+        });
+        let account = signed_in_account("org_1");
+        let service = GrokBuildService::with_base_url(account, base);
+
+        let dl_err = service
+            .download_artifact(Some("org_1"), "gbagent_1", "demo.mp4")
+            .unwrap_err();
+        assert_eq!(dl_err.code, "cloud_provider_invalid_response");
+
+        let auth_err = service.get_provider(Some("org_1")).unwrap_err();
+        assert_eq!(auth_err.code, "invalid_access_token");
+        assert_eq!(auth_err.status, Some(401));
     }
 
     #[test]

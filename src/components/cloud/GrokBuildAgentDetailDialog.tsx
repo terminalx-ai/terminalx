@@ -22,6 +22,7 @@ import {
   grokBuildStatusLabel,
   grokBuildStatusTone,
   isGrokBuildActiveStatus,
+  isSafeHttpsUrl,
 } from "@terminalx/portable/grokBuild";
 
 interface StreamLine {
@@ -134,10 +135,22 @@ export function GrokBuildAgentDetailDialog({
     let unlisten: (() => void) | null = null;
 
     const start = async () => {
+      const clientStreamId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `gb-stream-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      // Set the expected stream id before subscribing and starting so early
+      // SSE frames, immediate HTTP errors, or fast done events are never dropped.
+      streamIdRef.current = clientStreamId;
       try {
         unlisten = await listen<GrokBuildStreamPayload>("grok_build_stream", (ev) => {
           const payload = ev.payload;
-          if (!payload || payload.streamId !== streamIdRef.current) return;
+          if (
+            !payload ||
+            (payload.streamId !== clientStreamId && payload.streamId !== streamIdRef.current)
+          ) {
+            return;
+          }
           if (payload.eventId) lastEventIdRef.current = payload.eventId;
           if (payload.error) {
             setError(grokBuildErrorMessage(payload.error.code, { retryAfterSeconds: payload.error.retryAfterSeconds }));
@@ -172,19 +185,24 @@ export function GrokBuildAgentDetailDialog({
         });
         if (cancelled) {
           unlisten?.();
+          if (streamIdRef.current === clientStreamId) streamIdRef.current = null;
           return;
         }
         setStreaming(true);
         const streamId = await api.grokBuildStreamStart(agent.id, activeRunId, {
           lastEventId: lastEventIdRef.current,
           orgId: organizationId,
+          streamId: clientStreamId,
         });
         if (cancelled) {
           void api.grokBuildStreamStop(streamId).catch(() => undefined);
           return;
         }
-        streamIdRef.current = streamId;
+        if (streamIdRef.current === clientStreamId) {
+          streamIdRef.current = streamId;
+        }
       } catch {
+        if (streamIdRef.current === clientStreamId) streamIdRef.current = null;
         setStreaming(false);
       }
     };
@@ -272,6 +290,10 @@ export function GrokBuildAgentDetailDialog({
     setError(null);
     try {
       const res = await api.grokBuildDownloadArtifact(agent.id, path, organizationId);
+      if (!isSafeHttpsUrl(res.url)) {
+        setError(grokBuildErrorMessage("cloud_provider_invalid_response"));
+        return;
+      }
       await openUrl(res.url);
     } catch (failure) {
       const record = failure && typeof failure === "object" ? (failure as Record<string, unknown>) : {};
@@ -309,16 +331,18 @@ export function GrokBuildAgentDetailDialog({
 
         {/* Action bar */}
         <div className="flex flex-wrap items-center gap-2 border-y border-hairline py-2">
-          <Button
-            size="sm"
-            variant="accent"
-            onClick={() => void openUrl(agent.webUrl)}
-            data-testid="grok-build-open-desktop"
-          >
-            <Monitor />
-            Open Cloud Desktop
-          </Button>
-          {agent.prUrl && (
+          {isSafeHttpsUrl(agent.webUrl) && (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => void openUrl(agent.webUrl)}
+              data-testid="grok-build-open-desktop"
+            >
+              <Monitor />
+              Open Cloud Desktop
+            </Button>
+          )}
+          {isSafeHttpsUrl(agent.prUrl) && (
             <Button
               size="sm"
               variant="outline"

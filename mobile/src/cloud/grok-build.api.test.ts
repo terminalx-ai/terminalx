@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CloudApi } from "./api";
-import { GROK_BUILD_CAPABILITY } from "@terminalx/portable/grokBuild";
+import { CloudApi, CloudApiError } from "./api";
+import { GROK_BUILD_CAPABILITY, GROK_BUILD_DISCLOSURE_VERSION } from "@terminalx/portable/grokBuild";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -111,7 +111,11 @@ describe("CloudApi Grok Build Cloud Agents", () => {
     await api.organizations();
     expect(api.hasGrokBuildCloudAgents()).toBe(true);
 
-    const provider = await api.grokBuildConnect("org_1", "key_mobile_123");
+    const provider = await api.grokBuildConnect("org_1", "key_mobile_123", {
+      version: GROK_BUILD_DISCLOSURE_VERSION,
+      providerBillingAccepted: true,
+      organizationUseAccepted: true,
+    });
     expect(provider.availability).toBe("available");
 
     const launched = await api.grokBuildLaunchAgent("org_1", "gb-idem-1", {
@@ -126,5 +130,65 @@ describe("CloudApi Grok Build Cloud Agents", () => {
 
     const artifacts = await api.grokBuildArtifacts("org_1", "gbagent_1");
     expect(artifacts[0]?.path).toBe("demo.mp4");
+  });
+
+  it("rejects non-HTTPS server URLs, invalid idempotency keys, missing consent, and dot path segments", async () => {
+    const fakeFetch: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/artifacts/download")) {
+        return jsonResponse({ url: "tel:+15551234567", expiresAt: 9999 });
+      }
+      if (url.endsWith("/grok-build/agents/gbagent_bad")) {
+        return jsonResponse({
+          agent: {
+            id: "gbagent_bad",
+            providerAgentId: "bc-bad",
+            name: "Bad",
+            status: "finished",
+            repository: "https://github.com/acme/widgets",
+            branch: null,
+            platform: "ubuntu",
+            model: null,
+            autoCreatePr: false,
+            latestRunId: null,
+            pushedBranch: null,
+            prUrl: null,
+            webUrl: "javascript:alert(1)",
+            launchedBy: null,
+            launchedByMe: true,
+            canManage: true,
+            createdAt: 1000,
+            updatedAt: 1000,
+            syncedAt: 1000,
+          },
+          latestRun: null,
+        });
+      }
+      return jsonResponse({ error: "not_found" }, 404);
+    });
+
+    const api = new CloudApi({
+      origin: "https://api.terminalx.example",
+      accessToken: async () => "phone-token-1",
+      fetch: fakeFetch,
+    });
+
+    await expect(api.grokBuildArtifactDownload("org_1", "gbagent_1", "demo.mp4")).rejects.toBeInstanceOf(CloudApiError);
+    await expect(api.grokBuildAgent("org_1", "gbagent_bad")).rejects.toBeInstanceOf(CloudApiError);
+    await expect(api.grokBuildAgent("org_1", ".")).rejects.toMatchObject({ code: "cloud_workspace_request_invalid" });
+    await expect(
+      api.grokBuildLaunchAgent("org_1", "bad\nkey", {
+        repository: "https://github.com/acme/widgets",
+        platform: "ubuntu",
+        prompt: "Test",
+      }),
+    ).rejects.toMatchObject({ code: "cloud_workspace_request_invalid" });
+    await expect(
+      api.grokBuildConnect("org_1", "key_mobile_123", {
+        version: GROK_BUILD_DISCLOSURE_VERSION,
+        providerBillingAccepted: false,
+        organizationUseAccepted: true,
+      }),
+    ).rejects.toMatchObject({ code: "cloud_workspace_request_invalid" });
   });
 });
