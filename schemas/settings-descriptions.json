@@ -302,7 +302,7 @@
   "quitBehavior": "Whether agents keep working in the background after you quit.",
   "removeWorkspaceBehavior": "What happens to its branch. Unpushed commits and open pull requests still ask first.",
   "securityProfiles.defaultProfile": "Only their project, their project and the internet, or everything you can reach.",
-  "securityProfiles.enforcementOverride": "Off, warn when a limit is crossed, or stop it.",
+  "securityProfiles.enforcementOverride": "Off, let work go on where a limit cannot be kept, or do not start it.",
   "securityProfiles.profiles": "Folders agents may change or never open, which sites they may reach, git push, and which MCP servers they may use.",
   "statusBar.percent": "What you have used, or what you have left.",
   "statusBar.resources": "How many agents are running and how much memory they use.",

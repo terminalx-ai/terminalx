@@ -1678,7 +1678,7 @@
           "type": "string"
         },
         "enforcementOverride": {
-          "description": "Off, warn when a limit is crossed, or stop it.",
+          "description": "Off, let work go on where a limit cannot be kept, or do not start it.",
           "enum": [
             "off",
             "warn",
