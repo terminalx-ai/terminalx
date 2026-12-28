@@ -30,8 +30,8 @@ export function MediaPreview({ data, svg, mime, name }: { data?: string; svg?: s
     } catch { setError("The media revision could not be decoded."); }
   }, [data, svg, mime]);
   if (error) return <p role="alert" className="p-3 text-xs text-destructive">Cannot preview {name}: {error}</p>;
-  if (mime === "application/pdf") return <Suspense fallback={<p role="status" className="p-3 text-xs">Loading PDF viewer…</p>}><PdfSurface data={data ?? ""} name={name} /></Suspense>;
-  return url ? <ImageSurface key={url} src={url} name={name} onError={() => setError("The image format is unsupported or the file is damaged.")} /> : <p role="status" className="p-3 text-xs">Loading {name}…</p>;
+  if (mime === "application/pdf") return <Suspense fallback={<p role="status" className="tx-late p-3 text-xs">Loading PDF viewer…</p>}><PdfSurface data={data ?? ""} name={name} /></Suspense>;
+  return url ? <ImageSurface key={url} src={url} name={name} onError={() => setError("The image format is unsupported or the file is damaged.")} /> : <p role="status" className="tx-late p-3 text-xs">Loading {name}…</p>;
 }
 
 /** A media tab never mounts CodeMirror or registers a saveable buffer. */
@@ -153,7 +153,7 @@ function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
       ) : (
         <PlaybackSurface key={media.token} src={media.url} name={entry.name} video={entry.kind === "video"} visible={visible && !changed}
           onError={() => setError("The format or codec is unsupported, the file is damaged, or it could not be loaded.")} />
-      ) : <p role="status" className="p-4 text-sm text-muted-foreground">Loading {entry.name}…</p>}
+      ) : <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading {entry.name}…</p>}
     </div>
   );
 }
@@ -240,7 +240,7 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
         ) : (
           <PlaybackSurface key={media.url} src={media.url} name={entry.name} video={entry.kind === "video"} visible={visible && !changed}
             onError={() => setError("The format or codec is unsupported, the file is damaged, or it could not be loaded.")} />
-        ) : <p role="status" className="p-4 text-sm text-muted-foreground">Loading {entry.name} from the workspace…</p>}
+        ) : <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading {entry.name} from the workspace…</p>}
     </div>
   );
 }

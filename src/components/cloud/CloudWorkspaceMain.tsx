@@ -1,3 +1,4 @@
+import { cn } from "@/lib/cn";
 import { WorkspaceFollowButton } from "./WorkspaceFollowing";
 import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -324,7 +325,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       ) : !item && org?.fetchedAt ? (
         <Centered>This cloud VM was deleted, or you no longer have access to it.</Centered>
       ) : !item ? (
-        <Centered>
+        <Centered late>
           <ProcessingMark decorative className="mr-2 size-4" /> Loading the VM…
         </Centered>
       ) : deleting ? (
@@ -345,7 +346,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         />
       ) : (
         !error && !startFailure && !startResuming && (
-          <Centered>
+          <Centered late>
             <ProcessingMark decorative className="mr-2 size-4" /> Checking the VM…
           </Centered>
         )
@@ -354,6 +355,6 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
   );
 }
 
-function Centered({ children }: { children: React.ReactNode }) {
-  return <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">{children}</div>;
+function Centered({ children, late = false }: { children: React.ReactNode; /** A wait: said only once it is long enough to notice. */ late?: boolean }) {
+  return <div className={cn("flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground", late && "tx-late")}>{children}</div>;
 }

@@ -1019,6 +1019,19 @@ describe("status bar usage", () => {
   });
 });
 
+it("keeps the agent count in a sidebar too narrow for its word", async () => {
+  const { SidebarStatus } = await import("./StatusBar");
+  statusState.settings.resources = true;
+  statusState.resources.agentCount = 3;
+  render(<TooltipProvider><SidebarStatus /></TooltipProvider>);
+  const button = screen.getByRole("button", { name: /3 live agents/ });
+  expect(button.textContent).toBe("3 agents");
+  const hides = (element: Element | null) => /@max-\[250px\]\/sidebar-footer:hidden/.test(element?.getAttribute("class") ?? "");
+  // Only the word goes; the button and its number stay.
+  expect(hides(within(button).getByText(/agents/, { selector: "span span" }))).toBe(true);
+  for (let element: Element | null = button; element; element = element.parentElement) expect(hides(element)).toBe(false);
+});
+
 it("removes stale resource counts and kill rows on disconnect, then restores a fresh snapshot", () => {
   statusState.settings.resources = true;
   statusState.resources.agentCount = 7;

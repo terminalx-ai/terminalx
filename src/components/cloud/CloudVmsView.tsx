@@ -403,7 +403,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
   useEffect(() => {
     if (!desktopTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasEscapeOverlay()) return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasEscapeOverlay(document.querySelector('[data-testid="cloud-vm-desktop-drawer"]'))) return;
       setDesktopTarget(null);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -824,18 +824,17 @@ function CloudVmDesktopDrawer({
     }
   }, [held, orgId, workspaceId]);
 
-  const displayError = (asleep && wakeError) ? wakeError : connectError;
-  const statusText = asleep
-    ? wakeError
-      ? "Could not wake"
-      : "Waking"
-    : connState.state === "connected"
-      ? "Connected"
-      : connectError
-        ? "Could not connect"
-        : "Connecting";
-
   const up = connState.state === "connected" && !asleep && !wakeError;
+  const rising = !up && (waking || workspaceResuming(item));
+  const stopped = asleep && !rising && !wakeError;
+  // An earlier connection's error says nothing of a machine that is stopped or on its way up.
+  const displayError = asleep && wakeError ? wakeError : rising || stopped ? null : connectError;
+  const statusText = up ? "Connected"
+    : rising ? "Waking"
+    : stopped ? "Stopped"
+    : asleep ? "Could not wake"
+    : connectError ? "Could not connect"
+    : "Connecting";
   const sheet = useRef<HTMLElement | null>(null);
   // The keyboard goes to the sheet that opened, and back to the row it came from.
   useEffect(() => {
@@ -865,7 +864,7 @@ function CloudVmDesktopDrawer({
           <div className="min-w-0 flex-1 basis-40">
             <h2 className="truncate text-base font-semibold tracking-tight text-foreground">{workspace.name}{workspace.number ? <span className="ms-2 text-xs font-normal text-faint tabular-nums">#{workspace.number}</span> : null}</h2>
             <span data-testid="cloud-vm-desktop-status">
-              <StateWord tone={up ? "done" : displayError ? "failed" : "working"} live={!up && !displayError}>{statusText}</StateWord>
+              <StateWord tone={up ? "done" : displayError ? "failed" : stopped ? "neutral" : "working"} live={!up && !displayError && !stopped}>{statusText}</StateWord>
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">

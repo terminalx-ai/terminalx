@@ -137,7 +137,7 @@ export function EnvironmentTable({ project, projects = [], emptyText = "No varia
     {error && !sheet && paste === null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {/* Narrow columns (a 720 px window) show Applies to under the name instead of in its own column. */}
-    {shown === null || rows === null ? <p className="text-xs text-muted-foreground">Loading variables…</p> : <div className="@container overflow-x-auto rounded-lg border border-hairline">
+    {shown === null || rows === null ? <p className="tx-late text-xs text-muted-foreground">Loading variables…</p> : <div className="@container overflow-x-auto rounded-lg border border-hairline">
       <table className="w-full table-fixed text-left text-xs" aria-label="Environment variables">
         <colgroup><col className="w-[40%] @xl:w-[30%]" /><col /><col className="hidden w-[26%] @xl:table-column" /><col className="w-[7.25rem]" /></colgroup>
         <thead className="border-b border-hairline"><tr><th className={`h-8 px-3 ${kicker}`}>Name</th><th className={`h-8 px-3 ${kicker}`}>Value</th><th className={`hidden h-8 px-3 @xl:table-cell ${kicker}`}>Applies to</th><th className="h-8 px-3"><span className="sr-only">Actions</span></th></tr></thead>

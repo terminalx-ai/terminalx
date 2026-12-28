@@ -185,7 +185,7 @@ export function BaseBranchMenu({
               ))}
             </div>
             {!branches && !error && (
-              <p role="status" className="px-2.5 py-2 text-xs text-faint">
+              <p role="status" className="tx-late px-2.5 py-2 text-xs text-faint">
                 Loading…
               </p>
             )}

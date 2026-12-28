@@ -1887,7 +1887,7 @@ export const SessionView = memo(function SessionView({
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (
-          <Suspense fallback={<div className="flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading run view…</div>}>
+          <Suspense fallback={<div className="tx-late flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading run view…</div>}>
             <RunView session={session} pieceColumn={pieceColumn} onShowChat={() => showRunView(session.id, false)} />
           </Suspense>
         )}

@@ -304,7 +304,7 @@ function ViewSwitch({ checked }: { checked: boolean }) {
     >
       <span
         className={cn(
-          "block size-3.5 rounded-full bg-white shadow-button transition-transform",
+          "block size-3.5 rounded-full bg-(--switch-thumb) shadow-button transition-transform",
           checked ? "translate-x-[15px]" : "translate-x-[1px]",
         )}
       />
@@ -324,6 +324,8 @@ export function ViewMenu() {
   const order = useSidebarOrder();
   const menu = useRowMenu();
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Only what the list shows of this computer can be picked, and never a bot's own chat.
+  const canPick = useSessionStore().sessions.some((session) => !session.bot?.home && !!session.archived === showArchived) && prefs.sidebarEnvironment !== "remote";
 
   const groupBy = effectiveSidebarGroupBy(prefs);
   const groupLabel = GROUP_BY_OPTIONS.find((item) => item.id === groupBy)?.label ?? "Project";
@@ -434,7 +436,7 @@ export function ViewMenu() {
             <ViewSwitch checked={showArchived} />
           </DropdownMenuItem>
 
-          <DropdownMenuItem data-testid="view-select-sessions" onSelect={() => startPicking()}>
+          <DropdownMenuItem data-testid="view-select-sessions" disabled={!canPick} onSelect={() => startPicking()}>
             <span className="min-w-0 flex-1 truncate">Select sessions</span>
           </DropdownMenuItem>
 

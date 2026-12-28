@@ -171,7 +171,7 @@ export function AssigneePicker({
             {optionsError ? (
               <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>
             ) : !options ? (
-              <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
+              <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
               </div>
             ) : (

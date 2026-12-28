@@ -315,7 +315,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
     );
   } else if (!summary) {
     body = loading ? (
-      <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+      <p className="tx-late flex items-center gap-2 text-sm text-muted-foreground" role="status">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading GitHub access…
       </p>
     ) : (
@@ -453,7 +453,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                       <div className="min-h-0 flex-1 overflow-y-auto">
                         {rows === null ? (
                           rowsLoading ? (
-                            <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
+                            <div className="tx-late flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
                               <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
                             </div>
                           ) : (

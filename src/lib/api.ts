@@ -4992,7 +4992,7 @@ export const workStatus = {
 
 export interface ProjectOverview {
   defaultBranch: string | null;
-  /** Commits on the default branch in the last 30 days. */
+  /** Commits on every branch in the last 30 days, merges left out. */
   recentCommits: number;
   branches: { name: string; committedAt: string; author: string; subject: string; ahead: number; behind: number }[];
   /** Busiest first; `days` is commits a day over the last 14, today last. */

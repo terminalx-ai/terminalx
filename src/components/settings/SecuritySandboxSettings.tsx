@@ -32,6 +32,7 @@ import {
   normalizeSecurityProfilesSettings,
   osSandbox,
   prepareScopedProfileMutation,
+  profileRequiresOsSandbox,
   resetScopedProfileToPresetDefaults,
   resolveActiveSecurityProfileForWorkspace,
   resolveSecurityProfileById,
@@ -109,6 +110,19 @@ function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === "string") return err;
   return String(err);
+}
+
+/** What the chosen mode does here. A computer that cannot keep the limits refuses under Enforce and lets through under Warn. */
+function enforcementDescription(profile: SecurityProfile, status: OsSandboxStatus | null): string {
+  const mode = profile.enforcement;
+  if (mode === "off") return "Nothing is checked, whatever is chosen above.";
+  if (mode === "enforce" && profile.networkMode === "allowlist") return "A list of allowed sites cannot be enforced, so a chat with these limits does not start.";
+  if (status && !status.available && profileRequiresOsSandbox(profile)) return mode === "enforce"
+    ? "This computer cannot keep these limits, so a chat that needs them does not start."
+    : "This computer cannot keep these limits, so chats run without them.";
+  if (!status) return mode === "enforce" ? "Chats are held to the limits where this computer can keep them." : "Chats are held to the limits where this computer can keep them. Where it cannot, work goes on.";
+  // Under Warn the system keeps the same limits; only limits it cannot keep let work go on.
+  return mode === "enforce" ? "Chats cannot cross the folder and internet limits." : "Chats are held to the same limits, but where one cannot be kept, work goes on anyway.";
 }
 
 function runtimeDescription(status: OsSandboxStatus): string {
@@ -726,9 +740,9 @@ export function SecuritySandboxSettings() {
       <div className={SETTINGS_CARD_CONTAINER_CLASS}>
         <RegisteredSetting setting="securitySandbox.enforcement">
           <SettingsCardRow wrap label="How strictly"
-            description={effectiveEnforcement === "enforce" ? "What crosses a limit is stopped." : effectiveEnforcement === "warn" ? "What crosses a limit goes through, and you are told." : "Nothing is checked, whatever is chosen above."}
+            description={enforcementDescription({ ...activeProfile, enforcement: effectiveEnforcement }, status)}
             control={<Segmented
-              aria-label="Enforcement mode"
+              aria-label="How strictly"
               value={effectiveEnforcement}
               disabled={busy}
               options={ENFORCEMENT_OPTIONS}
@@ -755,7 +769,7 @@ export function SecuritySandboxSettings() {
                     : "TerminalX uses the limits built into your system."}
                 </p>
               </div>
-              <Button size="sm" variant="outline" busy={verifying} disabled={statusLoading} onClick={() => void handleVerifyRuntime()}>Check it works</Button>
+              <Button size="sm" variant="outline" busy={verifying} disabled={statusLoading} onClick={() => void handleVerifyRuntime()}>Check again</Button>
             </div>
           {preview && (
             <div
@@ -764,7 +778,7 @@ export function SecuritySandboxSettings() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
-                  {preview.sandboxApplied ? `A test command ran inside ${preview.backend}` : "A test command ran without limits"}
+                  {preview.sandboxApplied ? `A command would run inside ${preview.backend}` : preview.blockedReason ? "A command would not start" : "A command would run without limits"}
                 </span>
                 <button
                   type="button"
@@ -939,7 +953,7 @@ export function SecuritySandboxSettings() {
 
                 {activeProfile.networkMode === "deny" ? (
                   <p className="text-xs text-muted-foreground">
-                    Agents have no internet at all.
+                    Chats have no internet at all, where this computer can keep the limits.
                   </p>
                 ) : (
                   <div className="flex flex-col gap-2">

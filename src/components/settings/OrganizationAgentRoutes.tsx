@@ -167,7 +167,7 @@ export function OrganizationAgentRoutes({
       </p>
 
       {loading && !data ? (
-        <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your model access…
         </p>
       ) : (

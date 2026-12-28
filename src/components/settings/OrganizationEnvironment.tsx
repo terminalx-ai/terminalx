@@ -454,7 +454,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
       <div className="flex flex-col gap-3" data-testid="organization-environment">
         {providerPicker}
         {loading ? (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the environment…
           </div>
         ) : error ? (
@@ -604,7 +604,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                             {log.error ? (
                               <p className="text-destructive">{log.error}</p>
                             ) : log.entries === null ? (
-                              <p className="text-muted-foreground">Loading the log…</p>
+                              <p className="tx-late text-muted-foreground">Loading the log…</p>
                             ) : log.entries.length ? (
                               <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-well px-2 py-1 font-mono">
                                 {log.entries.map((entry) => `[${entry.phase}] ${entry.content}`).join("\n")}

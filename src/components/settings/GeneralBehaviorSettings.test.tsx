@@ -189,8 +189,12 @@ describe("PRO-147 General behavior settings", () => {
     const { playSound } = await import("@/lib/notify");
     const { getPrefs } = await import("@/lib/prefs");
 
+    const off = render(<CompletionSoundControl disabled />);
+    expect((screen.getByRole("combobox", { name: "Which sound" }) as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /Test/ }) as HTMLButtonElement).disabled).toBe(true);
+    off.unmount();
     render(<CompletionSoundControl />);
-    const select = screen.getByLabelText("Completion sound") as HTMLSelectElement;
+    const select = screen.getByLabelText("Which sound") as HTMLSelectElement;
     const testButton = screen.getByRole("button", { name: /Test/i });
 
     // Select Raccoon chirp (3 notes) and press Test.

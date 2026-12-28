@@ -19,7 +19,7 @@ export function ModelPickerEmpty({ agent, signIn, other, loading, retrying, onRe
 }) {
   if (loading || retrying) {
     return (
-      <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground" role="status" data-testid="model-picker-loading">
+      <div className="tx-late flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground" role="status" data-testid="model-picker-loading">
         <ProcessingMark tone="current" decorative className="size-3.5" />
         Loading {agent} models…
       </div>

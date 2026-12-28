@@ -702,7 +702,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           Cannot preview {entry.name}. {cloud ? "It is binary or not UTF-8 text." : attachment ? `It is not text. Use Download to save a copy, or ${revealInFileManager} from the More menu.` : `This binary format is unsupported. Use ${revealInFileManager} to open it externally.`}
         </div>
       )}
-      {status === "loading" && <div className="p-4 text-sm text-muted-foreground">Loading…</div>}
+      {status === "loading" && <div className="tx-late p-4 text-sm text-muted-foreground">Loading…</div>}
       {status === "offline" && (
         <div className="p-4 text-sm text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
       )}

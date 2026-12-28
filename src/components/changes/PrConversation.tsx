@@ -212,7 +212,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
   const canRequest = editable && open;
   return <div className="flex min-w-0 flex-col gap-4 text-xs" aria-label={`Conversation for PR #${pr.number}`} aria-busy={loading || working}>
     {alerts}
-    {!data && !error && !access.error && <p className="text-faint">Loading conversation…</p>}
+    {!data && !error && !access.error && <p className="tx-late text-faint">Loading conversation…</p>}
     {data && <section aria-label="Review">
       <SectionHead title="Review"
         summary={[approved && `${approved} approved`, changes && `${changes} changes requested`, waiting && `${waiting} waiting`, data.unresolvedThreads && `${data.unresolvedThreads} unresolved`].filter(Boolean).join(" · ")}

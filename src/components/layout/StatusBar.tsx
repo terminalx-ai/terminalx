@@ -3,7 +3,7 @@ import { thisComputer } from "@/lib/platform";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { BarChart3, ChevronRight, Cpu, History, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
+import { BarChart3, Bot, ChevronRight, Cpu, History, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AgentMark, agentName } from "@/components/AgentMark";
@@ -184,6 +184,10 @@ function groupProcesses(processes: ProcSample[]): ResourceGroup[] {
   return [...projects.values()];
 }
 
+/** In a sidebar too narrow for the word, the count keeps its place behind a glyph. */
+const FOOTER_WORD = "@max-[250px]/sidebar-footer:hidden";
+const FOOTER_GLYPH = "hidden size-3.5 shrink-0 @max-[250px]/sidebar-footer:block";
+
 function ResourceCluster({ narrow }: { narrow: boolean }) {
   const { settings, resources, resourcesAvailable, resourceGeneration, resourceSample, resourcesRefreshing } = useStatus();
   const [open, setOpen] = useState(false);
@@ -201,7 +205,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
   if (!resourcesAvailable) return (
     <button type="button" aria-label="Resources unavailable" onClick={() => void refreshResourceSample()}
       disabled={resourcesRefreshing} className="h-[19px] rounded-sm px-1.5 text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
-      Resources unavailable
+      {narrow ? <><span className={FOOTER_WORD}>Resources unavailable</span><Cpu aria-hidden className={FOOTER_GLYPH} /></> : "Resources unavailable"}
     </button>
   );
 
@@ -253,8 +257,10 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
             type="button"
             className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             aria-label={`${resources.agentCount} live agents using ${formatBytes(resources.rssBytes)}`}
+            title={narrow ? `${resources.agentCount} ${resources.agentCount === 1 ? "agent" : "agents"} using ${formatBytes(resources.rssBytes)}` : undefined}
           >
-            <span className="tabular-nums">{resources.agentCount} {resources.agentCount === 1 ? "agent" : "agents"}</span>
+            {narrow && <Bot aria-hidden className={FOOTER_GLYPH} />}
+            <span className="tabular-nums">{resources.agentCount}{narrow ? <span className={FOOTER_WORD}> {resources.agentCount === 1 ? "agent" : "agents"}</span> : ` ${resources.agentCount === 1 ? "agent" : "agents"}`}</span>
             {resources.orphanCount > 0 ? <span className="text-warning tabular-nums">({resources.orphanCount})</span> : null}
             {!narrow ? <span className={cn("tabular-nums", pressureClass)}>· {formatBytes(resources.rssBytes)}</span> : null}
           </button>
@@ -697,7 +703,7 @@ export function SidebarStatus({ onOpenAgentSettings, onOpenUsageDetails }: { onO
   return (
     <>
       {settings.visible && settings.usage && <SidebarUsageButton onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} />}
-      {settings.visible && settings.resources && (resources.agentCount > 0 || resources.orphanCount > 0) && <span className="flex shrink-0 text-xs @max-[250px]/sidebar-footer:hidden"><ResourceCluster narrow /></span>}
+      {settings.visible && settings.resources && (resources.agentCount > 0 || resources.orphanCount > 0) && <span className="flex shrink-0 text-xs"><ResourceCluster narrow /></span>}
       <RuntimeStatus tier="icon" />
       {settings.visible && keepAwake.holding && (
         <WithTooltip label={keepAwake.reasons.length ? `Keeping awake: ${keepAwake.reasons.join("; ")}` : `Keeping ${thisComputer} awake`} side="top">

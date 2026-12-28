@@ -1466,6 +1466,48 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     stopSpy.mockRestore();
   });
 
+  it("shows and changes every day a weekly automation runs on", async () => {
+    render(<AutomationsView />);
+    const said = screen.getByRole("textbox", { name: "What should run by itself, and when?" });
+    fireEvent.change(said, { target: { value: "On Mondays and Thursdays at 9 look at the build" } });
+    fireEvent.keyDown(said, { key: "Enter" });
+    await screen.findByTestId("automation-editor-canvas");
+    const days = within(screen.getByRole("group", { name: "Days" }));
+    const chosen = () => days.getAllByRole("button").filter((day) => day.getAttribute("aria-pressed") === "true").map((day) => day.getAttribute("aria-label"));
+    expect(chosen()).toEqual(["Monday", "Thursday"]);
+    fireEvent.click(days.getByRole("button", { name: "Tuesday" }));
+    fireEvent.click(days.getByRole("button", { name: "Monday" }));
+    expect(chosen()).toEqual(["Tuesday", "Thursday"]);
+    // The last day stays: a week without one would never run.
+    fireEvent.click(days.getByRole("button", { name: "Tuesday" }));
+    fireEvent.click(days.getByRole("button", { name: "Thursday" }));
+    expect(chosen()).toEqual(["Thursday"]);
+  });
+
+  it("speaks only of what it has counted on an organization's page", () => {
+    automationStore.automations = [{ ...automation("automation-1", "Healthy nightly"), lastOutcome: "completed" }];
+    render(<AutomationsView organizationId="org-1" />);
+    expect(screen.queryByText(/Nothing went wrong last time/)).toBeNull();
+    expect(screen.getByText(/and paired machines: 1 runs by itself\./)).toBeTruthy();
+  });
+
+  it("offers Stop on every run that still goes on, not only the newest", async () => {
+    const stopSpy = vi.spyOn(agent, "stop").mockResolvedValue(undefined);
+    automationStore.runs = {
+      "automation-1": [
+        run({ runId: "run-3", runNumber: 3, status: "running", endedAt: null, sessionId: "session-3", tabId: "tab-3", finalMessage: null }),
+        run({ runId: "run-2", runNumber: 2, status: "running", endedAt: null, sessionId: "session-2", tabId: "tab-2", finalMessage: null }),
+        run({ runId: "run-1", runNumber: 1, status: "completed", sessionId: "session-1", tabId: "tab-1" }),
+      ],
+    };
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Stop run 2" }));
+    await waitFor(() => expect(stopSpy).toHaveBeenCalledWith("session-2", "tab-2"));
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Stop run 1" })).toBeNull();
+    stopSpy.mockRestore();
+  });
+
   it("creates and edits an automation using the Every N min / hrs interval preset emitting valid 5-field cron", async () => {
     render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: "New automation" }));

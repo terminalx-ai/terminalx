@@ -327,7 +327,7 @@ export function CloudSyncConflictView({
 
                 <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-md border border-hairline bg-well/30" data-testid="conflict-diff-pane">
                   {loading && !activePreview ? (
-                    <div className="flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
+                    <div className="tx-late flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
                       <ProcessingMark tone="current" decorative className="size-3.5" /> Loading diff…
                     </div>
                   ) : activePreview?.local.binary || activePreview?.cloud.binary ? (

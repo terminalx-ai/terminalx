@@ -580,7 +580,7 @@ export function BrowserConsoleDrawer({
             )}
 
             {snapshotLoading && !snapshot ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">Loading page snapshot…</div>
+              <div className="tx-late py-4 text-center text-xs text-muted-foreground">Loading page snapshot…</div>
             ) : snapshot ? (
               <div className="space-y-3">
                 <div>

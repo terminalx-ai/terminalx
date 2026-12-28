@@ -442,7 +442,7 @@ export function NotesPanel({ collabKey, client, tabId, onClose }: { collabKey: s
         </Button>
       </div>
       <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2 text-xs">
-        {!tabNotes?.loaded && !tabNotes?.notes.length && !loadError && <li className="text-muted-foreground">Loading notes…</li>}
+        {!tabNotes?.loaded && !tabNotes?.notes.length && !loadError && <li className="tx-late text-muted-foreground">Loading notes…</li>}
         {loadError && (
           <li>
             <InlineError retry={{ label: "Retry", onAction: () => void fetchNotes() }}>

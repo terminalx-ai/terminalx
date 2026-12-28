@@ -150,7 +150,7 @@ export function AccountTab() {
   if (!account.ready) {
     return (
       <div className="flex flex-col gap-6">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+        <div className="tx-late flex items-center gap-2 text-sm text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-4" /> Loading account…
         </div>
         <section aria-label="Privacy">

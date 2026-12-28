@@ -276,7 +276,7 @@ function BuildPanel({
           {canManage && (shown === null ? (
             detailError
               ? <Notice tone="failed" className="mt-3">{detailError}</Notice>
-              : <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…</p>
+              : <p className="tx-late mt-3 flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…</p>
           ) : lines.length ? (
             <div className="relative mt-3">
               <pre ref={log} className="max-h-[260px] overflow-auto rounded-xl bg-well py-3 ps-4 pe-12 font-mono text-xs leading-[18px] whitespace-pre-wrap break-words scrollbar-thin">
@@ -394,7 +394,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
       </div>
       {!view ? (
         loading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the shared variables…
           </p>
         ) : (
@@ -764,7 +764,7 @@ export function EnvironmentStep(props: StepProps) {
   let actions: ReactNode;
   if (provider === undefined || (provider && !status && loading)) {
     body = (
-      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+      <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading the environment…
       </p>
     );

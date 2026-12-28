@@ -267,7 +267,7 @@ export function CheckLogView({ pr, check, source, onClose }: { pr: Pick<PullRequ
     {notice && <p role="status" className="px-2 text-xs text-faint">{notice}</p>}
     {copyError && <p role="alert" className="px-2 py-1 text-xs text-destructive">{copyError}</p>}
     {error && <div role="alert" className="px-2 py-1 text-xs text-destructive">{error}<Button size="sm" variant="ghost" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>}
-    {running ? <p className="p-2 text-xs text-faint">Check is running. Logs will be available when it finishes.</p> : !log && !error ? <p role="status" className="p-2 text-xs text-faint">Loading check log…</p> : log && <>
+    {running ? <p className="p-2 text-xs text-faint">Check is running. Logs will be available when it finishes.</p> : !log && !error ? <p role="status" className="tx-late p-2 text-xs text-faint">Loading check log…</p> : log && <>
       {log.truncated && <p className="px-2 py-1 text-xs text-faint">Showing the last 256 KiB. Open on GitHub for the full log.</p>}
       {log.text ? <AnsiLog text={log.text} /> : <p className="p-2 text-xs text-faint">No log output is available for this check. Open on GitHub for details.</p>}
     </>}
@@ -340,7 +340,7 @@ export function ReviewThreadList({ workspace, view }: { workspace: string; view:
       </span>
     </div>
     {/* Said quietly, like an unreachable GitHub: the checks' own alerts and notices stay the ones read out. */}
-    {view.loading && !view.snapshot && <p className="text-xs text-faint">Loading review threads…</p>}
+    {view.loading && !view.snapshot && <p className="tx-late text-xs text-faint">Loading review threads…</p>}
     {view.error && <p data-testid="review-threads-error" className="break-words text-xs text-destructive">Could not refresh review threads: {view.error}</p>}
     {threads.length > 0 && <ul className="flex min-w-0 flex-col" aria-label="Threads">
       {threads.map((thread) => <li key={thread.id} className="min-w-0">

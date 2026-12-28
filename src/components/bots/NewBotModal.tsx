@@ -110,6 +110,8 @@ export function NewBotModal({
   const [linkedProjectPath, setLinkedProjectPath] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [templateReads, setTemplateReads] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [moveStep, setMoveStep] = useState<MoveStep | null>(null);
@@ -136,16 +138,19 @@ export function NewBotModal({
       return;
     }
     let live = true;
+    setTemplatesError(null);
     loadBotTemplates().then(
       (list) => {
         if (live) setTemplates(list);
       },
-      () => {},
+      (cause) => {
+        if (live) setTemplatesError(errorMessage(cause));
+      },
     );
     return () => {
       live = false;
     };
-  }, [open, botStore.templates]);
+  }, [open, botStore.templates, templateReads]);
 
   // Reset form state only when the modal transitions open (or initialRoleId changes while open),
   // never wiping user input when templates finish loading asynchronously.
@@ -430,6 +435,11 @@ export function NewBotModal({
                     <span className="min-w-0 truncate">{roleFrom === "suggested" ? "Sounds like a " : "Role: "}<span className="font-medium text-foreground">{role.title}</span></span>
                     <Button variant="ghost" size="icon-xs" disabled={busy} aria-label="Take the role off" onClick={() => resetToBlankBot()}><X /></Button>
                   </span>
+                ) : templatesError && !templates ? (
+                  <p role="alert" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-xs text-destructive" data-testid="new-bot-roles-error">
+                    <span className="min-w-0 break-words">The roles could not be read: {templatesError.replace(/[.\s]+$/, "")}. You can still say what it should do.</span>
+                    <Button variant="ghost" size="xs" disabled={busy} onClick={() => setTemplateReads((count) => count + 1)}>Try again</Button>
+                  </p>
                 ) : (
                   <>
                     <span className="me-0.5 text-xs text-muted-foreground">Or start from</span>
@@ -438,7 +448,7 @@ export function NewBotModal({
                     ))}
                   </>
                 )}
-                <Button variant="ghost" size="xs" disabled={busy} onClick={() => { setOpenMenu(null); setTemplatesOpen(true); }} data-testid="new-bot-template-trigger">{role ? "Change role" : "All roles"}</Button>
+                {(templates || !templatesError) && <Button variant="ghost" size="xs" disabled={busy} onClick={() => { setOpenMenu(null); setTemplatesOpen(true); }} data-testid="new-bot-template-trigger">{role ? "Change role" : "All roles"}</Button>}
               </div>
             </div>
 

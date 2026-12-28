@@ -708,7 +708,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "securitySandbox.runtime", section: "securitySandbox", title: "What this computer can enforce",
-    description: "Whether your system can hold agents to these limits, and a check that it does.",
+    description: "Whether your system can hold chats to these limits, and how a command would run.",
     searchTerms: ["os sandbox runtime", "security", "sandbox", "seatbelt", "bwrap", "seccomp", "runtime", "kernel", "sandbox-exec"], scope: "user",
     storage: { kind: "system", location: "Host OS sandbox backend" }, layout: "content", hideDescription: true,
   }),
@@ -720,7 +720,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "securitySandbox.enforcement", section: "securitySandbox", title: "How strictly",
-    description: "Off, warn when a limit is crossed, or stop it.",
+    description: "Off, let work go on where a limit cannot be kept, or do not start it.",
     searchTerms: ["sandbox enforcement", "security", "sandbox", "enforcement", "off", "warn", "enforce", "policy"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.enforcementOverride" }, layout: "content", hideDescription: true,
   }),

@@ -180,7 +180,7 @@ export const PROVIDER_NOT_OFFERED = "cloud_provider_not_offered_for_create";
 export const SERVER_CREATION_DISABLED = "cloud_provider_creation_disabled";
 
 /** Where an organization's compute provider is connected, paused and allowed. */
-const COMPUTE_PLACE = "Settings → Organizations, under Cloud compute";
+const COMPUTE_PLACE = "Settings → Organizations → Compute";
 
 /** "Boat is connected, but new machines are paused for this organization." The detail lists the providers' names. */
 export function creationPausedText(detail: string | null): string {

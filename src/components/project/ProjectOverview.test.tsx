@@ -52,10 +52,25 @@ describe("a project's page", () => {
     expect(branches.getByText("↑3 ↓2")).toBeTruthy();
     expect(branches.getByRole("button", { name: "New session on feat/login" })).toBeTruthy();
     await unfold(/^Last 30 days/);
-    expect(screen.getByRole("button", { name: /^Last 30 days/ }).textContent).toContain("91 commits, 12 pull requests merged");
+    expect(screen.getByRole("button", { name: /^Last 30 days/ }).textContent).toContain("91 commits on all branches, 12 pull requests merged");
     expect(screen.getByText("59 commits")).toBeTruthy();
     expect(screen.getByLabelText("4 commits in the last two weeks")).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "Latest commits" })).getByText("abc1234")).toBeTruthy();
+  });
+
+  it("says that a session did not start, not that the project could not be read", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "add_project") throw new Error("The folder is not there any more.");
+      return base(command, args);
+    });
+    // Its page can outlive its place in the sidebar; a session there adds it again first.
+    render(<TooltipProvider><ProjectOverview path="/repos/gone" /></TooltipProvider>);
+    await unfold(/^Branches/);
+    fireEvent.click(await screen.findByRole("button", { name: "New session on feat/login" }));
+    expect(await screen.findByText("The session could not be started")).toBeTruthy();
+    expect(screen.getByText(/not there any more/)).toBeTruthy();
+    expect(screen.queryByText("This project could not be read")).toBeNull();
   });
 
   it("has one main action, its settings one press away, and the other ways in its menu", async () => {

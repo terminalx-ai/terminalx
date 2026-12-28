@@ -2041,7 +2041,7 @@ export function AddBotAppsModal({
                   <div className="rounded-xl p-3.5 hairline">
                     <p className="text-xs font-medium text-foreground">{item.name} channel</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Connect {item.name} from the bot&apos;s Connectors sidebar or Settings → Bots.
+                      Connect {item.name} from the bot&apos;s Apps tab or Settings → Bots.
                     </p>
                   </div>
                 )}

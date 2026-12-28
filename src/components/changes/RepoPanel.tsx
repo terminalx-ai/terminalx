@@ -339,7 +339,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
             <div role="alert" className="mx-1.5 my-2 text-xs text-destructive">Couldn’t read the history. {historyError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
           )}
           {commits === null ? (
-            <div role="status" className="flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
+            <div role="status" className="tx-late flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
           ) : commits.length === 0 && !historyError ? (
             <div className="px-2 py-4 text-xs text-muted-foreground">No commits yet.</div>
           ) : null}

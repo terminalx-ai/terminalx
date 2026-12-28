@@ -314,7 +314,7 @@ export function AboutUpdatesSection({
           setting="about.updates"
           control={
             <Segmented
-              aria-label="Update channel"
+              aria-label="Version you get"
               value={prefs.updateChannel}
               onChange={(v) => handleChannelChange(v, { allowDowngradeWithReset: false })}
               options={[

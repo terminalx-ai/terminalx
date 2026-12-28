@@ -476,7 +476,7 @@ function OrgProjects({
 function OrgLoadState({ orgId, name, error }: { orgId: string; name: string; error: string | null }) {
   if (!error) {
     return (
-      <div role="status" className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint" data-testid="cloud-org-loading">
+      <div role="status" className="tx-late flex items-center gap-1.5 px-2 py-1 text-xs text-faint" data-testid="cloud-org-loading">
         <ProcessingMark tone="current" decorative className="size-3" />
         Loading cloud projects…
       </div>

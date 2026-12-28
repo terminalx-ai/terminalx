@@ -218,6 +218,16 @@ describe("StatsUsageView", () => {
     expect(await screen.findByText(/Activity history could not be loaded/)).toBeTruthy();
     expect(screen.getByText("7")).toBeTruthy();
   });
+  it("does not speak of an earlier read when the first one failed", async () => {
+    const failed = saved({ snapshot: null, error: "The disk is full" });
+    vi.mocked(api.statsUsageSnapshot).mockResolvedValue(failed);
+    vi.mocked(api.statsUsageRefresh).mockResolvedValue(failed);
+    render(<StatsUsageView />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not read local usage: The disk is full.");
+    expect(alert.textContent).not.toContain("stays below");
+  });
+
   it("shows one read failure, stale saved counters, independent usage and retry recovery", async () => {
     const notice = "Activity history unavailable: The background runtime is not attached.";
     const conflict = saved({ activityError: notice, activity: snapshot.app });

@@ -1300,6 +1300,13 @@ describe("the archive (#718)", () => {
   });
 });
 
+it.each([[0, true], [1, false]] as const)("offers Select sessions only while there is one to select (%s)", async (count, off) => {
+  await boot(count ? [session("here", "/repos/web", "2026-11-05T00:00:00Z")] : []);
+  mount();
+  fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
+  expect((await screen.findByTestId("view-select-sessions")).hasAttribute("data-disabled")).toBe(off);
+});
+
 describe("sidebar footer icon row", () => {
   it.each(["simple", "list"] as const)("renders Settings as an icon-only button without an inline shortcut hint and no usage button in the %s layout's footer", async (sidebarLayout) => {
     const { isMac } = await import("@/lib/platform");
@@ -1351,6 +1358,15 @@ describe("sidebar footer icon row", () => {
     mount({ showAccountFooter: true });
     expect(screen.queryByTestId("sidebar-footer")).toBeNull();
     expect(within(screen.getByTestId("sidebar-account-row")).getByRole("button", { name: "Settings" })).toBeTruthy();
+  });
+
+  it.each([[false, "sidebar-footer"], [true, "sidebar-account-row"]] as const)("shows usage and resources in the footer with the account row %s", async (showAccountFooter, row) => {
+    const { SidebarFooter } = await import("./SessionSidebar");
+    await boot([]);
+    render(<TooltipProvider><SidebarFooter showAccountFooter={showAccountFooter} onOpenAccount={() => {}} onOpenSettings={() => {}} status={<button type="button">Usage</button>} /></TooltipProvider>);
+    const status = within(screen.getByTestId(row)).getByRole("button", { name: "Usage" });
+    // What tightens in a narrow sidebar measures itself against this container.
+    expect(status.closest('[class*="@container/sidebar-footer"]')).not.toBeNull();
   });
 });
 
@@ -2278,7 +2294,9 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     await act(async () => botStore.bootBots());
     mount();
 
-    // Nothing to list, so nothing is drawn: the first bot is offered on the Bots page and in ⌘K.
+    const section = screen.getByTestId("bots-sidebar-section");
+    expect(within(section).getByTestId("bots-sidebar-empty-hire").textContent).toBe("New bot");
+    fireEvent.click(within(section).getByTestId("bots-sidebar-skip"));
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
     botsSidebar.resetBotsSidebarSkipForTests();
   });

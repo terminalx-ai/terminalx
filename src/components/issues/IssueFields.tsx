@@ -392,7 +392,7 @@ export function LabelChooser({
       </div>
       <div ref={listRef} role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1">
         {!labels && !error && (
-          <div className="flex items-center gap-1.5 px-2 py-2 text-xs text-faint">
+          <div className="tx-late flex items-center gap-1.5 px-2 py-2 text-xs text-faint">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading labels…
           </div>
         )}

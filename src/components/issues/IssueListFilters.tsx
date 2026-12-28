@@ -198,7 +198,7 @@ function useFilterChoices(projectPath: string | null, provider: IssueListProvide
 
 function ChoicesStatus({ choices, what }: { choices: FilterChoices; what: string }) {
   if (choices.error) return <div role="alert" className="px-3 py-2 text-xs text-destructive">{choices.error}</div>;
-  if (choices.loading) return <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading {what}…</div>;
+  if (choices.loading) return <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading {what}…</div>;
   return null;
 }
 

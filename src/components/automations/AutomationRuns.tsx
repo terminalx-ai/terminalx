@@ -108,13 +108,16 @@ export function LastRun({ run, nowMs, onRunAgain, busy = false }: { run: Automat
 }
 
 /** Every run before the last one. Each opens in place. */
-export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, filter, onFilter }: {
+export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, filter, onFilter, stoppingRunId = null, onStop }: {
   runs: AutomationRun[];
   nowMs: number;
   expandedRun: string | null;
   onExpandedRunChange: (id: string | null) => void;
   filter: RunFilter;
   onFilter: (filter: RunFilter) => void;
+  stoppingRunId?: string | null;
+  /** Ends a run that still goes on; absent where the runs belong to another computer. */
+  onStop?: (run: AutomationRun) => void;
 }) {
   const [all, setAll] = useState(false);
   if (runs.length === 0) return null;
@@ -140,7 +143,7 @@ export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, fil
       ) : (
         <Rows label="Earlier runs">
           {shown.map((run) => (
-            <EarlierRun key={run.runId} run={run} nowMs={nowMs} open={expandedRun === run.runId} onToggle={() => onExpandedRunChange(expandedRun === run.runId ? null : run.runId)} />
+            <EarlierRun key={run.runId} run={run} nowMs={nowMs} open={expandedRun === run.runId} onToggle={() => onExpandedRunChange(expandedRun === run.runId ? null : run.runId)} stopping={stoppingRunId === run.runId} onStop={onStop && isLive(run.status) && run.sessionId ? () => onStop(run) : undefined} />
           ))}
         </Rows>
       )}
@@ -149,7 +152,7 @@ export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, fil
   );
 }
 
-function EarlierRun({ run, nowMs, open, onToggle }: { run: AutomationRun; nowMs: number; open: boolean; onToggle: () => void }) {
+function EarlierRun({ run, nowMs, open, onToggle, stopping, onStop }: { run: AutomationRun; nowMs: number; open: boolean; onToggle: () => void; stopping: boolean; onStop?: () => void }) {
   const { title, archived, waiting } = useRunSession(run);
   const { when, took } = timing(run, nowMs);
   const repeated = Date.parse(run.lastRepeatAt ?? run.endedAt ?? "");
@@ -169,6 +172,8 @@ function EarlierRun({ run, nowMs, open, onToggle }: { run: AutomationRun; nowMs:
       note={facts || undefined}
       state={<RunState run={run} waiting={waiting} />}
       meta={<span title={took ? `Took ${took}` : undefined}>{when}</span>}
+      actions={onStop && <Button variant="secondary" size="xs" busy={stopping} aria-label={`Stop run ${run.runNumber}`} onClick={onStop}>Stop</Button>}
+      keepActions={!!onStop}
     >
       <FoldBody open={open} lazy className="pb-1">
         <div className="mb-3 flex flex-wrap items-center gap-1.5">

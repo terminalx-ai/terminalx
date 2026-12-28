@@ -1992,7 +1992,7 @@ export function BotDetailSettings({
         {error && <p role="alert" className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</p>}
 
         {memoryLoading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark size={14} tone="current" decorative /> Loading standing instructions…
           </p>
         ) : (
@@ -2070,7 +2070,7 @@ export function BotDetailSettings({
         </div>
 
         {memoryLoading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark size={14} tone="current" decorative /> Loading memory…
           </p>
         ) : botLines.length === 0 ? (

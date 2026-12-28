@@ -55,10 +55,20 @@ export interface McpImportSource { files: McpImportFile[]; new: string[] }
 export interface McpImportScan { claudeCode: McpImportSource; codex: McpImportSource }
 export interface McpImported { added: string[]; skipped: [string, string][]; listing: McpListing }
 
+const listeners = new Set<(listing: McpListing) => void>();
+
+/** Hears the list after every change made in this window, so two places that show it never differ. */
+export function onMcpListing(listener: (listing: McpListing) => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /** A change to the servers: the composer's cached MCP status is stale once it lands. */
-function changed<T>(request: Promise<T>): Promise<T> {
+function changed<T extends McpListing | McpImported>(request: Promise<T>): Promise<T> {
   return request.then((value) => {
     invalidateMcpStatus();
+    const listing = value && ("listing" in value ? value.listing : value);
+    if (listing) for (const listener of [...listeners]) listener(listing as McpListing);
     return value;
   });
 }

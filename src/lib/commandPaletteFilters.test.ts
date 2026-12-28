@@ -71,6 +71,10 @@ describe("command palette session filter chips (PRO-197)", () => {
     expect(sessionStatusBucket({ id: "uncommitted" })).toBe("idle");
     expect(sessionStatusBucket({ id: "no_changes" })).toBe("idle");
     expect(sessionStatusBucket({ id: "needs_permission" }, true)).toBe("archived");
+    // Overview's rule decides who needs the reader; a pull request in trouble is still one in review.
+    expect(sessionStatusBucket({ id: "working" }, false, true)).toBe("needs");
+    expect(sessionStatusBucket({ id: "checks_failing" }, false, false)).toBe("review");
+    expect(sessionStatusBucket({ id: "needs_attention" }, false, false)).toBe("idle");
   });
 
   it("evaluates built-in and saved filter chips accurately", () => {

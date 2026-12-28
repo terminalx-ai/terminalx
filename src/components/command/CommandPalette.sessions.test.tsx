@@ -35,6 +35,9 @@ vi.mock("@/lib/account", () => ({
   refreshAccount: vi.fn(),
 }));
 
+const pipelines = vi.hoisted(() => ({ map: new Map<string, unknown>() }));
+vi.mock("@/lib/issuePipeline", async (original) => ({ ...await original<typeof import("@/lib/issuePipeline")>(), useSessionPipelines: () => pipelines.map }));
+
 const { CommandPalette } = await import("./CommandPalette");
 const store = await import("@/lib/sessions");
 
@@ -169,6 +172,20 @@ describe("PRO-197: command palette tabs, richer session rows, tab results, chips
     const workingRow = document.getElementById("session:s-working")!;
     expect(within(workingRow).getByTestId("status-working")).toBeTruthy();
     expect(within(workingRow).queryByLabelText("Unread")).toBeNull();
+  });
+
+  it("counts a session that waits because of its run under Needs you, as Overview does", async () => {
+    pipelines.map = new Map([["s-working", { group: "needs" }]]);
+    try {
+      openPalette();
+      fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
+      const chip = within(screen.getByRole("toolbar", { name: "Session filters" })).getByRole("button", { name: /Needs you/ });
+      expect(chip.textContent).toContain("· 2");
+      fireEvent.click(chip);
+      expect(document.getElementById("session:s-working")).toBeTruthy();
+      expect(document.getElementById("session:s-review")).toBeNull();
+      fireEvent.click(within(screen.getByRole("toolbar", { name: "Session filters" })).getByRole("button", { name: /^All/ }));
+    } finally { pipelines.map = new Map(); }
   });
 
   it("groups Sessions tab by status with nested tab rows and filter chips remembered per account", async () => {

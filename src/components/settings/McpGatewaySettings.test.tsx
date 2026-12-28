@@ -277,7 +277,7 @@ describe("McpGatewaySettings", () => {
     currentView = makeView({ enabled: true });
     render(<McpGatewaySettings />);
     openFolds();
-    const serverInput = await screen.findByLabelText("Gateway server name");
+    const serverInput = await screen.findByLabelText("Name agents see");
     fireEvent.change(serverInput, { target: { value: "terminalx" } });
     expect(screen.getByText(/reserved by TerminalX/i)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);

@@ -217,6 +217,13 @@
  *   - Fill belongs to things you can press (--control). A surface never borrows it.
  *   - The accent is the ink itself. Hue is kept for state: blue works, amber needs you, green is done, red failed.
  */
+/* Said again wherever a theme starts, so a part drawn in another theme (its card in Settings) gets that theme's ink,
+   not the ink the page itself resolved. A theme with a solid colour of its own sets it below. */
+[data-theme][data-mode] {
+  --primary: var(--ink-strong);
+  --primary-foreground: var(--surface-page);
+}
+
 [data-theme="den"][data-mode="dark"] {
   /* The reader's own status (02.13): In progress amber, In review blue, Done green, Backlog and Canceled grey; each reads at 4.5:1. */
   --status-backlog: #c2c7d0;

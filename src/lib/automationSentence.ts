@@ -43,6 +43,12 @@ function clock(text: string | undefined, part: string | undefined): { hour: numb
   if (match[3]) {
     if (hour < 1 || hour > 12) return null;
     hour = (hour % 12) + (match[3] === "pm" ? 12 : 0);
+  } else if (part?.toLowerCase() === "night" && (hour === 12 || (hour >= 1 && hour < 6))) {
+    // "every night at 2" is after midnight, not two in the afternoon.
+    hour %= 12;
+  } else if (part?.toLowerCase() === "evening" && hour === 12) {
+    // Noon or midnight: only the person can say.
+    return null;
   } else if (part && part.toLowerCase() !== "morning" && hour >= 1 && hour < 12) {
     // "every evening at 6" is six in the evening.
     hour += 12;
@@ -51,6 +57,9 @@ function clock(text: string | undefined, part: string | undefined): { hour: numb
 }
 
 type Timing = AutomationSentence["schedule"];
+
+/** "Friday night at 1" may be Friday's or Saturday's: only the person can say. */
+const nextDay = (part: string | undefined, at: { hour: number } | null) => part?.toLowerCase() === "night" && at !== null && at.hour < 6;
 
 function timingOf(text: string): { schedule: Timing; phrase: string } | null {
   const every = EVERY_N.exec(text);
@@ -67,11 +76,13 @@ function timingOf(text: string): { schedule: Timing; phrase: string } | null {
   const weekdays = ON_WEEKDAYS.exec(text);
   if (weekdays) {
     const at = clock(weekdays[2], weekdays[1]);
+    if (nextDay(weekdays[1], at)) return null;
     return at && { schedule: { kind: "preset", preset: "weekdays", ...at, weekdays: WEEKDAYS }, phrase: weekdays[0] };
   }
   const days = ON_DAYS.exec(text);
   if (days) {
     const at = clock(days[3], days[2]);
+    if (nextDay(days[2], at)) return null;
     const codes = [...days[1]!.toLowerCase().matchAll(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/g)].map((day) => DAY_CODES[day[0] as keyof typeof DAY_CODES]);
     return at && { schedule: { kind: "preset", preset: "weekly", ...at, weekdays: [...new Set(codes)] }, phrase: days[0] };
   }

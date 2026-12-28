@@ -10,6 +10,7 @@ import { DiffStats } from "@/components/changes/FileDiff";
 import { isMac, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { BRANCH_ACTIONS, BRANCH_STATES, type BranchAction } from "@/lib/branchStep";
+import { dismissErrorKey, showError } from "@/lib/errorToasts";
 import { fixChecksLabel, noteBranchStep } from "@/lib/branchStepView";
 import { isFailingCheck } from "@/lib/checks";
 import { currentMergeMethod, noteMerge, type MergeMethod } from "@/lib/mergeMethods";
@@ -272,6 +273,7 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
   const [message, setMessage] = useState("");
   const [body, setBody] = useState("");
   const lock = useRef(false);
+  const errorKey = `branch-step:${session.id}`;
   const alive = useRef(true);
   const activeSource = useRef(source);
   activeSource.current = source;
@@ -293,13 +295,16 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
     setPending(null);
     setError(null);
     setNotice(null);
+    dismissErrorKey(errorKey);
     const agent = isAgentAction(request.action, request.expected);
     setRunning(agent ? "Sending to agent…" : BRANCH_ACTIONS[request.action].progress);
     try {
       if (request.source !== source) throw new Error("The machine reconnected while preparing the action. Refresh and try again.");
       // The branch is read again on the machine; an action prepared on an older state does not run.
       const now = await refresh(true);
-      if (!alive.current || activeSource.current !== source) return;
+      if (!alive.current || activeSource.current !== source) {
+        throw new Error(alive.current ? "The machine reconnected before this could start, so nothing was done." : "Its panel closed before this could start, so nothing was done.");
+      }
       if (!now || !sameBranchState(request.expected, now) || !now.actions.includes(request.action)) {
         throw new Error("The branch changed on the machine while preparing the action. Refresh and try again.");
       }
@@ -355,7 +360,10 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
       if (!agent && alive.current) setNotice(result ?? `${BRANCH_ACTIONS[request.action].label}: done on ${machineName}.`);
     } catch (reason) {
       if (agent) agentRun.cancel();
-      if (alive.current) setError(errorText(source, reason));
+      const said = errorText(source, reason);
+      if (alive.current) setError(said);
+      // Without the button there is no room to read it, and a cloud session's step goes with its panel: said over the app.
+      if (keysOnly || !alive.current) showError(`Couldn't finish “${BRANCH_ACTIONS[request.action].label}” on ${machineName}`, said, { key: errorKey });
     } finally {
       lock.current = false;
       if (alive.current) setRunning(null);
@@ -392,14 +400,17 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
     await run(request, { message: "", body: "" });
   };
 
-  const latest = useRef({ prepare, enabled, pending, snapshot });
-  latest.current = { prepare, enabled, pending, snapshot };
+  const latest = useRef({ prepare, enabled, pending, snapshot, unread: null as (() => void) | null });
+  latest.current = { prepare, enabled, pending, snapshot, unread: null as (() => void) | null };
+  // Without the button a key would do nothing and say nothing while the branch cannot be read.
+  if (keysOnly && readError) latest.current.unread = () => showError(`Couldn't read the branch on ${machineName}`, readError, { key: errorKey });
   // Stable registrations keep shortcut precedence unchanged as status updates (as BranchGitButton's).
   const shortcuts = useMemo(() => {
     const handler = (action: BranchAction) => (event: KeyboardEvent) => {
       if (!isMac && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "c" && event.target instanceof Element && event.target.closest(".xterm, .terminal-host")) return false;
       const now = latest.current;
       const actual = action === "commitPush" && now.snapshot?.state === "ahead" ? "push" : action;
+      if (now.unread && !document.querySelector('[role="dialog"], [role="alertdialog"]')) { now.unread(); return; }
       if (lock.current || now.pending || !now.enabled(actual) || document.querySelector('[role="dialog"], [role="alertdialog"]')) return false;
       void now.prepare(actual);
     };
@@ -428,7 +439,9 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
   const failure = error ?? readError;
   const hasGitFeedback = !!(failure || running || pending);
   const showGitStep = !!snapshot && (snapshot.state !== "merged" || hasGitFeedback);
-  if (keysOnly ? !pending : !showGitStep && !workspace && !hasGitFeedback) return null;
+  // Without the button, what a key's action does shows on its own line; one that failed is an error over the app.
+  const keyLine = !error && (notice ?? running) && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={notice ?? running ?? undefined}>{notice ?? running}</span>;
+  if (keysOnly ? !pending && !keyLine : !showGitStep && !workspace && !hasGitFeedback) return null;
   const where = `Runs on ${machineName} with its Git sign-in.`;
   const tooltip = snapshot
     ? `${state?.detail}. Base: ${snapshot.base}. ${where}${snapshot.state === "behind" ? (snapshot.pullNeedsAgent ? (snapshot.behindUpstream ? " The agent preserves uncommitted work while pulling." : " The agent merges the latest base into this branch.") : " Pull fast-forwards from the upstream branch.") : ""}${canWrite ? "" : " You may only read this machine's Git."}`
@@ -460,7 +473,7 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
         </DialogContent>
       </Dialog>
   );
-  if (keysOnly) return question;
+  if (keysOnly) return <div className="flex min-w-0 items-center gap-2 empty:hidden" data-testid="machine-branch-keys">{keyLine}{question}</div>;
   return (
     <div className="flex min-w-0 items-center gap-2" data-testid="machine-branch-button">
       {(showGitStep || workspace) && <div className="flex shrink-0 items-center">

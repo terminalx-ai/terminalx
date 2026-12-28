@@ -52,7 +52,7 @@ export function EnvironmentsTab() {
           <h3 className="text-sm font-medium">Your local VMs</h3>
           <Button size="xs" variant="ghost" busy={refreshing} onClick={() => void refreshLocalVmState()}>Refresh environments</Button>
         </div>
-        {!state && !error ? <p role="status" className="text-muted-foreground">Loading…</p> : null}
+        {!state && !error ? <p role="status" className="tx-late text-muted-foreground">Loading…</p> : null}
         {state && !environments.length ? <p className="text-muted-foreground">None yet. Set one up below.</p> : null}
       </div>
       {error || actionError ? <Notice tone="failed">{actionError ?? error}</Notice> : null}

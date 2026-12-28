@@ -136,7 +136,7 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { ta
     <>
       {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}
       {!remote && hiddenCount === 0 && log.loadingOlder ? (
-        <div role="status" data-testid="earlier-load-more-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
+        <div role="status" data-testid="earlier-load-more-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
           <ProcessingMark tone="current" decorative className="size-3" />
           Loading earlier messages…
         </div>

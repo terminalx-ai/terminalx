@@ -348,7 +348,7 @@ export function SwarmTab() {
         <CardRow><RegisteredSetting setting="swarm.defaultWorkers"
           control={
             <NumberField
-              label="Default number of agents"
+              label="Agents"
               value={settings?.swarmDefaultWorkers ?? undefined}
               placeholder="Auto"
               min={1}
@@ -361,7 +361,7 @@ export function SwarmTab() {
         <CardRow><RegisteredSetting setting="swarm.coordinatorModel"
           control={
             <ModelSelectionDialog
-              label="Default main agent model"
+              label="Main agent’s model"
               placeholder="As in the chat"
               inheritLabel="Inherit"
               disabled={!ready}
@@ -384,7 +384,7 @@ export function SwarmTab() {
         <CardRow><RegisteredSetting setting="swarm.workerModel"
           control={
             <ModelSelectionDialog
-              label="Default model of other agents"
+              label="Other agents’ model"
               placeholder="As the main agent"
               inheritLabel="Inherit"
               disabled={!ready}
@@ -440,7 +440,7 @@ export function SwarmTab() {
         <CardRow><RegisteredSetting setting="swarm.defaultTarget"
           control={
             <select
-              aria-label="Default execution target"
+              aria-label="Run on"
               data-testid="swarm-default-target-select"
               className={`${selectClass} max-w-[18rem]`}
               value={settings?.swarmDefaultTarget?.trim() || "local"}
@@ -702,7 +702,7 @@ export function RepositorySwarmSettings({ projectPath }: { projectPath: string }
             <div className="text-xs leading-relaxed text-muted-foreground">This computer, another one, or the cloud.</div>
           </div>
           <select
-            aria-label={`Default execution target in ${project.name}`}
+            aria-label={`Run on, in ${project.name}`}
             data-testid="repo-swarm-default-target-select"
             className={`${selectClass} max-w-[18rem]`}
             value={own.swarmDefaultTarget ?? ""}

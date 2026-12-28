@@ -731,6 +731,26 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-overview-blocked").innerHTML).not.toContain("text-warning");
   });
 
+  it("lists a planned task that belongs to no shown thread under Other tasks", () => {
+    render(
+      <SwarmBoardView
+        state={{ ...mockBoardState, overview: undefined }}
+        tasks={[
+          { id: "p-1", title: "Draw the graph", status: "inProgress", dependsOn: [], threadId: "t-dag" },
+          { id: "p-2", title: "Write the changelog", status: "pending", dependsOn: [] },
+          { id: "p-3", title: "Close the old thread", status: "pending", dependsOn: [], threadId: "t-gone" },
+        ]}
+      />,
+    );
+    const other = screen.getByTestId("swarm-overview-thread-unassigned-tasks");
+    expect(other.textContent).toContain("Other tasks");
+    const toggle = within(other).getAllByRole("button")[0];
+    if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+    expect(other.textContent).toContain("Write the changelog");
+    expect(other.textContent).toContain("Close the old thread");
+    expect(other.textContent).not.toContain("Draw the graph");
+  });
+
   it("rolls a thread whose open work waits on the person up to Needs you, and blocked still wins", () => {
     const overviewWith = (tasks: NonNullable<SwarmBoardState["overview"]>["overview"]["tasks"]) => ({
       ...mockBoardState,

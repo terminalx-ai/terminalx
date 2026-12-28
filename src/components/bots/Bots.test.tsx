@@ -125,10 +125,11 @@ describe("Bots: the sidebar section and the first-bot page (PRO-467)", () => {
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
   });
 
-  it("with no bots: no sidebar section, and the first-bot page with three roles and no stale copy", async () => {
+  it("with no bots: New bot in the sidebar, and the first-bot page with three roles and no stale copy", async () => {
     await boot(listOf(0, []));
     render(<Screen />);
-    expect(sidebar().queryByText(NO_BOTS_TEXT)).toBeNull();
+    expect(sidebar().getByText(NO_BOTS_TEXT)).toBeTruthy();
+    expect(sidebar().getByTestId("bots-sidebar-empty-hire")).toBeTruthy();
     expect(await main().findByText("Hire your first bot")).toBeTruthy();
     await waitFor(() => expect(main().getAllByTestId("bots-role-card").map((card) => card.dataset.role)).toEqual(["cto", "watcher", "security-auditor"]));
     // Every other role is a press away, in the New bot dialog.
@@ -360,7 +361,7 @@ describe("Bots: hiring", () => {
     ]);
   });
 
-  it("the sidebar's + opens the New bot modal, and an empty team has no section", async () => {
+  it("the sidebar's + opens the New bot modal, and an empty team still offers the first bot until it is skipped", async () => {
     await boot(listOf(1, [bot("1", "Atlas")]));
     act(() => showBotsTeam());
     render(<Screen />);
@@ -372,6 +373,8 @@ describe("Bots: hiring", () => {
     resetBotsForTests();
     await boot(listOf(2, []));
     render(<Screen />);
+    expect(within(sidebar().getByTestId("bots-sidebar-section")).getByTestId("bots-sidebar-empty-hire").textContent).toBe("New bot");
+    fireEvent.click(sidebar().getByTestId("bots-sidebar-skip"));
     expect(sidebar().queryByTestId("bots-sidebar-section")).toBeNull();
   });
 });

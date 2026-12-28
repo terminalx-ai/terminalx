@@ -986,7 +986,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         )}
         {showArchived ? null : (
         <>
-        {showLocal && <NeedsYouLine />}
+        <NeedsYouLine />
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading
@@ -1398,17 +1398,21 @@ export function SidebarFooter({
 }) {
   if (showAccountFooter) {
     return (
-      <div className="flex shrink-0 items-center gap-1 overflow-hidden border-t border-hairline px-2.5 py-2" data-testid="sidebar-account-row">
+      // The same container name as the icon row, so usage and resources tighten the same way in either.
+      <div className="@container/sidebar-footer shrink-0 border-t border-hairline">
+      <div className="flex items-center gap-1 overflow-hidden px-2.5 py-2" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-0 flex-1">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
         </div>
+        {status}
         <UpdateButton />
         <WithTooltip label="Settings" shortcut="app.settings" side="top">
           <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" aria-label="Settings" onClick={() => onOpenSettings()}>
             <Settings />
           </Button>
         </WithTooltip>
+      </div>
       </div>
     );
   }

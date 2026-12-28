@@ -492,7 +492,7 @@ describe("CloudCreateWorkspace in an organization whose provider was connected i
     await fill();
     const shortfall = screen.getByTestId("cloud-create-no-provider");
     expect(shortfall.textContent).toBe(
-      "Boat is connected, but new machines are paused for this organization. An owner or admin can allow them in Settings → Organizations, under Cloud compute.",
+      "Boat is connected, but new machines are paused for this organization. An owner or admin can allow them in Settings → Organizations → Compute.",
     );
     expect(within(shortfall).queryByRole("button")).toBeNull();
   });
@@ -502,7 +502,7 @@ describe("CloudCreateWorkspace in an organization whose provider was connected i
     mocked.cloudProviders.mockResolvedValue({ providers: [{ ...boat("available", false), availability: "not-connected" }] });
     await fill();
     expect(screen.getByTestId("cloud-create-no-provider").textContent).toBe(
-      "No compute provider is connected for this organization. An owner or admin connects one in Settings → Organizations, under Cloud compute.",
+      "No compute provider is connected for this organization. An owner or admin connects one in Settings → Organizations → Compute.",
     );
   });
 });

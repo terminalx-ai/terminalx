@@ -16,6 +16,8 @@ const SOURCE_LABEL: Record<SkillSource, string> = { personal: "Yours", repo: "Th
 /** Where a skill comes from. What is not one of the known places is said in its own words. */
 export function skillSourceLabel(skill: DiscoveredSkill): string | null {
   const known = SOURCE_LABEL[skill.source];
+  const plugin = skill.source === "plugin" ? skill.sourceLabel?.trim() : "";
+  if (plugin) return `The ${plugin} plugin`;
   if (known) return known;
   const said = skill.sourceLabel?.trim() || (typeof skill.source === "string" ? skill.source.trim() : "");
   return said ? said.charAt(0).toUpperCase() + said.slice(1) : null;

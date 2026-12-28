@@ -63,7 +63,7 @@ export function FollowUpsRow() {
   );
 }
 
-export function CompletionSoundControl() {
+export function CompletionSoundControl({ disabled = false }: { disabled?: boolean }) {
   const prefs = usePrefs();
   const selected = resolveCompletionSound(prefs);
   const volume = Math.max(0, Math.min(100, Math.round(prefs.soundVolume ?? 100)));
@@ -75,8 +75,9 @@ export function CompletionSoundControl() {
   return (
     <div className="flex items-center gap-2">
       <SettingsSelect
-          aria-label="Completion sound"
+          aria-label="Which sound"
           value={selected}
+          disabled={disabled}
           onChange={(event) => onChange(event.target.value as CompletionSoundId)}
         >
           <option value="none">No sound</option>
@@ -94,7 +95,7 @@ export function CompletionSoundControl() {
         type="button"
         size="sm"
         variant="outline"
-        disabled={selected === "none" || volume <= 0}
+        disabled={disabled || selected === "none" || volume <= 0}
         onClick={() => playCompletionSound(selected, { force: true })}
       >
         <Volume2 className="size-3.5" aria-hidden /> Test

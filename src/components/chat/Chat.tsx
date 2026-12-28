@@ -1020,7 +1020,7 @@ export const Chat = memo(function Chat({
           )}
           {start === 0 && beforeTurns ? <div ref={beforeTurnsRef} data-before-turns>{beforeTurns}</div> : null}
           {!loading && loadError == null && (loadingOlder ? (
-            <div role="status" data-testid="chat-load-earlier-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
+            <div role="status" data-testid="chat-load-earlier-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
               <ProcessingMark tone="current" decorative className="size-3" />
               Loading earlier messages…
             </div>
@@ -1367,7 +1367,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
   if (elapsed < SLOW_LOAD_MS) {
     // Loading is a label alone; the scene is for a conversation that really is empty.
     return (
-      <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
+      <p role="status" className="tx-late flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
         <ProcessingMark tone="current" decorative className="size-3" />
         Loading the conversation…
       </p>

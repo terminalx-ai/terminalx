@@ -91,7 +91,7 @@ export function OrganizationRoutes({ contextRevision, organizationId, organizati
       </div>
 
       {loading && !data && (
-        <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late flex items-center gap-1.5 text-xs text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading routes…
         </p>
       )}

@@ -56,7 +56,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
 
   if (hidden) return <p className="text-sm text-muted-foreground">{PRIVACY_MESSAGE}</p>;
   if (load.state === "loading") {
-    return <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><ProcessingMark tone="current" decorative className="size-4" />Loading billing…</p>;
+    return <p className="tx-late flex items-center gap-2 text-sm text-muted-foreground" role="status"><ProcessingMark tone="current" decorative className="size-4" />Loading billing…</p>;
   }
   if (load.state === "empty") {
     return <p className="text-sm text-muted-foreground" data-testid="organization-billing-empty">No billing details for this organization yet.</p>;

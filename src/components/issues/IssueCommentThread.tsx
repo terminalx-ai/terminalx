@@ -251,7 +251,7 @@ export function IssueCommentThread({
         </div>
       )}
       {!comments ? (
-        loading && <div className="mt-2 flex items-center gap-1.5 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading comments…</div>
+        loading && <div className="tx-late mt-2 flex items-center gap-1.5 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading comments…</div>
       ) : total === 0 ? (
         <div className="mt-2 text-sm text-faint">No comments yet.</div>
       ) : (

@@ -199,7 +199,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
     )}
     {copyStatus && <p role="status" className={"px-3 py-1 text-xs text-muted-foreground"}>{copyStatus}</p>}
     {error ? <div role="alert" className="p-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
-      : !pair ? <div role="status" className="p-3 text-xs text-muted-foreground">Loading file diff…</div>
+      : !pair ? <div role="status" className="tx-late p-3 text-xs text-muted-foreground">Loading file diff…</div>
       : pair.kind === "large" ? <TooLargeState path={path} size={pair.size ?? size} onOpenFile={onOpenFile} />
       : pair.kind === "text" && (pair.before.includes("\0") || pair.after.includes("\0")) ? <p className="p-3 text-xs text-muted-foreground">Binary file changed.</p>
       : pair.kind === "text" && textView ? <div className="min-h-0 flex-1"><DiffPane workspace={source.key} path={path} before={pair.before} after={pair.after} base={base} originalPath={oldPath} mode={options.mode} wrap={options.wrap} hideWhitespace={options.hideWhitespace} /></div>

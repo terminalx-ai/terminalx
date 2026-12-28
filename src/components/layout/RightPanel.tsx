@@ -2722,7 +2722,7 @@ export const RightPanel = memo(function RightPanel({
               >
                 <Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                    <div className="tx-late flex h-full items-center justify-center text-xs text-muted-foreground">
                       Loading terminal…
                     </div>
                   }
