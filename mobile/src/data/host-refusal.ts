@@ -4,7 +4,7 @@
  * load the API and what it loads.
  */
 export class HostRefusal extends Error {
-  constructor(message: string, readonly code: string) {
+  constructor(message: string, readonly code: string, readonly data?: unknown) {
     super(message);
     this.name = "HostRefusal";
   }

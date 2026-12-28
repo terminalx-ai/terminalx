@@ -1,7 +1,8 @@
 import { Buffer } from "buffer";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  FlatList,
   Image,
   Pressable,
   RefreshControl,
@@ -60,7 +61,7 @@ import { requestMessageJump } from "@mobile/state/message-jump";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { Notice } from "@mobile/ui/Notice";
-import { Button, Card, EmptyState } from "@mobile/ui/primitives";
+import { Button, EmptyState } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 import { MediaPreviewProvider } from "@mobile/ui/transcript-tools/MediaPreviewRow";
@@ -79,7 +80,11 @@ import {
 type LocalCategoryFilter = "all" | "media" | "docs" | "published";
 type AnyLocalKind = ArtifactKind | ChatArtifactKind;
 
-const VideoThumbnail = lazy(() => import("@mobile/ui/transcript-tools/VideoThumbnail"));
+type ArtifactListRow =
+  | { rowKey: string; rowType: "section_header"; title: string; meta: string; testID?: string }
+  | { rowKey: string; rowType: "chat_item"; item: ChatArtifactItem; isFirst: boolean; isLast: boolean }
+  | { rowKey: string; rowType: "published_item"; item: ArtifactSummary; isFirst: boolean; isLast: boolean }
+  | { rowKey: string; rowType: "team_item"; item: TeamArtifactSummary; isFirst: boolean; isLast: boolean };
 
 function isMediaKind(kind: AnyLocalKind): boolean {
   return kind === "image" || kind === "video";
@@ -202,7 +207,7 @@ function buildChatItemPreviewArtifact(
   };
 }
 
-function ArtifactRowThumbnail({
+const ArtifactRowThumbnail = memo(function ArtifactRowThumbnail({
   kind,
   filename,
   previewPath,
@@ -218,16 +223,34 @@ function ArtifactRowThumbnail({
   colors: ToneStyle;
 }) {
   const { palette } = useTheme();
-  const shouldLoad = Boolean(previewPath && loader.supported && (kind === "image" || kind === "video"));
+  const shouldLoadImage = Boolean(previewPath && loader.supported && kind === "image");
+  const shouldLoadVideoThumb = Boolean(previewPath && loader.supported && kind === "video" && !directUri);
+
+  const loadImage = loader.load;
+  const loadVideoThumb = loader.loadThumbnail;
+  useEffect(() => {
+    if (shouldLoadImage && previewPath) {
+      void loadImage(previewPath);
+    }
+  }, [loadImage, previewPath, shouldLoadImage]);
 
   useEffect(() => {
-    if (shouldLoad && previewPath) {
-      void loader.load(previewPath);
+    if (shouldLoadVideoThumb && previewPath) {
+      // NEVER download full 40-190 MB videos for list thumbnails; only request
+      // lightweight host-extracted poster frames through the concurrency queue.
+      void loadVideoThumb?.(previewPath);
     }
-  }, [loader, previewPath, shouldLoad]);
+  }, [loadVideoThumb, previewPath, shouldLoadVideoThumb]);
 
   const entry = previewPath && loader.supported ? loader.get(previewPath) : null;
-  const resolvedUri = directUri ?? (entry?.status === "loaded" ? entry.uri : null);
+  const thumbEntry = previewPath && loader.supported && kind === "video"
+    ? loader.getThumbnail?.(previewPath) ?? null
+    : null;
+  const resolvedUri =
+    directUri ??
+    (kind === "video"
+      ? (thumbEntry?.status === "loaded" ? thumbEntry.uri : null)
+      : (entry?.status === "loaded" ? entry.uri : null));
   const ext = fileExtensionBadge(filename, kind);
 
   if (kind === "image") {
@@ -268,10 +291,13 @@ function ArtifactRowThumbnail({
           { borderColor: colors.border },
         ]}
       >
-        {resolvedUri && !resolvedUri.startsWith("data:") ? (
-          <Suspense fallback={null}>
-            <VideoThumbnail uri={resolvedUri} />
-          </Suspense>
+        {resolvedUri && (resolvedUri.startsWith("data:image/") || !resolvedUri.endsWith(".mp4")) ? (
+          <Image
+            source={{ uri: resolvedUri }}
+            accessibilityLabel={filename}
+            resizeMode="cover"
+            style={StyleSheet.absoluteFill}
+          />
         ) : null}
         <View style={styles.videoPlayCircle}>
           {entry?.status === "loading" ? (
@@ -317,7 +343,7 @@ function ArtifactRowThumbnail({
       </View>
     </View>
   );
-}
+});
 
 function ArtifactsBrowserScreen() {
   const router = useRouter();
@@ -352,6 +378,8 @@ function ArtifactsBrowserScreen() {
   const [startingTemplateId, setStartingTemplateId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const listRef = useRef<FlatList<ArtifactListRow> | null>(null);
+  const activeVideoPathRef = useRef<string | null>(null);
 
   const mediaLoaderApi = useMemo(
     () =>
@@ -455,11 +483,16 @@ function ArtifactsBrowserScreen() {
     setPublishedThumbUris((prev) => (prev[selected.slug] === uri ? prev : { ...prev, [selected.slug]: uri }));
   }, [artifacts.selectedLocal]);
 
-  // Ensure the active chat item loads its media/document payload via MediaPreviewLoader.
+  // Ensure the active non-video chat item loads its media/document payload via MediaPreviewLoader.
+  // Videos load on explicit user tap (never automatically on mount) so opening the tab never
+  // triggers a surprise 100+ MB download.
+  const mediaLoad = mediaLoader.load;
+  const mediaSupported = mediaLoader.supported;
   useEffect(() => {
-    if (!selectedChatItem || !mediaLoader.supported) return;
-    void mediaLoader.load(selectedChatItem.previewPath);
-  }, [mediaLoader, selectedChatItem]);
+    if (!selectedChatItem || !mediaSupported) return;
+    if (selectedChatItem.kind === "video") return;
+    void mediaLoad(selectedChatItem.previewPath, { priority: true });
+  }, [mediaLoad, mediaSupported, selectedChatItem]);
 
   useEffect(() => {
     if (!connected || typeof app.api.deviceScope !== "function") {
@@ -601,23 +634,40 @@ function ArtifactsBrowserScreen() {
     }
   };
 
+  const scrollToPreview = useCallback(() => {
+    listRef.current?.scrollToOffset?.({ offset: 0, animated: true });
+  }, []);
+
   const handleSelectPublished = useCallback(
     (slug: string) => {
+      if (activeVideoPathRef.current) {
+        mediaLoader.cancel?.(activeVideoPathRef.current);
+        activeVideoPathRef.current = null;
+      }
       setSelectedChatItem(null);
       void artifacts.selectLocalArtifact(slug);
+      scrollToPreview();
     },
-    [artifacts],
+    [artifacts, mediaLoader, scrollToPreview],
   );
 
   const handleSelectChatItem = useCallback(
     (item: ChatArtifactItem) => {
+      if (activeVideoPathRef.current && activeVideoPathRef.current !== item.previewPath) {
+        mediaLoader.cancel?.(activeVideoPathRef.current);
+        activeVideoPathRef.current = null;
+      }
       artifacts.clearSelection();
       setSelectedChatItem(item);
-      if (mediaLoader.supported) {
-        void mediaLoader.load(item.previewPath);
+      if (item.kind === "video") {
+        activeVideoPathRef.current = item.previewPath;
       }
+      if (mediaLoader.supported) {
+        void mediaLoader.load(item.previewPath, { priority: true });
+      }
+      scrollToPreview();
     },
-    [artifacts, mediaLoader],
+    [artifacts, mediaLoader, scrollToPreview],
   );
 
   const handleGoToMessage = useCallback(
@@ -757,6 +807,20 @@ function ArtifactsBrowserScreen() {
     selectedChatLoadedUri && loadedChatDocText?.uri === selectedChatLoadedUri
       ? loadedChatDocText.text
       : null;
+  const loadingChatDocText = Boolean(
+    needsFileTextRead && loadedChatDocText?.uri !== selectedChatLoadedUri,
+  );
+  const selectedChatLoadError =
+    selectedChatItem && (selectedChatEntry.status === "error" || selectedChatEntry.status === "forbidden")
+      ? selectedChatEntry.message || "Could not load this file from the host."
+      : null;
+  const selectedChatDownloadProgress =
+    selectedChatItem &&
+    selectedChatEntry.status === "loading" &&
+    selectedChatEntry.totalBytes &&
+    selectedChatEntry.totalBytes > 0
+      ? { loadedBytes: selectedChatEntry.loadedBytes ?? 0, totalBytes: selectedChatEntry.totalBytes }
+      : null;
 
   const selectedChatPreview = useMemo(
     () =>
@@ -833,6 +897,661 @@ function ArtifactsBrowserScreen() {
     { id: "docs", label: "Docs", count: categoryCounts.docs },
     { id: "published", label: "Published", count: categoryCounts.published },
   ];
+
+  const listRows = useMemo<ArtifactListRow[]>(() => {
+    if (artifacts.supported === false) return [];
+    const rows: ArtifactListRow[] = [];
+    if (artifacts.scope === "local") {
+      if (visibleChatItems.length > 0) {
+        rows.push({
+          rowKey: "hdr:chat",
+          rowType: "section_header",
+          title: `CONVERSATION MEDIA & FILES · ${visibleChatItems.length}`,
+          meta: "From you & agent",
+          testID: "artifacts-chat-items-section",
+        });
+        visibleChatItems.forEach((item, index) => {
+          rows.push({
+            rowKey: `chat:${item.id}`,
+            rowType: "chat_item",
+            item,
+            isFirst: index === 0,
+            isLast: index === visibleChatItems.length - 1,
+          });
+        });
+      }
+      if (visiblePublished.length > 0) {
+        rows.push({
+          rowKey: "hdr:published",
+          rowType: "section_header",
+          title: `SESSION LOCAL ARTIFACTS · ${visiblePublished.length}`,
+          meta: "All versions",
+          testID: "artifacts-published-section",
+        });
+        visiblePublished.forEach((item, index) => {
+          rows.push({
+            rowKey: `pub:${item.id}`,
+            rowType: "published_item",
+            item,
+            isFirst: index === 0,
+            isLast: index === visiblePublished.length - 1,
+          });
+        });
+      }
+    } else if (artifacts.teamAvailable) {
+      filteredTeam.forEach((item, index) => {
+        rows.push({
+          rowKey: `team:${item.id}`,
+          rowType: "team_item",
+          item,
+          isFirst: index === 0,
+          isLast: index === filteredTeam.length - 1,
+        });
+      });
+    }
+    return rows;
+  }, [artifacts.scope, artifacts.supported, artifacts.teamAvailable, filteredTeam, visibleChatItems, visiblePublished]);
+
+  const renderListHeader = () => (
+    <View style={styles.listHeaderStack}>
+      {!connected ? (
+        <Notice
+          tone="warning"
+          title="Machine disconnected"
+          text="Connect to your computer to browse local and team artifacts."
+        />
+      ) : null}
+
+      {connected && artifacts.unavailableMessage ? (
+        <Notice tone="info" text={artifacts.unavailableMessage} />
+      ) : null}
+
+      {artifacts.error ? <Notice tone="danger" text={artifacts.error} /> : null}
+      {actionError ? <Notice tone="danger" text={actionError} /> : null}
+
+      {connected &&
+      artifacts.loading &&
+      artifacts.localArtifacts.length === 0 &&
+      artifacts.chatItems.length === 0 &&
+      artifacts.teamArtifacts.length === 0 ? (
+        <EmptyState busy title="Loading artifacts…" detail="Reading local session and team artifacts." />
+      ) : null}
+
+      {/* Active Selected Preview */}
+      {activePreview ? (
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { color: palette.muted }]}>SELECTED PREVIEW</Text>
+            <Text style={[styles.sectionMeta, { color: palette.faint }]}>
+              {formatBytes(activePreview.sizeBytes)}
+            </Text>
+          </View>
+
+          <ArtifactPreviewCard
+            artifact={activePreview}
+            versions={activeVersions}
+            loadingVersion={
+              selectedChatItem
+                ? selectedChatEntry.status === "loading" || loadingChatDocText
+                : artifacts.loadingContent
+            }
+            loadError={selectedChatLoadError}
+            disconnected={!connected}
+            downloadProgress={selectedChatDownloadProgress}
+            onRetryLoad={
+              selectedChatItem && mediaLoader.supported
+                ? () => {
+                    if (selectedChatItem.kind === "video") {
+                      activeVideoPathRef.current = selectedChatItem.previewPath;
+                    }
+                    void mediaLoader.load(selectedChatItem.previewPath, { force: true, priority: true });
+                  }
+                : undefined
+            }
+            onRequestLoad={
+              selectedChatItem && selectedChatItem.kind === "video" && mediaLoader.supported
+                ? () => {
+                    activeVideoPathRef.current = selectedChatItem.previewPath;
+                    void mediaLoader.load(selectedChatItem.previewPath, { priority: true });
+                  }
+                : undefined
+            }
+            onCancelLoad={
+              selectedChatItem && selectedChatEntry.status === "loading"
+                ? () => {
+                    mediaLoader.cancel?.(selectedChatItem.previewPath);
+                    if (activeVideoPathRef.current === selectedChatItem.previewPath) {
+                      activeVideoPathRef.current = null;
+                    }
+                  }
+                : undefined
+            }
+            canDrive={canDrive}
+            hideVersionSwitcher={Boolean(selectedChatItem)}
+            sourceSeq={activeSourceSeq}
+            sourceSender={activeSourceSender}
+            sourceSnippet={activeSourceSnippet}
+            onGoToMessage={
+              activeSourceSeq !== null
+                ? () =>
+                    handleGoToMessage({
+                      tabId: activeSourceTabId,
+                      seq: activeSourceSeq,
+                      label: activePreviewLabel,
+                    })
+                : undefined
+            }
+            onSelectVersion={(version) => {
+              if ("sessionId" in activePreview && !selectedChatItem) {
+                void artifacts.selectLocalArtifact(activePreview.slug, version);
+              } else if (!("sessionId" in activePreview)) {
+                void artifacts.selectTeamArtifact(activePreview.id, version);
+              }
+            }}
+            onStartFromTemplate={handleStartFromTemplateContent}
+          />
+        </View>
+      ) : null}
+
+      {/* Local Category Filter Pills */}
+      {artifacts.scope === "local" && artifacts.supported !== false ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          {categoryPills.map((pill) => {
+            const active = localFilter === pill.id;
+            return (
+              <Pressable
+                key={pill.id}
+                testID={`artifacts-filter-${pill.id}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setLocalFilter(pill.id)}
+                style={[
+                  styles.filterPill,
+                  {
+                    backgroundColor: active ? accentColors.bg : palette.card,
+                    borderColor: active ? accentColors.border : palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterPillLabel,
+                    { color: active ? accentColors.fg : palette.ink },
+                  ]}
+                >
+                  {pill.label}
+                </Text>
+                <View
+                  style={[
+                    styles.filterCountPill,
+                    { backgroundColor: active ? palette.card : palette.raised },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterCountText,
+                      { color: active ? accentColors.fg : palette.muted },
+                    ]}
+                  >
+                    {pill.count}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
+      {/* Team Section Header */}
+      {artifacts.scope === "team" && artifacts.supported !== false ? (
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { color: palette.muted }]}>
+              TEAM ARTIFACTS · {filteredTeam.length}
+            </Text>
+            <Text style={[styles.sectionMeta, { color: palette.accent }]}>
+              {teamTemplates.length} {teamTemplates.length === 1 ? "template" : "templates"}
+            </Text>
+          </View>
+
+          {!artifacts.teamAvailable ? (
+            <Notice
+              tone="info"
+              text={
+                artifacts.teamReason ??
+                "Team artifacts are unavailable for this host right now."
+              }
+            />
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const renderRow = useCallback(
+    ({ item: row }: { item: ArtifactListRow }) => {
+      if (row.rowType === "section_header") {
+        return (
+          <View style={[styles.sectionHeader, styles.listSectionHeader]} testID={row.testID}>
+            <Text style={[styles.sectionTitle, { color: palette.muted }]}>{row.title}</Text>
+            <Text style={[styles.sectionMeta, { color: palette.faint }]}>{row.meta}</Text>
+          </View>
+        );
+      }
+
+      const cardEdgeStyle = [
+        styles.virtualCardRow,
+        { backgroundColor: palette.card, borderColor: palette.border },
+        row.isFirst && styles.virtualCardFirst,
+        row.isLast && styles.virtualCardLast,
+        !row.isFirst && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
+      ];
+
+      if (row.rowType === "chat_item") {
+        const { item } = row;
+        const meta = artifactKindMeta(item.kind);
+        const colors = hostAdminTone(palette, meta.tone);
+        const senderColors = item.sender === "user" ? infoColors : neutralColors;
+        const selected = selectedChatItem?.id === item.id;
+        const ago = formatRelativeTimeAgo(item.createdAt);
+
+        return (
+          <View
+            style={[
+              ...cardEdgeStyle,
+              styles.rowOuter,
+              selected && { backgroundColor: palette.raised },
+            ]}
+          >
+            <Pressable
+              testID={`chat-artifact-row-${item.id}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              onPress={() => handleSelectChatItem(item)}
+              style={({ pressed }) => [
+                styles.listRowMain,
+                pressed && { backgroundColor: palette.selected },
+              ]}
+            >
+              <ArtifactRowThumbnail
+                kind={item.kind}
+                filename={item.filename}
+                previewPath={item.previewPath}
+                loader={mediaLoader}
+                colors={colors}
+              />
+
+              <View style={styles.flex}>
+                <View style={styles.rowTitleLine}>
+                  <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
+                    {item.title || item.filename}
+                  </Text>
+                  <View
+                    style={[
+                      styles.senderBadge,
+                      {
+                        backgroundColor: senderColors.bg,
+                        borderColor: senderColors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.senderBadgeText, { color: senderColors.fg }]}>
+                      {item.sender === "user" ? "You" : "Agent"}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
+                  {meta.label}
+                  {item.sizeBytes != null ? ` · ${formatBytes(item.sizeBytes)}` : ""}
+                  {ago ? ` · ${ago}` : ""}
+                </Text>
+
+                {item.snippet?.trim() ? (
+                  <Text numberOfLines={1} style={[styles.rowSnippet, { color: palette.faint }]}>
+                    {item.snippet.trim()}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+
+            <View style={styles.rowActionWrap}>
+              <Pressable
+                testID={`chat-artifact-go-to-message-${item.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Go to message for ${item.filename}`}
+                onPress={() =>
+                  handleGoToMessage({
+                    tabId: item.tabId,
+                    seq: item.seq,
+                    label: item.filename,
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.rowJumpButton,
+                  {
+                    backgroundColor: accentColors.bg,
+                    borderColor: accentColors.border,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <MessageSquare size={12} color={accentColors.fg} />
+                <Text style={[styles.rowJumpText, { color: accentColors.fg }]}>
+                  Go to message
+                </Text>
+                <ArrowUpRight size={12} color={accentColors.fg} />
+              </Pressable>
+            </View>
+          </View>
+        );
+      }
+
+      if (row.rowType === "published_item") {
+        const { item } = row;
+        const meta = artifactKindMeta(item.kind);
+        const colors = hostAdminTone(palette, meta.tone);
+        const selected = !selectedChatItem && artifacts.selectedLocal?.slug === item.slug;
+        const latestVer =
+          item.versions.find((v) => v.version === item.latestVersion) ??
+          item.versions[0];
+        const ago = formatRelativeTimeAgo(item.updatedAt);
+        const displayName = latestVer?.filename || item.title;
+        const hasMessageJump = item.sourceSeq !== undefined && item.sourceSeq !== null;
+
+        return (
+          <View
+            style={[
+              ...cardEdgeStyle,
+              styles.rowOuter,
+              selected && { backgroundColor: palette.raised },
+            ]}
+          >
+            <Pressable
+              testID={`local-artifact-row-${item.slug}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              onPress={() => handleSelectPublished(item.slug)}
+              style={({ pressed }) => [
+                styles.listRowMain,
+                pressed && { backgroundColor: palette.selected },
+              ]}
+            >
+              <ArtifactRowThumbnail
+                kind={item.kind}
+                filename={displayName}
+                directUri={publishedThumbUris[item.slug] ?? null}
+                loader={mediaLoader}
+                colors={colors}
+              />
+
+              <View style={styles.flex}>
+                <View style={styles.rowTitleLine}>
+                  <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
+                    {displayName}
+                  </Text>
+                  <View style={[styles.kindPill, { backgroundColor: colors.bg }]}>
+                    <Text style={[styles.kindPillText, { color: colors.fg }]}>
+                      {meta.label}
+                    </Text>
+                  </View>
+                </View>
+                <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
+                  v{item.latestVersion} · {meta.viewerHint}
+                  {latestVer ? ` · ${formatBytes(latestVer.sizeBytes)}` : ""}
+                  {ago ? ` · ${ago}` : ""}
+                </Text>
+
+                {item.kind === "html" ? (
+                  <View
+                    style={[
+                      styles.cspChip,
+                      { backgroundColor: palette.raised, borderColor: palette.border },
+                    ]}
+                  >
+                    <ShieldCheck size={12} color={palette.success} />
+                    <Text style={[styles.cspChipText, { color: palette.muted }]}>
+                      CSP locked · No host privileges
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              {!hasMessageJump ? <ChevronRight size={17} color={palette.faint} /> : null}
+            </Pressable>
+
+            {hasMessageJump ? (
+              <View style={styles.rowActionWrap}>
+                <Pressable
+                  testID={`local-artifact-go-to-message-${item.slug}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Go to message for ${displayName}`}
+                  onPress={() =>
+                    handleGoToMessage({
+                      tabId: item.sourceTabId ?? routeTabId,
+                      seq: item.sourceSeq!,
+                      label: displayName,
+                    })
+                  }
+                  style={({ pressed }) => [
+                    styles.rowJumpButton,
+                    {
+                      backgroundColor: accentColors.bg,
+                      borderColor: accentColors.border,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  <MessageSquare size={12} color={accentColors.fg} />
+                  <Text style={[styles.rowJumpText, { color: accentColors.fg }]}>
+                    Go to message
+                  </Text>
+                  <ArrowUpRight size={12} color={accentColors.fg} />
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+        );
+      }
+
+      // team_item
+      const { item } = row;
+      const meta = artifactKindMeta(item.kind);
+      const colors = hostAdminTone(palette, item.isTemplate ? "accent" : meta.tone);
+      const selected = artifacts.selectedTeam?.id === item.id;
+      const latestVer =
+        item.versions.find((v) => v.version === item.latestVersion) ??
+        item.versions[0];
+      const ago = formatRelativeTimeAgo(item.updatedAt);
+
+      return (
+        <View style={cardEdgeStyle}>
+          <Pressable
+            testID={`team-artifact-row-${item.id}`}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            onPress={() => {
+              void artifacts.selectTeamArtifact(item.id);
+              scrollToPreview();
+            }}
+            style={({ pressed }) => [
+              styles.listRow,
+              selected && { backgroundColor: palette.raised },
+              pressed && { backgroundColor: palette.selected },
+            ]}
+          >
+            <View
+              style={[
+                styles.rowIconBox,
+                { backgroundColor: colors.bg, borderColor: colors.border },
+              ]}
+            >
+              {item.isTemplate ? (
+                <LayoutTemplate size={18} color={colors.fg} />
+              ) : (
+                renderArtifactIcon(item.kind, colors.fg)
+              )}
+            </View>
+
+            <View style={styles.flex}>
+              <View style={styles.rowTitleLine}>
+                <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
+                  {item.title}
+                </Text>
+                <View style={[styles.kindPill, { backgroundColor: colors.bg }]}>
+                  <Text style={[styles.kindPillText, { color: colors.fg }]}>
+                    {item.isTemplate ? `v${item.latestVersion} · Template` : meta.label}
+                  </Text>
+                </View>
+              </View>
+              <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
+                v{item.latestVersion}
+                {item.authorName ? ` · ${item.authorName}` : ""}
+                {latestVer ? ` · ${formatBytes(latestVer.sizeBytes)}` : ""}
+                {ago ? ` · ${ago}` : ""}
+              </Text>
+              {item.kind === "html" ? (
+                <View
+                  style={[
+                    styles.cspChip,
+                    { backgroundColor: palette.raised, borderColor: palette.border },
+                  ]}
+                >
+                  <ShieldCheck size={12} color={palette.success} />
+                  <Text style={[styles.cspChipText, { color: palette.muted }]}>
+                    CSP locked · No host privileges
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <ChevronRight size={17} color={palette.faint} />
+          </Pressable>
+        </View>
+      );
+    },
+    [
+      accentColors.bg,
+      accentColors.border,
+      accentColors.fg,
+      artifacts,
+      handleGoToMessage,
+      handleSelectChatItem,
+      handleSelectPublished,
+      infoColors,
+      mediaLoader,
+      neutralColors,
+      palette,
+      publishedThumbUris,
+      routeTabId,
+      scrollToPreview,
+      selectedChatItem?.id,
+    ],
+  );
+
+  const renderListFooter = () => (
+    <View style={styles.listFooterStack}>
+      {artifacts.scope === "local" &&
+      artifacts.supported !== false &&
+      visiblePublished.length === 0 &&
+      visibleChatItems.length === 0 &&
+      !artifacts.loading ? (
+        <EmptyState
+          title="No local artifacts"
+          detail={
+            normalizedQuery
+              ? "No artifacts match your filter."
+              : localFilter !== "all"
+                ? "No items match this category filter yet."
+                : "Photos, videos, documents, and published specs from this session appear here."
+          }
+        />
+      ) : null}
+
+      {artifacts.scope === "team" &&
+      artifacts.supported !== false &&
+      artifacts.teamAvailable &&
+      filteredTeam.length === 0 &&
+      !artifacts.loading ? (
+        <EmptyState
+          title="No team artifacts yet"
+          detail={
+            normalizedQuery
+              ? "No team artifacts match your filter."
+              : "Shared specs and reusable session templates published to your organization appear here."
+          }
+        />
+      ) : null}
+
+      {/* Featured Team Session Template CTA Card (41.01) */}
+      {featuredTemplate && artifacts.supported !== false ? (
+        <View style={styles.section} testID="team-template-cta-section">
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { color: palette.muted }]}>TEAM TEMPLATES</Text>
+            <Text style={[styles.sectionMeta, { color: palette.accent }]}>
+              {teamTemplates.length} shared
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.templateCard,
+              { backgroundColor: palette.card, borderColor: accentColors.border },
+            ]}
+          >
+            <View style={styles.templateHeader}>
+              <View
+                style={[
+                  styles.templateIconBox,
+                  { backgroundColor: accentColors.bg, borderColor: accentColors.border },
+                ]}
+              >
+                <LayoutTemplate size={20} color={accentColors.fg} />
+              </View>
+              <View style={styles.flex}>
+                <View style={styles.rowTitleLine}>
+                  <Text style={[styles.templateTitle, { color: palette.ink }]}>
+                    {featuredTemplate.title}
+                  </Text>
+                  <View style={[styles.kindPill, { backgroundColor: accentColors.bg }]}>
+                    <Text style={[styles.kindPillText, { color: accentColors.fg }]}>
+                      v{featuredTemplate.latestVersion} · Team
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.templateDesc, { color: palette.muted }]}>
+                  {featuredTemplate.versions[0]?.note ||
+                    "Seeds a fresh session with this shared team template."}
+                </Text>
+              </View>
+            </View>
+
+            <Button
+              testID="start-session-from-template-button"
+              label={
+                startingTemplateId === featuredTemplate.id
+                  ? "Opening template…"
+                  : "Start session from Team Template"
+              }
+              disabled={!canDrive || startingTemplateId !== null}
+              icon={(color) => <Sparkles size={16} color={color} />}
+              onPress={() => void handleStartFromTeamSummary(featuredTemplate)}
+            />
+
+            {!canDrive ? (
+              <Text style={[styles.viewerHint, { color: palette.muted }]}>
+                Driver permission is required to start sessions from team templates.
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
 
   return (
     <MediaPreviewProvider loader={mediaLoader}>
@@ -993,8 +1712,17 @@ function ArtifactsBrowserScreen() {
           </View>
         </View>
 
-        <ScrollView
+        <FlatList
+          ref={listRef}
           style={styles.flex}
+          data={listRows}
+          keyExtractor={(row) => row.rowKey}
+          renderItem={renderRow}
+          ListHeaderComponent={renderListHeader()}
+          ListFooterComponent={renderListFooter()}
+          initialNumToRender={12}
+          maxToRenderPerBatch={8}
+          windowSize={5}
           contentContainerStyle={[
             styles.content,
             { paddingBottom: Math.max(insets.bottom, 16) + 24 },
@@ -1006,568 +1734,7 @@ function ArtifactsBrowserScreen() {
               tintColor={palette.accent}
             />
           }
-        >
-          {!connected ? (
-            <Notice
-              tone="warning"
-              title="Machine disconnected"
-              text="Connect to your computer to browse local and team artifacts."
-            />
-          ) : null}
-
-          {connected && artifacts.unavailableMessage ? (
-            <Notice tone="info" text={artifacts.unavailableMessage} />
-          ) : null}
-
-          {artifacts.error ? <Notice tone="danger" text={artifacts.error} /> : null}
-          {actionError ? <Notice tone="danger" text={actionError} /> : null}
-
-          {connected &&
-          artifacts.loading &&
-          artifacts.localArtifacts.length === 0 &&
-          artifacts.chatItems.length === 0 &&
-          artifacts.teamArtifacts.length === 0 ? (
-            <EmptyState busy title="Loading artifacts…" detail="Reading local session and team artifacts." />
-          ) : null}
-
-          {/* Active Selected Preview */}
-          {activePreview ? (
-            <View style={styles.section}>
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>SELECTED PREVIEW</Text>
-                <Text style={[styles.sectionMeta, { color: palette.faint }]}>
-                  {formatBytes(activePreview.sizeBytes)}
-                </Text>
-              </View>
-
-              {selectedChatItem && (selectedChatEntry.status === "error" || selectedChatEntry.status === "forbidden") ? (
-                <Notice
-                  tone="warning"
-                  text={selectedChatEntry.message || "Could not load this file from the host."}
-                />
-              ) : null}
-
-              <ArtifactPreviewCard
-                artifact={activePreview}
-                versions={activeVersions}
-                loadingVersion={
-                  selectedChatItem
-                    ? selectedChatEntry.status === "loading"
-                    : artifacts.loadingContent
-                }
-                canDrive={canDrive}
-                hideVersionSwitcher={Boolean(selectedChatItem)}
-                sourceSeq={activeSourceSeq}
-                sourceSender={activeSourceSender}
-                sourceSnippet={activeSourceSnippet}
-                onGoToMessage={
-                  activeSourceSeq !== null
-                    ? () =>
-                        handleGoToMessage({
-                          tabId: activeSourceTabId,
-                          seq: activeSourceSeq,
-                          label: activePreviewLabel,
-                        })
-                    : undefined
-                }
-                onSelectVersion={(version) => {
-                  if ("sessionId" in activePreview && !selectedChatItem) {
-                    void artifacts.selectLocalArtifact(activePreview.slug, version);
-                  } else if (!("sessionId" in activePreview)) {
-                    void artifacts.selectTeamArtifact(activePreview.id, version);
-                  }
-                }}
-                onStartFromTemplate={handleStartFromTemplateContent}
-              />
-            </View>
-          ) : null}
-
-          {/* Local Tab: Category Filter Pills + Conversation Media/Docs + Published Artifacts */}
-          {artifacts.scope === "local" && artifacts.supported !== false ? (
-            <View style={styles.localSections}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.filterRow}
-              >
-                {categoryPills.map((pill) => {
-                  const active = localFilter === pill.id;
-                  return (
-                    <Pressable
-                      key={pill.id}
-                      testID={`artifacts-filter-${pill.id}`}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => setLocalFilter(pill.id)}
-                      style={[
-                        styles.filterPill,
-                        {
-                          backgroundColor: active ? accentColors.bg : palette.card,
-                          borderColor: active ? accentColors.border : palette.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.filterPillLabel,
-                          { color: active ? accentColors.fg : palette.ink },
-                        ]}
-                      >
-                        {pill.label}
-                      </Text>
-                      <View
-                        style={[
-                          styles.filterCountPill,
-                          { backgroundColor: active ? palette.card : palette.raised },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.filterCountText,
-                            { color: active ? accentColors.fg : palette.muted },
-                          ]}
-                        >
-                          {pill.count}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-
-              {/* Conversation Media, Videos, Images & Documents */}
-              {visibleChatItems.length > 0 ? (
-                <View style={styles.section} testID="artifacts-chat-items-section">
-                  <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                      CONVERSATION MEDIA & FILES · {visibleChatItems.length}
-                    </Text>
-                    <Text style={[styles.sectionMeta, { color: palette.faint }]}>
-                      From you & agent
-                    </Text>
-                  </View>
-
-                  <Card>
-                    {visibleChatItems.map((item, index) => {
-                      const meta = artifactKindMeta(item.kind);
-                      const colors = hostAdminTone(palette, meta.tone);
-                      const senderColors = item.sender === "user" ? infoColors : neutralColors;
-                      const selected = selectedChatItem?.id === item.id;
-                      const ago = formatRelativeTimeAgo(item.createdAt);
-
-                      return (
-                        <View
-                          key={item.id}
-                          style={[
-                            styles.rowOuter,
-                            index > 0 && {
-                              borderTopWidth: StyleSheet.hairlineWidth,
-                              borderTopColor: palette.border,
-                            },
-                            selected && { backgroundColor: palette.raised },
-                          ]}
-                        >
-                          <Pressable
-                            testID={`chat-artifact-row-${item.id}`}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected }}
-                            onPress={() => handleSelectChatItem(item)}
-                            style={({ pressed }) => [
-                              styles.listRowMain,
-                              pressed && { backgroundColor: palette.selected },
-                            ]}
-                          >
-                            <ArtifactRowThumbnail
-                              kind={item.kind}
-                              filename={item.filename}
-                              previewPath={item.previewPath}
-                              loader={mediaLoader}
-                              colors={colors}
-                            />
-
-                            <View style={styles.flex}>
-                              <View style={styles.rowTitleLine}>
-                                <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
-                                  {item.title || item.filename}
-                                </Text>
-                                <View
-                                  style={[
-                                    styles.senderBadge,
-                                    {
-                                      backgroundColor: senderColors.bg,
-                                      borderColor: senderColors.border,
-                                    },
-                                  ]}
-                                >
-                                  <Text style={[styles.senderBadgeText, { color: senderColors.fg }]}>
-                                    {item.sender === "user" ? "You" : "Agent"}
-                                  </Text>
-                                </View>
-                              </View>
-
-                              <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
-                                {meta.label}
-                                {item.sizeBytes != null ? ` · ${formatBytes(item.sizeBytes)}` : ""}
-                                {ago ? ` · ${ago}` : ""}
-                              </Text>
-
-                              {item.snippet?.trim() ? (
-                                <Text numberOfLines={1} style={[styles.rowSnippet, { color: palette.faint }]}>
-                                  {item.snippet.trim()}
-                                </Text>
-                              ) : null}
-                            </View>
-                          </Pressable>
-
-                          <View style={styles.rowActionWrap}>
-                            <Pressable
-                              testID={`chat-artifact-go-to-message-${item.id}`}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Go to message for ${item.filename}`}
-                              onPress={() =>
-                                handleGoToMessage({
-                                  tabId: item.tabId,
-                                  seq: item.seq,
-                                  label: item.filename,
-                                })
-                              }
-                              style={({ pressed }) => [
-                                styles.rowJumpButton,
-                                {
-                                  backgroundColor: accentColors.bg,
-                                  borderColor: accentColors.border,
-                                  opacity: pressed ? 0.72 : 1,
-                                },
-                              ]}
-                            >
-                              <MessageSquare size={12} color={accentColors.fg} />
-                              <Text style={[styles.rowJumpText, { color: accentColors.fg }]}>
-                                Go to message
-                              </Text>
-                              <ArrowUpRight size={12} color={accentColors.fg} />
-                            </Pressable>
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </Card>
-                </View>
-              ) : null}
-
-              {/* Published Session Artifacts */}
-              {visiblePublished.length > 0 ? (
-                <View style={styles.section} testID="artifacts-published-section">
-                  <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                      SESSION LOCAL ARTIFACTS · {visiblePublished.length}
-                    </Text>
-                    <Text style={[styles.sectionMeta, { color: palette.faint }]}>All versions</Text>
-                  </View>
-
-                  <Card>
-                    {visiblePublished.map((item, index) => {
-                      const meta = artifactKindMeta(item.kind);
-                      const colors = hostAdminTone(palette, meta.tone);
-                      const selected = !selectedChatItem && artifacts.selectedLocal?.slug === item.slug;
-                      const latestVer =
-                        item.versions.find((v) => v.version === item.latestVersion) ??
-                        item.versions[0];
-                      const ago = formatRelativeTimeAgo(item.updatedAt);
-                      const displayName = latestVer?.filename || item.title;
-                      const hasMessageJump = item.sourceSeq !== undefined && item.sourceSeq !== null;
-
-                      return (
-                        <View
-                          key={item.id}
-                          style={[
-                            styles.rowOuter,
-                            index > 0 && {
-                              borderTopWidth: StyleSheet.hairlineWidth,
-                              borderTopColor: palette.border,
-                            },
-                            selected && { backgroundColor: palette.raised },
-                          ]}
-                        >
-                          <Pressable
-                            testID={`local-artifact-row-${item.slug}`}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected }}
-                            onPress={() => handleSelectPublished(item.slug)}
-                            style={({ pressed }) => [
-                              styles.listRowMain,
-                              pressed && { backgroundColor: palette.selected },
-                            ]}
-                          >
-                            <ArtifactRowThumbnail
-                              kind={item.kind}
-                              filename={displayName}
-                              directUri={publishedThumbUris[item.slug] ?? null}
-                              loader={mediaLoader}
-                              colors={colors}
-                            />
-
-                            <View style={styles.flex}>
-                              <View style={styles.rowTitleLine}>
-                                <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
-                                  {displayName}
-                                </Text>
-                                <View style={[styles.kindPill, { backgroundColor: colors.bg }]}>
-                                  <Text style={[styles.kindPillText, { color: colors.fg }]}>
-                                    {meta.label}
-                                  </Text>
-                                </View>
-                              </View>
-                              <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
-                                v{item.latestVersion} · {meta.viewerHint}
-                                {latestVer ? ` · ${formatBytes(latestVer.sizeBytes)}` : ""}
-                                {ago ? ` · ${ago}` : ""}
-                              </Text>
-
-                              {item.kind === "html" ? (
-                                <View
-                                  style={[
-                                    styles.cspChip,
-                                    { backgroundColor: palette.raised, borderColor: palette.border },
-                                  ]}
-                                >
-                                  <ShieldCheck size={12} color={palette.success} />
-                                  <Text style={[styles.cspChipText, { color: palette.muted }]}>
-                                    CSP locked · No host privileges
-                                  </Text>
-                                </View>
-                              ) : null}
-                            </View>
-
-                            {!hasMessageJump ? <ChevronRight size={17} color={palette.faint} /> : null}
-                          </Pressable>
-
-                          {hasMessageJump ? (
-                            <View style={styles.rowActionWrap}>
-                              <Pressable
-                                testID={`local-artifact-go-to-message-${item.slug}`}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Go to message for ${displayName}`}
-                                onPress={() =>
-                                  handleGoToMessage({
-                                    tabId: item.sourceTabId ?? routeTabId,
-                                    seq: item.sourceSeq!,
-                                    label: displayName,
-                                  })
-                                }
-                                style={({ pressed }) => [
-                                  styles.rowJumpButton,
-                                  {
-                                    backgroundColor: accentColors.bg,
-                                    borderColor: accentColors.border,
-                                    opacity: pressed ? 0.72 : 1,
-                                  },
-                                ]}
-                              >
-                                <MessageSquare size={12} color={accentColors.fg} />
-                                <Text style={[styles.rowJumpText, { color: accentColors.fg }]}>
-                                  Go to message
-                                </Text>
-                                <ArrowUpRight size={12} color={accentColors.fg} />
-                              </Pressable>
-                            </View>
-                          ) : null}
-                        </View>
-                      );
-                    })}
-                  </Card>
-                </View>
-              ) : null}
-
-              {visiblePublished.length === 0 && visibleChatItems.length === 0 && !artifacts.loading ? (
-                <EmptyState
-                  title="No local artifacts"
-                  detail={
-                    normalizedQuery
-                      ? "No artifacts match your filter."
-                      : localFilter !== "all"
-                        ? "No items match this category filter yet."
-                        : "Photos, videos, documents, and published specs from this session appear here."
-                  }
-                />
-              ) : null}
-            </View>
-          ) : null}
-
-          {/* Team Artifacts List */}
-          {artifacts.scope === "team" && artifacts.supported !== false ? (
-            <View style={styles.section}>
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                  TEAM ARTIFACTS · {filteredTeam.length}
-                </Text>
-                <Text style={[styles.sectionMeta, { color: palette.accent }]}>
-                  {teamTemplates.length} {teamTemplates.length === 1 ? "template" : "templates"}
-                </Text>
-              </View>
-
-              {!artifacts.teamAvailable ? (
-                <Notice
-                  tone="info"
-                  text={
-                    artifacts.teamReason ??
-                    "Team artifacts are unavailable for this host right now."
-                  }
-                />
-              ) : filteredTeam.length === 0 && !artifacts.loading ? (
-                <EmptyState
-                  title="No team artifacts yet"
-                  detail={
-                    normalizedQuery
-                      ? "No team artifacts match your filter."
-                      : "Shared specs and reusable session templates published to your organization appear here."
-                  }
-                />
-              ) : (
-                <Card>
-                  {filteredTeam.map((item, index) => {
-                    const meta = artifactKindMeta(item.kind);
-                    const colors = hostAdminTone(palette, item.isTemplate ? "accent" : meta.tone);
-                    const selected = artifacts.selectedTeam?.id === item.id;
-                    const latestVer =
-                      item.versions.find((v) => v.version === item.latestVersion) ??
-                      item.versions[0];
-                    const ago = formatRelativeTimeAgo(item.updatedAt);
-
-                    return (
-                      <Pressable
-                        key={item.id}
-                        testID={`team-artifact-row-${item.id}`}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected }}
-                        onPress={() => void artifacts.selectTeamArtifact(item.id)}
-                        style={({ pressed }) => [
-                          styles.listRow,
-                          index > 0 && {
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: palette.border,
-                          },
-                          selected && { backgroundColor: palette.raised },
-                          pressed && { backgroundColor: palette.selected },
-                        ]}
-                      >
-                        <View
-                          style={[
-                            styles.rowIconBox,
-                            { backgroundColor: colors.bg, borderColor: colors.border },
-                          ]}
-                        >
-                          {item.isTemplate ? (
-                            <LayoutTemplate size={18} color={colors.fg} />
-                          ) : (
-                            renderArtifactIcon(item.kind, colors.fg)
-                          )}
-                        </View>
-
-                        <View style={styles.flex}>
-                          <View style={styles.rowTitleLine}>
-                            <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>
-                              {item.title}
-                            </Text>
-                            <View style={[styles.kindPill, { backgroundColor: colors.bg }]}>
-                              <Text style={[styles.kindPillText, { color: colors.fg }]}>
-                                {item.isTemplate ? `v${item.latestVersion} · Template` : meta.label}
-                              </Text>
-                            </View>
-                          </View>
-                          <Text numberOfLines={1} style={[styles.rowSubtitle, { color: palette.muted }]}>
-                            v{item.latestVersion}
-                            {item.authorName ? ` · ${item.authorName}` : ""}
-                            {latestVer ? ` · ${formatBytes(latestVer.sizeBytes)}` : ""}
-                            {ago ? ` · ${ago}` : ""}
-                          </Text>
-                          {item.kind === "html" ? (
-                            <View
-                              style={[
-                                styles.cspChip,
-                                { backgroundColor: palette.raised, borderColor: palette.border },
-                              ]}
-                            >
-                              <ShieldCheck size={12} color={palette.success} />
-                              <Text style={[styles.cspChipText, { color: palette.muted }]}>
-                                CSP locked · No host privileges
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-
-                        <ChevronRight size={17} color={palette.faint} />
-                      </Pressable>
-                    );
-                  })}
-                </Card>
-              )}
-            </View>
-          ) : null}
-
-          {/* Featured Team Session Template CTA Card (41.01) */}
-          {featuredTemplate && artifacts.supported !== false ? (
-            <View style={styles.section} testID="team-template-cta-section">
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: palette.muted }]}>TEAM TEMPLATES</Text>
-                <Text style={[styles.sectionMeta, { color: palette.accent }]}>
-                  {teamTemplates.length} shared
-                </Text>
-              </View>
-
-              <View
-                style={[
-                  styles.templateCard,
-                  { backgroundColor: palette.card, borderColor: accentColors.border },
-                ]}
-              >
-                <View style={styles.templateHeader}>
-                  <View
-                    style={[
-                      styles.templateIconBox,
-                      { backgroundColor: accentColors.bg, borderColor: accentColors.border },
-                    ]}
-                  >
-                    <LayoutTemplate size={20} color={accentColors.fg} />
-                  </View>
-                  <View style={styles.flex}>
-                    <View style={styles.rowTitleLine}>
-                      <Text style={[styles.templateTitle, { color: palette.ink }]}>
-                        {featuredTemplate.title}
-                      </Text>
-                      <View style={[styles.kindPill, { backgroundColor: accentColors.bg }]}>
-                        <Text style={[styles.kindPillText, { color: accentColors.fg }]}>
-                          v{featuredTemplate.latestVersion} · Team
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.templateDesc, { color: palette.muted }]}>
-                      {featuredTemplate.versions[0]?.note ||
-                        "Seeds a fresh session with this shared team template."}
-                    </Text>
-                  </View>
-                </View>
-
-                <Button
-                  testID="start-session-from-template-button"
-                  label={
-                    startingTemplateId === featuredTemplate.id
-                      ? "Opening template…"
-                      : "Start session from Team Template"
-                  }
-                  disabled={!canDrive || startingTemplateId !== null}
-                  icon={(color) => <Sparkles size={16} color={color} />}
-                  onPress={() => void handleStartFromTeamSummary(featuredTemplate)}
-                />
-
-                {!canDrive ? (
-                  <Text style={[styles.viewerHint, { color: palette.muted }]}>
-                    Driver permission is required to start sessions from team templates.
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-          ) : null}
-        </ScrollView>
+        />
       </View>
     </MediaPreviewProvider>
   );
@@ -1617,7 +1784,26 @@ const styles = StyleSheet.create({
   segmentLabel: { fontSize: 13.5, fontWeight: "600" },
   countPill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
   countText: { fontSize: 11.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  content: { padding: 16, gap: 16 },
+  content: { padding: 16 },
+  listHeaderStack: { gap: 14, marginBottom: 4 },
+  listFooterStack: { gap: 16, marginTop: 14 },
+  listSectionHeader: { marginTop: 14, marginBottom: 8 },
+  virtualCardRow: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  virtualCardFirst: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    overflow: "hidden",
+  },
+  virtualCardLast: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+    overflow: "hidden",
+  },
   localSections: { gap: 14 },
   filterRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 },
   filterPill: {

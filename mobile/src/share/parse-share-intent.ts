@@ -19,8 +19,8 @@ export const MAX_SHARE_URLS = 10;
 export const MAX_SHARE_URL_CHARS = 2048;
 /** Maximum number of shared image/file attachments per intent (matches session.send cap). */
 export const MAX_SHARE_FILES = 8;
-/** Maximum declared size per shared file/image attachment (5 MiB). */
-export const MAX_SHARE_FILE_BYTES = 5 * 1024 * 1024;
+/** Maximum declared size per shared file/image/video attachment (2 GiB, matching resumable upload ceiling). */
+export const MAX_SHARE_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 /** Maximum raw deep-link URL length accepted by the parser. */
 export const MAX_SHARE_DEEP_LINK_CHARS = 64 * 1024;
 

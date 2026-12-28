@@ -444,7 +444,7 @@ where
 }
 
 /// How many requests a connection holds while one is answered.
-const UNANSWERED_REQUESTS: usize = 64;
+const UNANSWERED_REQUESTS: usize = 128;
 /// How many queued messages go under one output permit, and for how long a
 /// batch keeps taking more: revocation waits for the permit (#1282).
 const OUTPUT_BATCH: usize = 32;
@@ -804,10 +804,17 @@ pub(crate) fn static_rpc_response(request: &serde_json::Value, scope: DeviceScop
 /// A request's error reply.
 pub(crate) fn error_response(id: &str, error: &anyhow::Error) -> serde_json::Value {
     if let Some(rpc) = error.downcast_ref::<rpc::PhoneRpcError>() {
+        let mut err_obj = serde_json::json!({
+            "code": rpc.0.code,
+            "message": rpc.0.message,
+        });
+        if let Some(data) = &rpc.0.data {
+            err_obj["data"] = data.clone();
+        }
         return serde_json::json!({
             "id": id,
             "ok": false,
-            "error": { "code": rpc.0.code, "message": rpc.0.message },
+            "error": err_obj,
             "_meta": { "runtimeId": "desktop" }
         });
     }
@@ -978,6 +985,10 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "steerLease.queueInput",
         "chat.promoteToAgent",
         "session.send",
+        "attachments.uploadInit",
+        "attachments.uploadChunk",
+        "attachments.uploadFinish",
+        "attachments.uploadCancel",
         "permission.respond",
         // Answering an agent's question, as the desktop's question card does (#979).
         "questions.respond",

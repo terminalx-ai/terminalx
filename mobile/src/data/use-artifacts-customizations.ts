@@ -406,7 +406,17 @@ export function extractChatArtifactsFromEvents(
     }
   }
 
-  return out;
+  // Deduplicate across the tab's events by normalized path (keeping the newest mention
+  // while preserving chronological order of the retained items).
+  const latestIndexByPath = new Map<string, number>();
+  for (let i = 0; i < out.length; i++) {
+    const key = out[i]!.previewPath.trim().toLowerCase();
+    const prevIdx = latestIndexByPath.get(key);
+    if (prevIdx === undefined || out[i]!.seq >= out[prevIdx]!.seq) {
+      latestIndexByPath.set(key, i);
+    }
+  }
+  return out.filter((item, idx) => latestIndexByPath.get(item.previewPath.trim().toLowerCase()) === idx);
 }
 
 /** Formats a Team Artifact template into a clean starter prompt for New Session. */

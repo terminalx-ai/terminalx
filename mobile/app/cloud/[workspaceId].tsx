@@ -1054,7 +1054,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
             </View>
             <View style={styles.attachmentQuota}>
               <Text style={[styles.quotaCount, { color: palette.muted }]}>{`${attachments.length} / ${CLOUD_MAX_IMAGES} attached`}</Text>
-              <Text style={[styles.quotaSize, { color: palette.faint }]}>{`${formatAttachmentBytes(attachments.reduce((sum, entry) => sum + entry.size, 0))} / 5 MB`}</Text>
+              <Text style={[styles.quotaSize, { color: palette.faint }]}>{formatAttachmentBytes(attachments.reduce((sum, entry) => sum + entry.size, 0))}</Text>
             </View>
           </View>
         ) : null}
