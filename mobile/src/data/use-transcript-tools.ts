@@ -40,6 +40,8 @@ export const TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE = "This paired device is view-on
 export const MAX_TRANSCRIPT_SEARCH_HITS = 5_000;
 export const DEFAULT_SIDE_QUESTION_CONTEXT_CHARS = 12_000;
 export const MAX_MEDIA_PREVIEW_CACHE_ENTRIES = 32;
+export const MAX_CONCURRENT_MEDIA_LOADS = 2;
+export const MAX_CONCURRENT_THUMBNAIL_LOADS = 2;
 
 // ---------------------------------------------------------------------------
 // In-Chat Search Hit Matcher & Navigator (`ChatFind`)
@@ -993,7 +995,7 @@ export function isOversizedMediaCode(code?: string, message?: string): boolean {
 
 export type MediaPreviewEntry =
   | { status: "idle" }
-  | { status: "loading" }
+  | { status: "loading"; loadedBytes?: number; totalBytes?: number }
   | { status: "loaded"; path: string; mediaType: string; sizeBytes: number; uri: string }
   | { status: "oversized"; message: string }
   | { status: "forbidden"; message: string }
@@ -1004,7 +1006,13 @@ export interface MediaPreviewLoader {
   /** Read current cached state for a session media path. */
   get(path: string): MediaPreviewEntry;
   /** Lazily fetch `session.mediaPreview` for `path`, deduplicating in-flight requests and caching results. */
-  load(path: string, options?: { force?: boolean }): Promise<MediaPreviewEntry>;
+  load(path: string, options?: { force?: boolean; priority?: boolean }): Promise<MediaPreviewEntry>;
+  /** Read current cached lightweight thumbnail state (e.g. host-extracted video poster frame). */
+  getThumbnail?(path: string): MediaPreviewEntry;
+  /** Fetch a lightweight host-extracted thumbnail without downloading the full video/media payload. */
+  loadThumbnail?(path: string, options?: { force?: boolean }): Promise<MediaPreviewEntry>;
+  /** Cancel an in-flight download for `path` (e.g. when closing a video player or switching videos). */
+  cancel?(path: string): void;
   /** Evict cached previews (e.g. on session switch). */
   clear(): void;
 }
@@ -1022,6 +1030,45 @@ function releaseCachedMediaUri(entry: MediaPreviewEntry | undefined) {
     .catch(() => { /* The OS also purges cache files. */ });
 }
 
+/** Bounded FIFO/priority concurrency queue so opening a session with 100+ items never floods the host RPC queue. */
+function createConcurrencyLimiter(limit: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const next = () => {
+    if (active >= limit) return;
+    const job = queue.shift();
+    if (!job) return;
+    active += 1;
+    job();
+  };
+  return {
+    run<T>(task: () => Promise<T>, priority = false): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        const execute = () => {
+          void Promise.resolve()
+            .then(task)
+            .then(resolve, reject)
+            .finally(() => {
+              active = Math.max(0, active - 1);
+              next();
+            });
+        };
+        if (active < limit) {
+          active += 1;
+          execute();
+        } else if (priority) {
+          queue.unshift(execute);
+        } else {
+          queue.push(execute);
+        }
+      });
+    },
+    clearPending() {
+      queue.length = 0;
+    },
+  };
+}
+
 export function useMediaPreviewLoader(
   api: HostApi | null | undefined,
   sessionId: string | null,
@@ -1033,22 +1080,83 @@ export function useMediaPreviewLoader(
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
+  const controllersRef = useRef<Map<string, AbortController>>(new Map());
+  const loadLimiterRef = useRef(createConcurrencyLimiter(MAX_CONCURRENT_MEDIA_LOADS));
+
+  const [thumbnails, setThumbnails] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
+  const thumbnailsRef = useRef(thumbnails);
+  thumbnailsRef.current = thumbnails;
+  const thumbInFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
+  const thumbLimiterRef = useRef(createConcurrencyLimiter(MAX_CONCURRENT_THUMBNAIL_LOADS));
+  const lastSessionIdRef = useRef<string | null>(sessionId);
 
   const releaseAllEntries = useCallback(() => {
     const existing = entriesRef.current;
     for (const entry of existing.values()) releaseCachedMediaUri(entry);
   }, []);
 
-  // A reply from the previous computer or session must not populate the new cache.
-  useEffect(() => {
+  const abortAllInFlight = useCallback(() => {
+    for (const controller of controllersRef.current.values()) {
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+    controllersRef.current.clear();
     inFlightRef.current = new Map();
-    releaseAllEntries();
-    setEntries(new Map());
-  }, [api, sessionId, releaseAllEntries]);
+    thumbInFlightRef.current = new Map();
+    loadLimiterRef.current.clearPending();
+    thumbLimiterRef.current.clearPending();
+  }, []);
+
+  // Only wipe cached media files when switching sessions (not on a transient
+  // disconnect/reconnect of the same session, which previously triggered a storm
+  // of re-downloads on every reconnect).
+  useEffect(() => {
+    if (lastSessionIdRef.current !== sessionId) {
+      lastSessionIdRef.current = sessionId;
+      abortAllInFlight();
+      releaseAllEntries();
+      entriesRef.current = new Map();
+      setEntries(new Map());
+      thumbnailsRef.current = new Map();
+      setThumbnails(new Map());
+    }
+  }, [sessionId, abortAllInFlight, releaseAllEntries]);
+
+  // On disconnect (`api` becomes null), abort in-flight calls cleanly without evicting
+  // already-loaded local cache files.
+  useEffect(() => {
+    if (!api) {
+      abortAllInFlight();
+      setEntries((prev) => {
+        let changed = false;
+        const next = new Map(prev);
+        for (const [k, v] of next) {
+          if (v.status === "loading") {
+            next.delete(k);
+            changed = true;
+          }
+        }
+        if (changed) entriesRef.current = next;
+        return changed ? next : prev;
+      });
+      setThumbnails((prev) => {
+        let changed = false;
+        const next = new Map(prev);
+        for (const [k, v] of next) {
+          if (v.status === "loading") {
+            next.delete(k);
+            changed = true;
+          }
+        }
+        if (changed) thumbnailsRef.current = next;
+        return changed ? next : prev;
+      });
+    }
+  }, [api, abortAllInFlight]);
 
   useEffect(() => () => {
+    abortAllInFlight();
     releaseAllEntries();
-  }, [releaseAllEntries]);
+  }, [abortAllInFlight, releaseAllEntries]);
 
   const setEntry = useCallback(
     (path: string, entry: MediaPreviewEntry) => {
@@ -1072,12 +1180,112 @@ export function useMediaPreviewLoader(
     [maxEntries],
   );
 
+  const setThumbEntry = useCallback((path: string, entry: MediaPreviewEntry) => {
+    const next = new Map(thumbnailsRef.current);
+    next.delete(path);
+    next.set(path, entry);
+    while (next.size > 128) {
+      const oldest = next.keys().next().value;
+      if (oldest === undefined) break;
+      next.delete(oldest);
+    }
+    thumbnailsRef.current = next;
+    setThumbnails(next);
+  }, []);
+
   const get = useCallback((path: string): MediaPreviewEntry => {
     return entries.get(path) ?? { status: "idle" };
   }, [entries]);
 
-  const load = useCallback(
+  const getThumbnail = useCallback((path: string): MediaPreviewEntry => {
+    return thumbnails.get(path) ?? { status: "idle" };
+  }, [thumbnails]);
+
+  const cancel = useCallback((rawPath: string) => {
+    const path = rawPath.trim();
+    const controller = controllersRef.current.get(path);
+    if (controller) {
+      controllersRef.current.delete(path);
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+    inFlightRef.current.delete(path);
+    const current = entriesRef.current.get(path);
+    if (current?.status === "loading") {
+      const next = new Map(entriesRef.current);
+      next.delete(path);
+      entriesRef.current = next;
+      setEntries(next);
+    }
+  }, []);
+
+  const loadThumbnail = useCallback(
     async (rawPath: string, loadOptions: { force?: boolean } = {}): Promise<MediaPreviewEntry> => {
+      const path = rawPath.trim();
+      if (!isSessionMediaPath(path)) {
+        const forbidden: MediaPreviewEntry = {
+          status: "forbidden",
+          message: "Preview a file in this session’s workspace or attachments.",
+        };
+        setThumbEntry(rawPath, forbidden);
+        return forbidden;
+      }
+      if (!api || !supported || !sessionId || typeof api.mediaPreviewThumbnail !== "function") {
+        const unavailable: MediaPreviewEntry = { status: "error", message: "Video thumbnails unavailable." };
+        setThumbEntry(path, unavailable);
+        return unavailable;
+      }
+
+      const cached = thumbnailsRef.current.get(path);
+      if (!loadOptions.force && cached && (cached.status === "loaded" || cached.status === "error" || cached.status === "forbidden")) {
+        return cached;
+      }
+
+      const requests = thumbInFlightRef.current;
+      const existing = requests.get(path);
+      if (existing) return existing;
+
+      setThumbEntry(path, { status: "loading" });
+
+      const task = thumbLimiterRef.current.run(async (): Promise<MediaPreviewEntry> => {
+        try {
+          if (requests !== thumbInFlightRef.current) {
+            return { status: "idle" };
+          }
+          const res = await api.mediaPreviewThumbnail!(sessionId, path);
+          let nextEntry: MediaPreviewEntry;
+          if (res.ok) {
+            nextEntry = {
+              status: "loaded",
+              path: res.path,
+              mediaType: res.mediaType,
+              sizeBytes: res.sizeBytes,
+              uri: res.uri,
+            };
+          } else if (res.code === "path_forbidden" || res.code === "forbidden") {
+            nextEntry = { status: "forbidden", message: res.message };
+          } else {
+            nextEntry = { status: "error", message: res.message };
+          }
+          if (requests === thumbInFlightRef.current) setThumbEntry(path, nextEntry);
+          return nextEntry;
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : "Thumbnail unavailable.";
+          const nextEntry: MediaPreviewEntry = { status: "error", message };
+          if (requests === thumbInFlightRef.current) setThumbEntry(path, nextEntry);
+          return nextEntry;
+        } finally {
+          requests.delete(path);
+        }
+      });
+
+      requests.set(path, task);
+      return task;
+    },
+    [api, supported, sessionId, setThumbEntry],
+  );
+
+  const load = useCallback(
+    async (rawPath: string, loadOptions: { force?: boolean; priority?: boolean } = {}): Promise<MediaPreviewEntry> => {
       const path = rawPath.trim();
       if (!isSessionMediaPath(path)) {
         const forbidden: MediaPreviewEntry = {
@@ -1094,7 +1302,14 @@ export function useMediaPreviewLoader(
       }
 
       const cached = entriesRef.current.get(path);
-      if (!loadOptions.force && cached && cached.status === "loaded") {
+      if (
+        !loadOptions.force &&
+        cached &&
+        (cached.status === "loaded" ||
+          cached.status === "error" ||
+          cached.status === "forbidden" ||
+          cached.status === "oversized")
+      ) {
         return cached;
       }
 
@@ -1102,14 +1317,31 @@ export function useMediaPreviewLoader(
       const existingPromise = requests.get(path);
       if (existingPromise) return existingPromise;
 
+      const controller = new AbortController();
+      controllersRef.current.set(path, controller);
       setEntry(path, { status: "loading" });
 
-      const task = (async (): Promise<MediaPreviewEntry> => {
+      const task = loadLimiterRef.current.run(async (): Promise<MediaPreviewEntry> => {
+        let lastProgressEmit = 0;
         try {
+          if (controller.signal.aborted || requests !== inFlightRef.current) {
+            return { status: "idle" };
+          }
           const allowDocuments = Boolean(documentLinkPath(path) || isChatMediaToken(path));
+          const onProgress = (loadedBytes: number, totalBytes: number) => {
+            if (controller.signal.aborted || requests !== inFlightRef.current) return;
+            const now = Date.now();
+            if (now - lastProgressEmit >= 180 || loadedBytes >= totalBytes) {
+              lastProgressEmit = now;
+              setEntry(path, { status: "loading", loadedBytes, totalBytes });
+            }
+          };
           const res: MediaPreviewResult = allowDocuments
-            ? await api.mediaPreview(sessionId, path, { allowDocuments: true })
-            : await api.mediaPreview(sessionId, path);
+            ? await api.mediaPreview(sessionId, path, { allowDocuments: true, onProgress, signal: controller.signal })
+            : await api.mediaPreview(sessionId, path, { onProgress, signal: controller.signal });
+          if (controller.signal.aborted || res.ok === false && res.code === "cancelled") {
+            return { status: "idle" };
+          }
           let nextEntry: MediaPreviewEntry;
           if (res.ok) {
             nextEntry = {
@@ -1130,6 +1362,7 @@ export function useMediaPreviewLoader(
           else releaseCachedMediaUri(nextEntry);
           return nextEntry;
         } catch (cause) {
+          if (controller.signal.aborted) return { status: "idle" };
           const message = cause instanceof Error ? cause.message : "Could not load media preview.";
           const nextEntry: MediaPreviewEntry = isOversizedMediaCode(undefined, message)
             ? { status: "oversized", message }
@@ -1137,9 +1370,12 @@ export function useMediaPreviewLoader(
           if (requests === inFlightRef.current) setEntry(path, nextEntry);
           return nextEntry;
         } finally {
+          if (controllersRef.current.get(path) === controller) {
+            controllersRef.current.delete(path);
+          }
           requests.delete(path);
         }
-      })();
+      }, loadOptions.priority === true);
 
       requests.set(path, task);
       return task;
@@ -1148,13 +1384,15 @@ export function useMediaPreviewLoader(
   );
 
   const clear = useCallback(() => {
-    inFlightRef.current = new Map();
+    abortAllInFlight();
     releaseAllEntries();
     entriesRef.current = new Map();
     setEntries(new Map());
-  }, [releaseAllEntries]);
+    thumbnailsRef.current = new Map();
+    setThumbnails(new Map());
+  }, [abortAllInFlight, releaseAllEntries]);
 
-  return { supported, get, load, clear };
+  return { supported, get, load, getThumbnail, loadThumbnail, cancel, clear };
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,7 +1590,14 @@ export function useCloudMediaPreviewLoader(
       }
 
       const cached = entriesRef.current.get(path);
-      if (!loadOptions.force && cached && cached.status === "loaded") {
+      if (
+        !loadOptions.force &&
+        cached &&
+        (cached.status === "loaded" ||
+          cached.status === "error" ||
+          cached.status === "forbidden" ||
+          cached.status === "oversized")
+      ) {
         return cached;
       }
 

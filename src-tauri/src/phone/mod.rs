@@ -444,7 +444,7 @@ where
 }
 
 /// How many requests a connection holds while one is answered.
-const UNANSWERED_REQUESTS: usize = 64;
+const UNANSWERED_REQUESTS: usize = 128;
 /// How many queued messages go under one output permit, and for how long a
 /// batch keeps taking more: revocation waits for the permit (#1282).
 const OUTPUT_BATCH: usize = 32;
@@ -978,6 +978,10 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "steerLease.queueInput",
         "chat.promoteToAgent",
         "session.send",
+        "attachments.uploadInit",
+        "attachments.uploadChunk",
+        "attachments.uploadFinish",
+        "attachments.uploadCancel",
         "permission.respond",
         // Answering an agent's question, as the desktop's question card does (#979).
         "questions.respond",

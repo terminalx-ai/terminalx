@@ -41,6 +41,13 @@ const NOTE_BYTES_LIMIT: usize = 16 * 1024;
 const INPUT_BYTES_LIMIT: usize = 64 * 1024;
 const ATTACHMENT_BYTES_LIMIT: usize = 5 * 1024 * 1024;
 const ATTACHMENT_COUNT_LIMIT: usize = 8;
+/// Upper bound for a single resumable chunked mobile upload (2 GiB).
+const MAX_RESUMABLE_ATTACHMENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum raw bytes accepted in a single `attachments.uploadChunk` RPC.
+const MAX_UPLOAD_CHUNK_BYTES: usize = 1024 * 1024;
+/// Retention window for unfinished `.uploads` staging files before cleanup.
+const UPLOAD_STALE_SECS: u64 = 24 * 60 * 60;
+const CHAT_MEDIA_TOKEN_CACHE_LIMIT: usize = 512;
 const NOTIFICATION_LIMIT: usize = 512;
 const TAIL_EVENT_LIMIT: usize = 5_000;
 const WORKSPACE_FILES_CACHE_LIMIT: usize = 16;
@@ -1088,6 +1095,9 @@ pub(crate) struct MobileConnection {
     /// Per-root `WorkspaceFiles` instances for path containment and in-flight
     /// `fs.search` cancellation.
     workspace_files: Mutex<HashMap<std::path::PathBuf, Arc<crate::remote::files::WorkspaceFiles>>>,
+    /// Per-connection cache of resolved `chat-media:` tokens so multi-chunk
+    /// video/document previews do not re-read the tab log file on every chunk.
+    chat_media_tokens: Mutex<HashMap<(String, String), String>>,
     #[cfg(unix)]
     authority: Option<Box<dyn Fn() -> Result<()> + Send + Sync>>,
 }
@@ -1130,9 +1140,26 @@ impl MobileConnection {
             fs_peer_id: NEXT_FS_PEER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             active_session: Mutex::new(None),
             workspace_files: Mutex::new(HashMap::new()),
+            chat_media_tokens: Mutex::new(HashMap::new()),
             #[cfg(unix)]
             authority: None,
         })
+    }
+
+    pub(super) fn cached_chat_media_token(&self, session_id: &str, token: &str) -> Option<String> {
+        self.chat_media_tokens
+            .lock()
+            .unwrap()
+            .get(&(session_id.to_string(), token.to_string()))
+            .cloned()
+    }
+
+    pub(super) fn cache_chat_media_token(&self, session_id: &str, token: &str, resolved: String) {
+        let mut cache = self.chat_media_tokens.lock().unwrap();
+        if cache.len() >= CHAT_MEDIA_TOKEN_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert((session_id.to_string(), token.to_string()), resolved);
     }
 
     pub(super) fn remember_active_session(&self, session_id: &str) {
@@ -1472,6 +1499,18 @@ pub(crate) fn dispatch(
         "session.send" => {
             require_driver(device).and_then(|_| parse_params(params).and_then(|params| send_session(manager, connection, params)))
         }
+        "attachments.uploadInit" => require_driver(device).and_then(|_| {
+            parse_params(params).and_then(|params| attachments_upload_init(connection, params))
+        }),
+        "attachments.uploadChunk" => require_driver(device).and_then(|_| {
+            parse_params(params).and_then(|params| attachments_upload_chunk(connection, params))
+        }),
+        "attachments.uploadFinish" => require_driver(device).and_then(|_| {
+            parse_params(params).and_then(|params| attachments_upload_finish(connection, params))
+        }),
+        "attachments.uploadCancel" => require_driver(device).and_then(|_| {
+            parse_params(params).and_then(|params| attachments_upload_cancel(connection, params))
+        }),
         "permission.respond" => {
             require_driver(device).and_then(|_| parse_params(params).and_then(|params| respond_permission(connection, params)))
         }
@@ -1977,7 +2016,18 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `prefetchOpen`: it takes `open`, the conversations on the phone's screen, and sends none of them (#1337).
     // `prefetchTargets`: `sync.prefetchTargets` names the conversations a
     // prefetch would send, so the phone names its checkpoints for those (#1339).
-    let mut named = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
+    let mut named = json!({
+        "transcript": 1,
+        "conditionalLists": 1,
+        "promptImages": 1,
+        "notificationFilters": 1,
+        "pushEncryption": 1,
+        "prefetch": 1,
+        "prefetchOpen": 1,
+        "prefetchTargets": 1,
+        "resumableUploads": 1,
+        "videoThumbnails": 1,
+    });
     // `sendIds`: `session.send` and `chat.post` take a `clientMessageId` (#675).
     // `sessionControls`: stop, interrupt, recovery, settings and continuing in
     // a new tab, as the desktop offers them.
@@ -3189,6 +3239,16 @@ pub(super) struct RemoteAttachmentInput {
     name: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UploadedAttachmentRef {
+    upload_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    media_type: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionSendParams {
@@ -3196,6 +3256,9 @@ struct SessionSendParams {
     text: String,
     #[serde(default)]
     attachments: Vec<RemoteAttachmentInput>,
+    /// Finalized resumable upload references (`resumableUploads: 1`).
+    #[serde(default)]
+    uploaded_attachments: Vec<UploadedAttachmentRef>,
     /// The phone's id for this draft; sent only to a Mac with `sendIds` (#675).
     #[serde(default)]
     client_message_id: Option<String>,
@@ -3206,9 +3269,9 @@ struct SessionSendParams {
 
 fn send_session(manager: &PhoneHost, connection: &MobileConnection, params: SessionSendParams) -> Result<Value> {
     let auto_pr = params.auto_pr;
-    send_once(&manager.mobile.send_ids, params, |tab_id, text, attachments, message| {
+    send_once(&manager.mobile.send_ids, params, |tab_id, text, attachments, uploaded, message| {
         let (session, _) = find_tab(tab_id)?;
-        send_attributed(connection, &session.id, tab_id, text, attachments, message, auto_pr)
+        send_attributed(connection, &session.id, tab_id, text, attachments, uploaded, message, auto_pr)
     })
 }
 
@@ -3218,15 +3281,15 @@ fn send_session(manager: &PhoneHost, connection: &MobileConnection, params: Sess
 fn send_once(
     ids: &SendIds,
     params: SessionSendParams,
-    owner_send: impl FnOnce(&str, &str, Vec<RemoteAttachmentInput>, Option<&str>) -> Result<OwnerSend>,
+    owner_send: impl FnOnce(&str, &str, Vec<RemoteAttachmentInput>, Vec<UploadedAttachmentRef>, Option<&str>) -> Result<OwnerSend>,
 ) -> Result<Value> {
-    let SessionSendParams { tab_id, text, attachments, client_message_id, auto_pr: _ } = params;
+    let SessionSendParams { tab_id, text, attachments, uploaded_attachments, client_message_id, auto_pr: _ } = params;
     let Some(id) = checked_message_id(client_message_id)? else {
-        return Ok(settle(owner_send(&tab_id, &text, attachments, None)?)?.into_value());
+        return Ok(settle(owner_send(&tab_id, &text, attachments, uploaded_attachments, None)?)?.into_value());
     };
-    let digest = send_digest(&text, &attachments);
+    let digest = send_digest(&text, &attachments, &uploaded_attachments);
     let key = SendKey { tab_id: tab_id.clone(), client_message_id: id.clone() };
-    ids.once(key, digest, || settle(owner_send(&tab_id, &text, attachments, Some(&id))?))
+    ids.once(key, digest, || settle(owner_send(&tab_id, &text, attachments, uploaded_attachments, Some(&id))?))
 }
 
 /// The phone's reply to what the runtime made of a send.
@@ -3267,12 +3330,24 @@ fn checked_message_id(id: Option<String>) -> Result<Option<String>> {
 
 /// What a send carries, as the agent gets it: trimmed text and every
 /// attachment whole. Equal for a repeat, different for any edit.
-fn send_digest(text: &str, attachments: &[RemoteAttachmentInput]) -> String {
+fn send_digest(
+    text: &str,
+    attachments: &[RemoteAttachmentInput],
+    uploaded_attachments: &[UploadedAttachmentRef],
+) -> String {
     let attachments: Vec<_> = attachments
         .iter()
         .map(|attachment| json!([attachment.media_type, attachment.name, attachment.data]))
         .collect();
-    let canonical = serde_json::to_vec(&json!([text.trim(), attachments])).expect("a JSON value serializes");
+    let canonical = if uploaded_attachments.is_empty() {
+        serde_json::to_vec(&json!([text.trim(), attachments])).expect("a JSON value serializes")
+    } else {
+        let uploaded: Vec<_> = uploaded_attachments
+            .iter()
+            .map(|u| json!([u.upload_id, u.media_type, u.name]))
+            .collect();
+        serde_json::to_vec(&json!([text.trim(), attachments, uploaded])).expect("a JSON value serializes")
+    };
     format!("{:x}", Sha256::digest(canonical))
 }
 
@@ -3575,11 +3650,11 @@ fn create_session(manager: &PhoneHost, connection: &MobileConnection, params: Se
     if let Some(choice) = params.auto_pr {
         request["autoPr"] = json!(choice);
     }
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &all_attachments)]))?));
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &all_attachments, &[])]))?));
     let created = create_once(&manager.mobile.send_ids, message.as_deref(), digest, || connection.call("create", request.clone()))?;
     let session_id = created["sessionId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
     let tab_id = created["tabId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
-    let first = SessionSendParams { tab_id: tab_id.clone(), text: params.text, attachments: all_attachments, client_message_id: message, auto_pr: params.auto_pr.is_some() };
+    let first = SessionSendParams { tab_id: tab_id.clone(), text: params.text, attachments: all_attachments, uploaded_attachments: Vec::new(), client_message_id: message, auto_pr: params.auto_pr.is_some() };
     let sent = match send_session(manager, connection, first) {
         Ok(reply) => json!({"sent": reply}),
         Err(error) => json!({"sendError": format!("{error:#}")}),
@@ -3769,6 +3844,8 @@ struct ChatPromoteParams {
     message_ids: Vec<String>,
     #[serde(default)]
     attachments: Vec<RemoteAttachmentInput>,
+    #[serde(default)]
+    uploaded_attachments: Vec<UploadedAttachmentRef>,
 }
 
 fn promote_notes(manager: &PhoneHost, connection: &MobileConnection, params: ChatPromoteParams) -> Result<Value> {
@@ -3790,7 +3867,7 @@ fn promote_notes(manager: &PhoneHost, connection: &MobileConnection, params: Cha
         text.push(note.body.clone());
     }
     drop(_guard);
-    let outcome = send_attributed(connection, &params.worktree_id, &params.tab_id, &text.join("\n\n"), params.attachments, None, false)?.outcome;
+    let outcome = send_attributed(connection, &params.worktree_id, &params.tab_id, &text.join("\n\n"), params.attachments, params.uploaded_attachments, None, false)?.outcome;
     let message = outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }));
     if let Some(message) = message {
         let promotion = NotePromotion { tab_id: params.tab_id.clone(), seq: message.seq };
@@ -3832,25 +3909,33 @@ fn mark_promoted(notes: &mut [ChatNote], ids: &HashSet<&String>, promotion: &Not
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn send_attributed(
     connection: &MobileConnection,
     session_id: &str,
     tab_id: &str,
     text: &str,
     attachments: Vec<RemoteAttachmentInput>,
+    uploaded_attachments: Vec<UploadedAttachmentRef>,
     message: Option<&str>,
     auto_pr: bool,
 ) -> Result<OwnerSend> {
     validate_session_tab(session_id, tab_id)?;
     connection.remember_active_session(session_id);
     let text = text.trim();
-    if text.is_empty() && attachments.is_empty() {
+    if text.is_empty() && attachments.is_empty() && uploaded_attachments.is_empty() {
         bail!("message must contain text or an attachment");
     }
     if !text.is_empty() {
         validate_note(text)?;
     }
-    let (images, paths) = prepare_attachments(session_id, attachments)?;
+    if attachments.len().saturating_add(uploaded_attachments.len()) > ATTACHMENT_COUNT_LIMIT {
+        bail!("a message may contain at most {ATTACHMENT_COUNT_LIMIT} attachments");
+    }
+    let (mut images, mut paths) = prepare_attachments(session_id, attachments)?;
+    let (up_images, up_paths) = prepare_uploaded_attachments(session_id, uploaded_attachments)?;
+    images.extend(up_images);
+    paths.extend(up_paths);
     let mut prompt = text.to_string();
     for path in paths {
         if !prompt.is_empty() {
@@ -3867,6 +3952,396 @@ pub(super) fn send_attributed(
         params["autoPr"] = json!(true);
     }
     serde_json::from_value(connection.call("send", params)?).context("Invalid owner send result")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentUploadInitParams {
+    session_id: String,
+    #[serde(default)]
+    upload_id: Option<String>,
+    name: String,
+    media_type: String,
+    total_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentUploadChunkParams {
+    session_id: String,
+    upload_id: String,
+    offset: u64,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentUploadIdParams {
+    session_id: String,
+    upload_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResumableUploadMeta {
+    upload_id: String,
+    session_id: String,
+    name: String,
+    media_type: String,
+    total_bytes: u64,
+    created_at_epoch_secs: u64,
+    #[serde(default)]
+    finalized_filename: Option<String>,
+}
+
+fn valid_upload_id(id: &str) -> bool {
+    (8..=128).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn upload_staging_dir(session_id: &str) -> Result<std::path::PathBuf> {
+    let dir = store::attachments_dir(session_id)?.join(".uploads");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn prune_stale_uploads(dir: &Path) {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let stale = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ResumableUploadMeta>(&bytes).ok())
+            .is_some_and(|meta| now_secs.saturating_sub(meta.created_at_epoch_secs) > UPLOAD_STALE_SECS);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("part"));
+        }
+    }
+}
+
+fn upload_chunk_size_for_wire(wire_limit: usize) -> usize {
+    // Keep each base64-encoded chunk well inside a single encrypted WebSocket frame
+    // (256 KiB raw -> ~342 KiB base64 on Relay, up to 512 KiB on Direct LAN).
+    let usable = wire_limit.saturating_sub(4096);
+    let max_raw = (usable / 4) * 3;
+    let target = if wire_limit <= super::wire::Transport::Relay.text_plaintext_limit() {
+        256 * 1024
+    } else {
+        512 * 1024
+    };
+    max_raw.min(target).clamp(16 * 1024, MAX_UPLOAD_CHUNK_BYTES)
+}
+
+fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUploadInitParams) -> Result<Value> {
+    use crate::remote::protocol::RpcError;
+    let session = index::get(&params.session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
+    connection.remember_active_session(&session.id);
+
+    let media_type = params.media_type.trim();
+    if media_type.is_empty() || media_type.len() > 127 || !media_type.is_ascii() {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("invalid attachment type"))));
+    }
+    if params.name.len() > 255 {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("attachment name is too long"))));
+    }
+    if crate::attachments::is_reserved(&params.name) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("this file name is reserved by TerminalX"))));
+    }
+    if params.total_bytes > MAX_RESUMABLE_ATTACHMENT_BYTES {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "too_large",
+            "attachment exceeds the 2 GB maximum size",
+        ))));
+    }
+    let upload_id = match params.upload_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            if !valid_upload_id(id) {
+                return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid(
+                    "uploadId must be 8-128 letters, digits, '-' or '_'",
+                ))));
+            }
+            id.to_string()
+        }
+        None => Uuid::now_v7().to_string(),
+    };
+
+    let staging = upload_staging_dir(&session.id)?;
+    prune_stale_uploads(&staging);
+    let meta_path = staging.join(format!("{upload_id}.json"));
+    let part_path = staging.join(format!("{upload_id}.part"));
+    let safe_name = safe_attachment_name(Some(&params.name));
+    let chunk_bytes = upload_chunk_size_for_wire(connection.wire.message_limit());
+
+    if let Ok(existing_bytes) = std::fs::read(&meta_path) {
+        if let Ok(existing) = serde_json::from_slice::<ResumableUploadMeta>(&existing_bytes) {
+            if existing.session_id == session.id && existing.total_bytes == params.total_bytes {
+                if let Some(final_name) = &existing.finalized_filename {
+                    let final_path = store::attachments_dir(&session.id)?.join(final_name);
+                    if final_path.is_file() {
+                        return Ok(json!({
+                            "uploadId": upload_id,
+                            "receivedBytes": existing.total_bytes,
+                            "totalBytes": existing.total_bytes,
+                            "chunkBytes": chunk_bytes,
+                            "alreadyComplete": true,
+                        }));
+                    }
+                }
+                let received = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0).min(existing.total_bytes);
+                return Ok(json!({
+                    "uploadId": upload_id,
+                    "receivedBytes": received,
+                    "totalBytes": existing.total_bytes,
+                    "chunkBytes": chunk_bytes,
+                    "alreadyComplete": false,
+                }));
+            }
+        }
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let meta = ResumableUploadMeta {
+        upload_id: upload_id.clone(),
+        session_id: session.id.clone(),
+        name: safe_name,
+        media_type: media_type.to_string(),
+        total_bytes: params.total_bytes,
+        created_at_epoch_secs: now_secs,
+        finalized_filename: None,
+    };
+    let _ = std::fs::remove_file(&part_path);
+    std::fs::File::create(&part_path)?;
+    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+
+    Ok(json!({
+        "uploadId": upload_id,
+        "receivedBytes": 0u64,
+        "totalBytes": params.total_bytes,
+        "chunkBytes": chunk_bytes,
+        "alreadyComplete": false,
+    }))
+}
+
+fn attachments_upload_chunk(connection: &MobileConnection, params: AttachmentUploadChunkParams) -> Result<Value> {
+    use crate::remote::protocol::RpcError;
+    use std::io::Write as _;
+
+    let session = index::get(&params.session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
+    connection.remember_active_session(&session.id);
+
+    if !valid_upload_id(&params.upload_id) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("invalid uploadId"))));
+    }
+    let staging = upload_staging_dir(&session.id)?;
+    let meta_path = staging.join(format!("{}.json", params.upload_id));
+    let part_path = staging.join(format!("{}.part", params.upload_id));
+    let meta: ResumableUploadMeta = std::fs::read(&meta_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::not_found("upload session not found"))))?;
+
+    if meta.finalized_filename.is_some() {
+        return Ok(json!({
+            "uploadId": params.upload_id,
+            "receivedBytes": meta.total_bytes,
+            "totalBytes": meta.total_bytes,
+            "complete": true,
+        }));
+    }
+
+    let decoded = general_purpose::STANDARD
+        .decode(&params.data)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::invalid("chunk data is not valid base64"))))?;
+    if decoded.len() > MAX_UPLOAD_CHUNK_BYTES {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("upload chunk exceeds maximum chunk size"))));
+    }
+    let chunk_end = params
+        .offset
+        .checked_add(decoded.len() as u64)
+        .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::invalid("chunk offset overflow"))))?;
+    if chunk_end > meta.total_bytes {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("chunk exceeds declared totalBytes"))));
+    }
+
+    let current_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    // Idempotent retry: chunk was already written before a disconnect/lost ACK.
+    if chunk_end <= current_len {
+        return Ok(json!({
+            "uploadId": params.upload_id,
+            "receivedBytes": current_len,
+            "totalBytes": meta.total_bytes,
+            "complete": current_len == meta.total_bytes,
+        }));
+    }
+    if params.offset > current_len {
+        return Err(anyhow::Error::new(PhoneRpcError(
+            RpcError::invalid("upload offset ahead of received bytes")
+                .with_data(json!({ "receivedBytes": current_len })),
+        )));
+    }
+
+    let skip = (current_len - params.offset) as usize;
+    let to_write = &decoded[skip..];
+    if !to_write.is_empty() {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part_path)?;
+        file.write_all(to_write)?;
+        file.flush()?;
+    }
+    let new_len = current_len.saturating_add(to_write.len() as u64);
+    Ok(json!({
+        "uploadId": params.upload_id,
+        "receivedBytes": new_len,
+        "totalBytes": meta.total_bytes,
+        "complete": new_len == meta.total_bytes,
+    }))
+}
+
+fn attachments_upload_finish(connection: &MobileConnection, params: AttachmentUploadIdParams) -> Result<Value> {
+    use crate::remote::protocol::RpcError;
+
+    let session = index::get(&params.session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
+    connection.remember_active_session(&session.id);
+
+    if !valid_upload_id(&params.upload_id) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("invalid uploadId"))));
+    }
+    let attachments_dir = store::attachments_dir(&session.id)?;
+    let staging = upload_staging_dir(&session.id)?;
+    let meta_path = staging.join(format!("{}.json", params.upload_id));
+    let part_path = staging.join(format!("{}.part", params.upload_id));
+    let mut meta: ResumableUploadMeta = std::fs::read(&meta_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::not_found("upload session not found"))))?;
+
+    // Idempotent finish if the client retried after a lost ACK.
+    if let Some(final_name) = &meta.finalized_filename {
+        if attachments_dir.join(final_name).is_file() {
+            return Ok(json!({
+                "uploadId": meta.upload_id,
+                "name": meta.name,
+                "mediaType": meta.media_type,
+                "sizeBytes": meta.total_bytes,
+            }));
+        }
+    }
+
+    let current_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if current_len != meta.total_bytes {
+        return Err(anyhow::Error::new(PhoneRpcError(
+            RpcError::invalid("upload is incomplete")
+                .with_data(json!({ "receivedBytes": current_len, "totalBytes": meta.total_bytes })),
+        )));
+    }
+
+    let final_filename = format!("{}-{}", Uuid::now_v7(), meta.name);
+    let final_path = attachments_dir.join(&final_filename);
+    std::fs::rename(&part_path, &final_path)?;
+    meta.finalized_filename = Some(final_filename);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+
+    Ok(json!({
+        "uploadId": meta.upload_id,
+        "name": meta.name,
+        "mediaType": meta.media_type,
+        "sizeBytes": meta.total_bytes,
+    }))
+}
+
+fn attachments_upload_cancel(connection: &MobileConnection, params: AttachmentUploadIdParams) -> Result<Value> {
+    use crate::remote::protocol::RpcError;
+
+    let session = index::get(&params.session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
+    connection.remember_active_session(&session.id);
+
+    if !valid_upload_id(&params.upload_id) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("invalid uploadId"))));
+    }
+    let attachments_dir = store::attachments_dir(&session.id)?;
+    let staging = upload_staging_dir(&session.id)?;
+    let meta_path = staging.join(format!("{}.json", params.upload_id));
+    let part_path = staging.join(format!("{}.part", params.upload_id));
+    if let Ok(bytes) = std::fs::read(&meta_path) {
+        if let Ok(meta) = serde_json::from_slice::<ResumableUploadMeta>(&bytes) {
+            if let Some(final_name) = meta.finalized_filename {
+                let _ = std::fs::remove_file(attachments_dir.join(final_name));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&part_path);
+    let _ = std::fs::remove_file(&meta_path);
+    Ok(json!({ "cancelled": true }))
+}
+
+fn prepare_uploaded_attachments(
+    session_id: &str,
+    uploaded: Vec<UploadedAttachmentRef>,
+) -> Result<(Vec<crate::session::ImageInput>, Vec<String>)> {
+    if uploaded.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let attachments_dir = store::attachments_dir(session_id)?;
+    let staging = upload_staging_dir(session_id)?;
+    let mut images = Vec::new();
+    let mut paths = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for item in uploaded {
+        if !valid_upload_id(&item.upload_id) {
+            bail!("invalid uploaded attachment id");
+        }
+        if !seen_ids.insert(item.upload_id.clone()) {
+            continue;
+        }
+        let meta_path = staging.join(format!("{}.json", item.upload_id));
+        let meta: ResumableUploadMeta = std::fs::read(&meta_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or_else(|| anyhow!("uploaded attachment not found; please upload again"))?;
+        if meta.session_id != session_id {
+            bail!("uploaded attachment does not belong to this session");
+        }
+        let final_name = meta
+            .finalized_filename
+            .ok_or_else(|| anyhow!("uploaded attachment is not finished yet"))?;
+        let final_path = attachments_dir.join(&final_name);
+        if !final_path.is_file() {
+            bail!("uploaded attachment file is missing");
+        }
+        let media_type = item.media_type.unwrap_or(meta.media_type);
+        let name = item.name.or(Some(meta.name));
+        let size = std::fs::metadata(&final_path)?.len();
+        if matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+            && size <= ATTACHMENT_BYTES_LIMIT as u64
+        {
+            let bytes = std::fs::read(&final_path)?;
+            images.push(crate::session::ImageInput {
+                media_type,
+                data: general_purpose::STANDARD.encode(bytes),
+                name,
+            });
+        } else {
+            paths.push(final_path.to_string_lossy().into_owned());
+        }
+    }
+    Ok((images, paths))
 }
 
 fn prepare_attachments(session_id: &str, attachments: Vec<RemoteAttachmentInput>) -> Result<(Vec<crate::session::ImageInput>, Vec<String>)> {
@@ -4483,6 +4958,8 @@ struct MediaPreviewParams {
     max_bytes: Option<usize>,
     #[serde(default)]
     allow_documents: bool,
+    #[serde(default)]
+    thumbnail: bool,
 }
 
 #[derive(Deserialize)]
@@ -4861,11 +5338,13 @@ fn models_loadouts() -> Value {
 fn session_media_preview(connection: &MobileConnection, params: &MediaPreviewParams) -> Result<Value> {
     let limit = connection.wire.message_limit().min(super::PAIRING_MESSAGE_BYTES_LIMIT);
     read_session_media_preview_chunk_inner(
+        Some(connection),
         &params.session_id,
         &params.path,
         params.offset,
         params.max_bytes,
         params.allow_documents,
+        params.thumbnail,
         limit,
     )
 }
@@ -5140,7 +5619,7 @@ fn preview_mime_for_path(path: &Path, allow_documents: bool) -> Option<String> {
 
 #[cfg(test)]
 fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usize) -> Result<Value> {
-    read_session_media_preview_chunk_inner(session_id, raw_path, None, None, false, wire_limit)
+    read_session_media_preview_chunk_inner(None, session_id, raw_path, None, None, false, false, wire_limit)
 }
 
 #[cfg(test)]
@@ -5151,15 +5630,143 @@ fn read_session_media_preview_chunk(
     max_bytes: Option<usize>,
     wire_limit: usize,
 ) -> Result<Value> {
-    read_session_media_preview_chunk_inner(session_id, raw_path, offset, max_bytes, false, wire_limit)
+    read_session_media_preview_chunk_inner(None, session_id, raw_path, offset, max_bytes, false, false, wire_limit)
 }
 
+/// Run a thumbnail helper command with a strict deadline so a corrupt or huge video
+/// can never stall the phone RPC loop. Returns `Ok(true)` on exit 0, `Ok(false)` on
+/// non-zero/timeout, or `Err(NotFound)` when the binary is not installed.
+fn run_command_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<bool> {
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Extract or load a cached lightweight JPEG/PNG poster thumbnail (<= 320px) for a video
+/// file on the host so mobile list/chat rows never download full 50–200 MB MP4 files just
+/// to display a thumbnail.
+fn extract_or_cached_video_thumbnail(canonical: &Path, total_size: u64) -> Option<(String, Vec<u8>)> {
+    let mtime_secs = std::fs::metadata(canonical)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    hasher.update(total_size.to_le_bytes());
+    hasher.update(mtime_secs.to_le_bytes());
+    let key = format!("{:x}", hasher.finalize());
+
+    let cache_dir = store::root().ok()?.join("cache").join("video-thumbs");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let jpg_cache = cache_dir.join(format!("{key}.jpg"));
+    if let Ok(bytes) = std::fs::read(&jpg_cache) {
+        if !bytes.is_empty() && bytes.len() <= 256 * 1024 {
+            return Some(("image/jpeg".to_string(), bytes));
+        }
+    }
+    let png_cache = cache_dir.join(format!("{key}.png"));
+    if let Ok(bytes) = std::fs::read(&png_cache) {
+        if !bytes.is_empty() && bytes.len() <= 256 * 1024 {
+            return Some(("image/png".to_string(), bytes));
+        }
+    }
+
+    let thumb_timeout = std::time::Duration::from_secs(5);
+    // 1. Try `ffmpeg` first (cross-platform, fast seek to 0.5s with fallback to 0s).
+    let tmp_jpg = cache_dir.join(format!("{key}.{}.tmp.jpg", Uuid::now_v7()));
+    let mut ffmpeg_missing = false;
+    for seek in ["0.5", "0"] {
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", seek, "-i"])
+            .arg(canonical)
+            .args(["-frames:v", "1", "-vf", "scale='min(320,iw)':-2", "-q:v", "6"])
+            .arg(&tmp_jpg);
+        match run_command_with_timeout(&mut cmd, thumb_timeout) {
+            Ok(true) => {
+                if let Ok(bytes) = std::fs::read(&tmp_jpg) {
+                    if !bytes.is_empty() && bytes.len() <= 256 * 1024 {
+                        let _ = std::fs::rename(&tmp_jpg, &jpg_cache);
+                        return Some(("image/jpeg".to_string(), bytes));
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                ffmpeg_missing = true;
+                break;
+            }
+            Err(_) => {}
+        }
+        let _ = std::fs::remove_file(&tmp_jpg);
+    }
+    let _ = std::fs::remove_file(&tmp_jpg);
+
+    // 2. macOS native fallback: QuickLook (`qlmanage -t -s 320`) ONLY when `ffmpeg` is
+    // not installed, bounded by the same strict timeout.
+    #[cfg(target_os = "macos")]
+    if ffmpeg_missing {
+        let tmp_dir = cache_dir.join(format!("ql-{}", Uuid::now_v7()));
+        if std::fs::create_dir_all(&tmp_dir).is_ok() {
+            let mut cmd = std::process::Command::new("/usr/bin/qlmanage");
+            cmd.args(["-t", "-s", "320", "-o"]).arg(&tmp_dir).arg(canonical);
+            let mut found: Option<Vec<u8>> = None;
+            if run_command_with_timeout(&mut cmd, thumb_timeout).is_ok_and(|ok| ok) {
+                if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                            if let Ok(bytes) = std::fs::read(&p) {
+                                if !bytes.is_empty() && bytes.len() <= 256 * 1024 {
+                                    let _ = std::fs::rename(&p, &png_cache);
+                                    found = Some(bytes);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            if let Some(bytes) = found {
+                return Some(("image/png".to_string(), bytes));
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = ffmpeg_missing;
+
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn read_session_media_preview_chunk_inner(
+    connection: Option<&MobileConnection>,
     session_id: &str,
     raw_path: &str,
     offset: Option<u64>,
     max_bytes: Option<usize>,
     allow_documents: bool,
+    thumbnail: bool,
     wire_limit: usize,
 ) -> Result<Value> {
     use crate::remote::protocol::RpcError;
@@ -5173,12 +5780,21 @@ fn read_session_media_preview_chunk_inner(
         .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
 
     // Resolve opaque `chat-media:<tab_id>:<seq>:<index>` tokens against the session's own tab
-    // logs, then run the exact same root/transcript/forbidden checks on the resolved path.
+    // logs (cached per connection so multi-chunk video reads do not re-scan the log file on
+    // every chunk), then run the exact same root/transcript/forbidden checks on the resolved path.
     let raw_target = if trimmed.starts_with(super::phase4_artifacts_customizations::CHAT_MEDIA_TOKEN_PREFIX) {
-        super::phase4_artifacts_customizations::resolve_chat_media_token(&session, trimmed)
-            .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::not_found(
-                "Chat media item not found.",
-            ))))?
+        if let Some(cached) = connection.and_then(|c| c.cached_chat_media_token(session_id, trimmed)) {
+            cached
+        } else {
+            let resolved = super::phase4_artifacts_customizations::resolve_chat_media_token(&session, trimmed)
+                .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::not_found(
+                    "Chat media item not found.",
+                ))))?;
+            if let Some(conn) = connection {
+                conn.cache_chat_media_token(session_id, trimmed, resolved.clone());
+            }
+            resolved
+        }
     } else {
         trimmed.to_string()
     };
@@ -5330,6 +5946,33 @@ fn read_session_media_preview_chunk_inner(
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("Target is not a regular file."))));
     }
     let total_size = meta.len();
+    // Thumbnail mode: for videos, return a small host-extracted JPEG/PNG poster frame
+    // (or `thumbnailUnavailable: true`) so mobile NEVER downloads full 50-200 MB videos
+    // just to render a list or chat thumbnail.
+    if thumbnail && mime.starts_with("video/") {
+        if let Some((thumb_mime, thumb_bytes)) = extract_or_cached_video_thumbnail(&canonical, total_size) {
+            let data = general_purpose::STANDARD.encode(&thumb_bytes);
+            let reply = json!({
+                "path": trimmed,
+                "mediaType": thumb_mime,
+                "sizeBytes": total_size,
+                "data": data,
+                "thumbnail": true,
+            });
+            let encoded_len = serde_json::to_vec(&reply)?.len();
+            if encoded_len + 256 <= wire_limit && encoded_len + 256 <= super::PAIRING_MESSAGE_BYTES_LIMIT {
+                return Ok(reply);
+            }
+        }
+        return Ok(json!({
+            "path": trimmed,
+            "mediaType": mime,
+            "sizeBytes": total_size,
+            "data": "",
+            "thumbnail": true,
+            "thumbnailUnavailable": true,
+        }));
+    }
     let overhead = 256 + trimmed.len().saturating_mul(2) + mime.len();
     let chunk = read_media_chunk(file, total_size, offset, max_bytes, wire_limit, overhead)?;
     let data = general_purpose::STANDARD.encode(&chunk.bytes);
@@ -6728,7 +7371,7 @@ mod tests {
     /// #730: the phone is told what the runtime its connection reaches can
     /// serve, not what this app could serve through a runtime of its own build.
     fn a_phone_is_offered_only_what_the_attached_runtime_serves() {
-        let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
+        let released = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "resumableUploads": 1, "videoThumbnails": 1, "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1 });
         let mut every = released.clone();
         every["closeTab"] = json!(1);
         every["layeredConfiguration"] = json!(1);
@@ -6755,13 +7398,13 @@ mod tests {
         every["previewsSnapshots"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
-        let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
+        let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "resumableUploads": 1, "videoThumbnails": 1 });
         assert_eq!(capabilities(&runtime_of(Some("0.2.21"), None)), app_only,
             "no terminal, session controls, new sessions, Mac settings or send ids from a 0.2.21 runtime");
         assert_eq!(capabilities(&runtime_of(None, None)), app_only, "nor from one that would not say its version");
         // A runtime that names features is taken at its word, at the level this app knows.
         let named = capabilities(&runtime_of(Some("9.0.0"), Some(json!({ "terminal": 2, "sendIds": 0, "sessionCreate": "1", "futureThing": 1 }))));
-        assert_eq!(named, json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "terminal": 1 }));
+        assert_eq!(named, json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "resumableUploads": 1, "videoThumbnails": 1, "terminal": 1 }));
     }
 
     /// #730: an operation the runtime does not know reads as what to do about it.
@@ -6825,15 +7468,15 @@ mod tests {
             data: general_purpose::STANDARD.encode(data),
             name: Some(name.into()),
         };
-        let first = send_digest("Run the tests", &[attachment("a.png", &[1])]);
+        let first = send_digest("Run the tests", &[attachment("a.png", &[1])], &[]);
         // The agent gets trimmed text: surrounding space is the same message.
-        assert_eq!(first, send_digest("  Run the tests\n", &[attachment("a.png", &[1])]));
+        assert_eq!(first, send_digest("  Run the tests\n", &[attachment("a.png", &[1])], &[]));
         for edited in [
-            send_digest("Run the tests again", &[attachment("a.png", &[1])]),
-            send_digest("Run the tests", &[]),
-            send_digest("Run the tests", &[attachment("a.png", &[2])]),
-            send_digest("Run the tests", &[attachment("b.png", &[1])]),
-            send_digest("Run the tests", &[attachment("a.png", &[1]), attachment("a.png", &[1])]),
+            send_digest("Run the tests again", &[attachment("a.png", &[1])], &[]),
+            send_digest("Run the tests", &[], &[]),
+            send_digest("Run the tests", &[attachment("a.png", &[2])], &[]),
+            send_digest("Run the tests", &[attachment("b.png", &[1])], &[]),
+            send_digest("Run the tests", &[attachment("a.png", &[1]), attachment("a.png", &[1])], &[]),
         ] {
             assert_ne!(first, edited);
         }
@@ -6849,7 +7492,7 @@ mod tests {
             "tabId": "tab", "text": text, "clientMessageId": id,
             "attachments": [{ "mediaType": "image/png", "data": general_purpose::STANDARD.encode([1]), "name": "a.png" }],
         })).unwrap();
-        send_once(ids, params, |tab_id, text, attachments, message| {
+        send_once(ids, params, |tab_id, text, attachments, _uploaded, message| {
             calls.borrow_mut().push((tab_id.into(), text.into(), attachments.len(), message.map(str::to_owned)));
             Ok(serde_json::from_value(answer)?)
         })
@@ -10863,5 +11506,285 @@ mod tests {
         assert!(
             strip_prefix_cross_platform(r"C:\Users\Dev\Repo\..\secret.png", r"C:\Users\Dev\Repo").is_none()
         );
+    }
+
+    #[test]
+    fn artifacts_list_deduplicates_across_messages_and_tabs_and_video_thumbnail_never_streams_full_video() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("repo");
+        std::fs::create_dir_all(repo.join("demos")).unwrap();
+        let big_video = repo.join("demos/05-connected-calendar.mp4");
+        // Write a non-playable 6 MiB dummy video so thumbnail extraction falls back cleanly
+        // and proves `thumbnail: true` never sends raw multi-MB video bytes.
+        std::fs::write(&big_video, vec![0x11u8; 6 * 1024 * 1024]).unwrap();
+        std::fs::write(repo.join("SUMMARY-REPORT.md"), "# Summary\nAll good.\n").unwrap();
+
+        let session_id = "sess-dedup-thumb";
+        let mut entry = session_entry(session_id, "tab-1", &repo, None, None);
+        let mut tab2 = entry.tabs[0].clone();
+        tab2.id = "tab-2".into();
+        tab2.title = Some("@worker-1".into());
+        entry.tabs.push(tab2);
+        index::save(&[entry]).unwrap();
+
+        // Mention the same video and markdown report across multiple messages and both tabs.
+        let tab1_lines = [
+            json!({
+                "seq": 1,
+                "ts": "2026-12-28T05:00:00Z",
+                "payload": { "type": "assistant_text", "text": "See demos/05-connected-calendar.mp4 and SUMMARY-REPORT.md" }
+            }),
+            json!({
+                "seq": 2,
+                "ts": "2026-12-28T05:05:00Z",
+                "payload": { "type": "assistant_text", "text": "Updated demos/05-connected-calendar.mp4 and SUMMARY-REPORT.md" }
+            }),
+        ];
+        let tab2_lines = [
+            json!({
+                "seq": 1,
+                "ts": "2026-12-28T05:03:00Z",
+                "payload": { "type": "user_message", "text": "Swarm worker: inspect SUMMARY-REPORT.md and demos/05-connected-calendar.mp4" }
+            }),
+        ];
+        let write_log = |tab_id: &str, lines: &[Value]| {
+            let p = store::log_path(session_id, tab_id).unwrap();
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let content = lines.iter().map(|v| serde_json::to_string(v).unwrap()).collect::<Vec<_>>().join("\n");
+            std::fs::write(p, format!("{content}\n")).unwrap();
+        };
+        write_log("tab-1", &tab1_lines);
+        write_log("tab-2", &tab2_lines);
+
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let listed = dispatch_req(
+            &host,
+            &conn,
+            &viewer,
+            "artifacts.list",
+            json!({ "sessionId": session_id }),
+        )
+        .unwrap();
+        let chat_items = listed["chatItems"].as_array().unwrap();
+        assert_eq!(chat_items.len(), 2, "duplicate mentions across messages/tabs must deduplicate to 2 unique files");
+
+        let video_item = chat_items.iter().find(|i| i["filename"] == "05-connected-calendar.mp4").unwrap();
+        assert_eq!(video_item["seq"], 2, "deduplication must keep the newest mention");
+        let token = video_item["previewPath"].as_str().unwrap();
+
+        // Thumbnail request for a 6 MiB video must NEVER return raw video bytes or chunked video data.
+        let thumb = dispatch_req(
+            &host,
+            &conn,
+            &viewer,
+            "session.mediaPreview",
+            json!({ "sessionId": session_id, "path": token, "thumbnail": true }),
+        )
+        .unwrap();
+        assert_eq!(thumb["thumbnail"], true);
+        assert!(thumb.get("hasMore").is_none());
+        assert!(thumb["data"].as_str().unwrap().len() <= 350_000, "thumbnail payload must remain small");
+        // Token resolution must now be cached on the connection for subsequent chunks.
+        assert!(conn.cached_chat_media_token(session_id, token).is_some());
+    }
+
+    #[test]
+    fn resumable_chunked_attachment_upload_survives_pause_resume_and_exceeds_5mb() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let session_id = "sess-upload";
+        index::save(&[session_entry(session_id, "tab-up", &repo, None, None)]).unwrap();
+
+        let (host, conn, driver) = test_phone_connection(DeviceScope::Driver);
+        let viewer = DeviceEntry { scope: DeviceScope::Viewer, ..driver.clone() };
+
+        // View-only devices cannot initiate uploads (both at wire allowlist and RPC dispatch).
+        assert!(!super::super::allowed_method(DeviceScope::Viewer, "attachments.uploadInit"));
+        assert!(!super::super::allowed_method(DeviceScope::Viewer, "attachments.uploadChunk"));
+        assert!(!super::super::allowed_method(DeviceScope::Viewer, "attachments.uploadFinish"));
+        assert!(!super::super::allowed_method(DeviceScope::Viewer, "attachments.uploadCancel"));
+        let forbidden = dispatch_req(
+            &host,
+            &conn,
+            &viewer,
+            "attachments.uploadInit",
+            json!({
+                "sessionId": session_id,
+                "name": "demo.mp4",
+                "mediaType": "video/mp4",
+                "totalBytes": 100
+            }),
+        )
+        .unwrap_err();
+        assert!(forbidden.to_string().contains("read-only"), "got: {forbidden}");
+
+        // Build a 6 MiB video payload (strictly larger than the old 5 MiB limit).
+        let total_len: usize = 6 * 1024 * 1024 + 123;
+        let payload: Vec<u8> = (0..total_len).map(|i| ((i * 31) % 251) as u8).collect();
+        let upload_id = "upload-video-6mb-0001";
+
+        let init = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadInit",
+            json!({
+                "sessionId": session_id,
+                "uploadId": upload_id,
+                "name": "screen-recording.mp4",
+                "mediaType": "video/mp4",
+                "totalBytes": total_len,
+            }),
+        )
+        .unwrap();
+        assert_eq!(init["uploadId"], upload_id);
+        assert_eq!(init["receivedBytes"], 0);
+        assert_eq!(init["alreadyComplete"], false);
+        let chunk_bytes = init["chunkBytes"].as_u64().unwrap() as usize;
+        assert!((16 * 1024..=MAX_UPLOAD_CHUNK_BYTES).contains(&chunk_bytes));
+
+        // Upload the first half, then simulate disconnect + reconnect resume.
+        let midpoint = chunk_bytes * 5;
+        let mut offset = 0usize;
+        while offset < midpoint {
+            let end = (offset + chunk_bytes).min(midpoint);
+            let res = dispatch_req(
+                &host,
+                &conn,
+                &driver,
+                "attachments.uploadChunk",
+                json!({
+                    "sessionId": session_id,
+                    "uploadId": upload_id,
+                    "offset": offset,
+                    "data": general_purpose::STANDARD.encode(&payload[offset..end]),
+                }),
+            )
+            .unwrap();
+            assert_eq!(res["receivedBytes"], end as u64);
+            offset = end;
+        }
+
+        // Duplicate chunk retry after lost ACK is idempotent.
+        let dup = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadChunk",
+            json!({
+                "sessionId": session_id,
+                "uploadId": upload_id,
+                "offset": 0,
+                "data": general_purpose::STANDARD.encode(&payload[0..chunk_bytes]),
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup["receivedBytes"], midpoint as u64);
+
+        // Resume after disconnect: `uploadInit` returns exact `receivedBytes`.
+        let resumed = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadInit",
+            json!({
+                "sessionId": session_id,
+                "uploadId": upload_id,
+                "name": "screen-recording.mp4",
+                "mediaType": "video/mp4",
+                "totalBytes": total_len,
+            }),
+        )
+        .unwrap();
+        assert_eq!(resumed["receivedBytes"], midpoint as u64);
+        assert_eq!(resumed["alreadyComplete"], false);
+
+        // Finish remaining chunks from resumed offset.
+        offset = resumed["receivedBytes"].as_u64().unwrap() as usize;
+        while offset < total_len {
+            let end = (offset + chunk_bytes).min(total_len);
+            let res = dispatch_req(
+                &host,
+                &conn,
+                &driver,
+                "attachments.uploadChunk",
+                json!({
+                    "sessionId": session_id,
+                    "uploadId": upload_id,
+                    "offset": offset,
+                    "data": general_purpose::STANDARD.encode(&payload[offset..end]),
+                }),
+            )
+            .unwrap();
+            assert_eq!(res["receivedBytes"], end as u64);
+            assert_eq!(res["complete"], end == total_len);
+            offset = end;
+        }
+
+        // Finalize (and verify idempotent second finish call).
+        let finished = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadFinish",
+            json!({ "sessionId": session_id, "uploadId": upload_id }),
+        )
+        .unwrap();
+        assert_eq!(finished["sizeBytes"], total_len as u64);
+        assert_eq!(finished["name"], "screen-recording.mp4");
+        let finished_again = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadFinish",
+            json!({ "sessionId": session_id, "uploadId": upload_id }),
+        )
+        .unwrap();
+        assert_eq!(finished_again["sizeBytes"], total_len as u64);
+
+        // Verify `prepare_uploaded_attachments` resolves the 6 MiB video to an attachment path
+        // whose exact bytes match `payload`.
+        let (images, paths) = prepare_uploaded_attachments(
+            session_id,
+            vec![UploadedAttachmentRef {
+                upload_id: upload_id.into(),
+                name: Some("screen-recording.mp4".into()),
+                media_type: Some("video/mp4".into()),
+            }],
+        )
+        .unwrap();
+        assert!(images.is_empty());
+        assert_eq!(paths.len(), 1);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), payload);
+
+        // Verify cancel removes staging files cleanly.
+        let cancel_id = "upload-cancel-0002";
+        dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadInit",
+            json!({
+                "sessionId": session_id,
+                "uploadId": cancel_id,
+                "name": "clip.mp4",
+                "mediaType": "video/mp4",
+                "totalBytes": 4096,
+            }),
+        )
+        .unwrap();
+        let cancelled = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadCancel",
+            json!({ "sessionId": session_id, "uploadId": cancel_id }),
+        )
+        .unwrap();
+        assert_eq!(cancelled["cancelled"], true);
     }
 }

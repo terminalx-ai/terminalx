@@ -173,12 +173,17 @@ async function shareDocumentEntry(uri: string, fileName: string, textContent: st
 export function MediaPreviewProvider({ children, loader }: { children: ReactNode; loader: MediaPreviewLoader }) {
   const insets = useSafeAreaInsets();
   const [path, setPath] = useState<string | null>(null);
-  const { load, supported } = loader;
+  const { load, supported, cancel } = loader;
   useEffect(() => {
     if (path && supported) void load(path);
   }, [load, path, supported]);
   const entry = path && supported ? loader.get(path) : null;
-  const close = () => setPath(null);
+  const close = () => {
+    if (path && entry?.status === "loading") {
+      cancel?.(path);
+    }
+    setPath(null);
+  };
   const displayName = entry?.status === "loaded" ? fileBaseName(entry.path) : path ? fileBaseName(path) : "";
 
   return <MediaLinkContext.Provider value={supported ? setPath : null}>
@@ -342,7 +347,23 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
     </>;
   }
   const spinner = <ActivityIndicator color="white" accessibilityLabel="Loading preview" />;
-  if (entry.status !== "loaded") return spinner;
+  if (entry.status !== "loaded") {
+    if (entry.status === "loading" && entry.totalBytes && entry.totalBytes > 0) {
+      const pct = Math.min(100, Math.round(((entry.loadedBytes ?? 0) / entry.totalBytes) * 100));
+      return (
+        <View style={{ alignItems: "center", gap: 10, paddingHorizontal: 24 }}>
+          {spinner}
+          <Text style={styles.lightboxMeta}>
+            {`Downloading ${formatBytes(entry.loadedBytes ?? 0)} / ${formatBytes(entry.totalBytes)} (${pct}%)`}
+          </Text>
+          <View style={{ width: 220, height: 6, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.2)", overflow: "hidden" }}>
+            <View style={{ width: `${pct}%`, height: "100%", backgroundColor: "#ffffff" }} />
+          </View>
+        </View>
+      );
+    }
+    return spinner;
+  }
   const kind = classifyMediaEntry(entry.path, entry.mediaType);
   if (kind === "video") {
     return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} /></Suspense>;
@@ -362,13 +383,23 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
 export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
   const { palette } = useTheme();
   const preview = useContext(MediaLinkContext);
-  const { supported, load } = loader;
+  const { supported, load, loadThumbnail } = loader;
   useEffect(() => {
     if (!supported) return;
     for (const raw of paths) {
-      void load(attachmentLinkPath(raw)?.path ?? raw);
+      const parsed = attachmentLinkPath(raw);
+      const path = parsed?.path ?? raw;
+      const kind = parsed?.kind ?? classifyMediaEntry(path);
+      if (kind === "video") {
+        // NEVER auto-download full 40-190 MB videos on mount just to render a chat thumbnail.
+        // Request a lightweight host-extracted poster frame instead; the full video downloads on tap.
+        void loadThumbnail?.(path);
+      } else if (kind === "image") {
+        void load(path);
+      }
+      // Documents render immediately as styled cards from filename/extension and load on tap.
     }
-  }, [paths, supported, load]);
+  }, [paths, supported, load, loadThumbnail]);
 
   return (
     <View testID="media-preview-row" style={styles.wrap}>
@@ -376,75 +407,93 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
         {paths.map((raw) => {
           const path = attachmentLinkPath(raw)?.path ?? raw;
           const entry = loader.get(path);
+          const thumbEntry = loader.getThumbnail?.(path);
           const resolvedPath = entry.status === "loaded" ? entry.path : path;
           const fileName = fileBaseName(resolvedPath);
           const ext = fileExtension(fileName);
           const kind = classifyMediaEntry(resolvedPath, entry.status === "loaded" ? entry.mediaType : undefined);
           const badge = ext ? ext.toUpperCase().slice(0, 5) : kind === "video" ? "VIDEO" : kind === "document" ? "DOC" : "IMG";
 
+          // Video cards always render immediately (using lightweight host thumbnail or styled poster)
+          // and download the full MP4 on tap inside the lightbox.
+          if (kind === "video" && entry.status !== "oversized" && entry.status !== "forbidden") {
+            const loadedFull = entry.status === "loaded" ? entry : null;
+            const loadedThumb = thumbEntry?.status === "loaded" ? thumbEntry : null;
+            const sizeBytes = loadedFull?.sizeBytes ?? loadedThumb?.sizeBytes;
+            const sizeLabel = sizeBytes ? formatBytes(sizeBytes) : "Tap to play";
+            return (
+              <Pressable
+                key={raw}
+                testID={`media-video-card-${fileName}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Play video ${fileName}${sizeBytes ? ` (${sizeLabel})` : ""}`}
+                onPress={() => preview?.(path)}
+                style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+              >
+                <View style={[styles.thumb, styles.videoThumb, { backgroundColor: palette.terminal }]}>
+                  {loadedThumb ? (
+                    <Image source={{ uri: loadedThumb.uri }} resizeMode="cover" accessibilityLabel={fileName} style={StyleSheet.absoluteFill} />
+                  ) : loadedFull ? (
+                    <Suspense fallback={null}>
+                      <VideoThumbnail uri={loadedFull.uri} mediaType={loadedFull.mediaType} />
+                    </Suspense>
+                  ) : null}
+                  <View pointerEvents="none" style={styles.playOverlay}>
+                    <View style={styles.playBadge}>
+                      {entry.status === "loading" ? (
+                        <ActivityIndicator size="small" color="#ffffff" />
+                      ) : (
+                        <Play color="#ffffff" fill="#ffffff" size={18} />
+                      )}
+                    </View>
+                  </View>
+                  <View pointerEvents="none" style={styles.videoCornerBadge}>
+                    <Text style={styles.videoCornerText}>{badge}</Text>
+                  </View>
+                </View>
+                <View style={styles.cardFoot}>
+                  <Film size={12} color={palette.accent} />
+                  <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
+                </View>
+                <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
+              </Pressable>
+            );
+          }
+
+          // Document cards also render immediately from filename/extension and load on tap.
+          if (kind === "document" && entry.status !== "oversized" && entry.status !== "forbidden" && entry.status !== "error") {
+            const loadedDoc = entry.status === "loaded" ? entry : null;
+            const docMeta = documentKindStyle(ext, loadedDoc?.mediaType ?? "", palette);
+            const DocIcon = docMeta.icon;
+            const sizeLabel = loadedDoc ? formatBytes(loadedDoc.sizeBytes) : "Tap to open";
+            return (
+              <Pressable
+                key={raw}
+                testID={`media-doc-card-${fileName}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Preview document ${fileName}${loadedDoc ? ` (${sizeLabel})` : ""}`}
+                onPress={() => preview?.(path)}
+                style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+              >
+                <View style={[styles.thumb, styles.docThumb, { backgroundColor: `${docMeta.color}16`, borderColor: `${docMeta.color}33` }]}>
+                  <DocIcon size={28} color={docMeta.color} />
+                  <View style={[styles.docCornerBadge, { backgroundColor: `${docMeta.color}26` }]}>
+                    <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
+                  </View>
+                </View>
+                <View style={styles.cardFoot}>
+                  <View style={[styles.extBadge, { backgroundColor: `${docMeta.color}20` }]}>
+                    <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
+                  </View>
+                  <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
+                </View>
+                <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
+              </Pressable>
+            );
+          }
+
           if (entry.status === "loaded") {
             const sizeLabel = formatBytes(entry.sizeBytes);
-            if (kind === "video") {
-              return (
-                <Pressable
-                  key={raw}
-                  testID={`media-video-card-${fileName}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Play video ${fileName} (${sizeLabel})`}
-                  onPress={() => preview?.(path)}
-                  style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
-                >
-                  <View style={[styles.thumb, styles.videoThumb, { backgroundColor: palette.terminal }]}>
-                    <Suspense fallback={null}>
-                      <VideoThumbnail uri={entry.uri} mediaType={entry.mediaType} />
-                    </Suspense>
-                    <View pointerEvents="none" style={styles.playOverlay}>
-                      <View style={styles.playBadge}>
-                        <Play color="#ffffff" fill="#ffffff" size={18} />
-                      </View>
-                    </View>
-                    <View pointerEvents="none" style={styles.videoCornerBadge}>
-                      <Text style={styles.videoCornerText}>{badge}</Text>
-                    </View>
-                  </View>
-                  <View style={styles.cardFoot}>
-                    <Film size={12} color={palette.accent} />
-                    <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
-                  </View>
-                  <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
-                </Pressable>
-              );
-            }
-
-            if (kind === "document") {
-              const docMeta = documentKindStyle(ext, entry.mediaType, palette);
-              const DocIcon = docMeta.icon;
-              return (
-                <Pressable
-                  key={raw}
-                  testID={`media-doc-card-${fileName}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Preview document ${fileName} (${sizeLabel})`}
-                  onPress={() => preview?.(path)}
-                  style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
-                >
-                  <View style={[styles.thumb, styles.docThumb, { backgroundColor: `${docMeta.color}16`, borderColor: `${docMeta.color}33` }]}>
-                    <DocIcon size={28} color={docMeta.color} />
-                    <View style={[styles.docCornerBadge, { backgroundColor: `${docMeta.color}26` }]}>
-                      <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
-                    </View>
-                  </View>
-                  <View style={styles.cardFoot}>
-                    <View style={[styles.extBadge, { backgroundColor: `${docMeta.color}20` }]}>
-                      <Text style={[styles.extText, { color: docMeta.color }]}>{docMeta.label}</Text>
-                    </View>
-                    <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
-                  </View>
-                  <Text style={[styles.sizeText, { color: palette.faint }]}>{sizeLabel}</Text>
-                </Pressable>
-              );
-            }
-
             return (
               <Pressable
                 key={raw}
