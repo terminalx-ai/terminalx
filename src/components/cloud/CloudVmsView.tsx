@@ -486,14 +486,6 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
           </div>
         )}
 
-        {signedIn && accountStatus.grokBuildCloudAgents === true && (
-          <GrokBuildAgentsSection
-            organizationId={effectiveOrgScope !== "all" ? effectiveOrgScope : (defaultOrgId(accountStatus) ?? organizations[0]?.id ?? null)}
-            enabled
-            onOpenComputeSettings={onOpenSettings ? () => onOpenSettings("organizations") : undefined}
-          />
-        )}
-
         {!signedIn ? (
           <Blank
             icon={Cloud}
@@ -581,6 +573,14 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
               </div>
             )}
           </div>
+        )}
+
+        {signedIn && accountStatus.grokBuildCloudAgents === true && (
+          <GrokBuildAgentsSection
+            organizationId={effectiveOrgScope !== "all" ? effectiveOrgScope : (defaultOrgId(accountStatus) ?? organizations[0]?.id ?? null)}
+            enabled
+            onOpenComputeSettings={onOpenSettings ? () => onOpenSettings("organizations") : undefined}
+          />
         )}
       </Page>
 

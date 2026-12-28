@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Archive, Cloud, Download, ExternalLink, GitBranch, Monitor, RefreshCw, Send, Square } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { Archive, EllipsisVertical, ExternalLink, RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { Notice, Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
+import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
 import {
   api,
@@ -31,12 +33,12 @@ interface StreamLine {
   text: string;
 }
 
-const TONE_BADGE: Record<string, string> = {
-  working: "border-info/30 bg-info/10 text-info",
-  done: "border-add/30 bg-add/10 text-add",
-  attention: "border-destructive/30 bg-destructive/10 text-destructive",
-  stopped: "border-hairline bg-well text-muted-foreground",
-};
+const TONE: Record<ReturnType<typeof grokBuildStatusTone>, Tone> = { working: "working", done: "done", attention: "failed", stopped: "neutral" };
+
+/** Where an agent or one of its runs stands. */
+export function GrokBuildStatusWord({ status }: { status: string }) {
+  return <StateWord tone={TONE[grokBuildStatusTone(status)]} live={isGrokBuildActiveStatus(status)}>{grokBuildStatusLabel(status)}</StateWord>;
+}
 
 export function GrokBuildAgentDetailDialog({
   agent: initialAgent,
@@ -219,7 +221,6 @@ export function GrokBuildAgentDetailDialog({
 
   const active = isGrokBuildActiveStatus(agent.status);
   const archived = agent.status === "archived";
-  const tone = grokBuildStatusTone(agent.status);
 
   const handleFollowUp = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -263,8 +264,8 @@ export function GrokBuildAgentDetailDialog({
   const handleArchive = async () => {
     if (busy) return;
     const confirmed = await confirmInApp({
-      title: "Archive this Grok Build agent?",
-      body: "Archived agents can no longer receive follow-up runs.",
+      title: "Archive this agent?",
+      body: "It can no longer be given follow-ups. Its result and artifacts stay.",
       action: "Archive",
       destructive: true,
     });
@@ -303,182 +304,115 @@ export function GrokBuildAgentDetailDialog({
     }
   };
 
+  const branch = agent.pushedBranch || agent.branch;
+  const canArchive = agent.canManage && !archived;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col gap-3" data-testid="grok-build-detail-dialog">
+      <DialogContent layout="pinned" width="max-w-2xl" className="@container/page max-h-[min(48rem,calc(100dvh-2rem))]" data-testid="grok-build-detail-dialog">
         <DialogHeader>
-          <DialogTitle className="flex flex-wrap items-center gap-2 text-sm">
-            <Cloud className="size-4 text-accent" />
-            <span className="min-w-0 truncate">{agent.name || grokBuildRepoShortName(agent.repository)}</span>
-            <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium ${TONE_BADGE[tone]}`} data-testid="grok-build-detail-status">
-              {grokBuildStatusLabel(agent.status)}
-            </span>
-            <span className="inline-flex items-center rounded-md border border-hairline bg-well px-2 py-0.5 text-2xs font-medium text-foreground">
-              {grokBuildPlatformLabel(agent.platform)}
-            </span>
-          </DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
-            <span>{grokBuildRepoShortName(agent.repository)}</span>
-            {(agent.pushedBranch || agent.branch) && (
-              <span className="inline-flex items-center gap-1 font-mono text-2xs text-faint">
-                <GitBranch className="size-3" />
-                {agent.pushedBranch || agent.branch}
-              </span>
-            )}
-            {agent.model && <span className="text-2xs text-faint">Model: {agent.model}</span>}
+          <DialogTitle>{agent.name || grokBuildRepoShortName(agent.repository)}</DialogTitle>
+          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            <span data-testid="grok-build-detail-status"><GrokBuildStatusWord status={agent.status} /></span>
+            <span>{grokBuildPlatformLabel(agent.platform)}</span>
+            <span className="[overflow-wrap:anywhere]">{grokBuildRepoShortName(agent.repository)}</span>
+            {branch && <span className="font-mono [overflow-wrap:anywhere]">{branch}</span>}
+            {agent.model && <span>{agent.model}</span>}
           </DialogDescription>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {isSafeHttpsUrl(agent.webUrl) && (
+              <Button size="sm" variant="secondary" onClick={() => void openUrl(agent.webUrl)} data-testid="grok-build-open-desktop">Open desktop<ExternalLink /></Button>
+            )}
+            {isSafeHttpsUrl(agent.prUrl) && (
+              <Button size="sm" variant="secondary" onClick={() => void openUrl(agent.prUrl!)} data-testid="grok-build-open-pr">Open pull request<ExternalLink /></Button>
+            )}
+            {agent.canManage && active && (
+              <Button size="sm" variant="ghost" busy={busy === "cancel"} disabled={busy !== null} onClick={() => void handleCancel()} data-testid="grok-build-cancel-run">Cancel run</Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon-sm" variant="ghost" aria-label="More for this agent" busy={loading || busy === "archive"}><EllipsisVertical /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem disabled={loading} onSelect={() => void refreshDetail()}><RefreshCw />Refresh</DropdownMenuItem>
+                {canArchive && <DropdownMenuItem disabled={busy !== null} onSelect={() => void handleArchive()} data-testid="grok-build-archive-agent"><Archive />Archive…</DropdownMenuItem>}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </DialogHeader>
 
-        {/* Action bar */}
-        <div className="flex flex-wrap items-center gap-2 border-y border-hairline py-2">
-          {isSafeHttpsUrl(agent.webUrl) && (
-            <Button
-              size="sm"
-              variant="accent"
-              onClick={() => void openUrl(agent.webUrl)}
-              data-testid="grok-build-open-desktop"
-            >
-              <Monitor />
-              Open Cloud Desktop
-            </Button>
-          )}
-          {isSafeHttpsUrl(agent.prUrl) && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void openUrl(agent.prUrl!)}
-              data-testid="grok-build-open-pr"
-            >
-              <ExternalLink />
-              Open PR
-            </Button>
-          )}
-          <Button size="sm" variant="outline" disabled={loading} onClick={() => void refreshDetail()}>
-            <RefreshCw className={loading ? "animate-spin" : undefined} />
-            Refresh
-          </Button>
-          {agent.canManage && active && (
-            <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void handleCancel()} data-testid="grok-build-cancel-run">
-              {busy === "cancel" ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />}
-              Cancel run
-            </Button>
-          )}
-          {agent.canManage && !archived && (
-            <Button size="sm" variant="ghost" className="ml-auto text-muted-foreground" disabled={busy !== null} onClick={() => void handleArchive()} data-testid="grok-build-archive-agent">
-              <Archive />
-              Archive
-            </Button>
-          )}
-        </div>
+        <DialogScrollArea aria-label="What the agent did" className="flex-1">
+          <div className="flex min-w-0 flex-col gap-6 pb-1">
+            {error && <Notice tone="failed">{error}</Notice>}
 
-        {error && (
-          <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
-            {error}
-          </p>
-        )}
-
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
-          {/* Live event stream / latest run result */}
-          <div className="rounded-lg border border-hairline bg-well/50 p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground">
-                {streaming ? "Live stream" : "Latest output"}
-              </span>
-              {streaming && (
-                <span className="inline-flex items-center gap-1.5 text-2xs text-info">
-                  <ProcessingMark size="icon" tone="current" decorative />
-                  Streaming events
-                </span>
-              )}
-            </div>
-            {streamLines.length > 0 ? (
-              <div className="flex max-h-48 flex-col gap-1 overflow-y-auto font-mono text-2xs text-foreground" data-testid="grok-build-stream-log">
-                {streamLines.map((line) => (
-                  <div key={line.id} className={line.kind === "thinking" ? "text-faint" : line.kind === "error" ? "text-destructive" : "text-foreground"}>
-                    {line.text}
-                  </div>
-                ))}
-              </div>
-            ) : latestRun?.result ? (
-              <p className="whitespace-pre-wrap text-xs text-foreground" data-testid="grok-build-run-result">
-                {latestRun.result}
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {active ? "Waiting for events from the cloud VM…" : "No text summary recorded for this run."}
-              </p>
-            )}
-          </div>
-
-          {/* Artifacts (videos, screenshots, logs) */}
-          <div className="rounded-lg border border-hairline bg-card p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground">Artifacts ({artifacts.length})</span>
-              <span className="text-2xs text-faint">Recordings, screenshots, and logs</span>
-            </div>
-            {artifacts.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No artifacts uploaded yet.</p>
-            ) : (
-              <ul className="flex flex-col gap-1.5" data-testid="grok-build-artifacts-list">
-                {artifacts.map((artifact) => (
-                  <li key={artifact.path} className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-well/40 px-2.5 py-1.5">
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-xs text-foreground">{artifact.path}</div>
-                      <div className="text-2xs text-faint">{formatArtifactBytes(artifact.sizeBytes)}</div>
+            <Section title={streaming ? "Happening now" : "Result"}>
+              {streamLines.length > 0 ? (
+                <div className="flex max-h-56 flex-col gap-1 overflow-y-auto rounded-lg bg-well p-3 font-mono text-xs scrollbar-thin" data-testid="grok-build-stream-log">
+                  {streamLines.map((line) => (
+                    <div key={line.id} className={cn("[overflow-wrap:anywhere]", line.kind === "thinking" ? "text-muted-foreground" : line.kind === "error" ? "text-destructive" : "text-foreground")}>
+                      {line.text}
                     </div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={busy === "download"}
-                      onClick={() => void handleDownloadArtifact(artifact.path)}
-                    >
-                      <Download />
-                      Open
-                    </Button>
-                  </li>
-                ))}
-              </ul>
+                  ))}
+                </div>
+              ) : latestRun?.result ? (
+                <p className="max-w-[64ch] whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]" data-testid="grok-build-run-result">{latestRun.result}</p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {active ? "Waiting for the first word from the VM…" : loading ? "Loading the last run…" : "The agent left no summary of this run."}
+                </p>
+              )}
+            </Section>
+
+            <Section title="Artifacts" count={artifacts.length || undefined}>
+              {artifacts.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Recordings, screenshots and logs the agent saves appear here.</p>
+              ) : (
+                <Rows label="Artifacts" data-testid="grok-build-artifacts-list">
+                  {artifacts.map((artifact) => (
+                    <Row
+                      key={artifact.path}
+                      title={<span title={artifact.path}>{artifact.path}</span>}
+                      meta={formatArtifactBytes(artifact.sizeBytes)}
+                      keepActions
+                      actions={<Button size="xs" variant="ghost" aria-label={`Open ${artifact.path}`} disabled={busy === "download"} onClick={() => void handleDownloadArtifact(artifact.path)}>Open<ExternalLink /></Button>}
+                    />
+                  ))}
+                </Rows>
+              )}
+            </Section>
+
+            {runs.length > 0 && (
+              <Section fold title="Runs" count={runs.length}>
+                <Rows label="Runs">
+                  {runs.map((run) => (
+                    <Row
+                      key={run.id}
+                      title={<span className="font-mono text-xs font-normal" title={run.id}>{run.id}</span>}
+                      state={<GrokBuildStatusWord status={run.status} />}
+                    />
+                  ))}
+                </Rows>
+              </Section>
             )}
           </div>
+        </DialogScrollArea>
 
-          {/* Runs history */}
-          {runs.length > 0 && (
-            <div className="rounded-lg border border-hairline bg-card p-3">
-              <div className="mb-2 text-xs font-medium text-foreground">Runs ({runs.length})</div>
-              <ul className="flex flex-col gap-1.5">
-                {runs.map((run) => (
-                  <li key={run.id} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-mono text-2xs text-muted-foreground">{run.id}</span>
-                    <span className="text-2xs font-medium text-foreground">{grokBuildStatusLabel(run.status)}</span>
-                  </li>
-                ))}
-              </ul>
+        {canArchive && (
+          <form className="mt-4 flex shrink-0 flex-col gap-1.5" onSubmit={(e) => void handleFollowUp(e)}>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                aria-label="Follow-up"
+                value={followUp}
+                disabled={active || busy !== null}
+                onChange={(e) => setFollowUp(e.target.value)}
+                placeholder="What should it do next?"
+                className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="grok-build-followup-input"
+              />
+              <Button type="submit" variant="accent" busy={busy === "followup"} disabled={active || !followUp.trim() || busy !== null} data-testid="grok-build-followup-submit">Send</Button>
             </div>
-          )}
-        </div>
-
-        {/* Follow-up composer */}
-        {agent.canManage && !archived && (
-          <form className="flex items-center gap-2 border-t border-hairline pt-2.5" onSubmit={(e) => void handleFollowUp(e)}>
-            <input
-              type="text"
-              value={followUp}
-              disabled={active || busy !== null}
-              onChange={(e) => setFollowUp(e.target.value)}
-              placeholder={active ? "Wait for the current run to finish before sending a follow-up…" : "Send a follow-up instruction to this VM…"}
-              className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
-              data-testid="grok-build-followup-input"
-            />
-            <Button
-              type="submit"
-              size="sm"
-              variant="accent"
-              disabled={active || !followUp.trim() || busy !== null}
-              data-testid="grok-build-followup-submit"
-            >
-              {busy === "followup" ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}
-              Send
-            </Button>
+            {active && <p className="text-xs text-muted-foreground">You can send a follow-up when this run has finished.</p>}
           </form>
         )}
       </DialogContent>

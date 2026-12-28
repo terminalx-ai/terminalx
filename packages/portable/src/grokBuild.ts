@@ -211,7 +211,7 @@ export function grokBuildPlatformLabel(platform: GrokBuildPlatform | string): st
 export function grokBuildStatusLabel(status: GrokBuildAgentStatus | string): string {
   switch (status) {
     case "launching":
-      return "Launching";
+      return "Starting";
     case "creating":
       return "Starting VM";
     case "running":
@@ -310,14 +310,14 @@ export function validateGrokBuildLaunch(input: {
   const branch = (input.branch ?? "").trim();
   if (branch) {
     if (input.platform !== "ubuntu") {
-      errors.branch = "Choosing a starting branch is only supported on Ubuntu. Clear the branch to launch on Windows or macOS.";
+      errors.branch = "Choosing a starting branch is only supported on Ubuntu. Clear the branch to start on Windows or macOS.";
     } else if (!isValidGrokBuildBranch(branch)) {
       errors.branch = "Enter a valid git branch name.";
     }
   }
   const prompt = input.prompt.trim();
   if (!prompt) {
-    errors.prompt = "Describe the task for the cloud agent.";
+    errors.prompt = "Describe the task for the agent.";
   } else if (prompt.length > GROK_BUILD_PROMPT_MAX_CHARS) {
     errors.prompt = `The prompt must be at most ${GROK_BUILD_PROMPT_MAX_CHARS.toLocaleString()} characters.`;
   }
@@ -355,9 +355,9 @@ export function grokBuildErrorMessage(code: string | null | undefined, options?:
     case "organization_admin_required":
       return "Only an organization owner or administrator can manage the Grok Build connection.";
     case "cloud_provider_connection_required":
-      return "Connect a Grok Build Cloud Agents API key in Organization settings first.";
+      return "Connect a Grok Build API key for this organization first.";
     case "cloud_provider_connection_attention_required":
-      return "The Grok Build API key needs attention. Ask an organization admin to revalidate or replace it.";
+      return "The Grok Build API key needs attention. Ask an owner or admin of the organization to check or replace it.";
     case "cloud_provider_credential_invalid":
       return "Grok Build rejected this API key. Check the key in your Grok Build dashboard and try again.";
     case "cloud_provider_permission_denied":
@@ -375,11 +375,11 @@ export function grokBuildErrorMessage(code: string | null | undefined, options?:
         : "Grok Build rate-limited the request. Wait a moment and try again.";
     }
     case "cloud_provider_billing_required":
-      return "Your Grok Build account requires an active Cloud Agents billing plan before launching tasks.";
+      return "Your Grok Build account requires an active Cloud Agents billing plan before it can start agents.";
     case "cloud_provider_unavailable":
-      return "Grok Build is temporarily unavailable. Retry with the same launch so a duplicate agent is not started.";
+      return "Grok Build is temporarily unavailable. If you were starting an agent, try again without changing anything, so that a second one is not started.";
     case "cloud_provider_invalid_response":
-      return "Grok Build returned an unexpected response. Retry with the same launch so a duplicate agent is not started.";
+      return "Grok Build returned an unexpected response. If you were starting an agent, try again without changing anything, so that a second one is not started.";
     case "grok_build_platform_unavailable":
       return "This Grok Build account does not have access to that beta operating system yet. Try Ubuntu or enable preview access in Grok Build.";
     case "grok_build_branch_unsupported":
@@ -391,15 +391,15 @@ export function grokBuildErrorMessage(code: string | null | undefined, options?:
     case "grok_build_environment_conflict":
       return "The saved Grok Build environment for this repository and OS was modified externally. Check it in Grok Build and retry.";
     case "grok_build_launch_in_progress":
-      return "This launch is already in progress. Wait a moment for Grok Build to confirm it.";
+      return "This agent is already starting. Wait a moment for Grok Build to confirm it.";
     case "grok_build_agent_busy":
-      return "This cloud agent is still running. Wait for the current run to finish or cancel it before sending a follow-up.";
+      return "This agent is still running. Wait for the current run to finish or cancel it before sending a follow-up.";
     case "grok_build_agent_archived":
-      return "This cloud agent has been archived and can no longer receive runs.";
+      return "This agent is archived and can no longer be given follow-ups.";
     case "grok_build_run_not_cancellable":
       return "This run has already finished and cannot be cancelled.";
     case "grok_build_agent_not_found":
-      return "That Grok Build cloud agent was not found or you do not have access to it.";
+      return "That Grok Build agent was not found or you do not have access to it.";
     case "grok_build_run_not_found":
       return "That Grok Build run was not found.";
     case "grok_build_artifact_not_found":
@@ -407,13 +407,13 @@ export function grokBuildErrorMessage(code: string | null | undefined, options?:
     case "grok_build_stream_expired":
       return "The live event stream for this run has expired. Refresh the run details to see the final result.";
     case "idempotency_key_reused":
-      return "This launch request was already used for different parameters. Start a fresh launch.";
+      return "This request was already used for a different task. Start the agent again.";
     case "cloud_workspace_request_invalid":
       return "Check the repository URL, operating system, and prompt, then try again.";
     case "cloud_workspace_not_found":
       return "This organization was not found or you are no longer a member.";
     case "cloud_workspace_unavailable":
-      return "Could not reach the TerminalX cloud service. Check your connection and retry with the same launch so a duplicate agent is not started.";
+      return "Could not reach the TerminalX cloud service. Check your connection. If you were starting an agent, try again without changing anything, so that a second one is not started.";
     case "cloud_organization_unavailable":
     case "account_organization_unavailable":
       return "This organization is no longer available to your account. Switch organizations or refresh your account.";

@@ -7,8 +7,9 @@ import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
 import { Notice } from "@mobile/ui/Notice";
-import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
+import { Button, EmptyState, Screen } from "@mobile/ui/primitives";
 import { TextField } from "@mobile/ui/TextField";
+import { switchColors } from "@mobile/ui/switch-colors";
 import { useTheme } from "@mobile/ui/theme";
 import {
   GROK_BUILD_PLATFORMS,
@@ -33,15 +34,15 @@ export default function GrokBuildNewAgentScreen() {
     <>
       <Stack.Screen
         options={{
-          title: "Launch Grok Build",
+          title: "New Grok Build agent",
           headerLargeTitle: false,
-          headerTitle: () => <TitleWithOrganization title="Launch Grok Build" organization={resolvedOrg?.name ?? null} />,
+          headerTitle: () => <TitleWithOrganization title="New Grok Build agent" organization={resolvedOrg?.name ?? null} />,
         }}
       />
       {catalog && resolvedOrg ? (
         <LaunchBody catalog={catalog} orgId={resolvedOrg.orgId} />
       ) : (
-        <EmptyState title="Sign in required" detail="Sign in to TerminalX to launch a Grok Build cloud agent." />
+        <EmptyState title="Sign in required" detail="Sign in to TerminalX to start a Grok Build agent." />
       )}
     </>
   );
@@ -137,112 +138,88 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
 
   return (
     <Screen testID="grok-build-new-screen">
-      {error ? <Notice tone="danger" text={error} /> : null}
+      <TextField
+        label="Task"
+        placeholder="Run the end-to-end tests, check every feature, and record a video."
+        helper="It works on one task on its own VM. Grok Build bills the run to the connected account."
+        error={prompt.trim() ? validation.prompt : undefined}
+        value={prompt}
+        onChangeText={setPrompt}
+        multiline
+        testID="grok-build-mobile-prompt"
+      />
 
-      <Card>
-        <View style={styles.section}>
-          <Text style={[styles.label, { color: palette.ink }]}>Operating system</Text>
-          <View style={styles.osRow}>
-            {GROK_BUILD_PLATFORMS.map((id) => {
-              const selected = platform === id;
-              return (
-                <Pressable
-                  key={id}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected }}
-                  onPress={() => setPlatform(id)}
-                  testID={`grok-build-mobile-os-${id}`}
-                  style={[
-                    styles.osPill,
-                    {
-                      borderColor: selected ? palette.accent : palette.border,
-                      backgroundColor: selected ? palette.raised : palette.card,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.osLabel, { color: palette.ink }]}>{grokBuildPlatformLabel(id)}</Text>
-                  <Text style={[styles.osSub, { color: palette.muted }]}>{id === "ubuntu" ? "Standard" : "Beta"}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+      <View style={styles.field}>
+        <Text style={[styles.label, { color: palette.ink }]}>Operating system</Text>
+        <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel="Operating system">
+          {GROK_BUILD_PLATFORMS.map((id) => (
+            <Choice
+              key={id}
+              label={grokBuildPlatformLabel(id)}
+              selected={platform === id}
+              onPress={() => setPlatform(id)}
+              testID={`grok-build-mobile-os-${id}`}
+            />
+          ))}
+        </View>
+        {branchSupported ? null : (
+          <Text style={[styles.hint, { color: palette.muted }]}>{grokBuildPlatformLabel(platform)} VMs are in beta.</Text>
+        )}
+      </View>
 
-          <TextField
-            label="GitHub repository"
-            placeholder="https://github.com/owner/repo"
-            value={repository}
-            onChangeText={setRepository}
-            autoCapitalize="none"
-            autoCorrect={false}
-            testID="grok-build-mobile-repo"
-          />
+      <TextField
+        label="GitHub repository"
+        placeholder="https://github.com/owner/repo"
+        error={repository.trim() ? validation.repository : undefined}
+        value={repository}
+        onChangeText={setRepository}
+        autoCapitalize="none"
+        autoCorrect={false}
+        testID="grok-build-mobile-repo"
+      />
 
-          <TextField
-            label="Starting branch (optional)"
-            placeholder={branchSupported ? "Default branch" : "Default branch (Ubuntu only)"}
-            value={branchSupported ? branch : ""}
-            onChangeText={setBranch}
-            disabled={!branchSupported}
-            autoCapitalize="none"
-            autoCorrect={false}
-            testID="grok-build-mobile-branch"
-          />
-          {!branchSupported ? (
-            <Text style={[styles.hint, { color: palette.muted }]}>
-              {grokBuildPlatformLabel(platform)} launches use the repository's default branch.
-            </Text>
-          ) : null}
+      <TextField
+        label="Starting branch (optional)"
+        placeholder="Default branch"
+        helper={branchSupported ? undefined : `${grokBuildPlatformLabel(platform)} VMs always start from the default branch.`}
+        error={branchSupported ? validation.branch : undefined}
+        value={branchSupported ? branch : ""}
+        onChangeText={setBranch}
+        disabled={!branchSupported}
+        autoCapitalize="none"
+        autoCorrect={false}
+        testID="grok-build-mobile-branch"
+      />
 
-          {models.length > 0 ? (
-            <View style={styles.modelWrap}>
-              <Text style={[styles.label, { color: palette.ink }]}>Model</Text>
-              <View style={styles.modelPills}>
-                <Pressable
-                  onPress={() => setModel("")}
-                  style={[
-                    styles.modelChip,
-                    { borderColor: !model ? palette.accent : palette.border, backgroundColor: !model ? palette.raised : palette.card },
-                  ]}
-                >
-                  <Text style={[styles.modelText, { color: palette.ink }]}>Auto</Text>
-                </Pressable>
-                {models.slice(0, 6).map((item) => {
-                  const selected = model === item.id;
-                  return (
-                    <Pressable
-                      key={item.id}
-                      onPress={() => setModel(item.id)}
-                      style={[
-                        styles.modelChip,
-                        { borderColor: selected ? palette.accent : palette.border, backgroundColor: selected ? palette.raised : palette.card },
-                      ]}
-                    >
-                      <Text style={[styles.modelText, { color: palette.ink }]}>{item.displayName || item.id}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          ) : null}
-
-          <TextField
-            label="Task prompt"
-            placeholder="Run end-to-end tests and record a video."
-            value={prompt}
-            onChangeText={setPrompt}
-            multiline
-            testID="grok-build-mobile-prompt"
-          />
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.ink }]}>Auto-create pull request</Text>
-            <Switch value={autoCreatePr} onValueChange={setAutoCreatePr} />
+      {models.length > 0 ? (
+        <View style={styles.field}>
+          <Text style={[styles.label, { color: palette.ink }]}>Model</Text>
+          <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel="Model">
+            <Choice label="Chosen by Grok Build" selected={!model} onPress={() => setModel("")} />
+            {models.slice(0, 6).map((item) => (
+              <Choice key={item.id} label={item.displayName || item.id} selected={model === item.id} onPress={() => setModel(item.id)} />
+            ))}
           </View>
         </View>
-      </Card>
+      ) : null}
+
+      <View style={styles.switchRow}>
+        <Text style={[styles.switchLabel, { color: palette.ink }]}>Open a pull request when the agent finishes</Text>
+        <Switch
+          accessibilityLabel="Open a pull request when the agent finishes"
+          value={autoCreatePr}
+          onValueChange={setAutoCreatePr}
+          {...switchColors(palette, autoCreatePr)}
+        />
+      </View>
+
+      {error ? (
+        <Notice tone="danger" title={retrySameKey ? "It is not certain that the agent started" : "The agent did not start"} text={error} />
+      ) : null}
 
       <Button
-        label={submitting ? "Launching…" : retrySameKey ? "Retry launch" : `Launch on ${grokBuildPlatformLabel(platform)}`}
+        label={retrySameKey ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
+        busy={submitting}
         disabled={!canLaunch}
         onPress={() => void handleLaunch()}
         testID="grok-build-mobile-launch-btn"
@@ -251,18 +228,33 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
   );
 }
 
+/** One of a few to choose from. */
+function Choice({ label, selected, onPress, testID }: { label: string; selected: boolean; onPress(): void; testID?: string }) {
+  const { palette } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected, checked: selected }}
+      onPress={onPress}
+      testID={testID}
+      hitSlop={4}
+      style={({ pressed }) => [
+        styles.choice,
+        { backgroundColor: selected ? palette.accent : palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
+      ]}
+    >
+      <Text style={[styles.choiceText, { color: selected ? palette.accentInk : palette.ink }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  section: { padding: 14, gap: 12 },
-  label: { fontSize: 14, fontWeight: "600" },
-  osRow: { flexDirection: "row", gap: 8 },
-  osPill: { flex: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 10 },
-  osLabel: { fontSize: 14, fontWeight: "600" },
-  osSub: { fontSize: 11, marginTop: 2 },
-  hint: { fontSize: 12 },
-  modelWrap: { gap: 6 },
-  modelPills: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  modelChip: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
-  modelText: { fontSize: 12 },
-  switchRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  switchLabel: { fontSize: 14 },
+  field: { gap: 8 },
+  label: { fontSize: 15, fontWeight: "600", marginLeft: 4 },
+  choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  choice: { minHeight: 40, justifyContent: "center", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 8 },
+  choiceText: { fontSize: 15, fontWeight: "500" },
+  hint: { fontSize: 13, lineHeight: 18, marginLeft: 4 },
+  switchRow: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, marginHorizontal: 4 },
+  switchLabel: { flex: 1, fontSize: 15, lineHeight: 20 },
 });

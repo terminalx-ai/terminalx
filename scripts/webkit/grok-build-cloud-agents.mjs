@@ -323,12 +323,12 @@ for (const colorScheme of schemes) {
   await page.keyboard.press("Escape");
   await detailDialog.waitFor({ state: "hidden" });
 
-  // 3. Open Organization Settings -> Cloud compute -> Providers to verify GrokBuildProviderCard
+  // 3. Open Settings -> the organization -> Compute to verify GrokBuildProviderCard
   await openSettingsSection(page, "Account");
   await page.getByRole("tab", { name: "Organizations" }).click();
   await page.getByTestId("organization-switcher-trigger").click();
   await page.getByRole("listbox", { name: "Organizations" }).getByRole("option", { name: /Acme/ }).click();
-  await page.getByRole("group", { name: "Acme settings" }).getByRole("button", { name: "Cloud compute", exact: true }).click();
+  await page.getByRole("group", { name: "Acme settings" }).getByRole("button", { name: "Compute", exact: true }).click();
   const providerCard = page.getByTestId("grok-build-provider-card");
   await providerCard.waitFor();
   await providerCard.scrollIntoViewIfNeeded();

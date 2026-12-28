@@ -7,7 +7,9 @@ import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
 import { ConsentRow } from "@mobile/ui/ConsentRow";
+import { FactRows } from "@mobile/ui/FactRows";
 import { Notice } from "@mobile/ui/Notice";
+import { StateWord } from "@mobile/ui/page";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { TextField, type TextFieldHandle } from "@mobile/ui/TextField";
 import { useTheme } from "@mobile/ui/theme";
@@ -20,8 +22,7 @@ import {
 } from "@terminalx/portable/grokBuild";
 
 /**
- * Connect, revalidate, or disconnect an organization's Grok Build Cloud Agents
- * API key on mobile. The key is cleared from component state immediately on
+ * Connect, check, replace or disconnect an organization's Grok Build API key. The key is cleared from component state immediately on
  * submit and never retained after the request completes.
  */
 export default function GrokBuildProviderScreen() {
@@ -80,10 +81,12 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
   }, [load]);
 
   if (loading && !provider) {
-    return <EmptyState busy title="Reading Grok Build" detail="Checking your organization's connection." />;
+    return <EmptyState busy title="Reading Grok Build" detail="Checking the organization's key." />;
   }
 
   const connected = provider?.availability === "available";
+  const needsAttention = provider?.availability === "attention-required";
+  const connection = provider?.connection;
   const showForm = Boolean(provider?.canManage && (!connected || replacing));
   const rawHelpUrl = provider?.credentialFields?.[0]?.helpUrl;
   const helpUrl = isSafeHttpsUrl(rawHelpUrl) ? rawHelpUrl : GROK_BUILD_API_KEY_HELP_URL;
@@ -104,7 +107,7 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
       });
       setProvider(updated);
       setReplacing(false);
-      setNotice("Grok Build API key connected and validated.");
+      setNotice("The key works and is connected.");
     } catch (failure) {
       const code = failure instanceof CloudApiError ? failure.code : null;
       setError(grokBuildErrorMessage(code));
@@ -120,7 +123,7 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
     setNotice(null);
     try {
       setProvider(await catalog.api.grokBuildRevalidate(orgId));
-      setNotice("Grok Build API key validated.");
+      setNotice("The key works.");
     } catch (failure) {
       const code = failure instanceof CloudApiError ? failure.code : null;
       setError(grokBuildErrorMessage(code));
@@ -133,7 +136,7 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
     if (busy) return;
     Alert.alert(
       "Disconnect Grok Build?",
-      "Remove this organization's Grok Build Cloud Agents API key. Existing runs on Grok Build are not deleted.",
+      "This removes the organization's API key. Runs on Grok Build are not deleted, but nobody can start a new agent from TerminalX until a key is connected again.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -148,7 +151,7 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
               .then((updated) => {
                 setProvider(updated);
                 setReplacing(false);
-                setNotice("Grok Build disconnected.");
+                setNotice("Grok Build is disconnected.");
               })
               .catch((failure) => {
                 const code = failure instanceof CloudApiError ? failure.code : null;
@@ -164,100 +167,107 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
   return (
     <Screen testID="grok-build-provider-screen">
       <Text style={[styles.intro, { color: palette.muted }]}>
-        Launch autonomous Grok Build Cloud Agent tasks on Ubuntu, Windows, and macOS VMs directly from desktop and mobile.
+        Agents that work on Grok Build's own VMs. Members start them here or on the desktop.
       </Text>
 
-      {notice ? <Notice tone="info" text={notice} /> : null}
-      {error ? <Notice tone="danger" text={error} /> : null}
+      {notice ? <Notice tone="success" text={notice} /> : null}
+      {error ? (
+        <Notice tone="danger" text={error} action={provider ? undefined : { label: "Try again", disabled: loading, onPress: () => void load() }} />
+      ) : null}
 
-      {provider?.connection ? (
+      {provider ? (
         <Card>
-          <View style={styles.section}>
-            <Text style={[styles.title, { color: palette.ink }]}>
-              {provider.connection.keyName || "Cloud Agents API key"}
-            </Text>
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {provider.connection.credentialFingerprint}
-              {provider.connection.keyOwner ? ` · ${provider.connection.keyOwner === "service-account" ? "Service account" : "Personal key"}` : ""}
-            </Text>
+          <View style={styles.status}>
+            <StateWord tone={connected ? "done" : needsAttention ? "attention" : "neutral"}>
+              {connected ? "Connected" : needsAttention ? "Needs attention" : "Not connected"}
+            </StateWord>
           </View>
+          {connection ? (
+            <FactRows
+              embedded
+              facts={[
+                { label: "Key", value: connection.keyName || "No name" },
+                ...(connection.keyOwner ? [{ label: "Belongs to", value: connection.keyOwner === "service-account" ? "A service account" : "One person" }] : []),
+                { label: "Fingerprint", value: connection.credentialFingerprint, mono: true },
+              ]}
+            />
+          ) : null}
         </Card>
       ) : null}
 
       {showForm ? (
-        <Card>
-          <View style={styles.section}>
-            <TextField
-              ref={keyFieldRef}
-              label="Grok Build Cloud Agents API key"
-              placeholder="Paste API key"
-              secret
-              onFilledChange={setKeyFilled}
-              autoCapitalize="none"
-              autoCorrect={false}
-              testID="grok-build-mobile-key-input"
+        <>
+          <TextField
+            ref={keyFieldRef}
+            label="Grok Build API key"
+            placeholder="Paste API key"
+            secret
+            onFilledChange={setKeyFilled}
+            autoCapitalize="none"
+            autoCorrect={false}
+            testID="grok-build-mobile-key-input"
+          />
+          <ConsentRow
+            value={billingAccepted}
+            onValueChange={setBillingAccepted}
+            text="I understand that Grok Build bills agent use directly to this Grok Build account."
+          />
+          <ConsentRow
+            value={orgUseAccepted}
+            onValueChange={setOrgUseAccepted}
+            text="Members of this organization may start Grok Build agents with this key."
+          />
+          <View style={styles.actions}>
+            <Button
+              label={replacing ? "Replace key" : "Connect Grok Build"}
+              busy={busy === "connect"}
+              disabled={!keyFilled || !billingAccepted || !orgUseAccepted || busy !== null}
+              onPress={() => void handleConnect()}
+              testID="grok-build-mobile-connect-btn"
             />
-            <ConsentRow
-              value={billingAccepted}
-              onValueChange={setBillingAccepted}
-              text="Cloud Agent usage is billed directly to this Grok Build account."
+            <Button
+              label="Get an API key"
+              kind="secondary"
+              onPress={() => {
+                if (isSafeHttpsUrl(helpUrl)) void WebBrowser.openBrowserAsync(helpUrl);
+              }}
             />
-            <ConsentRow
-              value={orgUseAccepted}
-              onValueChange={setOrgUseAccepted}
-              text="Allow organization members to launch Grok Build Cloud Agents with this key."
-            />
-            <View style={styles.actions}>
-              <Button
-                label={busy === "connect" ? "Connecting…" : replacing ? "Replace key" : "Connect Grok Build"}
-                disabled={!keyFilled || !billingAccepted || !orgUseAccepted || busy !== null}
-                onPress={() => void handleConnect()}
-                testID="grok-build-mobile-connect-btn"
-              />
-              <Button
-                label="Open Grok Build dashboard"
-                kind="secondary"
-                onPress={() => {
-                  if (isSafeHttpsUrl(helpUrl)) void WebBrowser.openBrowserAsync(helpUrl);
-                }}
-              />
-            </View>
           </View>
-        </Card>
+        </>
       ) : provider?.canManage ? (
         <View style={styles.actions}>
           <Button
-            label="View Grok Build agents"
-            onPress={() => router.push({ pathname: "/cloud/grok-build", params: { orgId } })}
-          />
-          <Button
-            label="Launch Grok Build agent"
-            kind="secondary"
+            label="New agent"
             onPress={() => router.push({ pathname: "/cloud/grok-build-new", params: { orgId } })}
           />
           <Button
-            label={busy === "revalidate" ? "Checking…" : "Check API key"}
+            label="See the agents"
             kind="secondary"
+            onPress={() => router.push({ pathname: "/cloud/grok-build", params: { orgId } })}
+          />
+          <Button
+            label="Check key"
+            kind="secondary"
+            busy={busy === "revalidate"}
             disabled={busy !== null}
             onPress={() => void handleRevalidate()}
           />
-          <Button label="Replace API key" kind="secondary" disabled={busy !== null} onPress={() => setReplacing(true)} />
-          <Button label="Disconnect" kind="danger" disabled={busy !== null} onPress={handleDisconnect} />
+          <Button label="Replace key" kind="secondary" disabled={busy !== null} onPress={() => setReplacing(true)} />
+          <Button label="Disconnect…" kind="danger" busy={busy === "disconnect"} disabled={busy !== null} onPress={handleDisconnect} style={styles.last} />
         </View>
-      ) : (
+      ) : provider ? (
         <Notice
           tone="info"
-          text={connected ? "Connected and ready. Only organization owners and admins can replace the key." : "Ask an organization owner or administrator to connect Grok Build."}
+          text={connected ? "Ready to use. Only an owner or admin of the organization can change the key." : "Ask an owner or admin of the organization to connect a Grok Build key."}
         />
-      )}
+      ) : null}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
   intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
-  section: { padding: 14, gap: 12 },
-  title: { fontSize: 16, fontWeight: "600" },
-  meta: { fontSize: 13 },
-  actions: { gap: 10 },
+  status: { paddingHorizontal: 14, paddingVertical: 12 },
+  actions: { gap: 10, marginTop: 4 },
+  last: { marginTop: 14 },
 });
