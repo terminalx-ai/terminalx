@@ -100,7 +100,14 @@ try {
       return {
         inView: boxes.every((box) => box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight),
         overlap: boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.top < b.bottom && b.top < a.bottom)),
-        edges: cards.map((node) => getComputedStyle(node).borderTopColor),
+        marks: cards.map((node) => getComputedStyle(node.querySelector("svg")).color),
+        toneColors: ["--color-warning", "--color-destructive"].map((name) => {
+          const probe = document.body.appendChild(document.createElement("i"));
+          probe.style.color = `var(${name})`;
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        }),
         tones: cards.map((node) => node.getAttribute("data-tone")),
         clipped: cards.some((node) => node.scrollWidth > node.clientWidth),
       };
@@ -130,7 +137,7 @@ try {
       "git's line is shown alone, in monospace": lineText === "fatal: Needed a single revision" && /mono/i.test(lineFont),
       "the failure toast offers Choose another branch and Copy error": switchButtons.join("|") === "Choose another branch|Copy error|",
       "the comparison stayed on its target": stayed > 0,
-      "each toast has its tone's edge, inside the window, not overlapping, clipping nothing": layout.tones.join() === "warning,error" && layout.edges[0] !== layout.edges[1] && layout.inView && !layout.overlap && !layout.clipped,
+      "each toast has its mark in its tone's colour, inside the window, not overlapping, clipping nothing": layout.tones.join() === "warning,error" && layout.marks[0] !== layout.marks[1] && layout.marks.join() === layout.toneColors.join() && layout.inView && !layout.overlap && !layout.clipped,
       "Copy error copies git's error": typeof copied === "string" && copied.includes("fatal: Needed a single revision"),
       "Choose another branch focuses the comparison target and closes the toast": focused === "Branch to compare against" && switchClosed,
       "Create a branch here makes the branch in this checkout and the sidebar row names it": branchHere.length === 1 && branchHere[0].cwd.endsWith("/.raccoon/worktrees/approval-diff") && branchHere[0].name === "Show the diff inside edit approvals" && renameClosed,

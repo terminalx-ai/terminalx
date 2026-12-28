@@ -88,7 +88,9 @@ try {
     await page.getByRole("button", { name: "List options", exact: true }).click(); await page.getByRole("menuitemradio", { name: "By folder", exact: true }).click();
     for (const width of [360, 320]) {
       await page.setViewportSize({ width, height: 800 });
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no horizontal overflow at ${width}px`);
+      // An open tooltip moves back inside a frame or two after the window narrows; what stays outside is a fault.
+      await page.waitForFunction((width) => innerWidth === width && document.documentElement.scrollWidth <= innerWidth, width, { timeout: 5_000 })
+        .catch(() => assert.fail(`no horizontal overflow at ${width}px`));
       assert(await viewed.evaluate((input) => {
         const box = input.getBoundingClientRect();
         return box.width > 0 && box.x >= 0 && box.right <= innerWidth;

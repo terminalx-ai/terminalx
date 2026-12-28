@@ -242,11 +242,25 @@ try {
   });
   await page.getByRole("button", { name: "Check again" }).click();
   const list = page.getByRole("list", { name: "Claude Code accounts" });
-  await list.getByText("ada@work.example · Team · Acme Corporation Worldwide · Signed in").waitFor();
+  const work = list.getByRole("listitem", { name: "ada@work.example · team", exact: true });
+  await work.getByText("Subscription · ada@work.example · Team · Acme Corporation Worldwide", { exact: true }).waitFor();
+  await work.getByText("Signed in", { exact: true }).waitFor();
+  await list.getByText("Sign in required", { exact: true }).waitFor();
   await shoot("accounts-several");
   const againButtons = await list.getByRole("button", { name: /^Sign in again/ }).count();
-  await check("Claude Code with several accounts (#980)", ({ text }) => ({
-    "each account with its kind, default and state": text.includes("This Mac's loginSubscription") && text.includes("API keyAPI keyDefault") && text.includes("Sign in required"),
+  // Each row's own words, in order: its name, Default on the one new tabs use, its kind and whose it is, its state.
+  const rows = await list.getByRole("listitem").evaluateAll((items) => items.map((item) => {
+    const words = [];
+    const walk = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) if (!walk.currentNode.parentElement.closest("button")) words.push(walk.currentNode.textContent.trim());
+    return words.filter(Boolean).join(" | ");
+  }));
+  await check("Claude Code with several accounts (#980)", () => ({
+    "each account with its kind, default and state": rows.length === 4
+      && rows[0] === "This Mac's login | Subscription · ada@example.com · Max | Signed in"
+      && /^API key \| Default \| API key · ANTHROPIC_API_KEY · [^|]+ \| Not verified$/.test(rows[1])
+      && rows[2] === "ada@work.example · team | Subscription · ada@work.example · Team · Acme Corporation Worldwide | Signed in"
+      && rows[3] === "A long label someone gave their side project account | Subscription · ada@side.example · Pro | Sign in required",
     "all subscription accounts (including local) can sign in again (PRO-610)": againButtons === 3,
   }));
   await list.getByRole("button", { name: "Remove ada@work.example · team" }).click();
