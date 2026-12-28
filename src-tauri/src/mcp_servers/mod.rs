@@ -510,9 +510,9 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 fn read_state(deps: &Deps) -> Result<State> {
     let path = deps.root.join(FILE);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("Settings → MCP servers's list could not be read."),
+        Ok(bytes) => serde_json::from_slice(&bytes).context("The list in Settings → MCP servers could not be read."),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(error) => Err(error).context("Settings → MCP servers's list could not be read."),
+        Err(error) => Err(error).context("The list in Settings → MCP servers could not be read."),
     }
 }
 
