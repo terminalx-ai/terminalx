@@ -326,7 +326,10 @@ export const Chat = memo(function Chat({
   const pinned = useRef(true);
   /** The scrollTop last seen or set; a scroll event's change from it is the reader's own movement. */
   const lastTop = useRef(0);
-  const [atBottom, setAtBottom] = useState(true);
+  const [following, setFollowing] = useState(true);
+  /** The end of the chat is on screen, followed or not: a jump to a turn stops following, though a short chat cannot scroll away from its end. */
+  const [endInView, setEndInView] = useState(true);
+  const atBottom = following || endInView;
   const [hasUnread, setHasUnread] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
@@ -383,7 +386,7 @@ export const Chat = memo(function Chat({
 
   const follow = useCallback((on: boolean) => {
     pinned.current = on;
-    setAtBottom(on);
+    setFollowing(on);
     if (on) {
       setHasUnread(false);
       setUnreadCount(0);
@@ -434,6 +437,7 @@ export const Chat = memo(function Chat({
   /** Which turns the view needs drawn, from where it is over the list now. */
   const readView = useCallback(() => {
     const el = scroller.current;
+    if (el) setEndInView(el.scrollHeight - el.scrollTop - el.clientHeight <= 1);
     const spacer = topSpacer.current;
     if (!el || !spacer) return;
     // The list starts below the content's padding and anything drawn ahead of it.

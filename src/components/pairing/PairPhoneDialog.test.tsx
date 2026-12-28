@@ -204,6 +204,38 @@ describe("Pair a phone dialog", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_generate", expect.anything());
   });
 
+  it("offers remote control where it is off, and makes the code once it is on", async () => {
+    const off = { ...emptyStatus, relay: relayReady, remoteControl: false };
+    let refuse = true;
+    await boot(off, (command, args) => {
+      if (command === "pairing_set_remote_control") {
+        if (refuse) throw new Error("The port is in use.");
+        return { ...off, remoteControl: args.enabled === true };
+      }
+      if (command === "pairing_generate") return { ...off, remoteControl: true, activePairing: code() };
+      throw new Error(command);
+    });
+    act(() => pairing.openPairPhone());
+    render(<PairPhoneDialogHost />);
+    const dialog = await screen.findByRole("dialog", { name: "Pair a phone" });
+    expect(within(dialog).getByText("Phones cannot control this computer yet.")).toBeTruthy();
+    // Nothing that cannot work yet: no code, no path to choose, and no code was asked for.
+    expect(within(dialog).queryByTestId("pairing-code")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^Connection/ })).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_generate", expect.anything());
+
+    const turnOn = within(dialog).getByRole("button", { name: "Turn on remote control" });
+    await act(async () => fireEvent.click(turnOn));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("The port is in use.");
+
+    refuse = false;
+    await act(async () => fireEvent.click(turnOn));
+    await within(dialog).findByAltText("TerminalX phone pairing QR code");
+    expect(mocks.invoke).toHaveBeenCalledWith("pairing_set_remote_control", { enabled: true });
+    expect(mocks.invoke).toHaveBeenCalledWith("pairing_generate", { connectionMode: "automatic" });
+    expect(within(dialog).getByText("Open TerminalX on the phone, tap Add a machine (+), and scan this.")).toBeTruthy();
+  });
+
   it("keeps a code error beside Generate a new code until a retry succeeds", async () => {
     const message = "Another program is using port 6768. Close it and retry.";
     const ready = { ...emptyStatus, relay: relayReady };

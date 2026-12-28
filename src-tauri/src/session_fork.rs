@@ -787,6 +787,62 @@ mod fork_notice_tests {
     }
 
     #[test]
+    fn a_structured_chat_forks_from_a_turn_although_its_log_has_no_transcript_times() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("structured");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let claude_provider = "32610000-0000-4000-8000-000000000001";
+        let codex_provider = "01a1b5a6-efed-7c52-a67d-a4c5c6f0466d";
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "structured", "kind": "project", "projectPath": cwd, "cwd": cwd, "title": "Structured",
+            "created": "now", "modified": "now",
+            "tabs": [
+                {"id": "claude", "harness": "claude", "transport": "structuredStdio", "providerSessionId": claude_provider, "created": "now"},
+                {"id": "codex", "harness": "codex", "transport": "structuredStdio", "providerSessionId": codex_provider, "created": "now"}
+            ]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        for (tab, provider, fixture) in [
+            ("claude", claude_provider, include_str!("harness/fixtures/claude-reset.jsonl")),
+            ("codex", codex_provider, include_str!("harness/fixtures/codex-reset.jsonl")),
+        ] {
+            let native = crate::session::fork_conversation_destination(tab, cwd, provider).unwrap();
+            std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+            std::fs::write(&native, fixture).unwrap();
+            let log = store::log_path("structured", tab).unwrap();
+            for (seq, payload) in [
+                (1, json!({"type":"turn_started"})),
+                (2, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER"})),
+                (3, json!({"type":"turn_completed","status":"ok"})),
+                (4, json!({"type":"user_message","text":"LATER_RESET_SECRET","images":[],"queued":false})),
+                (5, json!({"type":"turn_started"})),
+                // The same words as the first answer: only that no turn follows says which one is meant.
+                (6, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER"})),
+                (7, json!({"type":"turn_completed","status":"ok"})),
+            ] {
+                // When the event arrived, not when the agent wrote its record.
+                store::append_line(&log, &json!({"id":format!("{tab}{seq}"),"sessionId":"structured","tabId":tab,"harness":tab,"seq":seq,"ts":"2026-11-08T09:00:00Z","payload":payload}).to_string()).unwrap();
+            }
+            let transcript = |id: &str| if tab == "claude" {
+                crate::session::fork_conversation_destination("claude", cwd, id).unwrap()
+            } else {
+                crate::harness::codex::home::find_rollout(&crate::harness::codex::home::managed_root().unwrap(), id).unwrap()
+            };
+            for (end_seq, turns) in [(3, 1), (7, 2)] {
+                let (session, fork_id) = fork_into_tab_contents("structured", tab, end_seq).unwrap();
+                let fork = session.tab(&fork_id).unwrap();
+                assert_eq!(fork.transport, index::AgentTransport::StructuredStdio, "{tab} turn {turns}");
+                assert_eq!(fork.unknown.get("forkedFromTurn"), Some(&json!(turns)), "{tab}");
+                assert!(fork.fork_from.is_none(), "{tab}: it resumes its own copy");
+                let copy = std::fs::read_to_string(transcript(fork.provider_session_id.as_deref().unwrap())).unwrap();
+                assert!(copy.contains("FIRST_RESET_MARKER") && !copy.contains(provider), "{tab} turn {turns}");
+                assert_eq!(copy.contains("LATER_RESET_SECRET"), turns == 2, "{tab} turn {turns}");
+            }
+        }
+    }
+
+    #[test]
     fn claude_worktree_fork_copies_parent_transcript_into_new_worktree_folder_and_keeps_source() {
         let _home = store::temp_home();
         let repo = store::root().unwrap().join("claude-wt-repo");

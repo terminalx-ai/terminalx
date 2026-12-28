@@ -1,8 +1,11 @@
 import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { actingBotOf } from "@/lib/botChats";
+import { getBotStore } from "@/lib/bots";
 import { sortSessions, useSessionStore } from "@/lib/sessions";
 import { fetchWorkStatus, peekWorkStatus, resetStartupCachesForTests } from "@/lib/startupCache";
+import type { Bot } from "@/types/bots";
 import type { Project, SessionEntry } from "@/types/session";
 
 /**
@@ -27,9 +30,16 @@ export function inScratch(session: Pick<SessionEntry, "kind" | "projectPath" | "
 const trimmed = trimTrailingSeparators;
 const baseName = basename;
 
-/** Where a quick chat runs, for a label: "Scratch folder", or the folder it was pointed at. */
-export function quickChatPlace(session: Pick<SessionEntry, "kind" | "projectPath" | "cwd">): string {
-  return inScratch(session) ? "Scratch folder" : baseName(session.cwd);
+/**
+ * Where a quick chat runs, for a label: "Scratch folder", or the folder it was pointed at. A bot's chat runs in its
+ * bot's own folder, which is called by the bot's id, so that one is named after the bot.
+ */
+export function quickChatPlace(session: Pick<SessionEntry, "kind" | "projectPath" | "cwd" | "bot" | "botStarted">, bots: readonly Pick<Bot, "id" | "name">[] = getBotStore().bots): string {
+  if (inScratch(session)) return "Scratch folder";
+  const folder = baseName(session.cwd);
+  const bot = actingBotOf(session);
+  if (!bot || folder !== bot) return folder;
+  return bots.find((candidate) => candidate.id === bot)?.name || "Bot's folder";
 }
 
 /**

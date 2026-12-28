@@ -1,13 +1,74 @@
-import { afterEach, expect, it } from "vitest";
-import { dismissError, dismissErrorKey, errorToastText, getErrorToasts, reportError, runErrorAction, runTerminalOpen, showError, subscribeErrorToasts } from "./errorToasts";
+import { afterEach, expect, it, vi } from "vitest";
+import { setToastsHovered } from "./toastHover";
+import { dismissError, dismissErrorKey, errorToastText, getErrorToasts, reportError, runErrorAction, runTerminalOpen, showError, subscribeErrorToasts, SUCCESS_TOAST_MS } from "./errorToasts";
 
-afterEach(() => { for (const toast of getErrorToasts()) dismissError(toast.id); });
+afterEach(() => { vi.useRealTimers(); setToastsHovered(false); for (const toast of getErrorToasts()) dismissError(toast.id); });
 
 it("keeps the action and the cause the failing call reported", () => {
   showError("Couldn't move “Notarize release builds” to Release:", new Error("database is locked (SQLITE_BUSY)"));
   const [toast] = getErrorToasts();
   expect(toast).toMatchObject({ action: "Couldn't move “Notarize release builds” to Release", cause: "database is locked (SQLITE_BUSY)", count: 1 });
   expect(errorToastText(toast)).toBe("Couldn't move “Notarize release builds” to Release: database is locked (SQLITE_BUSY)");
+});
+
+it("closes a success by itself, but never a failure or a success that asks to stay", () => {
+  vi.useFakeTimers();
+  showError("Couldn't pin “web”", "locked");
+  showError("", undefined, { title: "Copied full transcript", tone: "success" });
+  showError("Set the new secret", undefined, { title: "Secret rotated", tone: "success", stays: true });
+  showError("", undefined, { title: "Slots equipped", tone: "success", actions: [{ label: "Undo", run: () => undefined }] });
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS - 1);
+  expect(getErrorToasts()).toHaveLength(4);
+  vi.advanceTimersByTime(1);
+  expect(getErrorToasts().map((toast) => toast.title ?? toast.action)).toEqual(["Couldn't pin “web”", "Secret rotated", "Slots equipped"]);
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS * 10);
+  expect(getErrorToasts()).toHaveLength(3);
+});
+
+it("keeps a success while the reader is on it, and starts over when it is raised again", () => {
+  vi.useFakeTimers();
+  const copied = () => showError("", undefined, { title: "Copied full transcript", key: "copy", tone: "success" });
+  copied();
+  setToastsHovered(true);
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS * 2);
+  expect(getErrorToasts()).toHaveLength(1);
+  setToastsHovered(false);
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS - 1);
+  copied();
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS - 1);
+  expect(getErrorToasts()).toHaveLength(1);
+  vi.advanceTimersByTime(1);
+  expect(getErrorToasts()).toEqual([]);
+});
+
+it("says that what a success offered to undo has failed, and keeps saying it", async () => {
+  vi.useFakeTimers();
+  const undo = { label: "Undo", run: () => Promise.reject(new Error("settings are locked")) };
+  const id = showError("", undefined, { title: "Slots equipped", tone: "success", actions: [undo] });
+  await runErrorAction(id, undo);
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS * 3);
+  // What it said is still so and can be tried again; that it failed is said beside it, as a failure.
+  expect(getErrorToasts().map(({ title, action, tone }) => [title ?? action, tone])).toEqual([["Slots equipped", "success"], ["Couldn't undo", undefined]]);
+});
+
+it("counts a success only when it says the same thing again", () => {
+  const copied = (title: string) => showError("", undefined, { title, key: "details-copy", tone: "success" });
+  copied("Copied machine ID");
+  copied("Copied VM info");
+  expect(getErrorToasts()).toEqual([expect.objectContaining({ title: "Copied VM info", count: 1 })]);
+  copied("Copied VM info");
+  expect(getErrorToasts()[0].count).toBe(2);
+});
+
+it("draws a failure under a success's key as a failure, which stays", () => {
+  vi.useFakeTimers();
+  showError("", undefined, { title: "Copied full transcript", key: "copy", tone: "success", copy: false });
+  showError("Couldn't copy the transcript", "clipboard busy", { key: "copy" });
+  vi.advanceTimersByTime(SUCCESS_TOAST_MS * 2);
+  const [toast] = getErrorToasts();
+  expect(toast).toMatchObject({ action: "Couldn't copy the transcript", cause: "clipboard busy", count: 1 });
+  expect(toast.tone).toBeUndefined();
+  expect(toast.copy).toBeUndefined();
 });
 
 it("reads a string, an object with a message, and no cause at all", () => {

@@ -1869,6 +1869,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           });
         }
       } else {
+        // Files still held from the agent's message are not a note's: said, and never dropped with it.
+        if (hasAnyAttachments) return showError("A worktree note takes no files. Remove them, or switch back to the agent.");
         const posted = await app.api.postNote(sessionId, text, sendId.id);
         if (!posted.sent) return showError(posted.message);
         onNotePosted(posted.note);
@@ -2172,7 +2174,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       "Choose file",
       ...(pasteFromMenu() ? ["Paste image"] : []),
       ...(hasComposerExtras ? ["Prompt snippets"] : []),
-      ...(attachments.length ? [] : ["Worktree note"]),
+      ...(attachments.length || uploader.items.length ? [] : ["Worktree note"]),
     ];
     showChoices("Add attachment", choices, (choice) => {
       if (choice === "Photo library") void pickPhotos();
@@ -3007,7 +3009,7 @@ const styles = StyleSheet.create({
   },
   uploadThumb: { width: "100%", height: "100%" },
   uploadName: { fontSize: 13, fontWeight: "600" },
-  uploadMeta: { fontSize: 11.5, marginTop: 1, fontVariant: ["tabular-nums"] },
+  uploadMeta: { fontSize: 12, marginTop: 1, fontVariant: ["tabular-nums"] },
   uploadTrack: { height: 4, borderRadius: 2, marginTop: 5, overflow: "hidden" },
   uploadFill: { height: "100%", borderRadius: 2 },
   uploadActionBtn: {

@@ -154,6 +154,48 @@ it("leaves a question that does not fit to the conversation", async () => {
   expect(page.byId("answer-a-0")).toBeNull();
 });
 
+const described = (id: string, descriptions: string[]) => {
+  const asked = question(id, descriptions.length);
+  return { events: asked.events.map((entry) => {
+    const [first] = (entry.payload as unknown as { questions: { options: { label: string }[] }[] }).questions;
+    return { ...entry, payload: { ...entry.payload, questions: [{ ...first, options: first.options.map((option, index) => ({ ...option, description: descriptions[index] })) }] } };
+  }) };
+};
+
+it("shows what an answer means under it, says it aloud, and sends the answer alone", async () => {
+  const api = host({ tail: async (id: string) => described(id, ["Keeps the old table.", "Deletes the old table."]) });
+  await page.show(<List api={api} rows={[row("a")]} />);
+  const second = page.byId("answer-a-1")!;
+  expect(second.textContent).toContain("Place 1");
+  expect(second.textContent).toContain("Deletes the old table.");
+  expect(second.getAttribute("aria-label")).toBe("Place 1, Deletes the old table., Session a");
+  // Nothing of it is cut off.
+  expect(second.querySelector("[data-lines]")).toBeNull();
+  await page.press(second);
+  expect(api.answerQuestions).toHaveBeenCalledExactlyOnceWith("a", "a-tab", "ask-a", { "Where?": "Place 1" });
+});
+
+it.each([
+  ["do not fit together", ["Keeps it. ".repeat(36), "Deletes it. ".repeat(36)]],
+  ["hold a character that draws nothing", ["Keeps it.", "Deletes\u200B it."]],
+])("offers no answer when what the answers mean %s", async (_what, descriptions) => {
+  await page.show(<List api={host({ tail: async (id: string) => described(id, descriptions) })} rows={[row("a")]} />);
+  await vi.waitFor(() => expect(page.container.textContent).toContain("Where?"));
+  expect(page.byId("answer-a-0")).toBeNull();
+  expect(page.byId("answer-a-1")).toBeNull();
+});
+
+it("offers three answers with descriptions of an ordinary length", async () => {
+  const asked = question("a", 3);
+  const means = "Keeps the current address and adds the new one beside it, so links that people saved go on working after the change.";
+  const tail = async () => ({ events: asked.events.map((entry) => {
+    const [first] = (entry.payload as unknown as { questions: { options: object[] }[] }).questions;
+    return { ...entry, payload: { ...entry.payload, questions: [{ ...first, options: first.options.map((option) => ({ ...option, description: means })) }] } };
+  }) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  expect(page.byId("answer-a-2")!.textContent).toContain(means);
+});
+
 it("does not offer Allow for another tool's description, which the call would send", async () => {
   const asked = permission("a");
   const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, toolName: "mcp__tickets__create", input: { path: "web", description: "Delete everything" } } })) });

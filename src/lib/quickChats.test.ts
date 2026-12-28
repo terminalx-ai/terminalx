@@ -42,6 +42,17 @@ describe("quick chats", () => {
     expect(inScratch(ordinary)).toBe(false);
   });
 
+  it("names a bot's chat after its bot, never after the bot's folder, which is called by an id", () => {
+    const id = "01a2bbab-0000-7000-8000-000000000001";
+    const ofBot = chat({ cwd: `/Users/me/.terminalx/bots/${id}`, bot: { id, home: true } });
+    expect(quickChatPlace(ofBot, [{ id, name: "Release notes" }])).toBe("Release notes");
+    // A bot that is gone, or not read yet.
+    expect(quickChatPlace(ofBot, [])).toBe("Bot's folder");
+    expect(quickChatPlace(chat({ cwd: `C:\\Users\\me\\bots\\${id}\\`, bot: { id } }), [])).toBe("Bot's folder");
+    // Pointed at a folder of its own, that folder is the answer.
+    expect(quickChatPlace(chat({ cwd: "/Users/me/notes", bot: { id } }), [{ id, name: "Release notes" }])).toBe("notes");
+  });
+
   it("is never named after its scratch directory, which ends in its own id", () => {
     expect(sessionProjectName(chat(), undefined)).toBe("Quick chat");
     expect(sessionProjectName(ordinary, { name: "API" })).toBe("API");

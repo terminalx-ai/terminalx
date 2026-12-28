@@ -8,7 +8,7 @@ vi.mock("@/lib/dataPrivacy", () => ({
   useDataPrivacy: () => ({ enabled: false, managed: false, ready: true }),
 }));
 import "@testing-library/dom";
-import { cloneElement, isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { cloneElement, isValidElement, useLayoutEffect, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type { Project } from "@/types/session";
 import type { PairedDevice } from "@/types/pairing";
 import { device } from "@/components/pairing/pairingFixtures.test-utils";
@@ -291,7 +291,7 @@ vi.mock("@/components/layout/RightPanel", () => ({
     </div>
   ),
 }));
-const scriptSettings = vi.hoisted(() => ({ real: false, update: vi.fn(), step: vi.fn(), setup: "npm ci", archive: "" }));
+const scriptSettings = vi.hoisted(() => ({ real: false, blank: false, update: vi.fn(), step: vi.fn(), setup: "npm ci", archive: "" }));
 vi.mock("@/lib/sessionNavigation", () => ({ stepVisibleSession: scriptSettings.step, stepAttentionSession: vi.fn() }));
 vi.mock("@/lib/configuration", () => ({ configuration: {
   files: async () => [], watch: async () => () => {},
@@ -307,11 +307,18 @@ vi.mock("@/components/settings/SettingsPage", () => ({
   SettingsPage: (props: ComponentProps<typeof RealSettingsPage>) => scriptSettings.real
     ? <RealSettingsPage {...props} /> : <StubSettingsPage {...props} />,
 }));
-const StubSettingsPage = ({ onBack, initialTab, initialProjectPath, openRequest }: { onBack: () => void; initialTab?: unknown; initialProjectPath?: string; openRequest?: number }) => (
+const StubSettingsPage = ({ onBack, initialTab, initialProjectPath, openRequest, onDrawn }: { onBack: () => void; initialTab?: unknown; initialProjectPath?: string; openRequest?: number; onDrawn?: (drawn: boolean) => void }) => {
+  useLayoutEffect(() => {
+    if (scriptSettings.blank) return;
+    onDrawn?.(true);
+    return () => onDrawn?.(false);
+  }, [onDrawn]);
+  return (
     <div data-testid="settings-page" data-initial-tab={typeof initialTab === "string" ? initialTab : "not-a-section"} data-project-path={initialProjectPath ?? ""} data-open-request={openRequest}>
       <button type="button" onClick={onBack}>Back to previous page</button>
     </div>
   );
+};
 vi.mock("@/components/command/CommandPalette", () => ({
   CommandPalette: ({ onOpenSettings }: { onOpenSettings: (tab?: string) => void }) => (
     <button type="button" onClick={() => onOpenSettings("appearance")}>Open Appearance settings</button>
@@ -850,12 +857,28 @@ describe("settings page navigation", () => {
     // Sidebar + inset sheet stay mounted behind the dimmed Settings modal, marked aria-hidden for accessibility.
     expect(screen.getByTestId("issues")).toBeTruthy();
     expect(workspace?.getAttribute("aria-hidden")).toBe("true");
+    // Settings draws the window's buttons itself: the ones behind it are out of sight, and keep their room.
+    const hidesButtons = "[&_[data-testid='window-controls']]:invisible";
+    expect(workspace?.classList.contains(hidesButtons)).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Back to previous page" }));
+    expect(workspace?.classList.contains(hidesButtons)).toBe(false);
 
     expect(await screen.findByTestId("issues")).toBeTruthy();
     expect(screen.queryByTestId("settings-page")).toBeNull();
     expect(workspace?.getAttribute("aria-hidden")).toBeNull();
+  });
+
+  it("keeps the workspace's window buttons in sight until Settings draws its own", async () => {
+    scriptSettings.blank = true;
+    try {
+      const { container } = render(<AppShell />);
+      fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+      expect(await screen.findByTestId("settings-page")).toBeTruthy();
+      expect(container.querySelector("[data-workspace-shell]")?.className).not.toContain("window-controls");
+    } finally {
+      scriptSettings.blank = false;
+    }
   });
 
   // PRO-374: the general ways in open General (Account before, PRO-81); an action that names a section gets that section.

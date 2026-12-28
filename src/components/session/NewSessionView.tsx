@@ -899,7 +899,10 @@ export function NewSessionView({
     setPullRequest(null);
     setCheckoutBranch(next.kind === "existing" ? next.branch : null);
     if (next.kind === "open" && next.cwd !== project.path) return startSessionIn(project.path, next.cwd);
-    startSessionIn(project.path, null, next.kind === "new" ? preset?.fromBranch : undefined);
+    // Opening the project afresh leaves Home for the New session page, whose form does not have what was picked here:
+    // done only to take back a folder or a base branch this form was opened with.
+    const fromBranch = next.kind === "new" ? preset?.fromBranch : undefined;
+    if (preset?.cwd || preset?.fromBranch !== fromBranch) startSessionIn(project.path, null, fromBranch);
     setUseWorktree(next.kind !== "open");
   };
 

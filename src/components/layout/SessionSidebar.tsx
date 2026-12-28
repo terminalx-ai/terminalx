@@ -80,6 +80,7 @@ import { SidebarBulkBar } from "./SidebarBulkBar";
 import { copyText } from "@/lib/clipboard";
 import { openRenameSession, openWorktreeCleanup } from "@/lib/dialogs";
 import { LOCAL_HOST, mergedNote, useMergedCleanup, useMergedStatus, type HostedStatus } from "@/lib/mergedCleanup";
+import { useAccount } from "@/lib/account";
 import { copyShareLink } from "@/lib/localSharing";
 import { ContinuationDialog } from "@/components/session/ContinuationDialog";
 import { openSettle, openWorkspaceRestore } from "@/lib/dialogs";
@@ -2355,6 +2356,7 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
   const store = useSessionStore();
   const unread = store.sessions.filter((entry) => ids.includes(entry.id)).some(isUnread);
   const archiveKeys = useShortcutKeys("session.archive");
+  const signedIn = useAccount().status.state === "signed-in";
   const [error, setError] = useState<string | null>(null);
   const project = useMemo(() => {
     const targetPath = canon(session.link?.path ?? session.projectPath);
@@ -2451,7 +2453,8 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
           <Copy /> Copy
         </SubTrigger>
         <SubContent className="w-48">
-          <Item onSelect={() => void copyShareLink(session.id).catch(reportError(`Couldn't copy a link to “${title}”`))}>Link</Item>
+          {/* Shared from an account: signed out there is no link to copy. */}
+          {signedIn && <Item onSelect={() => void copyShareLink(session.id).catch(reportError(`Couldn't copy a link to “${title}”`))}>Link</Item>}
           <Item onSelect={() => copy(title, `the name of “${title}”`)}>Name</Item>
           {branch && <Item onSelect={() => copy(branch, `the branch name “${branch}”`)}>Branch name</Item>}
           <Item onSelect={() => copy(session.cwd, `the path of “${title}”`)}>Folder path</Item>

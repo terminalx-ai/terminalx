@@ -216,6 +216,8 @@ export function AppShell() {
   const quickSetupOpen = useQuickSetupOpen();
   const intro = prefs.introSlides && (introOpen || introDue(prefs, account));
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Not the same as open: while it loads, or when it cannot, the window's buttons are still the workspace's.
+  const [settingsDrawn, setSettingsDrawn] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(GENERAL_SETTINGS_TAB);
   // The repository Settings opens on, for a request that names one; every other way in names none.
   const [settingsProjectPath, setSettingsProjectPath] = useState<string | undefined>(undefined);
@@ -628,7 +630,8 @@ export function AppShell() {
               data-workspace-shell
               aria-hidden={settingsOpen || undefined}
               inert={settingsOpen || undefined}
-              className="flex min-h-0 min-w-0 flex-1"
+              // Settings has the window's buttons in its own corner. The scrim is see-through, so these would show as a second set.
+              className={cn("flex min-h-0 min-w-0 flex-1", settingsDrawn && "[&_[data-testid='window-controls']]:invisible")}
             >
             <PanelPresence side="left" open={sidebarOpen}>
             {sidebarOpen && (
@@ -748,6 +751,7 @@ export function AppShell() {
                     initialTab={settingsTab}
                     initialProjectPath={settingsProjectPath}
                     openRequest={settingsRequest}
+                    onDrawn={setSettingsDrawn}
                     onBack={() => {
                       if (!canLeave()) return;
                       setSettingsOpen(false);

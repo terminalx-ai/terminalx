@@ -1052,7 +1052,7 @@ describe("webhook automations", () => {
     fireEvent.click(disclosure.getByRole("button", { name: "Done" }));
     expect(details.getByText(url, { exact: true })).toBeTruthy();
     expect(mocks.rotate).toHaveBeenCalledExactlyOnceWith(ID, "org-1");
-    expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), undefined, { title: "Webhook secret rotated", tone: "success" });
+    expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), undefined, { title: "Webhook secret rotated", tone: "success", stays: true });
     expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain("rotation-only-secret");
     fireEvent.click(screen.getByRole("button", { name: "Hide webhook details" }));
     fireEvent.click(screen.getByRole("button", { name: "Show webhook details" }));

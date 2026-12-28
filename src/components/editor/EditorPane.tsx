@@ -26,6 +26,7 @@ import { api, fs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { registerLiveEditor } from "@/lib/editorViews";
+import { localProjectImages } from "@/lib/projectImages";
 import { languageFor, loadLanguageFor, raccoonTheme } from "@/lib/codemirror";
 import { codeMirrorThemeExtension } from "@/lib/codeThemesEditor";
 import { useTheme } from "@/lib/theme";
@@ -192,6 +193,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const linkContext = useMemo(() => editorLinkContext(entry), [entry]);
+  // Only for a file of a checkout on this computer: an attachment or a file from outside has no project around it.
+  const inCheckout = !entry.source && !attachment && !entry.readOnly;
+  const projectImages = useMemo(() => (inCheckout ? localProjectImages(entry.root, entry.rel) : undefined), [inCheckout, entry.root, entry.rel]);
   // A local checkout's file says how it differs from HEAD; a cloud file, sent attachment, and outside read-only file have no badge.
   const change = useFileChange(!entry.source && !attachment && !entry.readOnly ? entry.root : undefined, entry.rel, visible, revision);
   const describeError = useCallback((e: unknown) => (cloud ? fileErrorText(e) : String(e)), [cloud]);
@@ -724,6 +728,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
                 linkContext={cloud ? undefined : linkContext}
                 webLinksOnly
                 remoteImages={false}
+                projectImages={projectImages}
               />
             </div>
           </div>

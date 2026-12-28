@@ -803,7 +803,7 @@ function ArtifactsBrowserScreen() {
   );
   const selectedChatLoadError =
     selectedChatItem && (selectedChatEntry.status === "error" || selectedChatEntry.status === "forbidden")
-      ? selectedChatEntry.message || "Could not load this file from the host."
+      ? selectedChatEntry.message || "Could not load this file from your computer."
       : null;
   const selectedChatDownloadProgress =
     selectedChatItem &&

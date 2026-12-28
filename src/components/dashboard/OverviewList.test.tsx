@@ -74,6 +74,30 @@ it("answers a question with one of its options, and says when that did not arriv
   expect(sent("answer_questions").at(-1)).toEqual({ sessionId: "Asks", tabId: "Asks-t", requestId: "q", answers: { "Which database?": "SQLite" } });
 });
 
+const trust = { id: "p", title: "Trust this repository?", text: "It can run code from this folder.", options: [{ label: "No, exit" }, { label: "Yes, I trust this repository" }], selected: 0, dismiss: "Cancel" };
+
+it("says the question an agent asks in its terminal, and opens the session to answer it", () => {
+  asks("Asks", { type: "terminal_prompt", prompt: trust });
+  show([session("Asks", "waiting", { rowStatus: { tabs: [{ status: "waiting" }] } })]);
+  expect(needs().getByText("Trust this repository?")).toBeTruthy();
+  expect(needs().queryByText("Setting up")).toBeNull();
+  fireEvent.click(needs().getByText("Open"));
+  expect(onOpen).toHaveBeenCalledTimes(1);
+});
+
+it("says that the terminal asks where its question could not be read", () => {
+  asks("Asks", { type: "terminal_prompt", prompt: { id: "p", text: "", options: [] } });
+  show([session("Asks", "waiting")]);
+  expect(needs().getByText("Asks something in its terminal")).toBeTruthy();
+});
+
+it("no longer says a terminal's question once it is answered", () => {
+  asks("Asks", { type: "terminal_prompt", prompt: null });
+  show([session("Asks", "waiting")]);
+  expect(needs().queryByText(/terminal/)).toBeNull();
+  expect(needs().getByText("Waiting for you")).toBeTruthy();
+});
+
 it.each([
   ["a command too long to read on a row", command(`echo ${"x".repeat(300)}`)],
   ["a command of many lines", command("a\nb\nc\nd\ne")],

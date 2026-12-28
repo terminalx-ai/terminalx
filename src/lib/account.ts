@@ -157,6 +157,7 @@ function reportDisplayNameSavedForPreviousAccount() {
   showError("", "", {
     title: "Your display name was saved for your previous account.",
     tone: "success",
+    stays: true,
   });
   return null;
 }

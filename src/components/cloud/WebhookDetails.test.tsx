@@ -72,7 +72,7 @@ describe("WebhookDetails & WebhookSecretDialog", () => {
     const disclosure = await screen.findByTestId("webhook-secret");
     expect(disclosure.textContent).toContain("whsec_rotated_999");
     expect(onRotated).toHaveBeenCalledOnce();
-    expect(showError).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({ title: "Webhook secret rotated", tone: "success" }));
+    expect(showError).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({ title: "Webhook secret rotated", tone: "success", stays: true }));
 
     fireEvent.click(within(disclosure).getByRole("button", { name: "Done" }));
     expect(screen.queryByText("whsec_rotated_999")).toBeNull();

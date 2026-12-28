@@ -2,6 +2,8 @@ import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionEntry } from "@/types/session";
 import type { DashboardState } from "@/lib/dashboard";
+import type { AgentEvent } from "@/types/events";
+import { replaceTabEvents } from "@/lib/agentEvents";
 import { AgentCard } from "./AgentCard";
 
 afterEach(cleanup);
@@ -35,6 +37,12 @@ describe("an agent card", () => {
     const { container } = render(<AgentCard session={{ ...session, rowStatus: { tabs: [{ status: "in_progress", activity: "setting_up" }] } }} column="working" agentName="Claude Code" focused={false} onFocus={() => {}} />);
     expect(container.textContent).toContain("Setting up");
     expect(container.querySelectorAll(".tx-breathe")).toHaveLength(1);
+  });
+
+  it("says the question its agent asks in the terminal", () => {
+    replaceTabEvents("s1", "t1", [{ id: "e1", seq: 1, sessionId: "s1", tabId: "t1", ts: "2026-10-01T00:00:00.000Z", harness: "claude", payload: { type: "terminal_prompt", prompt: { id: "p", title: "Trust this repository?", text: "", options: [{ label: "No, exit" }, { label: "Yes" }] } } } as unknown as AgentEvent]);
+    const { container } = render(<AgentCard answers session={{ ...session, tabs: [{ ...session.tabs[0]!, status: "waiting" }], rowStatus: { tabs: [{ status: "waiting" }] } }} column="needs" agentName="Claude Code" focused={false} onFocus={() => {}} />);
+    expect(container.textContent).toContain("Trust this repository?");
   });
 
   it("keeps still what does not work", () => {

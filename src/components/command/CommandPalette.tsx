@@ -730,6 +730,8 @@ export function CommandPalette({
 
   // What of the cloud this account is offered from here: its live organizations' sessions, and a new workspace in the default one.
   const { status: account } = useAccount();
+  // A session's link is shared from an account: signed out, there is none to copy.
+  const signedIn = account.state === "signed-in";
   const switchingEnabled = useOrganizationSwitchingEnabled();
   const switchTargets = useMemo(() => switchingEnabled ? organizationSwitchTargets(account) : [], [account, switchingEnabled, privacy.enabled]);
   const tabs = switchTargets.length ? [...PALETTE_TABS, ORGANIZATIONS_TAB] : PALETTE_TABS;
@@ -969,7 +971,7 @@ export function CommandPalette({
           run: () => openLinkIssue(currentSession.id),
         }, [...keymap["session.linkIssue"], "Session shortcut", "link an issue to the session", "github issue", "linear"]));
       }
-      if (sessionActionState.copyLink) {
+      if (sessionActionState.copyLink && signedIn) {
         gatedSessionEntries.push(indexPaletteItem({
           id: "command:shortcut:session.copyLink",
           group: "commands" as const,
@@ -1114,7 +1116,7 @@ export function CommandPalette({
         ]
       : [];
     return [...runEntries, ...gatedSessionEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, store.showArchived, selectedSession, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
+  }, [sections, store.projects, store.showArchived, selectedSession, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, signedIn, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({

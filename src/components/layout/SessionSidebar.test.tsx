@@ -2146,7 +2146,26 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
   });
 
+  /** Read the account again, as the app does after a sign-in or a sign-out. */
+  const account = async (state: "signed-in" | "signed-out") => {
+    const { refreshAccount } = await import("@/lib/account");
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => command === "account_status" ? { state, identity: null, expiresAt: null, lastError: null } : base(command, args));
+    await act(refreshAccount);
+  };
+
+  it("leaves the link out of Copy while signed out, since a session is shared from an account", async () => {
+    await account("signed-out");
+    await boot([session("s1", "/repos/web", new Date().toISOString(), { branch: "feat/one" })]);
+    mount();
+    fireEvent.contextMenu(screen.getByRole("button", { name: "feat/one, Talk s1" }));
+    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Copy" }), { key: "ArrowRight" });
+    expect(await screen.findByRole("menuitem", { name: "Session ID" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Link" })).toBeNull();
+  });
+
   it("offers Stop on a session at work, and copies what names it from one submenu", async () => {
+    await account("signed-in");
     const now = new Date().toISOString();
     const active = {
       ...session("run1", "/repos/web", now, { branch: "feat/active" }),

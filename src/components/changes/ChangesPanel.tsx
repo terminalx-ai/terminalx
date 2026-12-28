@@ -1,4 +1,4 @@
-import { noteChangesCount } from "@/lib/panelMarks";
+import { noteChangesCount, noteChangesRead } from "@/lib/panelMarks";
 import { ReviewCommentsProvider, useReviewComments } from "./ReviewComments";
 import { DiscardDialog, DiscardButton } from "./DiscardDialog";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -347,6 +347,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         setError(null);
         // The panel's tab row counts the branch's files (PRO-394): All changes against the default comparison is that.
         if (!turnReview && choice.scope === "all" && !choice.target) noteChangesCount(source.key, files.length);
+        if (!turnReview) noteChangesRead(source.key, files);
       }
     };
     void read().catch((e) => {

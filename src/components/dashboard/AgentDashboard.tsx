@@ -390,9 +390,14 @@ export function AgentDashboard() {
     if (session) openCard(session);
   };
 
+  // The sidebar and the side panel have arrows and Enter of their own: this page has them while nothing else has the focus.
+  const focusIsElsewhere = () => {
+    const active = document.activeElement;
+    return !!active && active !== document.body && !listRef.current?.contains(active);
+  };
   // Keep selection by identity when rows reorder, filters change, or the view switches.
   const move = (dColumn: number, dRow: number) => {
-    if (overlayIsOpen()) return false;
+    if (overlayIsOpen() || focusIsElsewhere()) return false;
     if (preferences.view === "table") {
       if (!dRow) return false;
       const rows: readonly { id: string }[] = ticketsOnly ? ticketRows : tableRows;
@@ -447,7 +452,7 @@ export function AgentDashboard() {
   });
   useHotkey("enter", (event) => {
     // Native buttons (sort, view, links) retain Enter even with a row selected.
-    if (overlayIsOpen() || (event.target instanceof Element && event.target.closest("button, a"))) return false;
+    if (overlayIsOpen() || focusIsElsewhere() || (event.target instanceof Element && event.target.closest("button, a"))) return false;
     const candidates: readonly { id: string }[] = preferences.view === "table" ? [...filtered, ...shownTickets] : boardColumns.flatMap(({ id }) => shown[id]);
     if (!cursor || !candidates.some((entry) => entry.id === cursor)) return false;
     openRow(cursor);

@@ -14,7 +14,7 @@ import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
 import { signIn, useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { approvePairing, closePairPhone, declinePairing, generatePairing, setKeepAwake, usePairing } from "@/lib/pairing";
+import { approvePairing, closePairPhone, declinePairing, generatePairing, setKeepAwake, setRemoteControl, usePairing } from "@/lib/pairing";
 import type { PairingApprovalRequest, PairingConnectionMode, PairingStatus } from "@/types/pairing";
 import { AccountPhonesReview } from "./AccountPhonesReview";
 import { PairedDeviceList, pairedDevices } from "./PairedDevices";
@@ -41,7 +41,8 @@ export function PairPhoneDialogHost() {
 
 function PairPhoneDialog() {
   const privacy = useDataPrivacy();
-  const pending = usePairing().status.pendingApproval;
+  const pairing = usePairing();
+  const pending = pairing.status.pendingApproval;
   return (
     <Dialog
       open
@@ -59,12 +60,19 @@ function PairPhoneDialog() {
             ? `It is signed in to your account and wants to use ${thisComputer}.`
             : pending
               ? `Once approved it can read and drive every session on ${thisComputer}.`
-              : "Open TerminalX on the phone, tap Add a machine (+), and scan this."}
+              : remoteControlOff(pairing)
+                ? `Phones cannot control ${thisComputer} yet.`
+                : "Open TerminalX on the phone, tap Add a machine (+), and scan this."}
         </DialogDescription>
         {privacy.enabled ? <div className="mt-4"><PrivacyEmptyState /></div> : <PairPhoneBody />}
       </DialogContent>
     </Dialog>
   );
+}
+
+/** No code can be made while phones may not control this computer. Not said before the switch has been read. */
+function remoteControlOff({ ready, status }: { ready: boolean; status: PairingStatus }): boolean {
+  return ready && !status.remoteControl;
 }
 
 function relayUsable(signedIn: boolean, status: PairingStatus): boolean {
@@ -77,6 +85,7 @@ function PairPhoneBody() {
   const { status } = pairing;
   const signedIn = account.status.state === "signed-in";
   const paired = pairedDevices(status.devices);
+  const off = remoteControlOff(pairing);
   const [mode, setMode] = useState<PairingConnectionMode>(() => status.activePairing?.connectionMode ?? "automatic");
   const canGenerate = (next: PairingConnectionMode) => next === "local-only" || relayUsable(signedIn, status);
 
@@ -84,7 +93,7 @@ function PairPhoneBody() {
   // While the path cannot make one yet (Relay down, signed out) keep waiting, so the code appears once it can.
   const asked = useRef(false);
   useEffect(() => {
-    if (asked.current || !pairing.ready || !account.ready || pairing.busy) return;
+    if (asked.current || off || !pairing.ready || !account.ready || pairing.busy) return;
     // A phone already waits on the code: after the answer the dialog offers a new code rather than making one.
     if (status.pendingApproval) {
       asked.current = true;
@@ -105,6 +114,7 @@ function PairPhoneBody() {
 
   // One step at a time: while a phone waits for an answer, the answer is all there is.
   if (status.pendingApproval) return <ApprovalPrompt request={status.pendingApproval} error={status.lastError} />;
+  if (off) return <RemoteControlStep pending={pairing.remoteControlPending} error={pairing.remoteControlError ?? status.lastError} />;
 
   return (
     <div className="mt-5 flex flex-col gap-4">
@@ -137,6 +147,20 @@ function PairPhoneBody() {
             <PairedDeviceList />
           </Section>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** The step before any code: the same switch as in Settings → Devices. Once it is on, the code follows by itself. */
+function RemoteControlStep({ pending, error }: { pending: boolean; error: string | null }) {
+  return (
+    <div className="mt-5 flex flex-col gap-4" data-testid="pairing-remote-control">
+      <p className="text-sm text-foreground">Turn on remote control and the code to scan appears here. A phone you approve can then read and drive every session on {thisComputer}. The connection is end-to-end encrypted.</p>
+      {error && <Notice tone="failed" title="Remote control is still off">{error}</Notice>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="me-auto text-xs text-muted-foreground">You can turn it off in Settings → Devices.</span>
+        <Button variant="accent" busy={pending} onClick={() => void setRemoteControl(true)}>Turn on remote control</Button>
       </div>
     </div>
   );

@@ -16,7 +16,7 @@ import { relativeTime } from "@/lib/time";
 import type { PairedMachine } from "@/types/machines";
 import type { Project, SessionEntry } from "@/types/session";
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
-import { AskAnswers, askSubject, askTitle, useOpenAsk } from "./askInPlace";
+import { AskAnswers, askSubject, askTitle, useOpenWait, type OpenAsk } from "./askInPlace";
 import { askingFor, IssuePill, PipelineChecks, PipelineLines } from "./AutopilotCard";
 import { branchFact, placeFact, remoteWait, sessionLine, stateFact, waitFact, type OverviewSession } from "./sessionFacts";
 
@@ -59,13 +59,13 @@ export function AgentCard({ session, summary, column, project, agentName, answer
   answers?: boolean;
 }) {
   const open = () => selectSession(session.id);
-  const ask = useOpenAsk(answers && column === "needs" ? session : null);
+  const { ask, terminal } = useOpenWait(answers && column === "needs" ? session : null);
   const stoppable = session.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting");
   const stop = () => {
     for (const tab of stoppable) void agent.stop(session.id, tab.id).catch((cause) => console.error("stop failed", errorMessage(cause)));
   };
   return (
-    <SessionCard {...frame} session={session} column={column} project={sessionProjectName(session, project)} line={sessionLine(session, summary)} agentName={agentName} ask={ask} onOpen={open} menu={<>
+    <SessionCard {...frame} session={session} column={column} project={sessionProjectName(session, project)} line={terminal ?? sessionLine(session, summary)} agentName={agentName} ask={ask} onOpen={open} menu={<>
       {stoppable.length > 0 && <DropdownMenuItem onSelect={stop}><Square /> Stop</DropdownMenuItem>}
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={() => void (session.archived ? archiveSession(session.id, false) : archiveWithUndo(session.id)).catch(() => {})}>
@@ -91,7 +91,7 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
   project: string;
   line: string | null;
   agentName: string;
-  ask?: ReturnType<typeof useOpenAsk>;
+  ask?: OpenAsk | null;
   machine?: PairedMachine | null;
   where?: string;
   testId?: string;

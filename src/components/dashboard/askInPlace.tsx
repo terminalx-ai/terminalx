@@ -31,8 +31,17 @@ export interface OpenAsk {
   ask: PendingAsk;
 }
 
-/** The oldest open request of a session that waits, or null while it is read, or when the wait has no request in its log. */
-export function useOpenAsk(session: Pick<SessionEntry, "id" | "tabs"> | null): OpenAsk | null {
+export interface OpenWait {
+  /** The oldest open request, answered on the row. */
+  ask: OpenAsk | null;
+  /** What the agent asks in its own terminal, such as whether to trust a folder. It is answered in the session. */
+  terminal: string | null;
+}
+
+const NO_WAIT: OpenWait = { ask: null, terminal: null };
+
+/** What a session waits for by its log: nothing while that is read, or when the log does not say. */
+export function useOpenWait(session: Pick<SessionEntry, "id" | "tabs"> | null): OpenWait {
   const sessionId = session?.id ?? "";
   const tabId = session?.tabs.find((tab) => tab.status === "waiting")?.id ?? "";
   const { events } = useTabLogEvents(sessionId, tabId);
@@ -41,10 +50,15 @@ export function useOpenAsk(session: Pick<SessionEntry, "id" | "tabs"> | null): O
     if (tabId) void loadTab(sessionId, tabId).catch(() => {});
   }, [sessionId, tabId]);
   return useMemo(() => {
-    const ask = tabId && events.length ? buildTranscript(events, true).pendingAsks[0] : undefined;
-    return ask ? { sessionId, tabId, ask } : null;
+    if (!tabId || !events.length) return NO_WAIT;
+    const { pendingAsks: [ask], terminalPrompt } = buildTranscript(events, true);
+    if (ask) return { ask: { sessionId, tabId, ask }, terminal: null };
+    return terminalPrompt ? { ask: null, terminal: terminalPrompt.title?.trim() || "Asks something in its terminal" } : NO_WAIT;
   }, [events, sessionId, tabId]);
 }
+
+/** The oldest open request of a session that waits, or null when it has none to answer on a row. */
+export const useOpenAsk = (session: Pick<SessionEntry, "id" | "tabs"> | null): OpenAsk | null => useOpenWait(session).ask;
 
 /** The request in the words of its card: the question itself, or "Run a command?". */
 export function askTitle(ask: PendingAsk): string {

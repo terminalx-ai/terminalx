@@ -1473,7 +1473,7 @@ export function RightPanelSideQuestionTab({
         )}
       </div>
 
-      <form onSubmit={(event) => void handleSubmit(event)} className="border-t border-hairline bg-card/80 p-3">
+      <form data-toast-avoid="" onSubmit={(event) => void handleSubmit(event)} className="border-t border-hairline bg-card/80 p-3">
         <div className="flex items-end gap-2 rounded-2xl border border-hairline bg-background p-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
           <textarea
             rows={2}

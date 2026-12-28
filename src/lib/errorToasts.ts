@@ -1,3 +1,4 @@
+import { PausableTimerMap } from "@/lib/toastHover";
 import { useSyncExternalStore } from "react";
 import { errorMessage } from "@/lib/api";
 
@@ -46,6 +47,8 @@ export interface ErrorToast {
   detail?: "line";
   /** False when there is nothing to report: a toast that only explains has no Copy error. */
   copy?: boolean;
+  /** A success with nothing to press goes by itself after a few seconds. True for one that tells the reader something they still have to act on, or cannot find again. */
+  stays?: boolean;
 }
 
 /**
@@ -63,9 +66,17 @@ export interface ErrorToastAction {
   keepOpen?: boolean;
 }
 
-export type ErrorToastOptions = Pick<ErrorToast, "title" | "actions" | "key" | "tone" | "icon" | "detail" | "copy">;
+export type ErrorToastOptions = Pick<ErrorToast, "title" | "actions" | "key" | "tone" | "icon" | "detail" | "copy" | "stays">;
+
+/** How long a success stays. A failure, or a success with something to press, stays until it is closed. */
+export const SUCCESS_TOAST_MS = 8000;
 
 let toasts: ErrorToast[] = [];
+const expiry = new PausableTimerMap<string>();
+function scheduleExpiry({ id, tone, stays, actions }: ErrorToast) {
+  if (tone === "success" && !stays && !actions?.length) expiry.schedule(id, SUCCESS_TOAST_MS, () => dismissError(id));
+  else expiry.clear(id);
+}
 let next = 0;
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
@@ -89,14 +100,22 @@ export function showError(action: string, cause?: unknown, options: ErrorToastOp
     ? toasts.find((toast) => toast.key === key)
     : toasts.find((toast) => !toast.key && toast.action === what && toast.cause === why && toast.title === title);
   if (same) {
-    const bumped = { ...same, ...look, action: what, cause: why, title, actions, count: same.count + 1, at: Date.now() };
+    // Its look is this report's alone: a failure under a success's key is not drawn as one.
+    // A failure is counted each time; a success only when it says the same thing again.
+    const repeats = same.tone === "success" || look.tone === "success"
+      ? same.tone === look.tone && same.title === title && same.action === what
+      : true;
+    const bumped: ErrorToast = { id: same.id, ...look, action: what, cause: why, title, actions, ...(same.key ? { key: same.key } : {}), count: repeats ? same.count + 1 : 1, at: Date.now() };
     toasts = [...toasts.filter((toast) => toast.id !== same.id), bumped];
+    scheduleExpiry(bumped);
     emit();
     return same.id;
   }
   const id = `error:${++next}`;
   const drawn = Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined));
-  toasts = [...toasts, { id, action: what, cause: why, count: 1, at: Date.now(), ...(title ? { title } : {}), ...(actions?.length ? { actions } : {}), ...(key ? { key } : {}), ...drawn }];
+  const toast: ErrorToast = { id, action: what, cause: why, count: 1, at: Date.now(), ...(title ? { title } : {}), ...(actions?.length ? { actions } : {}), ...(key ? { key } : {}), ...drawn };
+  toasts = [...toasts, toast];
+  scheduleExpiry(toast);
   emit();
   return id;
 }
@@ -116,17 +135,17 @@ export async function runErrorAction(id: string, action: ErrorToastAction): Prom
     const worked = await action.run();
     if (!action.keepOpen && worked !== false) dismissError(id);
   } catch (cause) {
-    if (action.keepOpen) showError(`Couldn't ${action.label.charAt(0).toLowerCase()}${action.label.slice(1)}`, cause);
-    else {
-      const toast = toasts.find((candidate) => candidate.id === id);
-      if (toast) showError(toast.action, cause, { title: toast.title, actions: toast.actions, key: toast.key, tone: toast.tone, icon: toast.icon, detail: toast.detail, copy: toast.copy });
-    }
+    const from = toasts.find((candidate) => candidate.id === id);
+    // What a success offered to do has failed: that is a report of its own, and stays.
+    if (action.keepOpen || from?.tone === "success") showError(`Couldn't ${action.label.charAt(0).toLowerCase()}${action.label.slice(1)}`, cause);
+    else if (from) showError(from.action, cause, { title: from.title, actions: from.actions, key: from.key, tone: from.tone, icon: from.icon, detail: from.detail, copy: from.copy });
   }
 }
 
 export function dismissError(id: string) {
   if (!toasts.some((toast) => toast.id === id)) return;
   toasts = toasts.filter((toast) => toast.id !== id);
+  expiry.clear(id);
   emit();
 }
 

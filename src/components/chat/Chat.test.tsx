@@ -395,6 +395,19 @@ describe("chat scroll follow", () => {
     expect(latestShown()).toBe(false);
   });
 
+  it("offers no way down when a jump leaves the end of the chat on screen", () => {
+    // One short turn: the whole chat fits, so nothing the reader does can scroll back to its end.
+    const { output } = setup(1);
+    expect(maxTop()).toBe(0);
+    act(() => { scroller.dispatchEvent(new Event(READER_SCROLL_EVENT)); });
+    frame();
+    expect(latestShown()).toBe(false);
+    // Once the answer outgrows the view there is something below, and the view still stays where the reader went.
+    output(900);
+    expect(top).toBe(0);
+    expect(latestShown()).toBe(true);
+  });
+
   it("jump to latest restores following", () => {
     const { output } = setup(4);
     wheel(-500);

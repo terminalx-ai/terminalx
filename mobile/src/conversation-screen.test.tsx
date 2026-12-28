@@ -434,6 +434,18 @@ describe("messages for the agent and worktree notes (#541)", () => {
     expect(shown("See the brief")).toHaveLength(1);
   });
 
+  it("offers no worktree note while a file is being uploaded, which a note would drop", async () => {
+    Object.assign(mocks.app.api, {
+      features: async () => ({ resumableUploads: 1 }),
+      attachmentUploadInit: vi.fn(() => new Promise(() => {})), attachmentUploadChunk: vi.fn(), attachmentUploadFinish: vi.fn(), attachmentUploadCancel: vi.fn(async () => ({})),
+    });
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ uri: "file:///brief.pdf", name: "brief.pdf", mimeType: "application/pdf", size: 3, lastModified: 1 }] } as any);
+    await render(); mocks.sheetChoice = "Choose file"; await click("Add attachment");
+    expect(container.textContent).toContain("brief.pdf");
+    await click("Add attachment");
+    expect(mocks.offered).not.toContain("Worktree note");
+  });
+
   it("adds a worktree note once and sends nothing to the agent", async () => {
     await render(); mocks.sheetChoice = "Worktree note"; await click("Add attachment"); await type("Deploying at 5"); await click("Send");
     expect(mocks.app.api.postNote).toHaveBeenCalledWith("worktree", "Deploying at 5", expect.any(String));
