@@ -799,8 +799,119 @@ fn authenticated_login_with(cwd: &Path, destination: &str, run: impl FnOnce(&Pat
     Ok(login.to_string())
 }
 
+#[derive(Debug, Default)]
+struct PrCreateRemoteContext {
+    branch: Option<String>,
+    push_remote: Option<String>,
+    fetch_repo: Option<String>,
+    push_repo: Option<String>,
+    base_repo: Option<String>,
+}
+
+/// The default repository `gh` resolves for this checkout from `remote.<name>.gh-resolved`.
+fn gh_resolved_base_repo(cwd: &Path) -> Option<String> {
+    let out = crate::git::run(cwd, &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"]).ok()?;
+    for line in out.lines() {
+        let Some((key, value)) = line.split_once(char::is_whitespace) else { continue };
+        let Some(remote) = key.strip_prefix("remote.").and_then(|rest| rest.strip_suffix(".gh-resolved")) else { continue };
+        let value = value.trim();
+        if value == "base" {
+            if let Some(repo) = crate::git::run(cwd, &["remote", "get-url", "--", remote]).ok().and_then(|u| remote_repo(&u)) {
+                return Some(repo);
+            }
+        } else if value.contains('/') && crate::issues::is_github_repo(value) {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn pr_create_remote_context(cwd: &Path, repo_override: Option<&str>) -> PrCreateRemoteContext {
+    let branch = crate::git::current_branch(cwd);
+    let push_remote = branch
+        .as_deref()
+        .and_then(|b| crate::git::push_remote(cwd, b))
+        .or_else(|| branch.as_ref().map(|_| "origin".to_string()));
+    let fetch_repo = push_remote
+        .as_deref()
+        .filter(|r| !r.starts_with('-'))
+        .and_then(|r| crate::git::run(cwd, &["remote", "get-url", "--", r]).ok())
+        .and_then(|u| remote_repo(&u));
+    let push_repo = push_remote
+        .as_deref()
+        .filter(|r| !r.starts_with('-'))
+        .and_then(|r| crate::git::configured_push_url(cwd, r).ok())
+        .and_then(|u| remote_repo(&u));
+    let base_repo = repo_override
+        .map(str::to_string)
+        .or_else(|| gh_resolved_base_repo(cwd))
+        .or_else(|| crate::git::remote_url(cwd).as_deref().and_then(remote_repo));
+    PrCreateRemoteContext { branch, push_remote, fetch_repo, push_repo, base_repo }
+}
+
+/// When a remote's `pushurl` targets a different GitHub repository than its fetch
+/// `url`, `gh pr create` without `--head` looks up the branch on the fetch repo
+/// and fails. Pass `--head` for the actual push destination so `gh` matches where
+/// `git push` sent the commits.
+fn pr_create_head_override(ctx: &PrCreateRemoteContext) -> Option<String> {
+    let branch = ctx.branch.as_deref()?;
+    let fetch_repo = ctx.fetch_repo.as_deref()?;
+    let push_repo = ctx.push_repo.as_deref()?;
+    if fetch_repo.eq_ignore_ascii_case(push_repo) {
+        return None;
+    }
+    if ctx.base_repo.as_deref().is_some_and(|base| base.eq_ignore_ascii_case(push_repo)) {
+        return Some(branch.to_string());
+    }
+    let (owner, _) = push_repo.split_once('/')?;
+    Some(format!("{owner}:{branch}"))
+}
+
+fn is_create_pr_ref_mismatch(message: &str) -> bool {
+    let is_create_pr = message.contains("createPullRequest") || message.contains("pull request create failed");
+    is_create_pr && [
+        "Head sha can't be blank",
+        "Base sha can't be blank",
+        "Head repository can't be blank",
+        "Head ref must be a branch",
+        "not all refs are readable",
+    ].iter().any(|needle| message.contains(needle))
+}
+
+/// Turn GitHub's raw GraphQL `createPullRequest` ref-mismatch errors into a plain
+/// explanation naming the mismatched remotes and what to do next.
+fn explain_create_pr_error(ctx: &PrCreateRemoteContext, error: anyhow::Error) -> anyhow::Error {
+    let raw = format!("{error:#}");
+    if !is_create_pr_ref_mismatch(&raw) {
+        return error;
+    }
+    if let (Some(fetch_repo), Some(push_repo)) = (ctx.fetch_repo.as_deref(), ctx.push_repo.as_deref()) {
+        if !fetch_repo.eq_ignore_ascii_case(push_repo) {
+            let remote = ctx.push_remote.as_deref().unwrap_or("origin");
+            let branch = ctx.branch.as_deref().map(|b| format!("branch \"{b}\"")).unwrap_or_else(|| "the pushed branch".to_string());
+            return anyhow!(
+                "Remote \"{remote}\" fetches from {fetch_repo} but pushes to {push_repo}, so GitHub could not match {branch} for the pull request. Align the remote's fetch and push URLs or run `gh repo set-default {push_repo}`, then try again (or stop Auto PR if you do not need a pull request)."
+            );
+        }
+    }
+    if let (Some(push_repo), Some(base_repo)) = (ctx.push_repo.as_deref(), ctx.base_repo.as_deref()) {
+        if !push_repo.eq_ignore_ascii_case(base_repo) {
+            let branch = ctx.branch.as_deref().map(|b| format!("Branch \"{b}\"")).unwrap_or_else(|| "This branch".to_string());
+            return anyhow!(
+                "{branch} was pushed to {push_repo}, but pull requests target {base_repo} and GitHub could not match the two repositories. Check your git remotes or run `gh repo set-default {push_repo}`, then try again (or stop Auto PR if you do not need a pull request)."
+            );
+        }
+    }
+    let branch = ctx.branch.as_deref().map(|b| format!(" \"{b}\"")).unwrap_or_default();
+    anyhow!(
+        "GitHub could not match the base and head branches for{branch} when opening the pull request. Check that the branch is pushed to the right remote and that `gh repo set-default` points to the repository you want, then try again (or stop Auto PR if you do not need a pull request)."
+    )
+}
+
 fn create_pr_with(cwd: &Path, title: &str, body: &str, base: Option<&str>, draft: bool, run: impl FnOnce(&Path, &[&str]) -> Result<String>) -> Result<String> {
     let repo_override = preferred_remote_repo(cwd);
+    let context = pr_create_remote_context(cwd, repo_override.as_deref());
+    let head_override = pr_create_head_override(&context);
     let mut args = vec!["pr", "create", "--title", title, "--body", body];
     if let Some(ref repo) = repo_override {
         args.extend(["--repo", repo.as_str()]);
@@ -808,10 +919,13 @@ fn create_pr_with(cwd: &Path, title: &str, body: &str, base: Option<&str>, draft
     if let Some(b) = base {
         args.extend(["--base", b]);
     }
+    if let Some(ref head) = head_override {
+        args.extend(["--head", head.as_str()]);
+    }
     if draft {
         args.push("--draft");
     }
-    let out = run(cwd, &args)?;
+    let out = run(cwd, &args).map_err(|error| explain_create_pr_error(&context, error))?;
     let url = out.trim().lines().last().unwrap_or("").to_string();
     if let Err(error) = crate::stats::record_pr(&url) {
         log::warn!("record created PR: {error:#}");
@@ -3023,6 +3137,67 @@ mod tests {
         assert_eq!(prs.len(), 1);
         assert!(crate::store::activity::summary().is_err());
         assert_eq!(std::fs::read_to_string(cwd.join("stats-activity.json")).unwrap(), "broken");
+    }
+
+    #[test]
+    fn create_pr_passes_head_from_pushurl_and_explains_remote_mismatches() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git").args(args).current_dir(dir.path()).status().unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-b", "raccoon/split-push"]);
+        git(&["remote", "add", "origin", "https://github.com/upstream-org/widgets.git"]);
+        git(&["remote", "set-url", "--push", "origin", "git@github.com:fork-owner/widgets.git"]);
+        git(&["remote", "add", "fork", "git@github.com:fork-owner/widgets.git"]);
+        git(&["config", "remote.fork.gh-resolved", "base"]);
+        git(&["config", "branch.raccoon/split-push.remote", "origin"]);
+
+        // push_remote_url and branch_head_repositories see the pushurl repository.
+        assert_eq!(crate::git::push_remote_url(dir.path(), "raccoon/split-push").as_deref(), Some("git@github.com:fork-owner/widgets.git"));
+        let heads = branch_head_repositories(dir.path(), "raccoon/split-push");
+        assert!(heads.iter().any(|repo| repo == "fork-owner/widgets"), "{heads:?}");
+
+        // When pushurl matches the gh-resolved base repository, --head names the branch directly.
+        let mut seen = Vec::new();
+        create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, args| {
+            seen = args.iter().map(|s| (*s).to_string()).collect();
+            Ok("https://github.com/fork-owner/widgets/pull/12\n".into())
+        }).unwrap();
+        assert!(seen.windows(2).any(|pair| pair == ["--head", "raccoon/split-push"]), "{seen:?}");
+
+        // When base is a different repository than pushurl, --head qualifies it with the push owner.
+        git(&["config", "--unset", "remote.fork.gh-resolved"]);
+        let mut fork_args = Vec::new();
+        create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, args| {
+            fork_args = args.iter().map(|s| (*s).to_string()).collect();
+            Ok("https://github.com/upstream-org/widgets/pull/13\n".into())
+        }).unwrap();
+        assert!(fork_args.windows(2).any(|pair| pair == ["--head", "fork-owner:raccoon/split-push"]), "{fork_args:?}");
+
+        // A GraphQL createPullRequest ref-mismatch error becomes a plain explanation naming both repos.
+        let err = create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, _| {
+            Err(anyhow!("pull request create failed: GraphQL: Head sha can't be blank, not all refs are readable (createPullRequest)"))
+        }).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("upstream-org/widgets") && text.contains("fork-owner/widgets") && text.contains("gh repo set-default fork-owner/widgets"), "{text}");
+        assert!(!text.contains("GraphQL: Head sha"), "{text}");
+
+        // Unrelated errors are preserved as-is.
+        let auth_err = create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, _| {
+            Err(anyhow!("HTTP 403: Resource not accessible by integration"))
+        }).unwrap_err();
+        assert!(format!("{auth_err:#}").contains("HTTP 403"));
+
+        // Matching fetch and push URLs keep the default gh pr create invocation without --head.
+        git(&["remote", "set-url", "--push", "origin", "https://github.com/upstream-org/widgets.git"]);
+        let mut normal_args = Vec::new();
+        create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, args| {
+            normal_args = args.iter().map(|s| (*s).to_string()).collect();
+            Ok("https://github.com/upstream-org/widgets/pull/14\n".into())
+        }).unwrap();
+        assert!(!normal_args.iter().any(|arg| arg == "--head"), "{normal_args:?}");
     }
 
     fn output(success: bool, stdout: &str, stderr: &str) -> GhOutput {

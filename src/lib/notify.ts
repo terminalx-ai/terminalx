@@ -690,6 +690,33 @@ export function noteMachinePipeline(pipeline: IssuePipeline, previous: IssuePipe
 const readySeen = new Map<string, string>();
 const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeline.reviewCommit ?? "";
 
+function sameStopValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, index) => sameStopValue(item, b[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
+  const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && sameStopValue(left[key], right[key]));
+}
+
+/**
+ * When a person asks a follow-up question in a session whose pipeline is already
+ * stopped on `needsYou`, the engine temporarily marks it `working` with
+ * `answered` holding the prior stop and puts the exact same stop back if the
+ * turn settles nothing. Re-restoring that identical stop is not new news.
+ */
+function restoredSameStop(pipeline: IssuePipeline, previous?: IssuePipeline): boolean {
+  if (pipeline.state !== "needsYou" || previous?.state !== "working") return false;
+  if (!previous.answered || !pipeline.reason) return false;
+  return sameStopValue(previous.answered, pipeline.reason);
+}
+
 /**
  * An issue pipeline's state changed from `previous`, and it now waits for a
  * person: something stopped it, or its pull request is ready for them to
@@ -701,6 +728,7 @@ const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeli
 export function notePipelineState(pipeline: IssuePipeline, previous?: IssuePipeline) {
   if (previous?.state === "readyToMerge") readySeen.set(previous.id, readyFor(previous));
   if (!needsPerson(pipeline)) return;
+  if (restoredSameStop(pipeline, previous)) return;
   const ready = pipeline.state === "readyToMerge";
   // Stopped since: ready again is news again, whatever the commit.
   if (!ready) readySeen.delete(pipeline.id);

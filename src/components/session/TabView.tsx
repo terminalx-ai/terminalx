@@ -2800,7 +2800,7 @@ export function TabView({
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
-        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} sessionKey={backend.key} sessionCwd={session.cwd} tabId={tab.id} working={working} canAct={canActOnPipeline} />}
+        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} sessionKey={backend.key} sessionCwd={session.cwd} tabId={tab.id} working={working} canAct={canActOnPipeline} canSend={local && !readOnly && backend.caps.write && !gate?.blocked} />}
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.

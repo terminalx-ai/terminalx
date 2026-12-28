@@ -209,6 +209,38 @@ it("replaces a start when its issue pipeline needs the reader", () => {
   expect(screen.queryByText("Session started")).toBeNull();
 });
 
+it("does not re-notify when an unsettled turn restores the exact same pipeline stop, but notifies on a retry or new reason", () => {
+  render(<Toasts />);
+  const failedReason = { kind: "failed", step: "Opening the pull request", message: "Remote mismatch." };
+  const restored: IssuePipeline = {
+    id: "pipeline",
+    projectPath: "/repo",
+    branch: "raccoon/demo",
+    author: { sessionId: session.id, tabId: "t1" },
+    autoMerge: false,
+    stopped: false,
+    stage: "pullRequest",
+    state: "needsYou",
+    reason: failedReason,
+    note: "Opening the pull request did not work: Remote mismatch.",
+    round: 0,
+    maxRounds: 3,
+    securityAreas: [],
+    events: [],
+    created: "2026-12-28T00:00:00Z",
+    modified: "2026-12-28T00:00:00Z",
+  };
+
+  // Same stop restored verbatim from `previous.answered` after a Q&A turn: stay quiet.
+  act(() => notePipelineState(restored, { ...restored, state: "working", reason: null, answered: { ...failedReason } }));
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // A new reason (or a real retry where `enter()` cleared `answered`) still notifies.
+  act(() => notePipelineState(restored, { ...restored, state: "working", reason: null, answered: null }));
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(screen.getByRole("status").textContent).toContain("raccoon/demo needs you");
+});
+
 it("shows setting-link toasts beside the other notices", async () => {
   const { forgetSettingToasts, showSettingEnabled } = await import("@/lib/settingsToasts");
   render(<Toasts />);

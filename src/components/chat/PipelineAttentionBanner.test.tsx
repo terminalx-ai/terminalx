@@ -9,9 +9,20 @@ const mocks = vi.hoisted(() => ({
   showPanelTab: vi.fn(),
   selectSession: vi.fn(),
   selectSessionTab: vi.fn(),
+  agentSend: vi.fn(async () => ({ events: [], queued: false })),
+  mergeTabEvents: vi.fn(),
   pipelines: [] as IssuePipeline[],
   sessions: [] as { id: string; cwd: string }[],
   catalog: { orgs: {}, createMemory: {} } as unknown as CloudCatalogState,
+}));
+
+vi.mock("@/lib/api", async (original) => ({
+  ...(await original<typeof import("@/lib/api")>()),
+  agent: { send: mocks.agentSend },
+}));
+
+vi.mock("@/lib/agentEvents", () => ({
+  mergeTabEvents: mocks.mergeTabEvents,
 }));
 
 vi.mock("@/lib/issuePipeline", async (original) => ({
@@ -72,6 +83,8 @@ describe("PipelineAttentionBanner", () => {
     mocks.actOnAnyPipeline.mockReset().mockResolvedValue(undefined);
     mocks.openExternalWebUrl.mockReset().mockResolvedValue(undefined);
     mocks.showPanelTab.mockReset();
+    mocks.agentSend.mockReset().mockResolvedValue({ events: [], queued: false });
+    mocks.mergeTabEvents.mockReset();
     mocks.pipelines = [];
     mocks.catalog = { orgs: {}, createMemory: {} } as unknown as CloudCatalogState;
   });
@@ -351,5 +364,58 @@ describe("PipelineAttentionBanner", () => {
 
     fireEvent.click(screen.getByTestId("checkout-reservation-dismiss"));
     expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
+  });
+
+  it("offers Ask agent to fix for a failed pull-request stage on a writable local session", async () => {
+    const failedPr = pipeline({
+      stage: "pullRequest",
+      state: "needsYou",
+      pr: null,
+      reason: { kind: "failed", step: "Opening the pull request", message: 'Remote "origin" fetches from upstream/app but pushes to fork/app.' },
+      note: 'Opening the pull request did not work: Remote "origin" fetches from upstream/app but pushes to fork/app.',
+    });
+    mocks.pipelines = [failedPr];
+    mocks.sessions = [{ id: "sess-1", cwd: "/repo/.raccoon/worktrees/fix" }];
+
+    const { rerender } = render(
+      <SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" canAct canSend />,
+    );
+    const askButton = screen.getByRole("button", { name: "Ask agent to fix" });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+
+    fireEvent.click(askButton);
+    await waitFor(() => expect(mocks.agentSend).toHaveBeenCalledTimes(1));
+    expect(mocks.agentSend).toHaveBeenCalledWith(
+      "sess-1",
+      "tab-1",
+      expect.stringContaining('Remote "origin" fetches from upstream/app but pushes to fork/app.'),
+    );
+    expect(mocks.mergeTabEvents).toHaveBeenCalledWith("sess-1", "tab-1", []);
+
+    // Not offered when sending is disabled (e.g. read-only tab) or on non-PR stages.
+    rerender(<SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" canAct canSend={false} />);
+    expect(screen.queryByRole("button", { name: "Ask agent to fix" })).toBeNull();
+
+    mocks.pipelines = [pipeline({ stage: "merge", state: "needsYou", reason: { kind: "checksStalled" }, note: "Checks stalled." })];
+    rerender(<SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" canAct canSend />);
+    expect(screen.queryByRole("button", { name: "Ask agent to fix" })).toBeNull();
+  });
+
+  it("shows an error alert if Ask agent to fix fails to send", async () => {
+    mocks.agentSend.mockRejectedValueOnce(new Error("Agent tab is busy"));
+    mocks.pipelines = [
+      pipeline({
+        stage: "pullRequest",
+        state: "needsYou",
+        pr: null,
+        reason: { kind: "failed", step: "Opening the pull request", message: "Remote mismatch." },
+        note: "Opening the pull request did not work: Remote mismatch.",
+      }),
+    ];
+
+    render(<SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" canAct canSend />);
+    fireEvent.click(screen.getByRole("button", { name: "Ask agent to fix" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Agent tab is busy"));
   });
 });
