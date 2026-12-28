@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, MoreHorizontal, Pencil, Trash2 } from "lucide-react-native";
 import type { HeldQueue } from "@terminalx/portable/events";
@@ -38,9 +38,13 @@ export function HeldQueueTray({
   const [expanded, setExpanded] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
-  const [menuIndex, setMenuIndex] = useState<number | null>(null);
+  // The message itself, not its place: the queue moves while the menu is open.
+  const [menuId, setMenuId] = useState<string | null>(null);
 
   const items = held?.items ?? [];
+  // Gone for good: the menu does not come back by itself when a later list has the message again.
+  const menuGone = menuId !== null && !items.some((item) => item.id === menuId);
+  useEffect(() => { if (menuGone) setMenuId(null); }, [menuGone]);
   if (items.length === 0) return null;
 
   const busy = pendingItemId !== null;
@@ -84,8 +88,9 @@ export function HeldQueueTray({
     const item = items[index];
     return !!item && !(item.images?.length ?? 0) && !(item.files?.length ?? 0);
   };
-  const chosen = menuIndex === null ? null : items[menuIndex] ?? null;
-  const at = menuIndex ?? 0;
+  const at = menuId === null ? -1 : items.findIndex((item) => item.id === menuId);
+  // Sent or removed meanwhile: the menu closes with it.
+  const chosen = canEdit ? items[at] ?? null : null;
 
   return (
     <View
@@ -163,7 +168,7 @@ export function HeldQueueTray({
                           accessibilityLabel={`Options for queued message #${index + 1}`}
                           disabled={busy}
                           hitSlop={8}
-                          onPress={() => setMenuIndex(index)}
+                          onPress={() => setMenuId(item.id)}
                           style={({ pressed }) => [styles.more, { backgroundColor: pressed ? palette.selected : "transparent", opacity: busy ? 0.4 : 1 }]}
                         >
                           <MoreHorizontal size={18} color={palette.muted} />
@@ -187,7 +192,7 @@ export function HeldQueueTray({
           items.length > 1 && at < items.length - 1 && { id: "down", label: "Move down", detail: plain(at) && plain(at + 1) ? undefined : "A message with files keeps its place.", disabled: !(plain(at) && plain(at + 1)), icon: (color) => <ArrowDown size={18} color={color} />, onPress: () => void handleReorder(at, "down") },
           { id: "remove", label: "Remove", destructive: true, icon: (color) => <Trash2 size={18} color={color} />, onPress: () => { if (chosen) void onCancel(chosen.id); } },
         ] }]}
-        onClose={() => setMenuIndex(null)}
+        onClose={() => setMenuId(null)}
       />
     </View>
   );

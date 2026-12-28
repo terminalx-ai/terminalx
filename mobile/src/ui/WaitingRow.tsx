@@ -1,16 +1,39 @@
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { quickAnswers, type WaitingAsk } from "@mobile/data/use-waiting-asks";
 import { shortTime, spokenTime, type ChatRow } from "@mobile/data/session-list";
-import { askWords } from "./asks";
+import type { PendingAsk } from "@terminalx/portable/transcript";
+import { askWords, isCommandTool, isPlainTool, type AskWords } from "./asks";
 import { Button } from "./primitives";
 import { rowActionProps, type RowAction } from "./row-actions";
 import { useTheme } from "./theme";
+
+/** The most of a request the list shows whole. A longer one is read, and allowed, in its conversation. */
+const WHOLE_LINES = 6;
+const WHOLE_LENGTH = 240;
+
+/**
+ * Characters that draw nothing, draw a blank or turn the text around: what is read is then not what would run.
+ * Written out as ranges, for engines that do not know Unicode properties.
+ */
+const UNSEEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|\uDB40[\uDC00-\uDFFF]/;
+
+/** Whether everything the request would do is on this row: named, not cut off, and nothing more that the call carries. */
+function showsAll(ask: PendingAsk, { question, subject, rest }: AskWords): boolean {
+  if (!subject?.trim() || rest || !isPlainTool(ask.toolName)) return false;
+  const note = ask.input && typeof ask.input === "object" ? (ask.input as Record<string, unknown>).description : undefined;
+  if (note !== undefined && !isCommandTool(ask.toolName)) return false;
+  if (ask.description?.trim() && ask.description !== note) return false;
+  return fits([question, subject, ask.reason].filter(Boolean).join("\n"));
+}
+
+const fits = (said: string) => !UNSEEN.test(said) && said.length <= WHOLE_LENGTH && said.split(/\r\n|[\n\r]/).length <= WHOLE_LINES + 1;
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
 /**
  * A session that waits for the person, with the answer in place: whose it is, what it asks, and the one or two
  * answers it can take here. A press anywhere else opens the conversation, for a longer look or a longer answer.
+ * Allow is one of them only while the whole request can be read on the row: nobody approves what they cannot see.
  * Until its question has been read, or where this phone may not answer, it says what it waits for and opens.
  */
 export function WaitingRow({ row, waiting, busy, disabled, error, first, last, actions = [], onLongPressSheet, onOpen, onRespond, onAnswer }: {
@@ -33,14 +56,16 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
   const question = words ? words.question : ask?.questions?.[0]?.question ?? row.status.words;
   const allow = ask?.options?.find((option) => option.kind === "allow_once");
   const deny = ask?.options?.find((option) => option.kind === "deny");
-  const answers = ask ? quickAnswers(ask) : [];
+  const whole = !ask || !words || showsAll(ask, words);
+  // A question that does not fit is read, and answered, in its conversation.
+  const answers = ask && (words || fits(question)) ? quickAnswers(ask) : [];
   const off = busy || disabled;
   return <View testID={`waiting-row-${row.session.id}`} style={[styles.card, { borderColor: `${palette.warning}66` }, first && styles.top, last && styles.bottom]}>
     {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}
     <Pressable
       testID={`session-row-${row.session.id}`}
       accessibilityRole="button"
-      accessibilityLabel={[row.title, row.status.words, words || answers.length ? question : "", spokenTime(row.time)].filter(Boolean).join(", ")}
+      accessibilityLabel={[row.title, row.status.words, words || answers.length ? question : "", words?.subject, words && ask?.reason, spokenTime(row.time)].filter(Boolean).join(", ")}
       accessibilityHint="Opens the conversation"
       {...rowActionProps(row.title, actions)}
       {...(onLongPressSheet ? { onLongPress: onLongPressSheet } : {})}
@@ -52,12 +77,14 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
         <Text numberOfLines={1} style={[styles.name, { color: palette.muted }]}>{row.title}</Text>
         <Text style={[styles.time, { color: palette.faint }]}>{shortTime(row.time)}</Text>
       </View>
-      <Text numberOfLines={3} style={[styles.question, { color: palette.ink }]}>{question}</Text>
-      {words?.subject ? <Text numberOfLines={2} style={[styles.subject, { color: palette.muted }]}>{words.subject}</Text> : null}
+      <Text numberOfLines={(words && whole) || answers.length ? undefined : 3} style={[styles.question, { color: palette.ink }]}>{question}</Text>
+      {words?.subject ? <Text numberOfLines={whole ? undefined : 2} style={[styles.subject, { color: palette.muted }]}>{words.subject}</Text> : null}
+      {words && ask?.reason ? <Text numberOfLines={whole ? undefined : 2} style={[styles.reason, { color: palette.muted }]}>{ask.reason}</Text> : null}
     </Pressable>
     {waiting?.answerable && (allow || deny) ? <View style={styles.answers}>
       {deny ? <Button testID={`deny-${row.session.id}`} label={deny.label} accessibilityLabel={`${deny.label}, ${row.title}`} kind="secondary" disabled={off} onPress={() => onRespond(deny.id)} style={styles.answer} /> : null}
-      {allow ? <Button testID={`allow-${row.session.id}`} label={allow.label} accessibilityLabel={`${allow.label}, ${row.title}`} busy={busy} disabled={disabled} onPress={() => onRespond(allow.id)} style={styles.answer} /> : null}
+      {allow && !whole ? <Button testID={`review-${row.session.id}`} label="Read it all" accessibilityLabel={`Read the whole request, ${row.title}`} onPress={onOpen} style={styles.answer} /> : null}
+      {allow && whole ? <Button testID={`allow-${row.session.id}`} label={allow.label} accessibilityLabel={`${allow.label}, ${row.title}`} busy={busy} disabled={disabled} onPress={() => onRespond(allow.id)} style={styles.answer} /> : null}
     </View> : null}
     {waiting?.answerable && answers.length ? <View style={styles.choices}>
       {answers.map((choice, index) => <Button key={choice.label} testID={`answer-${row.session.id}-${index}`} label={choice.label} accessibilityLabel={`${choice.label}, ${row.title}`} kind="secondary" disabled={off} onPress={() => onAnswer(choice.answers)} />)}
@@ -79,6 +106,7 @@ const styles = StyleSheet.create({
   time: { fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
   question: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
   subject: { fontSize: 13, lineHeight: 19, fontFamily: MONO },
+  reason: { fontSize: 13, lineHeight: 19 },
   answers: { flexDirection: "row", gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   answer: { flex: 1, minHeight: 44 },
   choices: { gap: 8, paddingHorizontal: 14, paddingBottom: 14 },

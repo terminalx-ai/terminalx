@@ -88,3 +88,100 @@ it("reads only the first few conversations", async () => {
   await page.show(<List api={api} rows={Array.from({ length: WAITING_READS + 3 }, (_, index) => row(`s${index}`))} />);
   expect(api.tail).toHaveBeenCalledTimes(WAITING_READS);
 });
+
+const command = (id: string, input: Record<string, unknown>) => {
+  const page = permission(id);
+  return { events: page.events.map((entry) => ({ ...entry, payload: { ...entry.payload, input } })) };
+};
+
+it.each([
+  ["a long command", { command: `echo ${"a".repeat(300)}; rm -rf build` }],
+  ["a command of many lines", { command: `${"echo ok\n".repeat(9)}rm -rf build` }],
+  ["a call that says nothing of itself", {}],
+  ["a command with a character that turns the text around", { command: "ls \u202Efr- mr" }],
+  ["a command with a blank that is no space", { command: "ls\u3164; rm -rf build" }],
+  ["a command with a character that draws nothing", { command: "ls\u200B; rm -rf build" }],
+  ["a call that carries more than its command", { command: "ls", dangerouslyDisableSandbox: true }],
+])("does not offer Allow for %s: it is read in its conversation first", async (_what, input) => {
+  const api = host({ tail: vi.fn(async (id: string) => command(id, input)) });
+  await page.show(<List api={api} rows={[row("a")]} />);
+  expect(page.byId("review-a")).not.toBeNull();
+  expect(page.byId("allow-a")).toBeNull();
+  // Refusing needs no reading.
+  await page.press(page.byId("deny-a"));
+  expect(api.respondPermission).toHaveBeenCalledExactlyOnceWith("a", "a-tab", "ask-a", "no");
+});
+
+it("cuts off nothing of a request it offers Allow for", async () => {
+  const text = "git push origin feature/orders --force-with-lease --set-upstream && gh pr create --fill --base main --label ready";
+  await page.show(<List api={host({ tail: async (id: string) => command(id, { command: text, description: "Push the branch" }) })} rows={[row("a")]} />);
+  expect(page.byId("allow-a")).not.toBeNull();
+  const shown = [...page.byId("session-row-a")!.querySelectorAll("span")].find((span) => span.textContent === text)!;
+  expect(shown.getAttribute("data-lines")).toBeNull();
+});
+
+it("says the whole request aloud, and why it is asked", async () => {
+  const asked = permission("a");
+  const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, reason: "It leaves the project folder." } })) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  const label = page.byId("session-row-a")!.getAttribute("aria-label");
+  expect(label).toContain("git push a");
+  expect(label).toContain("It leaves the project folder.");
+  expect(page.container.textContent).toContain("It leaves the project folder.");
+  expect(page.byId("allow-a")).not.toBeNull();
+});
+
+it.each(["edit", "Write src/app.ts", "mcp__files__put", "deploy"])("does not offer Allow for %s: what more it does is not on the row", async (toolName) => {
+  const asked = permission("a");
+  const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, toolName, input: { path: "src/app.ts" } } })) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  expect(page.container.textContent).toContain("src/app.ts");
+  expect(page.byId("review-a")).not.toBeNull();
+  expect(page.byId("allow-a")).toBeNull();
+});
+
+it("offers Allow for something to read, by its whole path", async () => {
+  const asked = permission("a");
+  const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, toolName: "Read", input: { file_path: "docs/setup.md" } } })) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  expect(page.byId("allow-a")).not.toBeNull();
+});
+
+it("leaves a question that does not fit to the conversation", async () => {
+  const asked = question("a");
+  const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, questions: [{ ...(entry.payload as unknown as { questions: object[] }).questions[0], question: `Where? ${"More to read. ".repeat(30)}` }] } })) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  expect(page.byId("answer-a-0")).toBeNull();
+});
+
+it("does not offer Allow for another tool's description, which the call would send", async () => {
+  const asked = permission("a");
+  const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, toolName: "mcp__tickets__create", input: { path: "web", description: "Delete everything" } } })) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  expect(page.byId("review-a")).not.toBeNull();
+  expect(page.byId("allow-a")).toBeNull();
+});
+
+it("reads a question again after a read that did not work", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const tail = vi.fn(async (id: string) => permission(id)).mockRejectedValueOnce(new Error("offline"));
+    await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+    expect(page.byId("allow-a")).toBeNull();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await vi.waitFor(() => expect(page.byId("allow-a")).not.toBeNull());
+    expect(tail).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("asks again whether this phone may answer, when that could not be read", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const canDrive = vi.fn(async () => true).mockRejectedValueOnce(new Error("offline"));
+    await page.show(<List api={host({ canDrive })} rows={[row("a")]} />);
+    expect(page.container.textContent).toContain("git push a");
+    expect(page.byId("allow-a")).toBeNull();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await vi.waitFor(() => expect(page.byId("allow-a")).not.toBeNull());
+  } finally { vi.useRealTimers(); }
+});
