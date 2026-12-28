@@ -83,6 +83,18 @@ function Providers({ catalog, orgId }: { catalog: CloudCatalog; orgId: string })
       />)}
     </Card>
     {manages && providers.some(keyStored) ? <Text style={[styles.help, { color: palette.muted }]}>One provider is enough. A workspace picks its provider when it is launched.</Text> : null}
+    {catalog.api.hasGrokBuildCloudAgents?.() ? (
+      <Card>
+        <ProviderRow
+          testID="provider-grok-build"
+          name="Grok Build Cloud Agents"
+          description="Run autonomous tasks on Grok Build's Ubuntu, Windows, and macOS VMs."
+          billing="Billed to your Grok Build account"
+          icon="cloud"
+          onPress={() => router.push({ pathname: "/cloud/grok-build-provider", params: { orgId } })}
+        />
+      </Card>
+    ) : null}
   </Screen>;
 }
 

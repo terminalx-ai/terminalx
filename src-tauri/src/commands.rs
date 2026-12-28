@@ -859,6 +859,289 @@ fn field_prompt(_title: &str, _text: &str, _placeholder: &str, _secure: bool) ->
     Err(ProviderPromptError::Unavailable)
 }
 
+// ------------------------------------------------- Grok Build Cloud Agents
+
+#[tauri::command]
+pub async fn grok_build_providers(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderListResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_providers(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_provider(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.get_provider(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_connect(
+    app: AppHandle,
+    org_id: Option<String>,
+    disclosure: crate::grok_build::GrokBuildDisclosureInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    crate::grok_build::validate_disclosure(&disclosure)?;
+    static PROMPT_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = PROMPT_GUARD
+        .try_lock()
+        .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_operation_in_progress"))?;
+    let service = state.grok_build.clone();
+    let ctx = tauri::async_runtime::spawn_blocking(move || service.authorize_connect(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))??;
+    let organization = dialog_name(state.account.organization_name(&ctx.organization_id), &ctx.organization_id);
+    let text = format!(
+        "Paste a Grok Build Cloud Agents API key for {organization}. It is sent directly to TerminalX's encrypted organization store and never exposed to the webview."
+    );
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = sender.send(field_prompt("Connect Grok Build", &text, "Grok Build Cloud Agents API key", true));
+    })
+    .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?;
+    let prompt_result = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?
+        .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?;
+    let credential = prompt_result.map_err(|error| match error {
+        ProviderPromptError::Cancelled => crate::grok_build::GrokBuildError::local("cloud_provider_entry_cancelled"),
+        ProviderPromptError::Empty => crate::grok_build::GrokBuildError::local("cloud_provider_credential_invalid"),
+        ProviderPromptError::Unavailable => crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"),
+    })?;
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.connect_authorized(ctx, credential, disclosure))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_revalidate(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.revalidate(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_disconnect(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.disconnect(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_models(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildModelsResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_models(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_environments(
+    org_id: Option<String>,
+    repository: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildEnvironmentsResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_environments(org_id.as_deref(), repository.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_ensure_environment(
+    org_id: Option<String>,
+    input: crate::grok_build::GrokBuildEnsureEnvironmentInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildEnsureEnvironmentResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.ensure_environment(org_id.as_deref(), input))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_launch_agent(
+    org_id: Option<String>,
+    idempotency_key: String,
+    input: crate::grok_build::GrokBuildLaunchInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildLaunchResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.launch_agent(org_id.as_deref(), &idempotency_key, input))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(true))?
+}
+
+#[tauri::command]
+pub async fn grok_build_list_agents(
+    org_id: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildAgentsListResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_agents(org_id.as_deref(), limit, cursor.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_get_agent(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildAgentDetailResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.get_agent(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_send_follow_up(
+    org_id: Option<String>,
+    agent_id: String,
+    input: crate::grok_build::GrokBuildFollowUpInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildFollowUpResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.send_follow_up(org_id.as_deref(), &agent_id, input))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_list_runs(
+    org_id: Option<String>,
+    agent_id: String,
+    cursor: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildRunsListResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_runs(org_id.as_deref(), &agent_id, cursor.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_get_run(
+    org_id: Option<String>,
+    agent_id: String,
+    run_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildRunDetailResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.get_run(org_id.as_deref(), &agent_id, &run_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_cancel_agent(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildCancelResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.cancel_agent(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_archive_agent(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildArchiveResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.archive_agent(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_list_artifacts(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildArtifactsResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_artifacts(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_download_artifact(
+    org_id: Option<String>,
+    agent_id: String,
+    path: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildArtifactDownloadResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.download_artifact(org_id.as_deref(), &agent_id, &path))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_stream_start(
+    app: AppHandle,
+    org_id: Option<String>,
+    agent_id: String,
+    run_id: String,
+    last_event_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<String, crate::grok_build::GrokBuildError> {
+    let stream_id = uuid::Uuid::new_v4().to_string();
+    let returned_id = stream_id.clone();
+    let service = state.grok_build.clone();
+    std::thread::spawn(move || {
+        let _ = service.stream_run(
+            org_id.as_deref(),
+            &agent_id,
+            &run_id,
+            last_event_id.as_deref(),
+            stream_id,
+            |payload| {
+                let _ = app.emit(crate::grok_build::STREAM_EVENT, payload);
+            },
+        );
+    });
+    Ok(returned_id)
+}
+
+#[tauri::command]
+pub async fn grok_build_stream_stop(
+    stream_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<(), crate::grok_build::GrokBuildError> {
+    state.grok_build.stop_stream(&stream_id);
+    Ok(())
+}
+
 // ------------------------------------------------- agent logins (PRO-79)
 
 /// Where a login to store comes from. Either way it is collected here, in

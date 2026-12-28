@@ -1,5 +1,29 @@
 import { privacyBlocksCommand, PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import { rememberCloudProviders } from "@/lib/cloudProviders";
+import type {
+  GrokBuildAgent,
+  GrokBuildArtifact,
+  GrokBuildArtifactDownload,
+  GrokBuildEnvironment,
+  GrokBuildLaunchRequest,
+  GrokBuildModel,
+  GrokBuildPlatform,
+  GrokBuildPlatformDescriptor,
+  GrokBuildProviderSummary,
+  GrokBuildRun,
+} from "@terminalx/portable/grokBuild";
+export type {
+  GrokBuildAgent,
+  GrokBuildArtifact,
+  GrokBuildArtifactDownload,
+  GrokBuildEnvironment,
+  GrokBuildLaunchRequest,
+  GrokBuildModel,
+  GrokBuildPlatform,
+  GrokBuildPlatformDescriptor,
+  GrokBuildProviderSummary,
+  GrokBuildRun,
+};
 import type { OrchestratorLimits, OrchestratorPatch, OrchestratorSettings, Run, RunLimits, RunPlan, RunStart, RunStop, TierModels } from "@/types/orchestration";
 import type { PrConversationAccess } from "@terminalx/portable/workspaceGit";
 import { Channel, invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
@@ -545,6 +569,56 @@ export const api = {
   cloudAgentCodexLoginCancel: (attemptId: string) => invoke<void>("cloud_agent_codex_login_cancel", { attemptId }),
   cloudProviderConnect: (provider: CloudWorkspaceProviderId, input: CloudProviderConnectInput) =>
     invoke<CloudProviderConnection>("cloud_provider_connect", { provider, input }),
+  // Grok Build Cloud Agents (`cloud.agents.grok-build.v1`).
+  grokBuildProviders: (orgId?: string | null) =>
+    invoke<GrokBuildProviderListResponse>("grok_build_providers", { orgId: orgId ?? null }),
+  grokBuildProvider: (orgId?: string | null) =>
+    invoke<GrokBuildProviderSummary>("grok_build_provider", { orgId: orgId ?? null }),
+  grokBuildConnect: (disclosure: GrokBuildDisclosureInput, orgId?: string | null) =>
+    invoke<GrokBuildProviderSummary>("grok_build_connect", { orgId: orgId ?? null, disclosure }),
+  grokBuildRevalidate: (orgId?: string | null) =>
+    invoke<GrokBuildProviderSummary>("grok_build_revalidate", { orgId: orgId ?? null }),
+  grokBuildDisconnect: (orgId?: string | null) =>
+    invoke<GrokBuildProviderSummary>("grok_build_disconnect", { orgId: orgId ?? null }),
+  grokBuildModels: (orgId?: string | null) =>
+    invoke<GrokBuildModelsResponse>("grok_build_models", { orgId: orgId ?? null }),
+  grokBuildEnvironments: (repository?: string | null, orgId?: string | null) =>
+    invoke<GrokBuildEnvironmentsResponse>("grok_build_environments", { orgId: orgId ?? null, repository: repository ?? null }),
+  grokBuildEnsureEnvironment: (input: { repository: string; platform: GrokBuildPlatform }, orgId?: string | null) =>
+    invoke<GrokBuildEnsureEnvironmentResponse>("grok_build_ensure_environment", { orgId: orgId ?? null, input }),
+  grokBuildLaunchAgent: (idempotencyKey: string, input: GrokBuildLaunchRequest, orgId?: string | null) =>
+    invoke<GrokBuildLaunchResponse>("grok_build_launch_agent", { orgId: orgId ?? null, idempotencyKey, input }),
+  grokBuildListAgents: (options?: { limit?: number; cursor?: string | null }, orgId?: string | null) =>
+    invoke<GrokBuildAgentsListResponse>("grok_build_list_agents", {
+      orgId: orgId ?? null,
+      limit: options?.limit ?? null,
+      cursor: options?.cursor ?? null,
+    }),
+  grokBuildGetAgent: (agentId: string, orgId?: string | null) =>
+    invoke<GrokBuildAgentDetailResponse>("grok_build_get_agent", { orgId: orgId ?? null, agentId }),
+  grokBuildSendFollowUp: (agentId: string, input: { prompt: string; model?: string | null }, orgId?: string | null) =>
+    invoke<GrokBuildFollowUpResponse>("grok_build_send_follow_up", { orgId: orgId ?? null, agentId, input }),
+  grokBuildListRuns: (agentId: string, cursor?: string | null, orgId?: string | null) =>
+    invoke<GrokBuildRunsListResponse>("grok_build_list_runs", { orgId: orgId ?? null, agentId, cursor: cursor ?? null }),
+  grokBuildGetRun: (agentId: string, runId: string, orgId?: string | null) =>
+    invoke<GrokBuildRunDetailResponse>("grok_build_get_run", { orgId: orgId ?? null, agentId, runId }),
+  grokBuildCancelAgent: (agentId: string, orgId?: string | null) =>
+    invoke<GrokBuildCancelResponse>("grok_build_cancel_agent", { orgId: orgId ?? null, agentId }),
+  grokBuildArchiveAgent: (agentId: string, orgId?: string | null) =>
+    invoke<GrokBuildArchiveResponse>("grok_build_archive_agent", { orgId: orgId ?? null, agentId }),
+  grokBuildListArtifacts: (agentId: string, orgId?: string | null) =>
+    invoke<GrokBuildArtifactsResponse>("grok_build_list_artifacts", { orgId: orgId ?? null, agentId }),
+  grokBuildDownloadArtifact: (agentId: string, path: string, orgId?: string | null) =>
+    invoke<GrokBuildArtifactDownloadResponse>("grok_build_download_artifact", { orgId: orgId ?? null, agentId, path }),
+  grokBuildStreamStart: (agentId: string, runId: string, options?: { lastEventId?: string | null; orgId?: string | null }) =>
+    invoke<string>("grok_build_stream_start", {
+      orgId: options?.orgId ?? null,
+      agentId,
+      runId,
+      lastEventId: options?.lastEventId ?? null,
+    }),
+  grokBuildStreamStop: (streamId: string) =>
+    invoke<void>("grok_build_stream_stop", { streamId }),
   // Cloud workspace routes take the Organization they act in (CS-18). None
   // (or null) means the active Organization, as before; a named one must be
   // the active one or, on a server that authorizes by membership, a member
@@ -1285,9 +1359,90 @@ export interface AccountStatus {
   agentCommandWake?: boolean;
   /** True only when the account service reports account.work-claims.v1. */
   workClaims?: boolean;
+  /** True when the account service exposes Grok Build Cloud Agents (`cloud.agents.grok-build.v1`). */
+  grokBuildCloudAgents?: boolean;
   phase2Readiness?: Record<string, string[]>;
   /** The agents that can finish a ticket with nobody there, by organization: the server's list. */
   ticketAgents?: Record<string, string[]>;
+}
+
+export interface GrokBuildProviderListResponse {
+  providers: GrokBuildProviderSummary[];
+}
+
+export interface GrokBuildDisclosureInput {
+  version: string;
+  providerBillingAccepted: boolean;
+  organizationUseAccepted: boolean;
+}
+
+export interface GrokBuildModelsResponse {
+  models: GrokBuildModel[];
+}
+
+export interface GrokBuildEnvironmentsResponse {
+  platforms: GrokBuildPlatformDescriptor[];
+  environments: GrokBuildEnvironment[];
+}
+
+export interface GrokBuildEnsureEnvironmentResponse {
+  environment: GrokBuildEnvironment;
+  created: boolean;
+}
+
+export interface GrokBuildLaunchResponse {
+  agent: GrokBuildAgent;
+  run: GrokBuildRun;
+  created: boolean;
+}
+
+export interface GrokBuildAgentsListResponse {
+  agents: GrokBuildAgent[];
+  nextCursor?: string | null;
+}
+
+export interface GrokBuildAgentDetailResponse {
+  agent: GrokBuildAgent;
+  latestRun?: GrokBuildRun | null;
+}
+
+export interface GrokBuildFollowUpResponse {
+  agent: GrokBuildAgent;
+  run: GrokBuildRun;
+}
+
+export interface GrokBuildRunsListResponse {
+  runs: GrokBuildRun[];
+  nextCursor?: string | null;
+}
+
+export interface GrokBuildRunDetailResponse {
+  run: GrokBuildRun;
+}
+
+export interface GrokBuildCancelResponse {
+  agent: GrokBuildAgent;
+  run?: GrokBuildRun | null;
+}
+
+export interface GrokBuildArchiveResponse {
+  agent: GrokBuildAgent;
+}
+
+export interface GrokBuildArtifactsResponse {
+  artifacts: GrokBuildArtifact[];
+}
+
+export type GrokBuildArtifactDownloadResponse = GrokBuildArtifactDownload;
+
+export interface GrokBuildStreamPayload {
+  streamId: string;
+  eventId?: string | null;
+  event?: string | null;
+  data?: string | null;
+  retentionSeconds?: number | null;
+  done?: boolean;
+  error?: { code: string; status?: number | null; retryAfterSeconds?: number | null } | null;
 }
 
 /** One organization of the catalog feed: its list, or why it was not listed (the others are unaffected). */
