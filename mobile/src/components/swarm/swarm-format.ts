@@ -98,17 +98,17 @@ export function pieceDisplayMeta(
     case "lead":
       return {
         key: "active",
-        label: piece.state === "lead" ? "lead" : "active",
+        label: piece.state === "lead" ? "Main agent" : "active",
         tone: "info",
       };
     case "stalled":
-      return { key: "needs_you", label: "needs_you", tone: "warning" };
+      return { key: "needs_you", label: "Needs you", tone: "warning" };
     case "blocked": {
       const hasHumanGate = Boolean(
         (piece.outside && piece.outside.length > 0) || piece.note || piece.toLead || piece.held,
       );
       if (hasHumanGate || blockedByDeps.length === 0) {
-        return { key: "needs_you", label: "needs_you", tone: "warning" };
+        return { key: "needs_you", label: "Needs you", tone: "warning" };
       }
       return { key: "blocked", label: "blocked", tone: "muted" };
     }
@@ -124,7 +124,7 @@ export function pieceDisplayMeta(
 export function runStateMeta(state: RunState): { label: string; shortLabel: string; tone: SwarmTone } {
   switch (state) {
     case "awaitingApproval":
-      return { label: "Awaiting plan approval", shortLabel: "Plan gate", tone: "warning" };
+      return { label: "Awaiting plan approval", shortLabel: "Approve plan", tone: "warning" };
     case "needsYou":
       return { label: "Needs your input", shortLabel: "Needs you", tone: "warning" };
     case "running":

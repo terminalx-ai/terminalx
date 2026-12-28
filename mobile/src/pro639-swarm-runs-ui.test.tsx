@@ -705,7 +705,7 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
     });
 
     expect(container.textContent).toContain("Team · 4 live");
-    expect(container.textContent).toContain("Run #14 · Plan gate");
+    expect(container.textContent).toContain("Run #14 · Needs plan approval");
 
     await clickByTestId("session-swarm-pill");
     expect(mocks.push).toHaveBeenCalledWith({
@@ -729,7 +729,7 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
       expect(container.querySelector('[data-testid="session-swarm-pill"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Team · Idle");
+    expect(container.textContent).toContain("Team · idle");
     expect(container.textContent).not.toContain("Team · 1 live");
   });
 });
@@ -995,7 +995,7 @@ describe("PRO-639 Orchestrator run Screen (/run/[runId])", () => {
     });
 
     // Verify all 7 status badges render
-    expect(container.textContent).toContain("needs_you");
+    expect(container.textContent).toContain("Needs you");
     expect(container.textContent).toContain("active");
     expect(container.textContent).toContain("review");
     expect(container.textContent).toContain("failed");

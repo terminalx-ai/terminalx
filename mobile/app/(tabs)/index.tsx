@@ -570,7 +570,7 @@ function MachineRow({ machine, connection, divided, selected = false, onPress, o
         {/* The machine this phone is using says its connection in the words every screen uses (#983); disconnected on the Mac keeps its own line and action. A state is a word with a dot. */}
         <View style={styles.nameLine}>
           {active && connection && connection !== "none" && connection !== "held" && connection !== "connected" ? <ConnectionLine state={connection} />
-            : <>{machine.tone === "connected" ? <StatusDot color={palette.success} /> : null}<Text numberOfLines={1} style={[styles.rowDetail, styles.shrink, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text></>}
+            : <>{machine.tone === "connected" ? <StatusDot color={palette.success} /> : machine.tone === "attention" ? <StatusDot color={palette.warning} /> : null}<Text numberOfLines={1} style={[styles.rowDetail, styles.shrink, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text></>}
         </View>
       </View>
     </Pressable>
@@ -645,7 +645,7 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
           <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={close} hitSlop={12}><X color={palette.ink} /></Pressable>
         </View>
         <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.modalBody, { paddingBottom: insets.bottom + 16 }]}>
-          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_NOT_FOUND}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_INSTALL_COMMAND}</Text></> : null}
+          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, styles.mono, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_NOT_FOUND}</Text><Text selectable style={[styles.detail, styles.mono, { color: palette.ink }]}>{SERVER_INSTALL_COMMAND}</Text></> : null}
           <View style={[styles.segment, { backgroundColor: palette.raised }]}>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("scan")} style={[styles.segmentItem, mode === "scan" && { backgroundColor: palette.thumb }]}><QrCode size={16} color={mode === "scan" ? palette.ink : palette.muted} /><Text style={{ color: mode === "scan" ? palette.ink : palette.muted }}>Scan</Text></Pressable>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("type")} style={[styles.segmentItem, mode === "type" && { backgroundColor: palette.thumb }]}><Keyboard size={16} color={mode === "type" ? palette.ink : palette.muted} /><Text style={{ color: mode === "type" ? palette.ink : palette.muted }}>Type code</Text></Pressable>
@@ -695,6 +695,7 @@ const styles = StyleSheet.create({
   heroTitle: { fontSize: 28, lineHeight: 37, fontWeight: "600", letterSpacing: -0.8 },
   heroDetail: { fontSize: 16, lineHeight: 23 },
   detail: { fontSize: 15, lineHeight: 20 },
+  mono: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 13 },
   rowDetail: { fontSize: 13, lineHeight: 18 },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   rowCopy: { flex: 1, gap: 3 },

@@ -156,9 +156,7 @@ export function SwarmGraphTab({
                 style={[
                   styles.segmentBtn,
                   active && {
-                    backgroundColor: palette.card,
-                    borderColor: palette.border,
-                    borderWidth: StyleSheet.hairlineWidth,
+                    backgroundColor: palette.thumb,
                   },
                 ]}
               >

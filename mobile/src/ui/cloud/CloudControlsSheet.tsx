@@ -162,7 +162,7 @@ export function CloudControlsSheet({
   const agentLabel = agent?.name ?? (currentAgentId ? currentAgentId.charAt(0).toUpperCase() + currentAgentId.slice(1) : "Agent");
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable
         testID="cloud-controls-backdrop"
         accessibilityRole="button"
@@ -292,7 +292,7 @@ export function CloudControlsSheet({
                       style={({ pressed }) => [
                         styles.effortButton,
                         selected
-                          ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                          ? { backgroundColor: palette.thumb }
                           : null,
                         { opacity: disabled ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                       ]}

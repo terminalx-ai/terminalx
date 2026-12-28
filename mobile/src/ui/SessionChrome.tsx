@@ -185,7 +185,7 @@ export function NewChatSheet({ visible, sessionId, tabId, onClose, onStarted }: 
     }
   };
 
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+  return <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={close}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={close} />
     <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
       <View style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
@@ -209,7 +209,7 @@ export function NewChatSheet({ visible, sessionId, tabId, onClose, onStarted }: 
 const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
   chevron: { marginLeft: -2 },
-  titles: { flex: 1, gap: 1, paddingLeft: 6 },
+  titles: { flex: 1, minWidth: 0, gap: 1, paddingLeft: 6 },
   title: { fontSize: 17, fontWeight: "600", letterSpacing: -0.4 },
   subtitle: { fontSize: 13, letterSpacing: -0.1 },
   close: { width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center", marginLeft: 2 },

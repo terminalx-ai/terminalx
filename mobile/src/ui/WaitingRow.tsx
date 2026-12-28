@@ -107,8 +107,8 @@ const styles = StyleSheet.create({
   question: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
   subject: { fontSize: 13, lineHeight: 19, fontFamily: MONO },
   reason: { fontSize: 13, lineHeight: 19 },
-  answers: { flexDirection: "row", gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
-  answer: { flex: 1, minHeight: 44 },
+  answers: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
+  answer: { flex: 1, minWidth: 110, minHeight: 44 },
   choices: { gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   error: { fontSize: 13, lineHeight: 18, paddingHorizontal: 14, paddingBottom: 12 },
 });

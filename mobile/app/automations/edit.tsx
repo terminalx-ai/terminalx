@@ -124,6 +124,48 @@ const DEFAULT_AGENTS = ["claude", "codex", "cursor"] as const;
 const TIMEOUT_PRESETS: readonly (number | null)[] = [10, 20, 30, 60, null];
 const GRACE_PRESETS: readonly number[] = [0, 15, 30, 60];
 
+const ORG_MODE_LABELS: Record<CloudOrgScheduleMode, string> = {
+  plan: "Plan",
+  manual: "Manual",
+  auto: "Auto",
+  acceptEdits: "Accept edits",
+  bypassPermissions: "Full access",
+};
+
+const PR_EVENT_LABELS: Record<string, string> = {
+  opened: "Opened",
+  pushed: "Pushed",
+  merged: "Merged",
+  updated: "Updated",
+  closed: "Closed",
+  reviewRequested: "Review requested",
+  checkFailed: "Check failed",
+  issueOpened: "Issue opened",
+  issueEdited: "Issue edited",
+  issueDeleted: "Issue deleted",
+  issueClosed: "Issue closed",
+};
+
+const ISSUE_EVENT_LABELS: Record<IssueEvent, string> = {
+  created: "Created",
+  updated: "Updated",
+  deleted: "Deleted",
+};
+
+function formatAutomationAgentLabel(id: string): string {
+  switch (id.toLowerCase()) {
+    case "claude":
+    case "claude-code":
+      return "Claude Code";
+    case "codex":
+      return "Codex";
+    case "cursor":
+      return "Cursor";
+    default:
+      return id.length > 0 ? id[0]!.toUpperCase() + id.slice(1) : id;
+  }
+}
+
 function AutomationEditScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -828,7 +870,7 @@ function AutomationEditScreen() {
               ]}
             >
               <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                {evt}
+                {ISSUE_EVENT_LABELS[evt] ?? evt}
               </Text>
             </Pressable>
           );
@@ -895,7 +937,7 @@ function AutomationEditScreen() {
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 40 }]}
         keyboardShouldPersistTaps="handled"
       >
         {!canSaveForScope ? (
@@ -951,7 +993,7 @@ function AutomationEditScreen() {
                   style={[
                     styles.segmentBtn,
                     source === "local"
-                      ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                      ? { backgroundColor: palette.thumb }
                       : null,
                   ]}
                 >
@@ -976,7 +1018,7 @@ function AutomationEditScreen() {
                   style={[
                     styles.segmentBtn,
                     source === "organization"
-                      ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                      ? { backgroundColor: palette.thumb }
                       : null,
                   ]}
                 >
@@ -1152,7 +1194,7 @@ function AutomationEditScreen() {
                           ]}
                         >
                           <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                            {m}
+                            {ORG_MODE_LABELS[m] ?? m}
                           </Text>
                         </Pressable>
                       );
@@ -1183,7 +1225,7 @@ function AutomationEditScreen() {
                       ]}
                     >
                       <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                        {item}
+                        {formatAutomationAgentLabel(item)}
                       </Text>
                     </Pressable>
                   );
@@ -1485,7 +1527,7 @@ function AutomationEditScreen() {
                               ]}
                             >
                               <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                                {evt}
+                                {PR_EVENT_LABELS[evt] ?? evt}
                               </Text>
                             </Pressable>
                           );
@@ -1506,7 +1548,7 @@ function AutomationEditScreen() {
                               ]}
                             >
                               <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                                {evt}
+                                {PR_EVENT_LABELS[evt] ?? evt}
                               </Text>
                             </Pressable>
                           );
@@ -2073,7 +2115,6 @@ const styles = StyleSheet.create({
   },
   subBox: {
     borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     gap: 10,
   },

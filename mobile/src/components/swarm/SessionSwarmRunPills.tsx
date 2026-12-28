@@ -98,22 +98,22 @@ export function SessionSwarmRunPills({
   const swarmDotColor = swarmNeedsAttention
     ? palette.warning
     : swarmActive
-      ? palette.success
+      ? palette.info
       : palette.muted;
   const swarmLabel = swarmNeedsAttention
     ? `Team · ${swarmLiveCount} live`
     : swarmWorkingCount > 0
       ? `Team · ${swarmLiveCount} live`
-      : "Team · Idle";
+      : "Team · idle";
 
   const runMeta = primaryRun ? runStateMeta(primaryRun.state) : null;
   const runTone = runMeta ? toneColors(palette, runMeta.tone) : null;
   const runNeedsYouCount = primaryRun
-    ? primaryRun.pieces.filter((p) => p.state === "blocked" || p.state === "stalled").length
+    ? (primaryRun.pieces?.filter((p) => p.state === "blocked" || p.state === "stalled").length ?? 0)
     : 0;
   const runSummaryText = primaryRun && runMeta
     ? primaryRun.state === "awaitingApproval"
-      ? `${shortRunLabel(primaryRun.id)} · Plan gate`
+      ? `${shortRunLabel(primaryRun.id)} · Needs plan approval`
       : primaryRun.state === "needsYou" || runNeedsYouCount > 0
         ? `${shortRunLabel(primaryRun.id)} · ${runNeedsYouCount || 1} needs you`
         : `${shortRunLabel(primaryRun.id)} · ${runMeta.shortLabel}`

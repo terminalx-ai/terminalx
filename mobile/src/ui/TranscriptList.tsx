@@ -275,7 +275,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
       ListHeaderComponent={latest ?? undefined}
       ListFooterComponent={earlier ?? undefined}
     />
-    {awayFromLatest ? <View style={[styles.jump, { bottom: 12 + inset }]}><GlassIconButton
+    {awayFromLatest ? <View style={[styles.jump, { bottom: 20 + inset, borderColor: palette.border, backgroundColor: palette.card }]}><GlassIconButton
       label="Jump to latest"
       icon={<ArrowDown size={18} color={palette.ink} />}
       onPress={() => {
@@ -290,8 +290,8 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
 const styles = StyleSheet.create({
   container: { flex: 1 },
   // Inversion swaps the physical top/bottom padding as well as header/footer.
-  content: { paddingHorizontal: 20, paddingVertical: 16, paddingTop: 28, gap: 16 },
-  jump: { position: "absolute", bottom: 12, alignSelf: "center" },
+  content: { paddingHorizontal: 20, paddingVertical: 16, paddingTop: 28, paddingBottom: 24, gap: 16 },
+  jump: { position: "absolute", bottom: 20, alignSelf: "center", zIndex: 10, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, elevation: 4, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
   readingRow: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6 },
   readAloudRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   readAloudBtn: { minHeight: 32, paddingHorizontal: 2, flexDirection: "row", alignItems: "center", gap: 5 },

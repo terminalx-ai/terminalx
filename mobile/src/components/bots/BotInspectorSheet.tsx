@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Clock, Plus, X } from "lucide-react-native";
 import { ago, dutyOutcome, dutyWhen, type BotDuty, type BotHome, type BotItem } from "@mobile/data/bots";
 import type { BotSuggestion } from "@mobile/data/host-api";
@@ -22,7 +23,7 @@ import { BotHandoffsPanel } from "./BotHandoffsPanel";
 import { BotMarkdownEditor } from "./BotMarkdownEditor";
 import { BotSettingsPanel, type MoveTargetOption } from "./BotSettingsPanel";
 import { BotSuggestionsCard } from "./BotSuggestionsCard";
-import { BotSegmentedControl, BotToggleSwitch, MONO_FONT } from "./BotToggleSwitch";
+import { BotSegmentedControl, BotToggleSwitch } from "./BotToggleSwitch";
 import { formatBytesLimit } from "./helpers";
 
 export type InspectorTab = "work" | "duties" | "setup";
@@ -116,8 +117,8 @@ export function BotInspectorSheet({
     });
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.fill}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.fill}>
         <Pressable
           testID="bot-inspector-backdrop"
           accessibilityRole="button"
@@ -541,7 +542,7 @@ export function BotInspectorSheet({
             )}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -750,7 +751,7 @@ const styles = StyleSheet.create({
   },
   headerText: { flex: 1, gap: 1 },
   headerTitle: { fontSize: 16, fontWeight: "600" },
-  headerSub: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  headerSub: { fontSize: 12, fontVariant: ["tabular-nums"] },
   closeBtn: {
     width: 34,
     height: 34,

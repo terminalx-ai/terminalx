@@ -6,7 +6,7 @@ import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, Mic, MoreHorizontal, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
+import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
@@ -470,7 +470,7 @@ export function SessionDetailView({
         hasArtifacts && { id: "artifacts", label: "Artifacts", icon: icon(FileText), onPress: () => router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId, tabId, title: named } }) },
         hasPreviewsSnapshots && { id: "previews", label: "Previews and snapshots", icon: icon(AppWindow), onPress: () => setPreviewsOpen(true) },
         hasHostAdmin && { id: "actions", label: "Run actions and setup", icon: icon(Play), onPress: () => setRunActionsOpen(true) },
-        !activeShellTab && terminalOffered && { id: "terminal", label: terminal ? "Chat" : "Terminal", detail: terminal ? undefined : "This agent's own terminal", icon: icon(terminal ? MessageCircleQuestion : SquareTerminal), onPress: () => setView(terminal ? "chat" : "terminal") },
+        !activeShellTab && terminalOffered && { id: "terminal", label: terminal ? "Chat" : "Terminal", detail: terminal ? undefined : "This agent's own terminal", icon: icon(terminal ? MessageSquare : SquareTerminal), onPress: () => setView(terminal ? "chat" : "terminal") },
         { id: "notifications", label: "Notifications for this session", value: override === "mute" ? "Muted" : undefined, icon: icon(override === "mute" ? BellOff : Bell), onPress: () => setNotifying(true) },
       ],
     },
@@ -2108,12 +2108,12 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   return <SessionControls sessionId={sessionId} tabId={tabId} events={events} asks={asks} connected={connected} deviceScope={hasComposerExtras ? deviceScope : undefined} onOpenTab={onOpenTab}>{(controls) => {
     // Send stays Send while the agent works; the turn is stopped from the status line (22.03).
     const ready = !sendDisabled;
-    const action = <Pressable accessibilityRole="button" accessibilityLabel="Send" disabled={sendDisabled} hitSlop={6} onPress={() => void send()} style={[styles.send, { backgroundColor: ready ? palette.ink : palette.raised, borderColor: ready ? palette.ink : palette.border }]}><ArrowUp size={16} color={ready ? palette.page : palette.ink} strokeWidth={2.4} /></Pressable>;
+    const action = <Pressable accessibilityRole="button" accessibilityLabel="Send" disabled={sendDisabled} hitSlop={6} onPress={() => void send()} style={[styles.send, { backgroundColor: ready ? palette.ink : palette.card, borderColor: ready ? palette.ink : palette.border, opacity: ready ? 1 : 0.45 }]}><ArrowUp size={16} color={ready ? palette.page : palette.muted} strokeWidth={2.4} /></Pressable>;
     // A long press on the line's Stop stops the whole session, after asking.
     const stopSession = controls ? () => Alert.alert("Stop this session?", "The agent stops, and its conversation stays.", [{ text: "Cancel", style: "cancel" }, { text: "Stop", style: "destructive", onPress: controls.stop }]) : undefined;
-    // Floating over the conversation, which fades and blurs away under it.
-    return <View onLayout={({ nativeEvent }) => onHeightChange(nativeEvent.layout.height)} style={[styles.composer, styles.dock, { paddingBottom: (keyboardShown ? 0 : composerBottomInset) + 8 }]}>
-      <EdgeFade edge="bottom" height={composerHeight + 32} />
+    // Opaque composer dock with a soft top fade so scrolled bubbles never bleed behind StatusLine or Stop.
+    return <View onLayout={({ nativeEvent }) => onHeightChange(nativeEvent.layout.height)} style={[styles.composer, styles.dock, { backgroundColor: palette.page, paddingBottom: (keyboardShown ? 0 : composerBottomInset) + 8 }]}>
+      <EdgeFade edge="bottom" height={20} style={{ bottom: composerHeight }} />
       {controls?.panel}
       {hasComposerExtras ? (
         <HeldQueueTray
@@ -2275,7 +2275,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
               style={[
                 duplexVoice.snapshot.active ? styles.voiceLivePill : styles.voiceToggleBtn,
                 {
-                  backgroundColor: duplexVoice.snapshot.active ? palette.accent : palette.raised,
+                  backgroundColor: duplexVoice.snapshot.active ? palette.accent : palette.card,
                   borderColor: duplexVoice.snapshot.active ? palette.accent : palette.border,
                   opacity: !available || !connected || sending || isViewer ? 0.4 : 1,
                 },

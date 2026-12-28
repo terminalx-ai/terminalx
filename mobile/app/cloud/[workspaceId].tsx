@@ -1047,7 +1047,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
                     }}
                     style={styles.removeAttachment}
                   >
-                    <X size={12} color={palette.page} />
+                    <X size={12} color="#ffffff" />
                   </Pressable>
                 </View>
               ))}
