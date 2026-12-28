@@ -289,18 +289,23 @@ function LaunchFlow({ catalog, organization, organizations, onOrganization, agai
     const provider = offer.status === "open" ? offer.providers.find((entry) => entry.id === providerId) : null;
     return <>
       {header("New workspace", () => router.back())}
-      {/* Whatever this organization lacks, another may have: it is picked here as on the form (PRO-557). */}
-      {organizations.length > 1 ? <View style={styles.stateOrganization}><Card><PickRow label="Organization" value={organization.name} onPress={() => setSheet("organization")} first /></Card></View> : null}
-      {offer.status === "closed" ? <View testID={`launch-${offer.kind}`}>
-        <EmptyState
-          title={offer.kind === "not-connected" ? "Connect compute first" : offer.kind === "paused" ? "New workspaces are paused" : offer.kind === "unavailable" ? "Not available yet" : "Sizes and prices could not be read"}
-          detail={offer.text}
-          icon={(color) => offer.kind === "not-connected" ? <ServerOff size={34} color={color} strokeWidth={1.6} /> : offer.kind === "unreachable" ? <CloudOff size={34} color={color} strokeWidth={1.6} /> : <CirclePause size={34} color={color} strokeWidth={1.6} />} />
-        <View style={styles.stateAction}>
-          {offer.kind === "not-connected" ? <Button label="Connect compute" onPress={toCompute} /> : null}
-          {offer.kind === "unreachable" ? <Button label="Try again" kind="secondary" onPress={() => { setOffer({ status: "reading" }); setReads((count) => count + 1); }} /> : null}
-        </View>
-      </View> : <EmptyState busy title="Reading sizes and prices…" detail={provider ? `From ${providerLabel(provider)}, for ${organization.name}.` : `For ${organization.name}.`} />}
+      <ScrollView
+        style={styles.page}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: Math.max(insets.bottom, 16) + 24 }}
+      >
+        {/* Whatever this organization lacks, another may have: it is picked here as on the form (PRO-557). */}
+        {organizations.length > 1 ? <View style={styles.stateOrganization}><Card><PickRow label="Organization" value={organization.name} onPress={() => setSheet("organization")} first /></Card></View> : null}
+        {offer.status === "closed" ? <View testID={`launch-${offer.kind}`}>
+          <EmptyState
+            title={offer.kind === "not-connected" ? "Connect compute first" : offer.kind === "paused" ? "New workspaces are paused" : offer.kind === "unavailable" ? "Not available yet" : "Sizes and prices could not be read"}
+            detail={offer.text}
+            icon={(color) => offer.kind === "not-connected" ? <ServerOff size={34} color={color} strokeWidth={1.6} /> : offer.kind === "unreachable" ? <CloudOff size={34} color={color} strokeWidth={1.6} /> : <CirclePause size={34} color={color} strokeWidth={1.6} />} />
+          <View style={styles.stateAction}>
+            {offer.kind === "not-connected" ? <Button label="Connect compute" onPress={toCompute} /> : null}
+            {offer.kind === "unreachable" ? <Button label="Try again" kind="secondary" onPress={() => { setOffer({ status: "reading" }); setReads((count) => count + 1); }} /> : null}
+          </View>
+        </View> : <EmptyState busy title="Reading sizes and prices…" detail={provider ? `From ${providerLabel(provider)}, for ${organization.name}.` : `For ${organization.name}.`} />}
+      </ScrollView>
       {sheet === "organization" ? <ChoiceSheet title={organizationSheet.title} choices={organizationSheet.choices} chosen={organizationSheet.chosen} onChoose={organizationSheet.choose} onClose={() => setSheet(null)} /> : null}
     </>;
   }

@@ -58,7 +58,7 @@ export function BotManageSheet({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.fill}>
         <Pressable
           testID="bot-manage-backdrop"

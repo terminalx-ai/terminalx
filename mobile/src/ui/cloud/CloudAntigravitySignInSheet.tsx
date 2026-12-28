@@ -224,7 +224,7 @@ export function CloudAntigravitySignInSheet({
   const cliAvailable = status?.cliAvailable ?? true;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="Close Antigravity sign-in" />
         <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.sheetWrap}>

@@ -48,7 +48,7 @@ export function RenameSessionSheet({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.overlay}>
         <Pressable
           testID="rename-session-backdrop"

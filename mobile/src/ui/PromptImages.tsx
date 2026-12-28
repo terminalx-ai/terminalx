@@ -44,7 +44,7 @@ export function PromptImages({ images }: { images: { url: string; name?: string 
   const single = images.length === 1;
   return <View style={styles.grid}>
     {images.map((image, index) => <Thumbnail key={`${image.url}:${index}`} image={image} size={single ? 200 : 112} onOpen={setOpen} />)}
-    <Modal visible={!!open} transparent animationType="fade" onRequestClose={() => setOpen(null)}>
+    <Modal visible={!!open} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setOpen(null)}>
       <Pressable accessibilityLabel="Close image" style={styles.viewer} onPress={() => setOpen(null)}>
         {open ? <Image source={{ uri: open }} resizeMode="contain" style={styles.full} /> : null}
       </Pressable>

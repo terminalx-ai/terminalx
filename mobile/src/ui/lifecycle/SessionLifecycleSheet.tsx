@@ -43,7 +43,7 @@ export function SessionLifecycleSheet({
   const dangerBorder = paletteTint(palette.danger, "5c") ?? palette.border;
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <Pressable
           testID="session-lifecycle-sheet-backdrop"

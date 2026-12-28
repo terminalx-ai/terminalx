@@ -59,7 +59,7 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
   const on = autoPrActive(view);
   const fixed = busy || !canChange;
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={onClose} />
       <View accessibilityViewIsModal testID="auto-pr-sheet" style={[styles.sheet, { backgroundColor: palette.raised, borderColor: palette.border, paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
         <View style={[styles.row, styles.head]}>

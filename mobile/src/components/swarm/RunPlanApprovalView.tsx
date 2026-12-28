@@ -369,7 +369,7 @@ export function RunPlanApprovalView({
       {/* Request Changes Feedback Sheet */}
       <Modal
         visible={changesOpen}
-        transparent
+        transparent statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setChangesOpen(false)}
       >
@@ -427,7 +427,7 @@ export function RunPlanApprovalView({
       {/* Cancel Run Confirmation Dialog */}
       <Modal
         visible={cancelOpen}
-        transparent
+        transparent statusBarTranslucent
         animationType="fade"
         onRequestClose={() => setCancelOpen(false)}
       >

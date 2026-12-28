@@ -171,7 +171,7 @@ export function IssuePipelineDrawer({
   const recentEvents = pipeline?.events?.slice(-3).reverse() ?? [];
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdropWrap}>
         <Pressable
           accessibilityRole="button"

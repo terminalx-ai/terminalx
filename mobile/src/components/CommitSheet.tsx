@@ -207,7 +207,7 @@ export function CommitSheet({
   const extraChipCount = Math.max(0, stagedFiles.length - visibleChips.length);
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={handleClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={handleClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={styles.overlay}

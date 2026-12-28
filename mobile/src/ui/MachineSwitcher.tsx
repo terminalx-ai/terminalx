@@ -1,4 +1,5 @@
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Activity, Check, Layers, Plus } from "lucide-react-native";
 import type { MachineTone, PairedMachine } from "@mobile/state/machines";
 import { MachineGlyph } from "@mobile/ui/DeviceMenu";
@@ -62,6 +63,9 @@ export function MachineSwitcher({
   pooledByHostId,
 }: MachineSwitcherProps) {
   const { palette } = useTheme();
+  const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const maxPanelHeight = Math.max(220, windowHeight - top - Math.max(insets.bottom, 16) - 16);
   const hasCloud = (poolSummary?.cloudCount ?? 0) > 0;
   const showAll = Boolean(onChooseAll) && (showAllOption || allSelected || machines.length > 1 || hasCloud);
 
@@ -85,10 +89,10 @@ export function MachineSwitcher({
   const allSubtitle = allSubtitleParts.join(" · ");
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable accessibilityLabel="Close" accessibilityRole="button" style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View testID="machine-switcher" accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.panel, { top, backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View testID="machine-switcher" accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.panel, { top, maxHeight: maxPanelHeight, backgroundColor: palette.card, borderColor: palette.border }]}>
           <View style={styles.headerRow}>
             <Text accessibilityRole="header" style={[styles.caption, { color: palette.muted }]}>Switch machine</Text>
             {showAll && poolTotal > 0 ? (
@@ -100,6 +104,8 @@ export function MachineSwitcher({
               </View>
             ) : null}
           </View>
+
+          <ScrollView bounces={false} style={styles.listScroll}>
 
           {showAll ? (
             <>
@@ -177,6 +183,7 @@ export function MachineSwitcher({
             <Plus size={18} color={palette.accent} />
             <Text style={[styles.addText, { color: palette.accent }]}>Add a machine</Text>
           </Pressable>
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -195,6 +202,7 @@ function toneColor(tone: MachineTone, palette: Palette) {
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.35)" },
   panel: { position: "absolute", left: 12, right: 44, maxWidth: 360, borderRadius: 16, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 12 },
+  listScroll: { flexGrow: 0 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
   caption: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, textTransform: "uppercase" },
   poolBadge: { flexDirection: "row", alignItems: "center", gap: 5 },

@@ -1113,9 +1113,9 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   disabledRow: { opacity: 0.5 },
-  rowLabel: { fontSize: 15, fontWeight: "600" },
-  rowValueWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "56%" },
-  rowValue: { fontSize: 14 },
+  rowLabel: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
+  rowValueWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "56%", flexShrink: 1 },
+  rowValue: { fontSize: 14, flexShrink: 1 },
   rowSub: { fontSize: 12.5, lineHeight: 18, marginTop: 2 },
   inlinePicker: {
     paddingHorizontal: 10,
@@ -1146,6 +1146,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 2,
   },
   effortPill: {

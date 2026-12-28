@@ -45,7 +45,7 @@ export function ForkSheet({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close fork sheet" style={styles.backdrop} onPress={onClose} />
       <View
         testID="fork-sheet"

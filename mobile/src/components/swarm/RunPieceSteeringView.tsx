@@ -688,7 +688,7 @@ export function RunPieceSteeringView({
       {/* Send Back Feedback Sheet */}
       <Modal
         visible={sendBackTarget !== null}
-        transparent
+        transparent statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setSendBackTarget(null)}
       >
@@ -748,7 +748,7 @@ export function RunPieceSteeringView({
       {/* Widen Scope Sheet */}
       <Modal
         visible={widenTarget !== null}
-        transparent
+        transparent statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setWidenTarget(null)}
       >

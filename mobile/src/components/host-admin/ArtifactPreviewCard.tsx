@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import {
   ArrowUpRight,
@@ -127,6 +128,7 @@ export function ArtifactPreviewCard({
   onStartFromTemplate,
 }: ArtifactPreviewCardProps) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [imageZoomed, setImageZoomed] = useState(false);
@@ -918,7 +920,8 @@ export function ArtifactPreviewCard({
       <Modal
         visible={fullscreenOpen}
         animationType="fade"
-        transparent={artifact.kind === "image" || artifact.kind === "video"}
+        transparent={false}
+        statusBarTranslucent
         onRequestClose={() => setFullscreenOpen(false)}
       >
         <View
@@ -928,7 +931,7 @@ export function ArtifactPreviewCard({
             {
               backgroundColor:
                 artifact.kind === "image" || artifact.kind === "video"
-                  ? "rgba(0,0,0,0.94)"
+                  ? "#000000"
                   : palette.page,
             },
           ]}
@@ -937,6 +940,7 @@ export function ArtifactPreviewCard({
             style={[
               styles.fullscreenHeader,
               {
+                paddingTop: Math.max(insets.top, 16) + 8,
                 borderBottomColor:
                   artifact.kind === "image" || artifact.kind === "video"
                     ? "rgba(255,255,255,0.14)"
@@ -1018,7 +1022,7 @@ export function ArtifactPreviewCard({
           </View>
 
           {artifact.kind === "video" && mediaUri ? (
-            <View style={styles.fullscreenVideoWrap}>
+            <View style={[styles.fullscreenVideoWrap, { paddingBottom: Math.max(insets.bottom, 16) }]}>
               <Suspense fallback={<ActivityIndicator color="#ffffff" />}>
                 <VideoPreview
                   uri={mediaUri}
@@ -1031,17 +1035,28 @@ export function ArtifactPreviewCard({
               maximumZoomScale={4}
               minimumZoomScale={1}
               centerContent
-              contentContainerStyle={styles.fullscreenImageScroll}
+              contentContainerStyle={[styles.fullscreenImageScroll, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
             >
-              <Image
-                source={{ uri: mediaUri }}
-                accessibilityLabel={displayTitle}
-                resizeMode="contain"
-                style={imageZoomed ? styles.fullscreenImageZoomed : styles.fullscreenImage}
-              />
+              {imageZoomed ? (
+                <ScrollView horizontal contentContainerStyle={styles.fullscreenImageScroll}>
+                  <Image
+                    source={{ uri: mediaUri }}
+                    accessibilityLabel={displayTitle}
+                    resizeMode="contain"
+                    style={styles.fullscreenImageZoomed}
+                  />
+                </ScrollView>
+              ) : (
+                <Image
+                  source={{ uri: mediaUri }}
+                  accessibilityLabel={displayTitle}
+                  resizeMode="contain"
+                  style={styles.fullscreenImage}
+                />
+              )}
             </ScrollView>
           ) : (
-            <ScrollView contentContainerStyle={styles.fullscreenDocContent}>
+            <ScrollView contentContainerStyle={[styles.fullscreenDocContent, { paddingBottom: Math.max(insets.bottom, 16) + 24 }]}>
               {artifact.kind === "markdown" && artifact.text ? (
                 <Markdown text={artifact.text} />
               ) : artifact.kind === "html" ? (
