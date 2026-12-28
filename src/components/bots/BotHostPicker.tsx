@@ -13,6 +13,7 @@ import {
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
+import { menuPlace, type MenuPlace } from "@/components/bots/menuPlace";
 import { reconnectMachine } from "@/lib/machineConnections";
 import { filterBotHostOptions, type BotHostOption } from "./botHostOptions";
 
@@ -22,6 +23,9 @@ function HostIcon({ option, className = "size-4 shrink-0" }: { option: BotHostOp
   if (option.kind === "cloud") return <Cloud className={cn(className, "text-muted-foreground")} />;
   return <Server className={cn(className, "text-muted-foreground")} />;
 }
+
+/** Room for a few machines and what is said under them. */
+const MENU_HEIGHT = 280;
 
 export function BotHostPicker({
   open,
@@ -46,7 +50,7 @@ export function BotHostPicker({
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [reconnectingIds, setReconnectingIds] = useState<ReadonlySet<string>>(new Set());
-  const [pos, setPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const [pos, setPos] = useState<(MenuPlace & { left: number; width: number }) | null>(null);
 
   const selected = options.find((opt) => opt.key === selectedKey) ?? options[0]!;
   const filtered = useMemo(() => filterBotHostOptions(options, query), [options, query]);
@@ -78,9 +82,7 @@ export function BotHostPicker({
       const pad = 12;
       const width = Math.min(Math.max(rect.width, 280), vw - pad * 2);
       const left = Math.max(pad, Math.min(rect.left, vw - width - pad));
-      const top = rect.bottom + 6;
-      const maxHeight = Math.max(180, vh - top - pad);
-      setPos({ top, left, width, maxHeight });
+      setPos({ ...menuPlace(rect, vh, MENU_HEIGHT), left, width });
     };
     update();
     window.addEventListener("resize", update);
@@ -171,7 +173,7 @@ export function BotHostPicker({
             data-testid="new-bot-host-menu"
             style={
               pos
-                ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
+                ? pos
                 : { top: 0, left: 0, visibility: "hidden" }
             }
             className="pointer-events-auto fixed z-(--z-menu) flex flex-col overflow-hidden rounded-xl bg-popover shadow-elevated hairline"

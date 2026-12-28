@@ -47,6 +47,7 @@ import { useBotChannels } from "@/lib/botChannels";
 import { useChatApps } from "@/lib/botChatApps";
 import { dutiesApi, dutiesOf } from "@/lib/botDuties";
 import { botMemoryApi } from "@/lib/botMemory";
+import { isMemoryNote } from "@/components/bots/memoryNotes";
 import { deleteBot, getBotStore, pauseBot, resumeBot, updateBot, useBotStore } from "@/lib/bots";
 import { readBotPrefs, writeBotPrefs, type BotLocalPrefs } from "@/lib/botPrefs";
 import { cn } from "@/lib/cn";
@@ -2034,7 +2035,8 @@ export function BotDetailSettings({
   // -------------------- SUB-PAGE: MEMORY --------------------
   if (subPage === "memory") {
     const botPlace = memoryView?.memory.places.find((place) => place.key === "bot") ?? memoryView?.memory.places[0] ?? null;
-    const botLines = botPlace?.lines ?? [];
+    // Each with its own place in the file: that is the line forgotten.
+    const botNotes = (botPlace?.lines ?? []).map((line, idx) => ({ line, idx })).filter(({ line }) => isMemoryNote(line));
     const placeKey = botPlace?.key ?? "bot";
     return (
       <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-memory">
@@ -2073,13 +2075,13 @@ export function BotDetailSettings({
           <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark size={14} tone="current" decorative /> Loading memory…
           </p>
-        ) : botLines.length === 0 ? (
+        ) : botNotes.length === 0 ? (
           <div className="rounded-xl border border-hairline bg-card/55 px-4 py-6 text-center text-xs text-muted-foreground">
             No saved memory notes yet.
           </div>
         ) : (
           <div className="-mx-2 flex flex-col">
-            {botLines.map((line, idx) => (
+            {botNotes.map(({ line, idx }) => (
               <div key={`${idx}:${line}`} className="flex items-start justify-between gap-3 px-2 py-2">
                 <span className="min-w-0 flex-1 text-xs leading-relaxed text-foreground">{line}</span>
                 <button

@@ -1271,6 +1271,84 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     }));
   });
 
+  it("saves on Ctrl+Enter with the focus on the page, as a dropdown closed with the mouse leaves it", async () => {
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    await screen.findByTestId("automation-editor-canvas");
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Page focus" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Check build" } });
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    // An open menu keeps the key.
+    createAutomation.mockClear();
+    fireEvent.click(screen.getByRole("combobox", { name: "Repeats" }));
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    fireEvent.click(screen.getByRole("option", { name: "Custom cron" }));
+    expect(createAutomation).not.toHaveBeenCalled();
+
+    // So does a field elsewhere on the page.
+    const elsewhere = document.body.appendChild(document.createElement("textarea"));
+    onTestFinished(() => elsewhere.remove());
+    fireEvent.keyDown(elsewhere, { key: "Enter", ctrlKey: true });
+    await act(async () => {});
+    expect(createAutomation).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(createAutomation).toHaveBeenCalledTimes(1));
+    expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({ name: "Page focus" }));
+  });
+
+  it("waits for the check when Create is pressed at once, and says what is missing instead of failing", async () => {
+    let answer!: (report: { ready: boolean; items: { id: string; standing: "missing"; text: string }[] }) => void;
+    const readiness = vi.spyOn(automationsApi, "readiness").mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    onTestFinished(() => readiness.mockRestore());
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    await screen.findByTestId("automation-editor-canvas");
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Too soon" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Check build" } });
+    createAutomation.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    expect(createAutomation).not.toHaveBeenCalled();
+
+    await act(async () => answer({ ready: false, items: [{ id: "agent", standing: "missing", text: "Claude Code is not signed in." }] }));
+    expect(screen.getByTestId("automation-editor-error").textContent).toMatch(/is not ready for this yet/);
+    expect(screen.getByText("Claude Code is not signed in.")).toBeTruthy();
+    expect(createAutomation).not.toHaveBeenCalled();
+
+    // Known now, so the next press saves it switched off, as the note says.
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({ name: "Too soon", enabled: false })));
+    expect(readiness).toHaveBeenCalledTimes(1);
+  });
+
+  it("says that nobody trusted the project, and leads to a session where the agent asks", async () => {
+    const text = "Nobody has said here that Claude Code may trust this project.";
+    const readiness = vi.spyOn(automationsApi, "readiness").mockResolvedValue({ ready: true, items: [{ id: "trust", standing: "advice", text }] });
+    onTestFinished(() => readiness.mockRestore());
+    openNewSessionWithPrompt.mockClear();
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    expect(await screen.findByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start a session there" }));
+    await waitFor(() => expect(openNewSessionWithPrompt).toHaveBeenCalledWith(expect.any(String), { projectPath: "/repo" }));
+    expect(screen.queryByTestId("automation-editor-canvas")).toBeNull();
+  });
+
+  it("says a refusal without the code it starts with", async () => {
+    const readiness = vi.spyOn(automationsApi, "readiness").mockResolvedValue({ ready: true, items: [] });
+    onTestFinished(() => readiness.mockRestore());
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    await screen.findByTestId("automation-editor-canvas");
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Refused" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Check build" } });
+    createAutomation.mockRejectedValueOnce("internal: It cannot be switched on yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect((await screen.findByTestId("automation-editor-error")).textContent).toBe("It cannot be switched on yet.");
+  });
+
   it("saves incomplete new automations as drafts, reopens them, and clears the draft on create", async () => {
     window.localStorage.clear();
     render(<AutomationsView />);

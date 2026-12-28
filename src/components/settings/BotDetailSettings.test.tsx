@@ -73,6 +73,7 @@ vi.mock("@/components/bots/useBotPlace", () => ({
   usePlaceName: () => "Local Mac",
 }));
 
+import { botMemoryApi } from "@/lib/botMemory";
 import { BotDetailSettings } from "./BotDetailSettings";
 
 function makeBot(overrides: Partial<Bot> = {}): Bot {
@@ -337,5 +338,27 @@ describe("BotDetailSettings — Organizations & Connectors health/activity", () 
 
     const unknownSwitch = screen.getByTestId("bot-works-in-switch-org-unknown") as HTMLButtonElement;
     expect(unknownSwitch.disabled).toBe(true);
+  });
+
+  it("lists only real notes in Memory, and forgets the one pressed by its place in the file", async () => {
+    const bot = makeBot();
+    mockGetBotStore.mockReturnValue({ bots: [bot] });
+    const lines = ["# Memory", "", "Notes kept across conversations. Longer notes go in `memory/`.", "- 2026-12-20 Water the plants on Fridays."];
+    const view = vi.spyOn(botMemoryApi, "view").mockResolvedValue({ role: { text: "", hash: "h" }, memory: { places: [{ key: "bot", lines }] } } as unknown as Awaited<ReturnType<typeof botMemoryApi.view>>);
+    const forget = vi.spyOn(botMemoryApi, "forget").mockResolvedValue(undefined as never);
+    try {
+      render(<BotDetailSettings bot={bot} onBack={vi.fn()} onOpenChat={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+      await screen.findByText(/Water the plants/);
+      expect(screen.queryByText(/Notes kept across conversations/)).toBeNull();
+      expect(screen.queryByText("# Memory")).toBeNull();
+      const buttons = screen.getAllByRole("button", { name: "Forget note" });
+      expect(buttons).toHaveLength(1);
+      fireEvent.click(buttons[0]!);
+      await waitFor(() => expect(forget).toHaveBeenCalledWith("bot-atlas", "bot", lines[3], 3));
+    } finally {
+      view.mockRestore();
+      forget.mockRestore();
+    }
   });
 });

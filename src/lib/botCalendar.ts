@@ -362,7 +362,7 @@ const CRON_HINT = "Change its cron schedule on the duty's page.";
  * The schedule a duty has once one of its blocks is dragged from `from` to `to` (day 0–6, minutes after midnight in
  * the week's time zone). Only the days between them count, so the days may be the shown week's columns, whatever
  * weekday it starts on. The move is applied to the schedule as a shift, so a schedule kept in another time zone moves
- * by the same amount. Daily and weekday schedules change their time only; a weekly one its day too; a cron schedule
+ * by the same amount. Daily and weekday schedules change their time only; a weekly one its days too, all by as many; a cron schedule
  * only when its minute and hour are plain numbers (one hour, or a list where the block's hour is found).
  */
 export function movedSchedule(schedule: AutomationSchedule, from: { day: number; minute: number }, to: { day: number; minute: number }, weekTimezone: string): Moved {
@@ -381,10 +381,11 @@ export function movedSchedule(schedule: AutomationSchedule, from: { day: number;
       case "weekly": {
         const total = at + shift + days * 1440;
         const carry = Math.floor(total / 1440);
-        const index = CODES.indexOf(schedule.weekdays[0] ?? "MO");
-        const weekday = CODES[(((index < 0 ? 0 : index) + carry) % 7 + 7) % 7];
+        // Every day of the week it runs on moves along: they share one time.
+        const known = schedule.weekdays.map((code) => CODES.indexOf(code)).filter((index) => index >= 0);
+        const weekdays = (known.length ? known : [0]).map((index) => (((index + carry) % 7) + 7) % 7).sort((a, b) => a - b).map((index) => CODES[index]);
         const next = wrap(total);
-        return { schedule: { ...schedule, weekdays: [weekday], hour: Math.floor(next / 60), minute: next % 60 } };
+        return { schedule: { ...schedule, weekdays, hour: Math.floor(next / 60), minute: next % 60 } };
       }
       default:
         return { reason: "A duty that wakes every hour is counted, not drawn." };

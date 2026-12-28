@@ -332,6 +332,20 @@ describe("NewBotModal menus and functionality", () => {
     expect(readBotPrefs("b-proj").boundProject).toBe("/repos/beta-api");
   });
 
+  it.each([
+    ["new-bot-link-project", "new-bot-project-menu"],
+    ["new-bot-host-trigger", "new-bot-host-menu"],
+  ])("opens %s upwards near the bottom of the window", (trigger, menu) => {
+    render(<NewBotModal open onClose={vi.fn()} onCreated={vi.fn()} onManageProjects={vi.fn()} />);
+    const button = screen.getByTestId(trigger);
+    button.getBoundingClientRect = () => new DOMRect(40, window.innerHeight - 80, 160, 30);
+    fireEvent.click(button);
+    const style = screen.getByTestId(menu).style;
+    expect(style.top).toBe("");
+    expect(style.bottom).toBe("86px");
+    expect(style.maxHeight).toBe(`${window.innerHeight - 80 - 18}px`);
+  });
+
   it("opens every role with what each does, filters them, and takes the picked one", async () => {
     render(<NewBotModal open onClose={vi.fn()} onCreated={vi.fn()} />);
 

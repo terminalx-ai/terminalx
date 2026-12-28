@@ -192,8 +192,8 @@ export function dutyWhen(duty: BotDuty): string {
     case "daily": return `Daily at ${at}`;
     case "weekdays": return `Weekdays at ${at}`;
     case "weekly": {
-      const day = DAYS[schedule.weekdays?.[0] ?? ""];
-      return day ? `${day}s at ${at}` : `Weekly at ${at}`;
+      const days = (schedule.weekdays ?? []).flatMap((code) => (DAYS[code] ? [`${DAYS[code]}s`] : []));
+      return days.length ? `${days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days[days.length - 1]}` : days[0]} at ${at}` : `Weekly at ${at}`;
     }
     default: return "Schedule";
   }

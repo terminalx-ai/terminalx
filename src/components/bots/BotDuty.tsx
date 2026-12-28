@@ -11,6 +11,7 @@ import {
   checkRunsHomeFile,
   clockOf,
   dutiesApi,
+  dutyInputOf,
   dutySpend,
   lastRun,
   reported,
@@ -30,10 +31,23 @@ import { confirmInApp } from "@/lib/confirm";
 import { formatCost } from "@/lib/stats";
 import { accessLabel } from "./botLabels";
 import type { Automation, AutomationRun } from "@/types/automations";
-import type { Bot } from "@/types/bots";
+import { runsOnPlace, type Bot } from "@/types/bots";
 import type { DutyState } from "@/types/botDuties";
 import { quietText } from "./BotDuties";
 import { usePlaceName } from "./useBotPlace";
+
+const UTC_NAMES = ["UTC", "Etc/UTC", "Etc/UCT", "UCT", "Etc/Universal", "Universal", "Etc/Zulu", "Zulu"];
+
+/** This computer's time zone, for a duty here that is planned on UTC although the computer is not. Null where it makes no difference. */
+export function ownTimezoneFor(bot: Pick<Bot, "runsOn">, duty: Automation): string | null {
+  const { schedule } = duty;
+  if (runsOnPlace(bot.runsOn).kind !== "thisMac" || wakeOf(duty) || !UTC_NAMES.includes(schedule.timezone)) return null;
+  // One that wakes every hour, or more often, wakes at the same times in either, but where the clock is part of an hour apart.
+  const everyHour = schedule.kind === "preset" ? schedule.preset === "hourly" : /^\S+ \* \* \* \*$/.test(schedule.cron?.trim() ?? "");
+  if (everyHour && new Date().getTimezoneOffset() % 60 === 0) return null;
+  const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return own && !UTC_NAMES.includes(own) ? own : null;
+}
 
 /** Whether an imported duty's shell precheck or watch command is quarantined awaiting local owner approval (S-17). */
 export function isDutyShellQuarantined(duty: Automation): boolean {
@@ -86,6 +100,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
   const status = !duty.enabled ? "Off" : bot.paused ? "Paused with its bot" : "On";
   // A built-in (PRO-477) is switched off, never removed or copied.
   const builtin = builtinOf(duty);
+  const ownTimezone = ownTimezoneFor(bot, duty);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5 scrollbar-thin" data-testid="bot-duty">
@@ -139,6 +154,17 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
             ) : (
               <Step n={1} title="Wakes on a schedule" action={<Button size="xs" variant="ghost" onClick={onEdit} data-testid="duty-edit"><Pencil /> Edit</Button>}>
                 <p className="text-muted-foreground">{describeSchedule(duty.schedule)}{duty.schedule.kind === "cron" && duty.schedule.cron ? <span className="ml-1.5 font-mono text-faint">{duty.schedule.cron}</span> : null}</p>
+                {ownTimezone && (
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground" data-testid="duty-on-utc">
+                    Runs on UTC
+                    {/* Saving one that waits for its command to be read would say it was. */}
+                    {!quarantined && (
+                      <Button size="xs" variant="outline" disabled={!!busy} title={`Keeps the hour, in ${ownTimezone}`} onClick={() => act("timezone", () => dutiesApi.save(bot.id, duty.id, { ...dutyInputOf(duty), schedule: { ...duty.schedule, timezone: ownTimezone } }))}>
+                        Use this computer's time
+                      </Button>
+                    )}
+                  </p>
+                )}
               </Step>
             )}
             <Step n={2} title="First checks" tag="a script · no model · free">

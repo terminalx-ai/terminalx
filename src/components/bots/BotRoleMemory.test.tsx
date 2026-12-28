@@ -298,7 +298,7 @@ describe("Role and memory (PRO-470)", () => {
 
   it("forgets an undated note too, but never a heading or a blank line (PRO-491)", async () => {
     const shown = view();
-    shown.memory = { ...shown.memory, places: [place("bot", ["# Memory", "", "- Undated, written by hand", "Plain words under the heading"]), place("personal", [])] };
+    shown.memory = { ...shown.memory, places: [place("bot", ["# Memory", "", "- Undated, written by hand", "Plain words under the heading", "Notes kept across conversations. Longer notes go in `memory/`."]), place("personal", [])] };
     serve(shown);
     show();
     fireEvent.click(await screen.findByRole("radio", { name: /Goes with Atlas/ }));

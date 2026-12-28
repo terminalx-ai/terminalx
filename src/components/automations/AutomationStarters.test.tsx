@@ -154,6 +154,20 @@ it("saves it switched off where something is missing, and says when GitHub refus
   expect(saved().enabled).toBe(false);
 });
 
+it("waits for the check when Turn on is pressed at once, and then offers to save it switched off", async () => {
+  const ready = Promise.withResolvers<{ ready: boolean; items: { id: string; standing: "missing"; text: string }[] }>();
+  vi.mocked(automationsApi.readiness).mockReturnValue(ready.promise);
+  open("tickets");
+  await waitFor(() => expect(turnOn().disabled).toBe(false));
+  fireEvent.click(turnOn());
+  await waitFor(() => expect(automationsApi.readiness).toHaveBeenCalled());
+  ready.resolve({ ready: false, items: [{ id: "agent", standing: "missing", text: "Claude Code is not signed in." }] });
+  await screen.findByRole("button", { name: "Save switched off" });
+  expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
+  expect(ensureLabels).not.toHaveBeenCalled();
+  expect(mocks.createAutomation).not.toHaveBeenCalled();
+});
+
 it("hands upkeep tickets on only when a person says so, and only to an automation that is there", async () => {
   open("upkeep");
   await screen.findByText(/^You read the tickets and decide/);

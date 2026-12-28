@@ -184,6 +184,71 @@ describe("a duty's page (PRO-471, design 23.10)", () => {
     expect(screen.getByTestId("duty-status").textContent).toContain("Paused with its bot");
   });
 
+  describe("on a computer that is not on UTC", () => {
+    const daily = { kind: "preset", preset: "daily", hour: 2, minute: 0, weekdays: [], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" } as Automation["schedule"];
+    const open = (extra: Partial<Automation>, bot: Bot = argus) => {
+      cleanup();
+      mocks.automations = { ...mocks.automations, automations: [{ ...stalled, schedule: daily, ...extra }] };
+      render(<BotDuties bot={bot} onOpenSession={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "Stalled sessions" }));
+    };
+    beforeEach(() => {
+      const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...real.call(this), timeZone: "Asia/Tokyo" };
+      });
+      vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-540);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("says that a duty runs on UTC, and moves it to the computer's time at the same hour", async () => {
+      open({});
+      expect(screen.getByTestId("duty-on-utc").textContent).toContain("Runs on UTC");
+      fireEvent.click(screen.getByRole("button", { name: "Use this computer's time" }));
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", {
+        id: "b1", dutyId: "d1",
+        input: expect.objectContaining({ name: "Stalled sessions", enabled: true, precheck: stalled.precheck, schedule: { ...daily, timezone: "Asia/Tokyo" } }),
+      }));
+    });
+
+    it("says nothing of it where the zone is chosen, makes no difference or is another computer's", () => {
+      open({ schedule: { ...daily, timezone: "Europe/London" } });
+      expect(screen.queryByTestId("duty-on-utc")).toBeNull();
+      open({ schedule: stalled.schedule });
+      expect(screen.queryByTestId("duty-on-utc")).toBeNull();
+      open({}, { ...argus, runsOn: "cloud:org-1:ws-1" } as Bot);
+      expect(screen.queryByTestId("duty-on-utc")).toBeNull();
+    });
+
+    it("says it of an hourly duty where the clock is half an hour apart", () => {
+      vi.mocked(Date.prototype.getTimezoneOffset).mockReturnValue(-330);
+      open({ schedule: { kind: "cron", cron: "0 * * * *", weekdays: [], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" } as Automation["schedule"] });
+      expect(screen.getByTestId("duty-on-utc")).toBeTruthy();
+    });
+
+    it("offers no save for a duty whose command was not read yet", () => {
+      open({ quarantinedShellApproval: true } as Partial<Automation>);
+      expect(screen.getByTestId("duty-on-utc")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Use this computer's time" })).toBeNull();
+    });
+  });
+
+  it("shows and keeps every day of a weekly duty, and never leaves it without one", async () => {
+    mocks.automations = { ...mocks.automations, automations: [{ ...stalled, schedule: { kind: "preset", preset: "weekly", hour: 9, minute: 0, weekdays: ["MO", "TH"], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" } }] };
+    render(<BotDuties bot={argus} onOpenSession={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Stalled sessions" }));
+    fireEvent.click(screen.getByTestId("duty-edit"));
+    const day = (name: string) => within(screen.getByRole("group", { name: "Days" })).getByRole("button", { name });
+    const pressed = () => within(screen.getByRole("group", { name: "Days" })).getAllByRole("button", { pressed: true }).map((button) => button.getAttribute("aria-label"));
+    expect(pressed()).toEqual(["Monday", "Thursday"]);
+    fireEvent.click(day("Monday"));
+    fireEvent.click(day("Thursday"));
+    expect(pressed()).toEqual(["Thursday"]);
+    fireEvent.click(day("Tuesday"));
+    fireEvent.click(screen.getByTestId("duty-save"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.objectContaining({ input: expect.objectContaining({ schedule: expect.objectContaining({ weekdays: ["TU", "TH"] }) }) })));
+  });
+
   it("removes a duty only once confirmed", async () => {
     render(<BotDuties bot={argus} onOpenSession={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Release readiness" }));

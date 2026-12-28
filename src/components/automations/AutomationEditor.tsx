@@ -47,7 +47,8 @@ import { showError } from "@/lib/errorToasts";
 import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, modeLabel, useModels } from "@/lib/models";
 import { usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
-import { AutomationReadinessNote, leadsToAutopilot, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
+import { openNewSessionWithPrompt } from "@/lib/sessions";
+import { AutomationReadinessNote, leadsToAutopilot, saveProblem, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
 import { HERE, placeIdOf, useAutomationPlace, useAutomationPlaces } from "@/lib/automationPlace";
 import { cn } from "@/lib/cn";
 import type { AutomationSentence } from "@/lib/automationSentence";
@@ -150,6 +151,9 @@ interface StarterTemplate {
   prompt: string;
   apply: (isGit: boolean, current: AutomationInput) => Partial<AutomationInput>;
 }
+
+/** Asks for nothing: the session is there for the question that comes before it. */
+const TRUST_PROMPT = "Reply with OK. Change nothing.";
 
 const WEEK = [
   { code: "MO", label: "Monday" },
@@ -864,6 +868,11 @@ export function AutomationEditor({
     setSaving(true);
     setError(null);
     try {
+      // Pressed before the computer has said what it has: the answer decides, not a guess.
+      if (enabled && !automation?.enabled && readiness.waiting() && await readiness.settled()) {
+        setError(`${place.name} is not ready for this yet. See what is missing below, or save it switched off.`);
+        return;
+      }
       const validated = { ...input, enabled, pipeline: launchValue, model: selection.modelId, effort: selection.effort };
       const saved = automation ? await updateAutomation(automation.id, validated, ...(automation.machine ? [automation.machine.revision] : [])) : await createAutomation(validated);
       if (!automation && draft) {
@@ -875,13 +884,28 @@ export function AutomationEditor({
       onSaved(saved);
       onOpenChange(false);
     } catch (cause) {
-      const message = errorMessage(cause);
+      const message = saveProblem(cause);
       setError(message);
-      showError(automation ? "Save automation" : "Create automation", cause);
+      showError(automation ? "Save automation" : "Create automation", message);
     } finally {
       setSaving(false);
     }
   };
+
+  // A menu closed with the mouse leaves the focus on the page itself, where the form below hears no key.
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    if (!open || presentation !== "inline") return;
+    const onPageKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+      if (event.defaultPrevented || event.target !== document.body || overlayOrPopoverOpen()) return;
+      event.preventDefault();
+      void saveRef.current();
+    };
+    window.addEventListener("keydown", onPageKeyDown);
+    return () => window.removeEventListener("keydown", onPageKeyDown);
+  }, [open, presentation]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -1413,7 +1437,7 @@ export function AutomationEditor({
       {place.unavailable && (
         <div role="alert" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>{place.unavailable}</div>
       )}
-      {!place.unavailable && <AutomationReadinessNote state={readiness} place={place.name} onAutopilot={pipelineProject && !autopilotUnread ? () => setAutopilotOpen(true) : undefined} />}
+      {!place.unavailable && <AutomationReadinessNote state={readiness} place={place.name} onAutopilot={pipelineProject && !autopilotUnread ? () => setAutopilotOpen(true) : undefined} onTrust={here ? () => void leave(() => openNewSessionWithPrompt(TRUST_PROMPT, { projectPath: input.projectPath })) : undefined} />}
       {ticket && savedInTrial && !pipelineLaunch.value.autoMerge && (
         <div role="note" aria-label="Saved in Trial" className={`${AUTOMATION_WARNING_NOTE} mt-2 flex flex-wrap items-center justify-between gap-2`}>
           <span className="min-w-0 flex-1">This automation was saved in Trial and keeps to it, though its project has left. Its runs stop at Ready to merge.</span>

@@ -907,3 +907,17 @@ fn a_failed_run_is_reported_within_quiet_hours() {
     assert_eq!((failed.unknown[RUN_KEY]["quiet"].as_bool(), failed.unknown[RUN_KEY]["notified"].as_bool()), (Some(true), Some(false)));
     assert!(rig.named(REPORT_EVENT).is_empty());
 }
+
+/// Windows has no `/etc/localtime`: duties were planned on UTC there.
+#[cfg(windows)]
+#[test]
+fn the_time_zone_of_a_windows_computer_is_its_own() {
+    let name = system_timezone().expect("Windows says its time zone");
+    let zone: chrono_tz::Tz = name.parse().expect("by its IANA name");
+    let now = Utc::now();
+    let wall = |at: chrono::NaiveDateTime| at.format("%F %H:%M").to_string();
+    assert_eq!(wall(now.with_timezone(&zone).naive_local()), wall(now.with_timezone(&chrono::Local).naive_local()), "{name}");
+    if std::env::var_os("TZ").is_none() {
+        assert_eq!(local_timezone(), name);
+    }
+}

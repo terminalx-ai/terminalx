@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight, CircleDot, FolderGit2, ListChecks, Search } from "@/icons";
-import { AutomationReadinessNote, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
+import { AutomationReadinessNote, saveProblem, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
 import { AUTOMATION_WARNING_NOTE } from "@/components/automations/automationFormStyles";
 import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogScrollArea, DialogTitle
 import { Row, Rows } from "@/components/ui/page";
 import { OnyxSelect } from "@/components/ui/select";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { automationsApi, errorMessage, issues as issuesApi } from "@/lib/api";
+import { automationsApi, issues as issuesApi } from "@/lib/api";
 import { AGENTS_HELD_TO_OWN_TOOLS } from "@/lib/automationReviews";
 import { HERE, useAutomationPlace, useAutomationPlaces } from "@/lib/automationPlace";
 import { labelProblem, PREPARE_PROMPT, starterMode, takerOf, takesByLabelAlone, TICKET_LABEL, TICKET_LABEL_LIMIT, ticketLabelOf, ticketLabels, ticketStarter, ticketTrigger, UPKEEP_LABEL, upkeepStarter, type StarterAgent } from "@/lib/automationStarters";
@@ -221,13 +221,15 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
     setSaving(true);
     setError(null);
     try {
+      // Pressed before the computer has said what it has: the button then says what it would do instead.
+      if (readiness.waiting() && await readiness.settled()) return;
       // Without the label on GitHub nobody could put it on an issue.
       const labels = kind === "tickets" ? ticketLabels(input.issueTrigger!) : input.tickets!.labels;
       await issuesApi.ensureLabels(here ? projectPath : "", repo!, labels);
       onSaved(await createAutomation(input));
       onOpenChange(false);
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(saveProblem(cause));
     } finally {
       setSaving(false);
     }

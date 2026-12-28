@@ -1,11 +1,11 @@
 use super::*;
 
 fn need(harness: &str, mode: &str, github: bool) -> Need {
-    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, pushes: github, autopilot: github, tickets: github, unasked: false }
+    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, pushes: github, autopilot: github, tickets: github, unasked: false, asks_trust: false }
 }
 
 fn all_there() -> Facts {
-    Facts { agent: Agent::Ready, root: false, merges: Merges::ByItself, github: Some(GithubFacts { gh: Gh::Connected, push: Push::Allowed, name: true, email: true, account: true }) }
+    Facts { agent: Agent::Ready, root: false, merges: Merges::ByItself, trusted: true, github: Some(GithubFacts { gh: Gh::Connected, push: Push::Allowed, name: true, email: true, account: true }) }
 }
 
 fn with(change: impl FnOnce(&mut Facts)) -> Facts {
@@ -100,6 +100,25 @@ fn an_automation_that_needs_no_github_is_not_asked_about_it() {
     let facts = Facts { github: None, ..all_there() };
     let report = judge(&need("claude", "auto", false), &facts);
     assert!(report.ready && report.items.iter().all(|item| item.id == "agent"));
+}
+
+#[test]
+fn a_project_nobody_trusted_is_said_where_the_agent_would_ask_and_holds_nothing_back() {
+    let untrusted = with(|its| its.trusted = false);
+    let said = |change: serde_json::Value| {
+        let report = judge(&needed(change), &untrusted);
+        assert!(report.ready, "{report:?}");
+        report.items.iter().any(|item| item.id == "trust" && item.standing == Standing::Advice)
+    };
+    let pull_request = serde_json::json!({ "eventTrigger": { "source": { "kind": "githubPullRequest", "repo": "acme/web", "events": ["opened"] } } });
+    assert!(said(serde_json::json!({})) && said(pull_request));
+    // Answered for these, or past the question already.
+    assert!(!said(serde_json::json!({ "issueTrigger": { "provider": "github", "repo": "acme/web", "query": "label:bot" } })));
+    assert!(!said(serde_json::json!({ "eventTrigger": { "source": { "kind": "linearIssue", "teamId": "team" } } })));
+    assert!(!said(serde_json::json!({ "tickets": { "repo": "acme/web", "labels": ["upkeep"], "maxOpen": 3 } })));
+    assert!(!said(serde_json::json!({ "workspace": "session", "sessionId": "s" })));
+    assert!(!said(serde_json::json!({ "harness": "codex" })));
+    assert!(judge(&needed(serde_json::json!({})), &all_there()).items.iter().all(|item| item.id != "trust"));
 }
 
 /// What an automation needs that is set up as `change` says.
