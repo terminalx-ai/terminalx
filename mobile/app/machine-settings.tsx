@@ -112,7 +112,7 @@ function ConnectedMachineSettingsScreen() {
 
   const agentOptions = useMemo<{ id: string | null; label: string }[]>(() => {
     const base: { id: string | null; label: string }[] = [
-      { id: null, label: "Auto (host default)" },
+      { id: null, label: "Auto (machine default)" },
     ];
     if (sessionOptions?.agents?.length) {
       for (const ag of sessionOptions.agents) {
@@ -473,9 +473,7 @@ function ConnectedMachineSettingsScreen() {
                         style={[
                           styles.effortPill,
                           selected && {
-                            backgroundColor: palette.card,
-                            borderColor: palette.border,
-                            borderWidth: StyleSheet.hairlineWidth,
+                            backgroundColor: palette.thumb,
                           },
                           settingsDisabled && styles.disabledRow,
                         ]}
@@ -605,7 +603,7 @@ function ConnectedMachineSettingsScreen() {
                           <Text numberOfLines={2} style={[styles.rowSub, { color: palette.muted }]}>
                             {metaParts.length > 0
                               ? metaParts.join(" · ")
-                              : account.email || "Ready on host"}
+                              : account.email || "Ready on machine"}
                           </Text>
                         </View>
 
@@ -1107,9 +1105,9 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   disabledRow: { opacity: 0.5 },
-  rowLabel: { fontSize: 15, fontWeight: "600" },
-  rowValueWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "56%" },
-  rowValue: { fontSize: 15 },
+  rowLabel: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
+  rowValueWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "56%", flexShrink: 1 },
+  rowValue: { fontSize: 15, flexShrink: 1 },
   rowSub: { fontSize: 13, lineHeight: 18, marginTop: 2 },
   inlinePicker: {
     paddingHorizontal: 10,
@@ -1140,6 +1138,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 2,
   },
   effortPill: {

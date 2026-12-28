@@ -229,7 +229,7 @@ export function updaterStateMeta(
 }
 
 export function formatAgentLabel(agentId: string | null | undefined): string {
-  if (!agentId) return "Auto (host default)";
+  if (!agentId) return "Auto (machine default)";
   switch (agentId.toLowerCase()) {
     case "claude":
     case "claude-code":
@@ -244,6 +244,9 @@ export function formatAgentLabel(agentId: string | null | undefined): string {
 export function formatEffortLabel(effort: string | null | undefined): string {
   if (!effort) return "Auto";
   switch (effort.toLowerCase()) {
+    case "minimal":
+    case "min":
+      return "Min";
     case "low":
       return "Low";
     case "medium":
@@ -251,6 +254,8 @@ export function formatEffortLabel(effort: string | null | undefined): string {
       return "Med";
     case "high":
       return "High";
+    case "xhigh":
+      return "XHigh";
     case "max":
       return "Max";
     default:

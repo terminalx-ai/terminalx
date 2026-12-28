@@ -253,12 +253,12 @@ export default function StatsScreen() {
         {!app.activeHost ? (
           <EmptyState
             title="No computer connected"
-            detail="Connect to a paired computer in Machines to inspect usage statistics, rate-limit quotas, and host resources."
+            detail="Connect to a paired computer in Machines to inspect usage statistics, rate-limit quotas, and machine resources."
             icon={(color) => <BarChart3 size={28} color={color} />}
           />
         ) : stats.supported === false ? (
           <EmptyState
-            title="Stats unavailable on this host"
+            title="Usage unavailable on this machine"
             detail={
               stats.unavailableMessage ??
               "Update TerminalX on this computer to view usage statistics."
@@ -309,7 +309,7 @@ export default function StatsScreen() {
               <Pressable hitSlop={4}
                 testID="stats-open-resources"
                 accessibilityRole="button"
-                accessibilityLabel="Open host resources"
+                accessibilityLabel="Open machine resources"
                 onPress={() => setResourcesOpen(true)}
                 style={({ pressed }) => [
                   styles.resourcePill,
@@ -356,7 +356,7 @@ export default function StatsScreen() {
                 ]}
               >
                 <Text style={[styles.errorTitle, { color: palette.ink }]}>
-                  Could not load stats
+                  Could not load usage
                 </Text>
                 <Text style={[styles.subcopy, { color: palette.muted }]}>{stats.error}</Text>
                 <Button

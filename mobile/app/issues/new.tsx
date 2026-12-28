@@ -251,9 +251,7 @@ export default function NewIssueScreen() {
                       style={[
                         styles.providerTab,
                         active && {
-                          backgroundColor: palette.card,
-                          borderColor: palette.border,
-                          borderWidth: StyleSheet.hairlineWidth,
+                          backgroundColor: palette.thumb,
                         },
                       ]}
                     >

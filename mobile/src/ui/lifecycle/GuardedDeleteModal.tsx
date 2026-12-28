@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CheckCircle2, FileWarning, GitCommitHorizontal, GitPullRequest, ShieldAlert, Trash2 } from "lucide-react-native";
 import type { SessionDeletePreflight } from "@mobile/data/host-api";
 import { deleteSafetySummary, requiresDirtyDeleteConfirmation } from "@mobile/data/use-session-lifecycle";
 import { Notice } from "../Notice";
 import { Button } from "../primitives";
+import { switchColors } from "../switch-colors";
 import { useTheme } from "../theme";
 import { paletteTint } from "./tint";
 
@@ -59,6 +61,7 @@ export function GuardedDeleteModal({
   onSkip,
 }: GuardedDeleteModalProps) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const [confirmDirty, setConfirmDirty] = useState(false);
 
   useEffect(() => {
@@ -82,8 +85,8 @@ export function GuardedDeleteModal({
   const successSoft = "transparent";
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.overlay}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
+      <View style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         <Pressable
           testID="guarded-delete-backdrop"
           accessibilityRole="button"
@@ -257,7 +260,11 @@ export function GuardedDeleteModal({
                   value={confirmDirty}
                   onValueChange={setConfirmDirty}
                   disabled={deleting}
-                  trackColor={{ false: palette.border, true: palette.danger }}
+                  {...switchColors(palette, confirmDirty)}
+                  trackColor={{
+                    false: switchColors(palette, confirmDirty).trackColor.false,
+                    true: palette.danger,
+                  }}
                 />
               </View>
             ) : null}
@@ -286,7 +293,7 @@ export function GuardedDeleteModal({
                 ]}
               >
                 <Trash2 size={17} color={palette.page} />
-                <Text style={styles.deleteButtonText}>{deleteLabel}</Text>
+                <Text style={[styles.deleteButtonText, { color: palette.page }]}>{deleteLabel}</Text>
               </Pressable>
               {onSkip ? <Button label="Skip this session" kind="secondary" disabled={deleting || loadingPreflight} onPress={onSkip} /> : null}
               <Button label="Cancel" kind="secondary" disabled={deleting} onPress={onClose} />

@@ -286,7 +286,7 @@ export function CloudWorkspaceSettingsSheet({
       : "Save settings";
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable
         testID="cloud-settings-backdrop"
         accessibilityRole="button"
@@ -377,7 +377,7 @@ export function CloudWorkspaceSettingsSheet({
                       style={[
                         styles.idleButton,
                         selected
-                          ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                          ? { backgroundColor: palette.thumb }
                           : null,
                       ]}
                     >

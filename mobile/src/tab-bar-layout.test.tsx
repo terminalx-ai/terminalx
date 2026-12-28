@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ os: "android", bots: false, tabs: undefined as any }));
 vi.mock("react-native", () => ({ Platform: { get OS() { return mocks.os; } } }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 48, left: 0, right: 0 }) }));
-vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: { ink: "#ink", muted: "#muted", card: "#card", selected: "#selected" } }) }));
+vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: { ink: "#ink", muted: "#muted", card: "#card", raised: "#raised", selected: "#selected" } }) }));
 vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => ({ api: {}, activeHost: { id: "h" } }) }));
 vi.mock("@mobile/state/bots", () => ({ useBotsOffered: () => mocks.bots }));
 vi.mock("expo-router/unstable-native-tabs", () => {
@@ -45,7 +45,8 @@ describe("on Android", () => {
     await show();
     for (const icon of container.querySelectorAll("i")) expect(icon.getAttribute("data-md")).toBeTruthy();
     expect(mocks.tabs.labelVisibilityMode).toBe("labeled");
-    expect(mocks.tabs.backgroundColor).toBe("#card");
+    expect(mocks.tabs.backgroundColor).toBe("#raised");
+    expect(mocks.tabs.rippleColor).toBe("#selected");
     expect(mocks.tabs.iconColor).toEqual({ default: "#muted", selected: "#ink" });
   });
 

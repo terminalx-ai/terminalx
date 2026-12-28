@@ -89,7 +89,7 @@ function DeviceMenu({ machine, options, onClose }: { machine: Machine; options: 
   const backdrop = <Pressable accessibilityLabel="Close" accessibilityRole="button" style={StyleSheet.absoluteFill} onPress={close} />;
 
   if (mode === "forget") return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View style={[styles.backdrop, styles.centred]}>
         {backdrop}
         <View accessibilityViewIsModal onAccessibilityEscape={close} style={[styles.dialog, { backgroundColor: palette.card, borderColor: palette.border }]}>
@@ -110,7 +110,7 @@ function DeviceMenu({ machine, options, onClose }: { machine: Machine; options: 
   );
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.backdrop}>
         {backdrop}
         <Sheet onClose={close}>

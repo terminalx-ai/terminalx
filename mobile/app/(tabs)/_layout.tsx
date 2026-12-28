@@ -22,10 +22,11 @@ export default function TabLayout() {
     tintColor={palette.ink}
     minimizeBehavior="onScrollDown"
     labelVisibilityMode="labeled"
-    backgroundColor={Platform.OS === "android" ? palette.card : undefined}
+    backgroundColor={Platform.OS === "android" ? palette.raised : undefined}
     iconColor={Platform.OS === "android" ? { default: palette.muted, selected: palette.ink } : undefined}
     labelStyle={Platform.OS === "android" ? { default: { color: palette.muted }, selected: { color: palette.ink } } : undefined}
     indicatorColor={Platform.OS === "android" ? palette.selected : undefined}
+    rippleColor={Platform.OS === "android" ? palette.selected : undefined}
   >
     <NativeTabs.Trigger name="index" testID="machines-tab">
       <NativeTabs.Trigger.Icon sf="laptopcomputer" md="computer" />

@@ -67,7 +67,7 @@ export function ChoiceSheet({ title, subtitle, choices, chosen, help, inline = f
     </View>
   </>;
   if (inline) return <View style={StyleSheet.absoluteFill}>{content}</View>;
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>{content}</Modal>;
+  return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>{content}</Modal>;
 }
 
 const styles = StyleSheet.create({

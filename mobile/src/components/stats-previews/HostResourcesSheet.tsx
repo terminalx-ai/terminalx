@@ -282,7 +282,6 @@ export function HostResourcesSheet({
 
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const warningSoft = "transparent";
-  const infoSoft = "transparent";
 
   const hostSummary = useMemo(() => {
     if (!resources) return hostName;
@@ -541,18 +540,19 @@ export function HostResourcesSheet({
                               >
                                 {safeLabel}
                               </Text>
-                              <View
-                                style={[
-                                  styles.pill,
-                                  {
-                                    backgroundColor: isOrphan
-                                      ? dangerSoft
-                                      : proc.kind === "agent"
-                                        ? infoSoft
-                                        : palette.raised,
-                                  },
-                                ]}
-                              >
+                              <View style={styles.pill}>
+                                <View
+                                  style={[
+                                    styles.pillDot,
+                                    {
+                                      backgroundColor: isOrphan
+                                        ? palette.danger
+                                        : proc.kind === "agent"
+                                          ? palette.info
+                                          : palette.muted,
+                                    },
+                                  ]}
+                                />
                                 <Text
                                   style={[
                                     styles.pillText,
@@ -781,7 +781,8 @@ const styles = StyleSheet.create({
   processTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   processMeta: { fontSize: 12, lineHeight: 17 },
   processMetrics: { fontSize: 12, fontWeight: "600" },
-  pill: {  },
+  pill: { flexDirection: "row", alignItems: "center", gap: 5 },
+  pillDot: { width: 6, height: 6, borderRadius: 3 },
   pillText: { fontSize: 12, fontWeight: "600" },
   stopBtn: {
     minHeight: 34,

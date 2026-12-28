@@ -482,7 +482,7 @@ export function RunPieceSteeringView({
                 </Pressable>
               ) : null}
 
-              {renderSteeringGrid(piece, true)}
+              {renderSteeringGrid(piece, !(canDrive && donePieces.length > 0 && run.state !== "done"))}
             </View>
           );
         })}
@@ -675,7 +675,7 @@ export function RunPieceSteeringView({
             label={
               mutating || run.mergeUnderWay
                 ? "Merging pieces…"
-                : `Merge ${donePieces.length} Verified Piece${donePieces.length === 1 ? "" : "s"}`
+                : `Merge ${donePieces.length} verified piece${donePieces.length === 1 ? "" : "s"}`
             }
             icon={(color) => <GitMerge size={17} color={color} strokeWidth={2.2} />}
             disabled={mutating || Boolean(run.mergeUnderWay)}
@@ -688,6 +688,7 @@ export function RunPieceSteeringView({
       <Modal
         visible={sendBackTarget !== null}
         transparent
+        statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setSendBackTarget(null)}
       >
@@ -748,6 +749,7 @@ export function RunPieceSteeringView({
       <Modal
         visible={widenTarget !== null}
         transparent
+        statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setWidenTarget(null)}
       >

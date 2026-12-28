@@ -513,8 +513,8 @@ export default function BotDutyScreen() {
                         style={[
                           styles.chip,
                           {
-                            backgroundColor: selected ? palette.selected : palette.raised,
-                            borderColor: palette.border,
+                            backgroundColor: selected ? palette.selected : palette.card,
+                            borderColor: selected ? palette.accent : palette.border,
                           },
                         ]}
                       >
@@ -693,8 +693,8 @@ export default function BotDutyScreen() {
                         style={[
                           styles.chip,
                           {
-                            backgroundColor: selected ? palette.selected : palette.raised,
-                            borderColor: palette.border,
+                            backgroundColor: selected ? palette.selected : palette.card,
+                            borderColor: selected ? palette.accent : palette.border,
                           },
                         ]}
                       >
@@ -754,15 +754,15 @@ export default function BotDutyScreen() {
                                 style={[
                                   styles.chip,
                                   {
-                                    backgroundColor: active ? "transparent" : palette.card,
-                                    borderColor: active ? palette.info : palette.border,
+                                    backgroundColor: active ? palette.selected : palette.card,
+                                    borderColor: active ? palette.accent : palette.border,
                                   },
                                 ]}
                               >
                                 <Text
                                   style={[
                                     styles.chipText,
-                                    { color: active ? palette.info : palette.muted },
+                                    { color: active ? palette.ink : palette.muted },
                                   ]}
                                 >
                                   {ev.label}

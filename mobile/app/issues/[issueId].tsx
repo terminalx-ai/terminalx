@@ -1169,7 +1169,7 @@ function EditIssueSheet({
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.sheetBackdropWrap}>
         <Pressable
           accessibilityRole="button"
@@ -1177,7 +1177,7 @@ function EditIssueSheet({
           onPress={onClose}
           style={styles.sheetBackdrop}
         />
-        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
+        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={{ maxHeight: "88%" }}>
           <View
             testID="edit-issue-sheet"
             style={[

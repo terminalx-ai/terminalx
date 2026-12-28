@@ -569,6 +569,7 @@ export function SwarmMembersTab({
       <Modal
         visible={addSheetOpen}
         transparent
+        statusBarTranslucent
         animationType="slide"
         onRequestClose={onCloseAddSheet}
       >
@@ -577,12 +578,12 @@ export function SwarmMembersTab({
           style={styles.backdrop}
           onPress={onCloseAddSheet}
         />
-        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
+        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.sheetKeyboardWrap}>
           <View
             testID="swarm-add-worker-sheet"
             style={[
               styles.sheet,
-              { backgroundColor: palette.card, paddingBottom: Math.max(insets.bottom, 16) + 8 },
+              { backgroundColor: palette.card, maxHeight: "88%", paddingBottom: Math.max(insets.bottom, 16) + 8 },
             ]}
           >
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
@@ -597,6 +598,7 @@ export function SwarmMembersTab({
                 <X size={15} color={palette.muted} strokeWidth={2.2} />
               </Pressable>
             </View>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.addFormContent}>
 
             <View style={styles.fieldGroup}>
               <Text style={[styles.fieldLabel, { color: palette.muted }]}>Roster handle</Text>
@@ -632,7 +634,7 @@ export function SwarmMembersTab({
                       style={[
                         styles.segmentBtn,
                         selected && {
-                          backgroundColor: palette.card,
+                          backgroundColor: palette.thumb,
                           borderColor: palette.border,
                           borderWidth: StyleSheet.hairlineWidth,
                         },
@@ -707,6 +709,7 @@ export function SwarmMembersTab({
               disabled={!newName.trim() || !newBrief.trim() || mutating}
               onPress={() => { void handleConfirmAddWorker(); }}
             />
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -774,6 +777,8 @@ export function SwarmMembersTab({
 const styles = StyleSheet.create({
   container: { flex: 1 },
   scroll: { flex: 1 },
+  sheetKeyboardWrap: { maxHeight: "90%" },
+  addFormContent: { gap: 14, paddingBottom: 4 },
   content: { padding: 16, gap: 16, paddingBottom: 32 },
   section: { gap: 8 },
   sectionHeader: {

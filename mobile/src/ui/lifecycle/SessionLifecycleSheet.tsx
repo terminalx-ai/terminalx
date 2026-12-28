@@ -41,7 +41,7 @@ export function SessionLifecycleSheet({
   const dangerBorder = paletteTint(palette.danger, "5c") ?? palette.border;
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <Pressable
           testID="session-lifecycle-sheet-backdrop"
@@ -95,7 +95,7 @@ export function SessionLifecycleSheet({
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
             {/* Primary Lifecycle Actions */}
-            <View style={[styles.actionCard, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <View style={[styles.actionCard, { backgroundColor: palette.raised }]}>
               <Pressable
                 testID="action-rename"
                 accessibilityRole="button"
@@ -294,7 +294,6 @@ const styles = StyleSheet.create({
   },
   actionCard: {
     borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   actionRow: {

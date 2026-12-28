@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, AppState, Pressable, RefreshControl, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
@@ -595,12 +595,15 @@ function SessionsScreen() {
 
   if (!isUnified && !app.activeHost) {
     return (
-      <View style={[styles.page, { backgroundColor: palette.page }]}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: palette.page }}
+        contentContainerStyle={[styles.page, { flexGrow: 1, paddingTop: insets.top + 16, paddingBottom: bar + 24 }]}
+      >
         <CenteredReadingColumn maxWidth={440} style={{ gap: 12 }}>
           <EmptyState title="Choose a computer" detail="Connect to a paired computer before opening its sessions." />
           <Button label="Open Machines" onPress={() => router.navigate("/(tabs)")} />
         </CenteredReadingColumn>
-      </View>
+      </ScrollView>
     );
   }
 
@@ -1187,7 +1190,7 @@ function SessionsScreen() {
       )}
 
       {!layout.isSplit && !selection.selecting && !offersNew ? (
-        <View pointerEvents="box-none" style={[styles.newWrap, { bottom: bar + 14 }]}>
+        <View pointerEvents="box-none" style={[styles.newWrap, { bottom: bar + (undoToast ? 76 : 14) }]}>
           <GlassIconButton testID="new-session" label="New session" size={56} prominent icon={<Plus size={26} color={palette.accentInk} strokeWidth={2} />} onPress={() => router.push("/session/new")} />
         </View>
       ) : null}
@@ -1347,8 +1350,8 @@ const styles = StyleSheet.create({
   topBar: { flexDirection: "row", alignItems: "center", gap: 10 },
   topBarWrap: { flexWrap: "wrap" },
   hostName: { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 },
-  hostTitles: { flexShrink: 1, gap: 1 },
-  nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
+  hostTitles: { flexShrink: 1, minWidth: 0, gap: 1 },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 },
   hostText: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.4 },
   unifiedIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   unifiedSubtitle: { flexDirection: "row", alignItems: "center", gap: 5 },
