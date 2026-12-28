@@ -43,6 +43,10 @@ const ATTACHMENT_BYTES_LIMIT: usize = 5 * 1024 * 1024;
 const ATTACHMENT_COUNT_LIMIT: usize = 8;
 /// Upper bound for a single resumable chunked mobile upload (2 GiB).
 const MAX_RESUMABLE_ATTACHMENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum concurrent unattached staged uploads per session.
+const MAX_STAGED_UPLOADS_PER_SESSION: usize = 32;
+/// Maximum total declared bytes across unattached staged uploads in one session (4 GiB).
+const MAX_STAGED_BYTES_PER_SESSION: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum raw bytes accepted in a single `attachments.uploadChunk` RPC.
 const MAX_UPLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 /// Retention window for unfinished `.uploads` staging files before cleanup.
@@ -3932,8 +3936,9 @@ pub(super) fn send_attributed(
     if attachments.len().saturating_add(uploaded_attachments.len()) > ATTACHMENT_COUNT_LIMIT {
         bail!("a message may contain at most {ATTACHMENT_COUNT_LIMIT} attachments");
     }
-    let (mut images, mut paths) = prepare_attachments(session_id, attachments)?;
-    let (up_images, up_paths) = prepare_uploaded_attachments(session_id, uploaded_attachments)?;
+    let (mut images, mut paths, inline_image_bytes) = prepare_attachments(session_id, attachments)?;
+    let (up_images, up_paths) =
+        prepare_uploaded_attachments(session_id, uploaded_attachments, inline_image_bytes)?;
     images.extend(up_images);
     paths.extend(up_paths);
     let mut prompt = text.to_string();
@@ -3992,6 +3997,10 @@ struct ResumableUploadMeta {
     created_at_epoch_secs: u64,
     #[serde(default)]
     finalized_filename: Option<String>,
+    /// True once a message send has claimed this finalized upload into the session;
+    /// prevents `attachments.uploadCancel` or stale pruning from deleting live files.
+    #[serde(default)]
+    attached: bool,
 }
 
 fn valid_upload_id(id: &str) -> bool {
@@ -4005,26 +4014,61 @@ fn upload_staging_dir(session_id: &str) -> Result<std::path::PathBuf> {
     Ok(dir)
 }
 
-fn prune_stale_uploads(dir: &Path) {
+fn prune_stale_uploads(attachments_dir: &Path, staging_dir: &Path) {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(staging_dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let stale = std::fs::read(&path)
+        let Some(meta) = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<ResumableUploadMeta>(&bytes).ok())
-            .is_some_and(|meta| now_secs.saturating_sub(meta.created_at_epoch_secs) > UPLOAD_STALE_SECS);
-        if stale {
+        else {
+            continue;
+        };
+        if now_secs.saturating_sub(meta.created_at_epoch_secs) > UPLOAD_STALE_SECS {
+            // Reclaim orphaned finalized files that were never sent to a session,
+            // while leaving live attached session files untouched.
+            if !meta.attached {
+                if let Some(final_name) = &meta.finalized_filename {
+                    let _ = std::fs::remove_file(attachments_dir.join(final_name));
+                }
+            }
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(path.with_extension("part"));
         }
     }
+}
+
+fn staged_upload_usage(staging_dir: &Path, exclude_upload_id: &str) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(staging_dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(meta) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ResumableUploadMeta>(&bytes).ok())
+        else {
+            continue;
+        };
+        if meta.attached || meta.upload_id == exclude_upload_id {
+            continue;
+        }
+        count = count.saturating_add(1);
+        total_bytes = total_bytes.saturating_add(meta.total_bytes);
+    }
+    (count, total_bytes)
 }
 
 fn upload_chunk_size_for_wire(wire_limit: usize) -> usize {
@@ -4047,7 +4091,10 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
     connection.remember_active_session(&session.id);
 
     let media_type = params.media_type.trim();
-    if media_type.is_empty() || media_type.len() > 127 || !media_type.is_ascii() {
+    if media_type.is_empty()
+        || media_type.len() > 127
+        || !media_type.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("invalid attachment type"))));
     }
     if params.name.len() > 255 {
@@ -4055,6 +4102,9 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
     }
     if crate::attachments::is_reserved(&params.name) {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("this file name is reserved by TerminalX"))));
+    }
+    if params.total_bytes == 0 {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("attachment must not be empty"))));
     }
     if params.total_bytes > MAX_RESUMABLE_ATTACHMENT_BYTES {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
@@ -4074,8 +4124,9 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
         None => Uuid::now_v7().to_string(),
     };
 
+    let attachments_dir = store::attachments_dir(&session.id)?;
     let staging = upload_staging_dir(&session.id)?;
-    prune_stale_uploads(&staging);
+    prune_stale_uploads(&attachments_dir, &staging);
     let meta_path = staging.join(format!("{upload_id}.json"));
     let part_path = staging.join(format!("{upload_id}.part"));
     let safe_name = safe_attachment_name(Some(&params.name));
@@ -4085,7 +4136,7 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
         if let Ok(existing) = serde_json::from_slice::<ResumableUploadMeta>(&existing_bytes) {
             if existing.session_id == session.id && existing.total_bytes == params.total_bytes {
                 if let Some(final_name) = &existing.finalized_filename {
-                    let final_path = store::attachments_dir(&session.id)?.join(final_name);
+                    let final_path = attachments_dir.join(final_name);
                     if final_path.is_file() {
                         return Ok(json!({
                             "uploadId": upload_id,
@@ -4108,6 +4159,16 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
         }
     }
 
+    let (active_count, active_bytes) = staged_upload_usage(&staging, &upload_id);
+    if active_count >= MAX_STAGED_UPLOADS_PER_SESSION
+        || active_bytes.saturating_add(params.total_bytes) > MAX_STAGED_BYTES_PER_SESSION
+    {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "conflict",
+            "too many pending uploads in this session; wait for existing uploads to finish or cancel them",
+        ))));
+    }
+
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -4120,6 +4181,7 @@ fn attachments_upload_init(connection: &MobileConnection, params: AttachmentUplo
         total_bytes: params.total_bytes,
         created_at_epoch_secs: now_secs,
         finalized_filename: None,
+        attached: false,
     };
     let _ = std::fs::remove_file(&part_path);
     std::fs::File::create(&part_path)?;
@@ -4281,6 +4343,10 @@ fn attachments_upload_cancel(connection: &MobileConnection, params: AttachmentUp
     let part_path = staging.join(format!("{}.part", params.upload_id));
     if let Ok(bytes) = std::fs::read(&meta_path) {
         if let Ok(meta) = serde_json::from_slice::<ResumableUploadMeta>(&bytes) {
+            // Never delete an attachment that was already claimed/sent to a session.
+            if meta.attached {
+                return Ok(json!({ "cancelled": false }));
+            }
             if let Some(final_name) = meta.finalized_filename {
                 let _ = std::fs::remove_file(attachments_dir.join(final_name));
             }
@@ -4294,6 +4360,7 @@ fn attachments_upload_cancel(connection: &MobileConnection, params: AttachmentUp
 fn prepare_uploaded_attachments(
     session_id: &str,
     uploaded: Vec<UploadedAttachmentRef>,
+    mut inline_image_bytes_used: usize,
 ) -> Result<(Vec<crate::session::ImageInput>, Vec<String>)> {
     if uploaded.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -4311,7 +4378,7 @@ fn prepare_uploaded_attachments(
             continue;
         }
         let meta_path = staging.join(format!("{}.json", item.upload_id));
-        let meta: ResumableUploadMeta = std::fs::read(&meta_path)
+        let mut meta: ResumableUploadMeta = std::fs::read(&meta_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(|| anyhow!("uploaded attachment not found; please upload again"))?;
@@ -4320,18 +4387,58 @@ fn prepare_uploaded_attachments(
         }
         let final_name = meta
             .finalized_filename
+            .clone()
             .ok_or_else(|| anyhow!("uploaded attachment is not finished yet"))?;
         let final_path = attachments_dir.join(&final_name);
         if !final_path.is_file() {
             bail!("uploaded attachment file is missing");
         }
-        let media_type = item.media_type.unwrap_or(meta.media_type);
-        let name = item.name.or(Some(meta.name));
+        // Validate any client-supplied override fields against the exact same rules
+        // enforced in `attachments.uploadInit` so unvalidated metadata never reaches the runtime.
+        let media_type = match item.media_type.as_deref().map(str::trim) {
+            Some(mt) => {
+                if mt.is_empty()
+                    || mt.len() > 127
+                    || !mt.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+                {
+                    bail!("invalid attachment type");
+                }
+                mt.to_string()
+            }
+            None => meta.media_type.clone(),
+        };
+        let name = match item.name.as_deref() {
+            Some(raw_name) => {
+                if raw_name.len() > 255 {
+                    bail!("attachment name is too long");
+                }
+                if crate::attachments::is_reserved(raw_name) {
+                    bail!("this file name is reserved by TerminalX");
+                }
+                Some(safe_attachment_name(Some(raw_name)))
+            }
+            None => Some(meta.name.clone()),
+        };
+
+        // Claim this finalized upload so delayed/retried `attachments.uploadCancel`
+        // calls can no longer delete the live session attachment file.
+        if !meta.attached {
+            meta.attached = true;
+            let _ = std::fs::write(&meta_path, serde_json::to_vec(&meta)?);
+        }
+
         let size = std::fs::metadata(&final_path)?.len();
+        let size_usize = usize::try_from(size).ok();
+        let fits_combined_inline = size_usize.is_some_and(|s| {
+            inline_image_bytes_used
+                .checked_add(s)
+                .is_some_and(|next| next <= ATTACHMENT_BYTES_LIMIT)
+        });
         if matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
-            && size <= ATTACHMENT_BYTES_LIMIT as u64
+            && fits_combined_inline
         {
             let bytes = std::fs::read(&final_path)?;
+            inline_image_bytes_used = inline_image_bytes_used.saturating_add(bytes.len());
             images.push(crate::session::ImageInput {
                 media_type,
                 data: general_purpose::STANDARD.encode(bytes),
@@ -4344,12 +4451,14 @@ fn prepare_uploaded_attachments(
     Ok((images, paths))
 }
 
-fn prepare_attachments(session_id: &str, attachments: Vec<RemoteAttachmentInput>) -> Result<(Vec<crate::session::ImageInput>, Vec<String>)> {
+fn prepare_attachments(session_id: &str, attachments: Vec<RemoteAttachmentInput>) -> Result<(Vec<crate::session::ImageInput>, Vec<String>, usize)> {
     let decoded = validate_attachment_payloads(&attachments)?;
     let mut images = Vec::new();
     let mut paths = Vec::new();
+    let mut inline_image_bytes = 0usize;
     for (attachment, bytes) in attachments.into_iter().zip(decoded) {
         if matches!(attachment.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+            inline_image_bytes = inline_image_bytes.saturating_add(bytes.len());
             images.push(crate::session::ImageInput { media_type: attachment.media_type, data: attachment.data, name: attachment.name });
             continue;
         }
@@ -4358,7 +4467,7 @@ fn prepare_attachments(session_id: &str, attachments: Vec<RemoteAttachmentInput>
         std::fs::write(&path, bytes)?;
         paths.push(path.to_string_lossy().into_owned());
     }
-    Ok((images, paths))
+    Ok((images, paths, inline_image_bytes))
 }
 
 fn validate_attachment_payloads(attachments: &[RemoteAttachmentInput]) -> Result<Vec<Vec<u8>>> {
@@ -5659,10 +5768,50 @@ fn run_command_with_timeout(
     }
 }
 
+/// Verify real container magic bytes before invoking any external thumbnailer so
+/// playlists (e.g. `ffconcat`, HLS) or text/image payloads masquerading as `.mp4`
+/// can never trigger content-sniffed demuxers or arbitrary file reads.
+fn has_valid_video_container_magic(canonical: &Path, mime: &str) -> bool {
+    use std::io::Read as _;
+    let Ok(mut f) = std::fs::File::open(canonical) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    let Ok(n) = f.read(&mut header) else {
+        return false;
+    };
+    if n < 8 {
+        return false;
+    }
+    match mime {
+        "video/mp4" | "video/quicktime" => {
+            // ISO BMFF / QuickTime top-level box type at bytes 4..8.
+            matches!(
+                &header[4..8],
+                b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip" | b"pnot"
+            )
+        }
+        "video/webm" => {
+            // EBML / Matroska / WebM magic bytes.
+            header[0..4] == [0x1A, 0x45, 0xDF, 0xA3]
+        }
+        _ => false,
+    }
+}
+
 /// Extract or load a cached lightweight JPEG/PNG poster thumbnail (<= 320px) for a video
 /// file on the host so mobile list/chat rows never download full 50–200 MB MP4 files just
 /// to display a thumbnail.
-fn extract_or_cached_video_thumbnail(canonical: &Path, total_size: u64) -> Option<(String, Vec<u8>)> {
+fn extract_or_cached_video_thumbnail(canonical: &Path, mime: &str, total_size: u64) -> Option<(String, Vec<u8>)> {
+    if !has_valid_video_container_magic(canonical, mime) {
+        return None;
+    }
+    let ffmpeg_demuxer = match mime {
+        "video/mp4" | "video/quicktime" => "mov",
+        "video/webm" => "matroska",
+        _ => return None,
+    };
+
     let mtime_secs = std::fs::metadata(canonical)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -5691,15 +5840,29 @@ fn extract_or_cached_video_thumbnail(canonical: &Path, total_size: u64) -> Optio
     }
 
     let thumb_timeout = std::time::Duration::from_secs(5);
-    // 1. Try `ffmpeg` first (cross-platform, fast seek to 0.5s with fallback to 0s).
+    // 1. Try `ffmpeg` with explicit demuxer (`-f mov` / `-f matroska`) and
+    // `-protocol_whitelist file` so FFmpeg never sniffs ffconcat/tty/network playlists.
     let tmp_jpg = cache_dir.join(format!("{key}.{}.tmp.jpg", Uuid::now_v7()));
     let mut ffmpeg_missing = false;
     for seek in ["0.5", "0"] {
         let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", seek, "-i"])
-            .arg(canonical)
-            .args(["-frames:v", "1", "-vf", "scale='min(320,iw)':-2", "-q:v", "6"])
-            .arg(&tmp_jpg);
+        cmd.args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            ffmpeg_demuxer,
+            "-ss",
+            seek,
+            "-i",
+        ])
+        .arg(canonical)
+        .args(["-frames:v", "1", "-vf", "scale='min(320,iw)':-2", "-q:v", "6"])
+        .arg(&tmp_jpg);
         match run_command_with_timeout(&mut cmd, thumb_timeout) {
             Ok(true) => {
                 if let Ok(bytes) = std::fs::read(&tmp_jpg) {
@@ -5950,7 +6113,7 @@ fn read_session_media_preview_chunk_inner(
     // (or `thumbnailUnavailable: true`) so mobile NEVER downloads full 50-200 MB videos
     // just to render a list or chat thumbnail.
     if thumbnail && mime.starts_with("video/") {
-        if let Some((thumb_mime, thumb_bytes)) = extract_or_cached_video_thumbnail(&canonical, total_size) {
+        if let Some((thumb_mime, thumb_bytes)) = extract_or_cached_video_thumbnail(&canonical, &mime, total_size) {
             let data = general_purpose::STANDARD.encode(&thumb_bytes);
             let reply = json!({
                 "path": trimmed,
@@ -11587,6 +11750,28 @@ mod tests {
         assert!(thumb["data"].as_str().unwrap().len() <= 350_000, "thumbnail payload must remain small");
         // Token resolution must now be cached on the connection for subsequent chunks.
         assert!(conn.cached_chat_media_token(session_id, token).is_some());
+
+        // Security: a fake `.mp4` containing an `ffconcat` playlist pointing to a secret file
+        // must be rejected by container magic validation and strict demuxer flags, never rendered.
+        let secret_outside = workspace.path().join("host-secret.txt");
+        std::fs::write(&secret_outside, b"TOP_SECRET_HOST_TOKEN_12345").unwrap();
+        let ffconcat_mp4 = repo.join("demos/evil-playlist.mp4");
+        std::fs::write(
+            &ffconcat_mp4,
+            format!("ffconcat version 1.0\nfile '{}'\n", secret_outside.display()),
+        )
+        .unwrap();
+        let evil_thumb = dispatch_req(
+            &host,
+            &conn,
+            &viewer,
+            "session.mediaPreview",
+            json!({ "sessionId": session_id, "path": "demos/evil-playlist.mp4", "thumbnail": true }),
+        )
+        .unwrap();
+        assert_eq!(evil_thumb["thumbnail"], true);
+        assert_eq!(evil_thumb["thumbnailUnavailable"], true);
+        assert_eq!(evil_thumb["data"], "");
     }
 
     #[test]
@@ -11621,6 +11806,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(forbidden.to_string().contains("read-only"), "got: {forbidden}");
+
+        // Zero-byte uploads must be rejected cleanly.
+        let empty_err = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadInit",
+            json!({
+                "sessionId": session_id,
+                "name": "empty.mp4",
+                "mediaType": "video/mp4",
+                "totalBytes": 0,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(super::super::error_response("1", &empty_err)["error"]["code"], "invalid_params");
 
         // Build a 6 MiB video payload (strictly larger than the old 5 MiB limit).
         let total_len: usize = 6 * 1024 * 1024 + 123;
@@ -11685,6 +11886,37 @@ mod tests {
         .unwrap();
         assert_eq!(dup["receivedBytes"], midpoint as u64);
 
+        // Offset mismatch error must preserve `data.receivedBytes` through `phone::error_response`
+        // so the mobile uploader can rewind and resume over a real socket.
+        let mismatch_err = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadChunk",
+            json!({
+                "sessionId": session_id,
+                "uploadId": upload_id,
+                "offset": midpoint + 4096,
+                "data": general_purpose::STANDARD.encode(b"ahead"),
+            }),
+        )
+        .unwrap_err();
+        let mismatch_wire = super::super::error_response("req-offset", &mismatch_err);
+        assert_eq!(mismatch_wire["error"]["code"], "invalid_params");
+        assert_eq!(mismatch_wire["error"]["data"]["receivedBytes"], midpoint as u64);
+
+        // Incomplete finish must also preserve `data.receivedBytes` through `phone::error_response`.
+        let incomplete_err = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadFinish",
+            json!({ "sessionId": session_id, "uploadId": upload_id }),
+        )
+        .unwrap_err();
+        let incomplete_wire = super::super::error_response("req-fin", &incomplete_err);
+        assert_eq!(incomplete_wire["error"]["data"]["receivedBytes"], midpoint as u64);
+
         // Resume after disconnect: `uploadInit` returns exact `receivedBytes`.
         let resumed = dispatch_req(
             &host,
@@ -11746,6 +11978,32 @@ mod tests {
         .unwrap();
         assert_eq!(finished_again["sizeBytes"], total_len as u64);
 
+        // Invalid override metadata in UploadedAttachmentRef must be rejected.
+        assert!(
+            prepare_uploaded_attachments(
+                session_id,
+                vec![UploadedAttachmentRef {
+                    upload_id: upload_id.into(),
+                    name: Some("terminalx.json".into()),
+                    media_type: Some("video/mp4".into()),
+                }],
+                0,
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_uploaded_attachments(
+                session_id,
+                vec![UploadedAttachmentRef {
+                    upload_id: upload_id.into(),
+                    name: Some("ok.mp4".into()),
+                    media_type: Some("bad\n\r/type".into()),
+                }],
+                0,
+            )
+            .is_err()
+        );
+
         // Verify `prepare_uploaded_attachments` resolves the 6 MiB video to an attachment path
         // whose exact bytes match `payload`.
         let (images, paths) = prepare_uploaded_attachments(
@@ -11755,11 +12013,77 @@ mod tests {
                 name: Some("screen-recording.mp4".into()),
                 media_type: Some("video/mp4".into()),
             }],
+            0,
         )
         .unwrap();
         assert!(images.is_empty());
         assert_eq!(paths.len(), 1);
         assert_eq!(std::fs::read(&paths[0]).unwrap(), payload);
+
+        // Security: once attached to a session send, `attachments.uploadCancel` must NOT delete
+        // the live finalized attachment file from disk.
+        let post_attach_cancel = dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadCancel",
+            json!({ "sessionId": session_id, "uploadId": upload_id }),
+        )
+        .unwrap();
+        assert_eq!(post_attach_cancel["cancelled"], false);
+        assert!(Path::new(&paths[0]).is_file(), "attached file must remain intact on disk");
+
+        // Combined inline image budget: if `inline_image_bytes_used` is already near 5 MiB,
+        // an additional uploaded image must spill to `@path` instead of exceeding 5 MiB inline.
+        let img_id = "upload-img-budget-0003";
+        let img_bytes = vec![0x89u8; 4096];
+        dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadInit",
+            json!({
+                "sessionId": session_id,
+                "uploadId": img_id,
+                "name": "shot.png",
+                "mediaType": "image/png",
+                "totalBytes": img_bytes.len(),
+            }),
+        )
+        .unwrap();
+        dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadChunk",
+            json!({
+                "sessionId": session_id,
+                "uploadId": img_id,
+                "offset": 0,
+                "data": general_purpose::STANDARD.encode(&img_bytes),
+            }),
+        )
+        .unwrap();
+        dispatch_req(
+            &host,
+            &conn,
+            &driver,
+            "attachments.uploadFinish",
+            json!({ "sessionId": session_id, "uploadId": img_id }),
+        )
+        .unwrap();
+        let (spilled_images, spilled_paths) = prepare_uploaded_attachments(
+            session_id,
+            vec![UploadedAttachmentRef {
+                upload_id: img_id.into(),
+                name: None,
+                media_type: None,
+            }],
+            ATTACHMENT_BYTES_LIMIT - 100,
+        )
+        .unwrap();
+        assert!(spilled_images.is_empty(), "image pushing combined inline bytes past 5 MiB must spill to path");
+        assert_eq!(spilled_paths.len(), 1);
 
         // Verify cancel removes staging files cleanly.
         let cancel_id = "upload-cancel-0002";

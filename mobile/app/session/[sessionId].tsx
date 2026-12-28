@@ -1132,7 +1132,10 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const history = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
   const queue = useMessageQueue(sessionId, tabId, events, connected && features?.messageQueue === 1, epoch);
   const resendQueued = useCallback(
-    (entry: PendingQueuedSend) => app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
+    (entry: PendingQueuedSend) =>
+      entry.uploadedRefs?.length
+        ? app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, features?.autoPr === 1, entry.uploadedRefs)
+        : app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
     [app.api, features?.autoPr, tabId],
   );
   const { pendingSends, recordQueued } = usePendingSends({
@@ -1969,7 +1972,13 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           : await app.api.sendSession(tabId, text, inputs, sendId.id, ...(offersAutoPr ? [true] : []));
         if (!sent.sent) return showError(sent.message);
         if (sent.queued) {
-          await onQueuedSend({ id: sendId.id, text, inputs, createdAt: Date.now() });
+          await onQueuedSend({
+            id: sendId.id,
+            text,
+            inputs,
+            ...(uploadedRefs.length ? { uploadedRefs } : {}),
+            createdAt: Date.now(),
+          });
         }
       } else {
         const posted = await app.api.postNote(sessionId, text, sendId.id);

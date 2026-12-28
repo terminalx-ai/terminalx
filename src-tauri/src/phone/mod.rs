@@ -804,10 +804,17 @@ pub(crate) fn static_rpc_response(request: &serde_json::Value, scope: DeviceScop
 /// A request's error reply.
 pub(crate) fn error_response(id: &str, error: &anyhow::Error) -> serde_json::Value {
     if let Some(rpc) = error.downcast_ref::<rpc::PhoneRpcError>() {
+        let mut err_obj = serde_json::json!({
+            "code": rpc.0.code,
+            "message": rpc.0.message,
+        });
+        if let Some(data) = &rpc.0.data {
+            err_obj["data"] = data.clone();
+        }
         return serde_json::json!({
             "id": id,
             "ok": false,
-            "error": { "code": rpc.0.code, "message": rpc.0.message },
+            "error": err_obj,
             "_meta": { "runtimeId": "desktop" }
         });
     }

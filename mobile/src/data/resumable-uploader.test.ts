@@ -229,4 +229,66 @@ describe("runResumableUpload", () => {
     expect(finalItem.status).toBe("completed");
     expect(Buffer.compare(store.get("up-disconnect-0002")!.buf, Buffer.from(payload))).toBe(0);
   });
+
+  it("fails cleanly instead of spinning forever when readBase64 returns an empty chunk before EOF", async () => {
+    const { api } = makeFakeHost(256 * 1024);
+    const { item, source } = makeItem(512 * 1024, "up-empty-read-0003");
+
+    const finalItem = await runResumableUpload({
+      api,
+      sessionId: "sess-1",
+      item,
+      source,
+      isConnected: () => true,
+      isPaused: () => false,
+      isCancelled: () => false,
+      onUpdate: () => undefined,
+      openReader: async () => ({
+        totalBytes: 512 * 1024,
+        async readBase64() {
+          return "";
+        },
+        close() {},
+      }),
+      sleep: async () => undefined,
+    });
+
+    expect(finalItem.status).toBe("failed");
+    expect(finalItem.error).toContain("Could not read");
+    expect(api.attachmentUploadChunk).not.toHaveBeenCalled();
+  });
+
+  it("rewinds and resumes when the host returns receivedBytes in HostRefusal.data", async () => {
+    const size = 512 * 1024;
+    const payload = new Uint8Array(size).fill(0x33);
+    const { api, store } = makeFakeHost(256 * 1024);
+    const { item, source } = makeItem(size, "up-rewind-0004");
+
+    // Simulate host refusing chunk 1 with an offset mismatch carrying authoritative `receivedBytes: 0`.
+    let injectedMismatch = false;
+    const origChunk = api.attachmentUploadChunk;
+    api.attachmentUploadChunk = vi.fn(async (params) => {
+      if (!injectedMismatch && params.offset === 0) {
+        injectedMismatch = true;
+        throw new HostRefusal("upload offset ahead of received bytes", "invalid_params", { receivedBytes: 0 });
+      }
+      return origChunk(params);
+    });
+
+    const finalItem = await runResumableUpload({
+      api,
+      sessionId: "sess-1",
+      item,
+      source,
+      isConnected: () => true,
+      isPaused: () => false,
+      isCancelled: () => false,
+      onUpdate: () => undefined,
+      openReader: async () => makeInMemoryReader(payload),
+      sleep: async () => undefined,
+    });
+
+    expect(finalItem.status).toBe("completed");
+    expect(store.get("up-rewind-0004")!.finalized).toBe(true);
+  });
 });

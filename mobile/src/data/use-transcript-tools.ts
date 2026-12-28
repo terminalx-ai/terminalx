@@ -1089,6 +1089,7 @@ export function useMediaPreviewLoader(
   const thumbInFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
   const thumbLimiterRef = useRef(createConcurrencyLimiter(MAX_CONCURRENT_THUMBNAIL_LOADS));
   const lastSessionIdRef = useRef<string | null>(sessionId);
+  const lastNonNullApiRef = useRef<HostApi | null | undefined>(api);
 
   const releaseAllEntries = useCallback(() => {
     const existing = entriesRef.current;
@@ -1106,31 +1107,40 @@ export function useMediaPreviewLoader(
     thumbLimiterRef.current.clearPending();
   }, []);
 
-  // Only wipe cached media files when switching sessions (not on a transient
-  // disconnect/reconnect of the same session, which previously triggered a storm
-  // of re-downloads on every reconnect).
+  // Wipe cached media files when switching sessions OR switching directly between
+  // two different HostApi instances (another computer), while preserving loaded
+  // disk cache URIs across transient disconnects/reconnects to the same host.
   useEffect(() => {
-    if (lastSessionIdRef.current !== sessionId) {
+    const sessionChanged = lastSessionIdRef.current !== sessionId;
+    const hostChanged = Boolean(
+      api && lastNonNullApiRef.current && lastNonNullApiRef.current !== api,
+    );
+    if (sessionChanged || hostChanged) {
       lastSessionIdRef.current = sessionId;
+      lastNonNullApiRef.current = api ?? null;
       abortAllInFlight();
       releaseAllEntries();
       entriesRef.current = new Map();
       setEntries(new Map());
       thumbnailsRef.current = new Map();
       setThumbnails(new Map());
+      return;
     }
-  }, [sessionId, abortAllInFlight, releaseAllEntries]);
+    if (api) {
+      lastNonNullApiRef.current = api;
+    }
+  }, [api, sessionId, abortAllInFlight, releaseAllEntries]);
 
-  // On disconnect (`api` becomes null), abort in-flight calls cleanly without evicting
-  // already-loaded local cache files.
+  // On disconnect (`!api`), abort in-flight calls and evict transient `loading`/`error`
+  // entries (never evicting already-loaded local cache files). On reconnect (`api && supported`),
+  // also clear any transient `error` entries so previews/thumbnails recover cleanly.
   useEffect(() => {
-    if (!api) {
-      abortAllInFlight();
+    const pruneTransient = (dropErrors: boolean) => {
       setEntries((prev) => {
         let changed = false;
         const next = new Map(prev);
         for (const [k, v] of next) {
-          if (v.status === "loading") {
+          if (v.status === "loading" || (dropErrors && v.status === "error")) {
             next.delete(k);
             changed = true;
           }
@@ -1142,7 +1152,7 @@ export function useMediaPreviewLoader(
         let changed = false;
         const next = new Map(prev);
         for (const [k, v] of next) {
-          if (v.status === "loading") {
+          if (v.status === "loading" || (dropErrors && v.status === "error")) {
             next.delete(k);
             changed = true;
           }
@@ -1150,8 +1160,14 @@ export function useMediaPreviewLoader(
         if (changed) thumbnailsRef.current = next;
         return changed ? next : prev;
       });
+    };
+    if (!api) {
+      abortAllInFlight();
+      pruneTransient(true);
+    } else if (supported) {
+      pruneTransient(true);
     }
-  }, [api, abortAllInFlight]);
+  }, [api, supported, abortAllInFlight]);
 
   useEffect(() => () => {
     abortAllInFlight();
@@ -1230,9 +1246,8 @@ export function useMediaPreviewLoader(
         return forbidden;
       }
       if (!api || !supported || !sessionId || typeof api.mediaPreviewThumbnail !== "function") {
-        const unavailable: MediaPreviewEntry = { status: "error", message: "Video thumbnails unavailable." };
-        setThumbEntry(path, unavailable);
-        return unavailable;
+        // Do not poison the cache with a transient unavailable error while disconnected.
+        return { status: "error", message: "Video thumbnails unavailable." };
       }
 
       const cached = thumbnailsRef.current.get(path);
@@ -1296,9 +1311,8 @@ export function useMediaPreviewLoader(
         return forbidden;
       }
       if (!api || !supported || !sessionId) {
-        const unavailable: MediaPreviewEntry = { status: "error", message: TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE };
-        setEntry(path, unavailable);
-        return unavailable;
+        // Do not permanently cache an error while disconnected or before capabilities settle.
+        return { status: "error", message: TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE };
       }
 
       const cached = entriesRef.current.get(path);

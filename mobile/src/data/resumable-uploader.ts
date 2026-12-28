@@ -130,9 +130,10 @@ export async function openUploadChunkReader(source: ResumableUploadSource): Prom
   }
 
   const fsMod = (await import("expo-file-system")) as {
+    FileMode?: { ReadOnly?: unknown };
     File?: new (uri: string) => {
       size?: number;
-      open?: () => {
+      open?: (mode?: unknown) => {
         size?: number | null;
         offset?: number | null;
         readBytes?: (length: number) => Uint8Array | Promise<Uint8Array>;
@@ -145,30 +146,37 @@ export async function openUploadChunkReader(source: ResumableUploadSource): Prom
   if (fsMod.File) {
     const file = new fsMod.File(source.uri);
     if (typeof file.open === "function") {
-      const handle = file.open();
-      if (handle && typeof handle.readBytes === "function") {
-        const knownSize =
-          (typeof handle.size === "number" && handle.size > 0 ? handle.size : 0) ||
-          (typeof file.size === "number" && file.size > 0 ? file.size : 0) ||
-          source.size;
-        let closed = false;
-        return {
-          totalBytes: knownSize,
-          async readBase64(offset: number, length: number) {
-            if ("offset" in handle) {
-              handle.offset = offset;
-            }
-            const chunk = await handle.readBytes!(length);
-            return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("base64");
-          },
-          close() {
-            if (closed) return;
-            closed = true;
-            try { handle.close?.(); } catch { /* ignore */ }
-          },
-        };
+      try {
+        // Open read-only so iOS Photos / iCloud / read-only picked files succeed.
+        const handle = fsMod.FileMode?.ReadOnly !== undefined
+          ? file.open(fsMod.FileMode.ReadOnly)
+          : file.open();
+        if (handle && typeof handle.readBytes === "function") {
+          const knownSize =
+            (typeof handle.size === "number" && handle.size > 0 ? handle.size : 0) ||
+            (typeof file.size === "number" && file.size > 0 ? file.size : 0) ||
+            source.size;
+          let closed = false;
+          return {
+            totalBytes: knownSize,
+            async readBase64(offset: number, length: number) {
+              if ("offset" in handle) {
+                handle.offset = offset;
+              }
+              const chunk = await handle.readBytes!(length);
+              return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("base64");
+            },
+            close() {
+              if (closed) return;
+              closed = true;
+              try { handle.close?.(); } catch { /* ignore */ }
+            },
+          };
+        }
+        try { handle?.close?.(); } catch { /* ignore */ }
+      } catch {
+        // Fall through to `file.base64()` when `file.open` rejects (e.g. restricted URI).
       }
-      try { handle?.close?.(); } catch { /* ignore */ }
     }
     if (typeof file.base64 === "function") {
       const b64 = (await file.base64()).replace(/\s+/g, "");
@@ -338,6 +346,10 @@ export async function runResumableUpload(options: RunResumableUploadOptions): Pr
 
         const len = Math.min(chunkBytes, totalBytes - offset);
         const data = await reader.readBase64(offset, len);
+        if (!data) {
+          emit({ status: "failed", error: `Could not read ${current.name} past ${offset} bytes.` });
+          return current;
+        }
 
         try {
           const ack = await api.attachmentUploadChunk({
@@ -482,6 +494,7 @@ export function useResumableUploader(options: {
   const pausedIdsRef = useRef<Set<string>>(new Set());
   const cancelledIdsRef = useRef<Set<string>>(new Set());
   const activeRunsRef = useRef<Map<string, Promise<ResumableUploadItem>>>(new Map());
+  const unmountedRef = useRef(false);
 
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -492,7 +505,29 @@ export function useResumableUploader(options: {
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
 
+  // Halt any active uploads and clean up incomplete host staging on unmount so
+  // switching tabs or leaving the session never leaks detached upload streams.
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      const currentApi = apiRef.current;
+      const currentSessionId = sessionIdRef.current;
+      for (const it of itemsRef.current) {
+        cancelledIdsRef.current.add(it.id);
+        if (it.status !== "completed" && currentApi && currentSessionId) {
+          void currentApi
+            .attachmentUploadCancel({ sessionId: currentSessionId, uploadId: it.uploadId })
+            .catch(() => undefined);
+        }
+      }
+      sourcesRef.current.clear();
+      pausedIdsRef.current.clear();
+    };
+  }, []);
+
   const updateItem = useCallback((id: string, patch: Partial<ResumableUploadItem>) => {
+    if (unmountedRef.current) return;
     setItems((prev) => {
       let changed = false;
       const next = prev.map((it) => {
@@ -525,9 +560,9 @@ export function useResumableUploader(options: {
         sessionId: currentSessionId,
         item,
         source,
-        isConnected: () => connectedRef.current,
-        isPaused: () => pausedIdsRef.current.has(id),
-        isCancelled: () => cancelledIdsRef.current.has(id),
+        isConnected: () => !unmountedRef.current && connectedRef.current,
+        isPaused: () => unmountedRef.current || pausedIdsRef.current.has(id),
+        isCancelled: () => unmountedRef.current || cancelledIdsRef.current.has(id),
         onUpdate: (patch) => updateItem(id, patch),
       }).finally(() => {
         activeRunsRef.current.delete(id);

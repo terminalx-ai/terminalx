@@ -1718,8 +1718,8 @@ function ArtifactsBrowserScreen() {
           data={listRows}
           keyExtractor={(row) => row.rowKey}
           renderItem={renderRow}
-          ListHeaderComponent={renderListHeader}
-          ListFooterComponent={renderListFooter}
+          ListHeaderComponent={renderListHeader()}
+          ListFooterComponent={renderListFooter()}
           initialNumToRender={12}
           maxToRenderPerBatch={8}
           windowSize={5}
