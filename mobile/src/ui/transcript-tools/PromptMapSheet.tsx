@@ -35,7 +35,7 @@ export function PromptMapSheet({
   }
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close prompt map" style={styles.backdrop} onPress={onClose} />
       <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
         <View style={[styles.grabber, { backgroundColor: palette.border }]} />

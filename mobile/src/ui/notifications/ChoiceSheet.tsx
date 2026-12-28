@@ -27,7 +27,7 @@ export function ChoiceSheet<T extends string>({ visible, title, detail, choices,
 }) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={onClose} />
     <View style={[styles.sheet, { backgroundColor: palette.card, borderColor: palette.border, paddingBottom: insets.bottom + 16 }]}>
       <View style={[styles.grabber, { backgroundColor: palette.selected }]} />

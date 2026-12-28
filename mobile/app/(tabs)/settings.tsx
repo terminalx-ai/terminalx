@@ -327,7 +327,7 @@ const styles = StyleSheet.create({
   // A row that opens a page (22.07's Notifications): its mark, then its name in plain 16 pt.
   rowName: { fontSize: 16 },
   linkLabel: { fontSize: 16 },
-  themeLabel: { fontSize: 14 },
+  themeLabel: { fontSize: 14, flexShrink: 1 },
   value: { fontSize: 14 },
   detail: { fontSize: 13, lineHeight: 18 },
   flex: { flex: 1 },

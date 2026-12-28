@@ -164,7 +164,7 @@ export function TransferWorkspaceSheet({
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <Pressable
           testID="transfer-sheet-backdrop"

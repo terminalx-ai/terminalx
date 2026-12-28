@@ -87,7 +87,7 @@ export function ResetChatDialog({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close reset chat dialog" style={styles.backdrop} onPress={onClose} />
       <View
         testID="reset-chat-dialog"

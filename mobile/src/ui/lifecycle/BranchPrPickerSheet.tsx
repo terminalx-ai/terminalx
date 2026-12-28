@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, GitBranch, GitCommitVertical, GitPullRequest, Search, X } from "lucide-react-native";
 import type { ProjectBranchOption, ProjectOpenPrOption } from "@mobile/data/host-api";
 import type { StartTarget } from "@mobile/data/new-session";
+import { keyboardAvoidingBehavior } from "../keyboard";
 import { useTheme } from "../theme";
 import { paletteTint } from "./tint";
 
@@ -112,8 +113,8 @@ export function BranchPrPickerSheet({
         : "Filter open PRs or enter #number…";
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.overlay}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.overlay}>
         <Pressable
           testID="branch-pr-picker-backdrop"
           accessibilityRole="button"
@@ -421,7 +422,7 @@ export function BranchPrPickerSheet({
             ) : null}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

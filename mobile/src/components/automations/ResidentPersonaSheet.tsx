@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { Bot, Lock, X } from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
   ResidentPersonaView,
   ResidentsMutationResult,
@@ -40,6 +41,7 @@ export function ResidentPersonaSheet({
   onSave,
 }: ResidentPersonaSheetProps) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [model, setModel] = useState("");
@@ -120,6 +122,7 @@ export function ResidentPersonaSheet({
     <Modal
       visible={Boolean(resident)}
       transparent
+      statusBarTranslucent
       animationType="slide"
       onRequestClose={onClose}
     >
@@ -127,6 +130,12 @@ export function ResidentPersonaSheet({
         behavior={keyboardAvoidingBehavior()}
         style={styles.backdrop}
       >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close edit resident persona sheet"
+          onPress={onClose}
+          style={StyleSheet.absoluteFill}
+        />
         <View
           testID="resident-edit-sheet"
           style={[
@@ -329,7 +338,7 @@ export function ResidentPersonaSheet({
             ) : null}
           </ScrollView>
 
-          <View style={[styles.footer, { borderTopColor: palette.border }]}>
+          <View style={[styles.footer, { borderTopColor: palette.border, paddingBottom: Math.max(insets.bottom, 16) }]}>
             <Button
               label="Cancel"
               kind="secondary"

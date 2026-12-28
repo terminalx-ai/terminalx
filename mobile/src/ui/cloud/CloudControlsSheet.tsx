@@ -162,7 +162,7 @@ export function CloudControlsSheet({
   const agentLabel = agent?.name ?? (currentAgentId ? currentAgentId.charAt(0).toUpperCase() + currentAgentId.slice(1) : "Agent");
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable
         testID="cloud-controls-backdrop"
         accessibilityRole="button"

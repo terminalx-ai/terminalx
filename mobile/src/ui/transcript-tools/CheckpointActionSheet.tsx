@@ -134,7 +134,7 @@ export function CheckpointActionSheet({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close checkpoint actions" style={styles.backdrop} onPress={onClose} />
       <View
         testID="checkpoint-action-sheet"

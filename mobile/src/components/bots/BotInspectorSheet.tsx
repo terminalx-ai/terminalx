@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Clock, Plus, X } from "lucide-react-native";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { ago, dutyOutcome, dutyWhen, type BotDuty, type BotHome, type BotItem } from "@mobile/data/bots";
 import type { BotSuggestion } from "@mobile/data/host-api";
 import {
@@ -116,8 +117,8 @@ export function BotInspectorSheet({
     });
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.fill}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.fill}>
         <Pressable
           testID="bot-inspector-backdrop"
           accessibilityRole="button"
@@ -549,7 +550,7 @@ export function BotInspectorSheet({
             )}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

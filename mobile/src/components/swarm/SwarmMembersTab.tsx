@@ -457,7 +457,7 @@ export function SwarmMembersTab({
       {/* Switch Model Bottom Sheet */}
       <Modal
         visible={switchTarget !== null}
-        transparent
+        transparent statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setSwitchTarget(null)}
       >
@@ -570,6 +570,7 @@ export function SwarmMembersTab({
       <Modal
         visible={addSheetOpen}
         transparent
+        statusBarTranslucent
         animationType="slide"
         onRequestClose={onCloseAddSheet}
       >
@@ -578,12 +579,12 @@ export function SwarmMembersTab({
           style={styles.backdrop}
           onPress={onCloseAddSheet}
         />
-        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
+        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={{ maxHeight: "90%" }}>
           <View
             testID="swarm-add-worker-sheet"
             style={[
               styles.sheet,
-              { backgroundColor: palette.card, paddingBottom: Math.max(insets.bottom, 16) + 8 },
+              { maxHeight: "88%", backgroundColor: palette.card, paddingBottom: Math.max(insets.bottom, 16) + 8 },
             ]}
           >
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
@@ -598,6 +599,8 @@ export function SwarmMembersTab({
                 <X size={15} color={palette.muted} strokeWidth={2.2} />
               </Pressable>
             </View>
+
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 12 }}>
 
             <View style={styles.fieldGroup}>
               <Text style={[styles.fieldLabel, { color: palette.muted }]}>ROSTER HANDLE</Text>
@@ -708,6 +711,7 @@ export function SwarmMembersTab({
               disabled={!newName.trim() || !newBrief.trim() || mutating}
               onPress={() => { void handleConfirmAddWorker(); }}
             />
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -715,7 +719,7 @@ export function SwarmMembersTab({
       {/* Kill Worker Confirmation Dialog */}
       <Modal
         visible={killTarget !== null}
-        transparent
+        transparent statusBarTranslucent
         animationType="fade"
         onRequestClose={() => setKillTarget(null)}
       >

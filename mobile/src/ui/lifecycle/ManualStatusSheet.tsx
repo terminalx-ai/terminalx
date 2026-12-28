@@ -84,7 +84,7 @@ export function ManualStatusSheet({
   if (!visible) return null;
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <Pressable
           testID="manual-status-backdrop"

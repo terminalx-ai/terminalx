@@ -183,7 +183,7 @@ export function NewChatSheet({ visible, sessionId, tabId, onClose, onStarted }: 
     }
   };
 
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+  return <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={close}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={close} />
     <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
       <View style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
