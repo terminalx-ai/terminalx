@@ -3,7 +3,7 @@ import { ChevronRight, ListFilter, SlidersHorizontal, UserRound } from "@/icons"
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
-  DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+  DropdownMenuSearch, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { initials } from "@/lib/cloudPeople";
 import { cn } from "@/lib/cn";
@@ -144,9 +144,7 @@ export function OwnerItems({ filter: { people, selected, choose, saved }, title 
     <DropdownMenuLabel>{title}</DropdownMenuLabel>
     {people.length >= SEARCH_FROM && (
       <div className="tx-field mx-1 mb-1 flex h-7 items-center rounded-[8px] px-2">
-        <input {...NO_AUTOCORRECT_INPUT_PROPS} aria-label="Filter people" placeholder="Find a person" value={query} onChange={(event) => setQuery(event.target.value)}
-          // The menu's own type-ahead would take the letters; Escape still closes it.
-          onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }}
+        <DropdownMenuSearch {...NO_AUTOCORRECT_INPUT_PROPS} aria-label="Filter people" placeholder="Find a person" value={query} onChange={(event) => setQuery(event.target.value)}
           className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint" />
       </div>
     )}

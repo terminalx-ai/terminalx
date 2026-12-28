@@ -104,6 +104,29 @@ export const DropdownMenuSubContent = React.forwardRef<
 ));
 DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
 
+/** A text field participates in the menu's arrow navigation, while typing stays in the field. */
+export function DropdownMenuSearch({ onKeyDownCapture, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <Prim.Item asChild onSelect={(event) => event.preventDefault()}>
+      <input {...props} role="searchbox" data-menu-search="" onKeyDownCapture={(event) => {
+        onKeyDownCapture?.(event);
+        if (event.defaultPrevented || event.key === "Escape") return;
+        // Capture runs before the menu item interprets Space or Enter as a selection.
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing || !["ArrowDown", "ArrowUp", "Tab"].includes(event.key)) return;
+        event.preventDefault();
+        const menu = event.currentTarget.closest('[role="menu"]');
+        if (!menu) return;
+        const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [data-menu-search]'))
+          .filter((item) => !item.hasAttribute("data-disabled") && item.closest('[role="menu"]') === menu);
+        const direction = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey) ? -1 : 1;
+        const index = items.indexOf(event.currentTarget);
+        items[(index + direction + items.length) % items.length]?.focus();
+      }} />
+    </Prim.Item>
+  );
+}
+
 const itemClass =
   "relative flex cursor-default select-none items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-xs outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 

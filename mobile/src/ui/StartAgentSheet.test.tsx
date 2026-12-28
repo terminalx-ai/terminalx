@@ -11,7 +11,7 @@ import { stage } from "./testing/kit";
 vi.mock("react-native", () => import("@mobile/ui/testing/native"));
 vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/kit")).boardTheme(await actual()));
 vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit")).namedIcons());
-vi.mock("./Spinner", () => ({ Spinner: () => <i data-testid="spinner" /> }));
+vi.mock("./Spinner", async (actual) => ({ ...await actual<typeof import("./Spinner")>(), Spinner: () => <i data-testid="spinner" /> }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: vi.fn() }));
 
 const page = stage();
