@@ -29,7 +29,7 @@ pub const DISCLOSURE_VERSION: &str = "cloud-provider-connections-2026-08-13";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const STREAM_READ_POLL_TIMEOUT: Duration = Duration::from_secs(2);
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const RESPONSE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60 * 60;
@@ -552,52 +552,69 @@ enum BoundedLine {
     TooLong,
 }
 
-/// Read a single newline-delimited line into `buf` without allocating more
-/// than `max_bytes`. Oversized lines are drained up to the next newline and
-/// reported as `BoundedLine::TooLong`.
-fn read_bounded_line<R: BufRead>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-    max_bytes: usize,
-) -> std::io::Result<BoundedLine> {
-    buf.clear();
-    let mut overflow = false;
-    let mut any_bytes = false;
+/// Stateful bounded line reader that preserves partial bytes and overflow
+/// state across transient `WouldBlock`/`TimedOut` interruptions so a read
+/// timeout mid-line never drops bytes or parses an oversized tail as a new frame.
+#[derive(Default)]
+struct BoundedLineState {
+    buf: Vec<u8>,
+    overflow: bool,
+    any_bytes: bool,
+}
 
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return if !any_bytes {
-                Ok(BoundedLine::Eof)
-            } else if overflow {
-                Ok(BoundedLine::TooLong)
-            } else {
-                Ok(BoundedLine::Line)
-            };
-        }
-        any_bytes = true;
+impl BoundedLineState {
+    fn reset(&mut self) {
+        self.buf.clear();
+        self.overflow = false;
+        self.any_bytes = false;
+    }
 
-        let newline_pos = available.iter().position(|&b| b == b'\n');
-        let chunk = match newline_pos {
-            Some(pos) => &available[..=pos],
-            None => available,
-        };
-        if !overflow {
-            if buf.len().saturating_add(chunk.len()) <= max_bytes {
-                buf.extend_from_slice(chunk);
-            } else {
-                overflow = true;
-                buf.clear();
+    fn read_next<R: BufRead>(
+        &mut self,
+        reader: &mut R,
+        max_bytes: usize,
+    ) -> std::io::Result<BoundedLine> {
+        loop {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                let result = if !self.any_bytes {
+                    BoundedLine::Eof
+                } else if self.overflow {
+                    BoundedLine::TooLong
+                } else {
+                    BoundedLine::Line
+                };
+                self.overflow = false;
+                self.any_bytes = false;
+                return Ok(result);
             }
-        }
-        let consume_len = chunk.len();
-        reader.consume(consume_len);
-        if newline_pos.is_some() {
-            return if overflow {
-                Ok(BoundedLine::TooLong)
-            } else {
-                Ok(BoundedLine::Line)
+            self.any_bytes = true;
+
+            let newline_pos = available.iter().position(|&b| b == b'\n');
+            let chunk = match newline_pos {
+                Some(pos) => &available[..=pos],
+                None => available,
             };
+            if !self.overflow {
+                if self.buf.len().saturating_add(chunk.len()) <= max_bytes {
+                    self.buf.extend_from_slice(chunk);
+                } else {
+                    self.overflow = true;
+                    self.buf.clear();
+                }
+            }
+            let consume_len = chunk.len();
+            reader.consume(consume_len);
+            if newline_pos.is_some() {
+                let result = if self.overflow {
+                    BoundedLine::TooLong
+                } else {
+                    BoundedLine::Line
+                };
+                self.overflow = false;
+                self.any_bytes = false;
+                return Ok(result);
+            }
         }
     }
 }
@@ -748,7 +765,7 @@ impl GrokBuildService {
             code: parsed.unwrap_or_else(|| fallback.to_string()),
             status: Some(status),
             retry_after_seconds: Self::parse_retry_after(retry_after),
-            retry_with_same_idempotency_key: idempotent_launch && matches!(status, 502 | 503),
+            retry_with_same_idempotency_key: idempotent_launch && matches!(status, 502..=504),
         }
     }
 
@@ -1197,29 +1214,53 @@ impl GrokBuildService {
             self.stop_stream(&stream_id);
             return Ok(());
         }
-        let validated_last_id = match last_event_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(value) => Some(validate_header_value(value)?),
-            None => None,
+        let setup = (|| -> Result<(Option<&str>, AccountContext, Url), GrokBuildError> {
+            let validated_last_id = match last_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(value) => Some(validate_header_value(value)?),
+                None => None,
+            };
+            let agent_id = validate_path_segment(agent_id)?;
+            let run_id = validate_path_segment(run_id)?;
+            let (ctx, _) = self.resolve_context(org_id)?;
+            let url = self.url(
+                &ctx.organization_id,
+                &["grok-build", "agents", agent_id, "runs", run_id, "stream"],
+                &[],
+            )?;
+            Ok((validated_last_id, ctx, url))
+        })();
+
+        let (validated_last_id, ctx, url) = match setup {
+            Ok(parts) => parts,
+            Err(err) => {
+                let was_cancelled = cancel.load(Ordering::SeqCst);
+                self.stop_stream(&stream_id);
+                if !was_cancelled {
+                    emit(GrokBuildStreamPayload {
+                        stream_id,
+                        event_id: None,
+                        event: None,
+                        data: None,
+                        retention_seconds: None,
+                        done: true,
+                        error: Some(err.clone()),
+                    });
+                }
+                return Err(err);
+            }
         };
-        let agent_id = validate_path_segment(agent_id)?;
-        let run_id = validate_path_segment(run_id)?;
-        let (ctx, _) = self.resolve_context(org_id)?;
-        let url = self.url(
-            &ctx.organization_id,
-            &["grok-build", "agents", agent_id, "runs", run_id, "stream"],
-            &[],
-        )?;
 
         if cancel.load(Ordering::SeqCst) {
             self.stop_stream(&stream_id);
             return Ok(());
         }
 
-        // Short per-read timeout allows the loop to observe `cancel` promptly
-        // and prevents idle or half-open sockets from leaking threads forever.
+        // Match REQUEST_TIMEOUT for TLS handshake, proxy CONNECT, and initial
+        // SSE header flush, while bounding idle socket reads so cancellation
+        // and dead streams never leak threads indefinitely.
         let agent = crate::data_privacy::http_agent()
             .timeout_connect(STREAM_CONNECT_TIMEOUT)
-            .timeout_read(STREAM_READ_POLL_TIMEOUT)
+            .timeout_read(STREAM_READ_TIMEOUT)
             .redirects(0)
             .build();
         let mut req = agent
@@ -1237,7 +1278,7 @@ impl GrokBuildService {
                     .header("x-terminalx-stream-retention-seconds")
                     .and_then(|v| v.trim().parse::<u64>().ok());
                 let mut reader = BufReader::new(response.into_reader());
-                let mut raw_line = Vec::new();
+                let mut line_state = BoundedLineState::default();
                 let mut cur_id: Option<String> = None;
                 let mut cur_event: Option<String> = None;
                 let mut cur_data: Vec<String> = Vec::new();
@@ -1245,7 +1286,7 @@ impl GrokBuildService {
                 let mut last_activity = Instant::now();
 
                 while !cancel.load(Ordering::SeqCst) {
-                    match read_bounded_line(&mut reader, &mut raw_line, MAX_SSE_LINE_BYTES) {
+                    match line_state.read_next(&mut reader, MAX_SSE_LINE_BYTES) {
                         Ok(BoundedLine::Eof) => {
                             if !cur_data.is_empty() || cur_event.is_some() {
                                 emit(GrokBuildStreamPayload {
@@ -1271,12 +1312,14 @@ impl GrokBuildService {
                             break;
                         }
                         Ok(BoundedLine::TooLong) => {
+                            line_state.reset();
                             last_activity = Instant::now();
                             continue;
                         }
                         Ok(BoundedLine::Line) => {
                             last_activity = Instant::now();
-                            let line = String::from_utf8_lossy(&raw_line);
+                            let line = String::from_utf8_lossy(&line_state.buf).into_owned();
+                            line_state.reset();
                             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
                             if trimmed.is_empty() {
                                 if !cur_data.is_empty() || cur_event.is_some() || cur_id.is_some() {
@@ -1354,6 +1397,7 @@ impl GrokBuildService {
                 Ok(())
             }
             Err(ureq::Error::Status(status, response)) => {
+                let was_cancelled = cancel.load(Ordering::SeqCst);
                 self.stop_stream(&stream_id);
                 if status == 401 {
                     self.account.note_refused(&ctx.access_token);
@@ -1365,7 +1409,7 @@ impl GrokBuildService {
                     .take(64 * 1024)
                     .read_to_string(&mut buf);
                 let err = Self::map_http_error(status, retry_after.as_deref(), &buf, false);
-                if !cancel.load(Ordering::SeqCst) {
+                if !was_cancelled {
                     emit(GrokBuildStreamPayload {
                         stream_id,
                         event_id: None,
@@ -1379,9 +1423,10 @@ impl GrokBuildService {
                 Err(err)
             }
             Err(ureq::Error::Transport(_)) => {
+                let was_cancelled = cancel.load(Ordering::SeqCst);
                 self.stop_stream(&stream_id);
                 let err = GrokBuildError::local("cloud_provider_unavailable");
-                if !cancel.load(Ordering::SeqCst) {
+                if !was_cancelled {
                     emit(GrokBuildStreamPayload {
                         stream_id,
                         event_id: None,
@@ -1787,12 +1832,64 @@ mod tests {
         payload.push(b'\n');
         payload.extend_from_slice(b"data: ok\n");
         let mut reader = BufReader::new(std::io::Cursor::new(payload));
-        let mut buf = Vec::new();
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 128).unwrap(), BoundedLine::TooLong);
-        assert!(buf.len() <= 128);
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 128).unwrap(), BoundedLine::Line);
-        assert_eq!(String::from_utf8_lossy(&buf), "data: ok\n");
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 128).unwrap(), BoundedLine::Eof);
+        let mut state = BoundedLineState::default();
+        assert_eq!(state.read_next(&mut reader, 128).unwrap(), BoundedLine::TooLong);
+        assert!(state.buf.len() <= 128);
+        state.reset();
+        assert_eq!(state.read_next(&mut reader, 128).unwrap(), BoundedLine::Line);
+        assert_eq!(String::from_utf8_lossy(&state.buf), "data: ok\n");
+        state.reset();
+        assert_eq!(state.read_next(&mut reader, 128).unwrap(), BoundedLine::Eof);
+
+        // Read timeout mid-line preserves partial bytes for both normal and
+        // oversized lines without corrupting or re-parsing tails.
+        struct ChunkedTimeoutReader {
+            steps: std::collections::VecDeque<std::io::Result<Vec<u8>>>,
+        }
+        impl Read for ChunkedTimeoutReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                match self.steps.pop_front() {
+                    Some(Ok(chunk)) => {
+                        let n = chunk.len().min(out.len());
+                        out[..n].copy_from_slice(&chunk[..n]);
+                        if n < chunk.len() {
+                            self.steps.push_front(Ok(chunk[n..].to_vec()));
+                        }
+                        Ok(n)
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => Ok(0),
+                }
+            }
+        }
+
+        let mut split_reader = BufReader::new(ChunkedTimeoutReader {
+            steps: std::collections::VecDeque::from([
+                Ok(b"data: hello ".to_vec()),
+                Err(std::io::Error::new(ErrorKind::TimedOut, "poll")),
+                Ok(b"world\n".to_vec()),
+                Ok(vec![b'a'; 150]),
+                Err(std::io::Error::new(ErrorKind::TimedOut, "poll")),
+                Ok(b"tail-must-be-dropped\ndata: after\n".to_vec()),
+            ]),
+        });
+        let mut split_state = BoundedLineState::default();
+        assert_eq!(
+            split_state.read_next(&mut split_reader, 128).unwrap_err().kind(),
+            ErrorKind::TimedOut
+        );
+        assert_eq!(split_state.read_next(&mut split_reader, 128).unwrap(), BoundedLine::Line);
+        assert_eq!(String::from_utf8_lossy(&split_state.buf), "data: hello world\n");
+        split_state.reset();
+
+        assert_eq!(
+            split_state.read_next(&mut split_reader, 128).unwrap_err().kind(),
+            ErrorKind::TimedOut
+        );
+        assert_eq!(split_state.read_next(&mut split_reader, 128).unwrap(), BoundedLine::TooLong);
+        split_state.reset();
+        assert_eq!(split_state.read_next(&mut split_reader, 128).unwrap(), BoundedLine::Line);
+        assert_eq!(String::from_utf8_lossy(&split_state.buf), "data: after\n");
 
         // Pre-registered stream cancelled before stream_run executes exits immediately.
         let account = signed_in_account("org_1");
@@ -1809,6 +1906,29 @@ mod tests {
             })
             .unwrap();
         assert!(emitted.is_empty());
+
+        // Pre-request failure (e.g. CR/LF in last_event_id) cleans up
+        // active_streams and emits a done+error payload so UI does not hang.
+        let handle2 = service.register_stream("pre-err".into());
+        let mut err_emitted = Vec::new();
+        let err = service
+            .stream_run(
+                Some("org_1"),
+                "gbagent_1",
+                "run-1",
+                Some("bad\r\nid"),
+                handle2,
+                |chunk| err_emitted.push(chunk),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "cloud_workspace_request_invalid");
+        assert!(!service.active_streams.lock().unwrap().contains_key("pre-err"));
+        assert_eq!(err_emitted.len(), 1);
+        assert!(err_emitted[0].done);
+        assert_eq!(
+            err_emitted[0].error.as_ref().map(|e| e.code.as_str()),
+            Some("cloud_workspace_request_invalid")
+        );
     }
 
     #[test]
@@ -1841,15 +1961,17 @@ mod tests {
     }
 
     #[test]
-    fn grok_build_errors_mark_502_and_503_for_same_idempotency_retry() {
-        let err = GrokBuildService::map_http_error(
-            503,
-            None,
-            r#"{"error":"cloud_provider_unavailable"}"#,
-            true,
-        );
-        assert_eq!(err.code, "cloud_provider_unavailable");
-        assert!(err.retry_with_same_idempotency_key);
+    fn grok_build_errors_mark_502_503_and_504_for_same_idempotency_retry() {
+        for status in [502, 503, 504] {
+            let err = GrokBuildService::map_http_error(
+                status,
+                None,
+                r#"{"error":"cloud_provider_unavailable"}"#,
+                true,
+            );
+            assert_eq!(err.code, "cloud_provider_unavailable");
+            assert!(err.retry_with_same_idempotency_key, "status {status} must keep idempotency key");
+        }
 
         let unknown = GrokBuildService::map_http_error(
             500,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { CloudApiError } from "@mobile/cloud/api";
@@ -77,46 +77,70 @@ function AgentsListBody({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reqEpochRef = useRef(0);
 
   const load = useCallback(
     async (isRefresh = false) => {
+      const epoch = ++reqEpochRef.current;
       if (isRefresh) setRefreshing(true);
       else setLoading(true);
       try {
         const summary = await catalog.api.grokBuildProvider(orgId);
+        if (epoch !== reqEpochRef.current) return;
         setProvider(summary);
         if (summary.availability === "available") {
           const list = await catalog.api.grokBuildAgents(orgId, { limit: 25 });
+          if (epoch !== reqEpochRef.current) return;
           setAgents(list.agents);
         } else {
           setAgents([]);
         }
         setError(null);
       } catch (failure) {
+        if (epoch !== reqEpochRef.current) return;
         const code = failure instanceof CloudApiError ? failure.code : null;
         setError(grokBuildErrorMessage(code));
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (epoch === reqEpochRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [catalog.api, orgId],
   );
 
   useEffect(() => {
+    // Invalidate any in-flight responses from a previously selected org and
+    // clear stale rows so taps can never navigate with mismatched orgId/agentId.
+    reqEpochRef.current += 1;
+    setProvider(null);
+    setAgents([]);
+    setError(null);
+    setRefreshing(false);
     void load();
+    return () => {
+      reqEpochRef.current += 1;
+    };
   }, [load]);
 
   const hasActive = agents.some((agent) => isGrokBuildActiveStatus(agent.status));
   useEffect(() => {
     if (!hasActive) return;
+    let live = true;
+    const activeEpoch = reqEpochRef.current;
     const timer = setInterval(() => {
       void catalog.api
         .grokBuildAgents(orgId, { limit: 25 })
-        .then((res) => setAgents(res.agents))
+        .then((res) => {
+          if (live && activeEpoch === reqEpochRef.current) setAgents(res.agents);
+        })
         .catch(() => undefined);
     }, 8_000);
-    return () => clearInterval(timer);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
   }, [catalog.api, hasActive, orgId]);
 
   const connected = provider?.availability === "available";
