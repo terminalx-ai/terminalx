@@ -726,7 +726,8 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
               >
                 <X size={16} color={palette.ink} />
               </Pressable>
-              <View style={[styles.liveDictationBadge]}>
+              <View style={styles.liveDictationBadge}>
+                <View style={[styles.liveDictationDot, { backgroundColor: palette.danger }]} />
                 <Text style={[styles.liveDictationText, { color: palette.danger }]}>Listening</Text>
               </View>
               <Waveform levels={dictation.levels} height={26} />
@@ -791,7 +792,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
                   accessibilityLabel="Dictate"
                   disabled={busy}
                   onPress={() => { void beginDictation(); }}
-                  style={[styles.dictatePill, { backgroundColor: accentSoft, borderColor: accentBorder }]}
+                  style={[styles.dictatePill, { backgroundColor: accentSoft, borderColor: "transparent" }]}
                 >
                   <Mic size={16} color={palette.ink} />
                 </Pressable>
@@ -812,7 +813,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
           <PickRow first testID="new-session-agent" label="Agent" value={agent?.name ?? "Choose"} onPress={() => setPick("agent")} />
           {agent?.models.length ? <PickRow testID="new-session-model" label="Model" value={model?.label ?? "Default"} onPress={() => setPick("model")} /> : null}
           {agent?.effort && model?.efforts.length ? <PickRow testID="new-session-effort" label="Effort" value={choices.effort ? EFFORT_LABEL[choices.effort] ?? choices.effort : "Default"} onPress={() => setPick("effort")} /> : null}
-          {agent?.permissionModes !== false ? <PickRow testID="new-session-permissions" label="Permissions" value={modeName} onPress={() => setPick("permissions")} /> : null}
+          {agent?.permissionModes !== false ? <PickRow testID="new-session-permissions" label="Permission mode" value={modeName} onPress={() => setPick("permissions")} /> : null}
         </Card>
         <AccountChoices agent={agent} choices={choices} onChange={change} />
         {agent?.id === "codex" && options.nativeCodex ? (
@@ -905,6 +906,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  liveDictationBadge: {  },
+  liveDictationBadge: { flexDirection: "row", alignItems: "center", gap: 5 },
+  liveDictationDot: { width: 7, height: 7, borderRadius: 3.5 },
   liveDictationText: { fontSize: 12, fontWeight: "600" },
 });

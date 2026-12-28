@@ -669,7 +669,7 @@ const styles = StyleSheet.create({
   formCard: { padding: 14, gap: 14 },
   previewHead: { flexDirection: "row", alignItems: "center", gap: 10 },
   previewTitle: { fontSize: 16, fontWeight: "600" },
-  previewSub: { fontSize: 12, fontFamily: MONO_FONT },
+  previewSub: { fontSize: 12 },
   field: { gap: 6 },
   fieldLabel: { fontSize: 12, fontWeight: "500" },
   iconLabel: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1 },

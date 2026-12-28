@@ -403,7 +403,7 @@ function CustomizationsScreen() {
           <View style={styles.section} testID="customizations-mcp-section">
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: palette.ink }]}>
-                MCP servers · {state.mcpServers.length}
+                {state.mcpServers.length > 0 ? `MCP servers · ${state.mcpServers.length}` : "MCP servers"}
               </Text>
               {mcpSummary.text ? (
                 <Text
@@ -497,7 +497,7 @@ function CustomizationsScreen() {
                               <View style={[styles.badge]}>
                                 <Lock size={10} color={palette.muted} />
                                 <Text style={[styles.badgeText, { color: palette.muted }]}>
-                                  Secret on host
+                                  Secret on machine
                                 </Text>
                               </View>
                             ) : null}
@@ -529,7 +529,7 @@ function CustomizationsScreen() {
                           >
                             {safeError ||
                               (server.health === "needs_auth"
-                                ? "Reconnect authentication on host to restore access."
+                                ? "Reconnect authentication on machine to restore access."
                                 : "Server health check needs attention.")}
                           </Text>
                           <Pressable hitSlop={6}
@@ -569,7 +569,7 @@ function CustomizationsScreen() {
           <View style={styles.section} testID="customizations-skills-section">
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: palette.ink }]}>
-                Skills · {state.skills.length}
+                {state.skills.length > 0 ? `Skills · ${state.skills.length}` : "Skills"}
               </Text>
               <Text style={[styles.sectionMeta, { color: palette.faint }]}>
                 {enabledSkillsCount} enabled
@@ -658,7 +658,7 @@ function CustomizationsScreen() {
           <View style={styles.section} testID="customizations-plugins-section">
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: palette.ink }]}>
-                Plugins · {state.plugins.length}
+                {state.plugins.length > 0 ? `Plugins · ${state.plugins.length}` : "Plugins"}
               </Text>
               {budget ? (
                 <Text style={[styles.sectionMeta, { color: palette.faint }]}>

@@ -922,9 +922,7 @@ function ArtifactsBrowserScreen() {
               style={[
                 styles.segmentTab,
                 artifacts.scope === "local" && {
-                  backgroundColor: palette.card,
-                  borderColor: palette.border,
-                  borderWidth: StyleSheet.hairlineWidth,
+                  backgroundColor: palette.thumb,
                 },
               ]}
             >
@@ -940,11 +938,13 @@ function ArtifactsBrowserScreen() {
               >
                 Local
               </Text>
-              <View>
-                <Text style={[styles.countText, { color: palette.muted }]}>
-                  {totalLocalCount}
-                </Text>
-              </View>
+              {totalLocalCount > 0 ? (
+                <View>
+                  <Text style={[styles.countText, { color: palette.muted }]}>
+                    {totalLocalCount}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
 
             <Pressable hitSlop={3}
@@ -955,9 +955,7 @@ function ArtifactsBrowserScreen() {
               style={[
                 styles.segmentTab,
                 artifacts.scope === "team" && {
-                  backgroundColor: palette.card,
-                  borderColor: palette.border,
-                  borderWidth: StyleSheet.hairlineWidth,
+                  backgroundColor: palette.thumb,
                 },
               ]}
             >
@@ -973,11 +971,13 @@ function ArtifactsBrowserScreen() {
               >
                 Team
               </Text>
-              <View>
-                <Text style={[styles.countText, { color: palette.muted }]}>
-                  {artifacts.teamArtifacts.length}
-                </Text>
-              </View>
+              {artifacts.teamArtifacts.length > 0 ? (
+                <View>
+                  <Text style={[styles.countText, { color: palette.muted }]}>
+                    {artifacts.teamArtifacts.length}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           </View>
         </View>

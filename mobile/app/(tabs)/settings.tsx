@@ -225,14 +225,14 @@ function SettingsScreen() {
       <Pressable
         testID="settings-stats-row"
         accessibilityRole="button"
-        accessibilityLabel="Usage, token usage, rate limits, and host resources"
+        accessibilityLabel="Usage, token usage, rate limits, and machine resources"
         onPress={() => openDetail("stats", "/stats" as Href)}
         style={({ pressed }) => [styles.settingRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, layout.isSplit && activePane === "stats" && { backgroundColor: palette.selected }, pressed && { backgroundColor: palette.raised }]}
       >
         <BarChart3 size={20} color={palette.ink} />
         <View style={styles.flex}>
           <Text style={[styles.rowName, { color: palette.ink }]}>Usage</Text>
-          <Text style={[styles.detail, { color: palette.muted }]}>Token usage, rate limits, and host resources</Text>
+          <Text style={[styles.detail, { color: palette.muted }]}>Token usage, rate limits, and machine resources</Text>
         </View>
         <ChevronRight size={18} color={palette.faint} />
       </Pressable>
@@ -322,7 +322,7 @@ const styles = StyleSheet.create({
   // A row that opens a page (22.07's Notifications): its mark, then its name in plain 16 pt.
   rowName: { fontSize: 16 },
   linkLabel: { fontSize: 16 },
-  themeLabel: { fontSize: 15 },
+  themeLabel: { fontSize: 15, flexShrink: 1 },
   value: { fontSize: 15 },
   detail: { fontSize: 13, lineHeight: 18 },
   flex: { flex: 1 },
@@ -334,7 +334,7 @@ const styles = StyleSheet.create({
   themeStacked: { flex: 0 },
   swatch: { height: 34, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, justifyContent: "flex-end", padding: 6 },
   swatchAccent: { width: 22, height: 6, borderRadius: 3 },
-  themeName: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 },
+  themeName: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4, paddingHorizontal: 2 },
   settingRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   linkRow: { minHeight: 48, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 10 },
   macError: { paddingHorizontal: 15, paddingBottom: 12 },

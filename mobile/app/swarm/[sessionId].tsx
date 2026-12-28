@@ -268,7 +268,7 @@ export default function SwarmScreen() {
                   >
                     {tab.label}
                   </Text>
-                  {tab.count !== undefined ? (
+                  {tab.count !== undefined && tab.count > 0 ? (
                     <View
                       style={[
                         styles.tabBadge,

@@ -113,7 +113,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 describe("starting a session from the phone", () => {
   it("opens on the project last used, in a new worktree, with the first installed agent's defaults", async () => {
     await render(<NewSessionScreen />);
-    expect(["Project", "Works in", "Agent", "Model", "Effort", "Permissions"].map(setTo)).toEqual(["terminalx", "New worktree", "Claude Code", "Opus", "High", "Full access"]);
+    expect(["Project", "Works in", "Agent", "Model", "Effort", "Permission mode"].map(setTo)).toEqual(["terminalx", "New worktree", "Claude Code", "Opus", "High", "Full access"]);
     await open("Agent");
     expect(button("Claude Code")!.getAttribute("aria-pressed")).toBe("true");
     // An agent the Mac does not have cannot be chosen.
@@ -130,7 +130,7 @@ describe("starting a session from the phone", () => {
     expect(setTo("Effort")).toBe("Medium");
     expect(container.textContent).toContain("Native Codex is on for this computer");
     await choose("Works in", "On the checkout");
-    await choose("Permissions", "Plan");
+    await choose("Permission mode", "Plan");
     await type("First message", "Fix the login redirect");
     await click("Start session");
     expect(mocks.app.api.createSession).toHaveBeenCalledWith({

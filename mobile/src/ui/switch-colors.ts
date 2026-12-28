@@ -8,7 +8,8 @@ import type { Palette } from "./theme";
  */
 export function switchColors(palette: Palette, on: boolean) {
   if (Platform.OS === "android") {
-    return { trackColor: { false: palette.raised, true: palette.faint }, thumbColor: on ? palette.accent : palette.muted };
+    const offTrack = palette.page === "#000000" ? palette.thumb : "#c6c6c6";
+    return { trackColor: { false: offTrack, true: palette.faint }, thumbColor: on ? palette.accent : palette.muted };
   }
   return { trackColor: { false: palette.faint, true: palette.accent }, thumbColor: palette.page, ios_backgroundColor: palette.faint };
 }
