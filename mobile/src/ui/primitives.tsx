@@ -6,6 +6,7 @@ import { useInTabs, useTabBarInset } from "./tab-bar-inset";
 import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor } from "./text-size";
 import { TopBar, useTopBar } from "./top-bar";
 import { useTheme } from "./theme";
+import { useReduceMotion } from "./Spinner";
 
 /**
  * A scrolling page; `title` is a tab's own large title, as tabs draw no header.
@@ -48,13 +49,14 @@ export function Card({ style, ...props }: ViewProps) {
  */
 export function Button({ label, kind = "primary", size = "regular", icon, busy, disabled, style, ...props }: PressableProps & { label: string; kind?: "primary" | "secondary" | "plain" | "link" | "danger"; /** `small` sits in a row or a bar beside text; its touch target is still 44. */ size?: "regular" | "small"; /** Drawn before the label, in its colour. */ icon?: (color: string) => ReactNode; busy?: boolean }) {
   const { palette } = useTheme();
+  const reduceMotion = useReduceMotion();
   const material = kind === "primary" ? palette.accent : kind === "danger" ? `${palette.danger}24` : kind === "secondary" ? palette.raised : "transparent";
   const color = kind === "primary" ? palette.accentInk : kind === "danger" ? palette.danger : kind === "link" ? palette.link : palette.ink;
   const small = size === "small";
   const words = <Text style={[styles.buttonText, small && styles.smallText, { color }]}>{label}</Text>;
   const face = icon ? <View style={styles.buttonRow}>{icon(color)}{words}</View> : words;
   return <Pressable accessibilityRole="button" accessibilityState={busy ? { busy: true, disabled: true } : undefined} disabled={disabled || busy} hitSlop={small ? 4 : undefined}
-    style={({ pressed }) => [styles.button, small && styles.smallButton, kind === "link" && styles.linkButton, { backgroundColor: pressed && (kind === "secondary" || kind === "plain") ? palette.selected : material, opacity: disabled && !busy ? 0.42 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }, style as object]} {...props}>
+    style={({ pressed }) => [styles.button, small && styles.smallButton, kind === "link" && styles.linkButton, { backgroundColor: pressed && (kind === "secondary" || kind === "plain") ? palette.selected : material, opacity: disabled && !busy ? 0.42 : 1, transform: [{ scale: pressed && !reduceMotion ? 0.97 : 1 }] }, style as object]} {...props}>
     {busy ? <View><View style={styles.waiting}>{face}</View><View style={styles.spin}><ActivityIndicator size="small" color={color} /></View></View> : face}
   </Pressable>;
 }

@@ -109,7 +109,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
 }));
 vi.mock("@mobile/ui/PairingScanner", () => ({ PairingScanner: () => <div /> }));
-vi.mock("@mobile/ui/Spinner", () => ({ Spinner: () => <span data-testid="spinner" /> }));
+vi.mock("@mobile/ui/Spinner", async (actual) => ({ ...await actual<typeof import("@mobile/ui/Spinner")>(), Spinner: () => <span data-testid="spinner" /> }));
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
 vi.mock("@mobile/ui/glass", () => ({
   GlassIconButton: ({ label, onPress, testID }: any) => (

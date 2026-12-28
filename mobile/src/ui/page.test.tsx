@@ -10,6 +10,18 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ t
 
 const page = stage();
 
+it("announces a menu item's count or current value along with its name", async () => {
+  await page.show(<MenuSheet visible title="Sessions" onClose={() => undefined} groups={[{ id: "show", items: [
+    { id: "waiting", label: "Needs you", value: "3", onPress: () => undefined },
+    { id: "notifications", label: "Notifications", value: "Muted", detail: "Only this session", onPress: () => undefined },
+    { id: "rename", label: "Rename", onPress: () => undefined },
+  ] }]} />);
+  expect(page.byId("menu-waiting")!.getAttribute("aria-label")).toBe("Needs you, 3");
+  expect(page.byId("menu-notifications")!.getAttribute("aria-label")).toBe("Notifications, Muted");
+  expect(page.byId("menu-notifications")!.getAttribute("data-hint")).toBe("Only this session");
+  expect(page.byId("menu-rename")!.getAttribute("aria-label")).toBe("Rename");
+});
+
 it("closes before it acts, so a sheet the action opens is not mounted inside it", async () => {
   const calls: string[] = [];
   await page.show(<MenuSheet visible title="Session" onClose={() => calls.push("close")} groups={[{ id: "a", items: [{ id: "rename", label: "Rename", onPress: () => calls.push("rename") }] }]} />);
