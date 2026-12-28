@@ -916,7 +916,9 @@ pub async fn grok_build_connect(
         .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?
         .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?;
     let credential = prompt_result.map_err(|error| match error {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         ProviderPromptError::Cancelled => crate::grok_build::GrokBuildError::local("cloud_provider_entry_cancelled"),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         ProviderPromptError::Empty => crate::grok_build::GrokBuildError::local("cloud_provider_credential_invalid"),
         ProviderPromptError::Unavailable => crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"),
     })?;
