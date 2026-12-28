@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { dismissError, getErrorToasts } from "@/lib/errorToasts";
+import { addMarketplacePlugin, removeMarketplacePlugin } from "@/lib/marketplacePlugins";
 import { SkillsView } from "./SkillsView";
 import type { DiscoveredSkill } from "@/types/skills";
 import type { McpListing } from "@/lib/mcpServers";
@@ -149,6 +151,56 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("says once why the agents did not get the plugins, until it works", async () => {
+  const reason = "~/.claude.json has a mistake in it, so it was left as it is.";
+  buildWithGoogleSyncRuntime.mockRejectedValue(reason);
+  designCreativeMediaSyncRuntime.mockRejectedValue(reason);
+  const show = () => render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  show();
+  discover();
+  fireEvent.click(screen.getByRole("button", { name: "Add Gemini API" }));
+  await waitFor(() => expect(getErrorToasts()).toMatchObject([{ title: "Couldn’t update the plugins", cause: reason, count: 1 }]));
+
+  // A second shelf with the same reason, and another visit, add nothing; nor does a visit after it was closed.
+  act(() => addMarketplacePlugin("figma"));
+  await waitFor(() => expect(designCreativeMediaSyncRuntime).toHaveBeenCalledWith(["figma"]));
+  await act(async () => {});
+  expect(getErrorToasts()).toMatchObject([{ count: 1 }]);
+  act(() => dismissError(getErrorToasts()[0].id));
+  cleanup();
+  show();
+  await waitFor(() => expect(buildWithGoogleSyncRuntime).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(getErrorToasts()).toEqual([]);
+
+  // Another reason is said, and goes by itself once every shelf is written.
+  cleanup();
+  buildWithGoogleSyncRuntime.mockRejectedValue("~/.codex/config.toml has a mistake in it.");
+  show();
+  await waitFor(() => expect(getErrorToasts()).toMatchObject([{ cause: "~/.codex/config.toml has a mistake in it." }]));
+  cleanup();
+  buildWithGoogleSyncRuntime.mockResolvedValue(undefined);
+  designCreativeMediaSyncRuntime.mockResolvedValue(undefined);
+  show();
+  await waitFor(() => expect(getErrorToasts()).toEqual([]));
+  act(() => { removeMarketplacePlugin("gemini-api"); removeMarketplacePlugin("figma"); });
+});
+
+it("takes a plugin's files away on the next visit when that failed before", async () => {
+  addMarketplacePlugin("gemini-api");
+  const show = () => render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  show();
+  await waitFor(() => expect(buildWithGoogleSyncRuntime).toHaveBeenCalledWith(["gemini-api"]));
+  buildWithGoogleSyncRuntime.mockRejectedValue("~/.claude.json can't be read.");
+  act(() => removeMarketplacePlugin("gemini-api"));
+  await waitFor(() => expect(getErrorToasts()).toHaveLength(1));
+  cleanup();
+  buildWithGoogleSyncRuntime.mockReset().mockResolvedValue(undefined);
+  show();
+  await waitFor(() => expect(buildWithGoogleSyncRuntime).toHaveBeenCalledWith([]));
+  await waitFor(() => expect(getErrorToasts()).toEqual([]));
+});
+
 /** The other view: what could be added. */
 const discover = () => fireEvent.click(screen.getByRole("radio", { name: "Discover" }));
 const inPlugin = () => screen.getByTestId("plugin-detail-page");
@@ -290,7 +342,7 @@ it("adds a Google plugin with one press, signs in through the browser, and turns
     problems: [],
   });
   const primaryAccount: GooglePluginAccount = {
-    email: "gopal.t.gmail@gmail.com",
+    email: "ada.home@example.com",
     name: "Gopal",
     label: null,
     scopes: ["https://www.googleapis.com/auth/documents"],
@@ -330,7 +382,7 @@ it("adds a Google plugin with one press, signs in through the browser, and turns
   await waitFor(() => expect(within(detailPage).getByTestId("plugin-auth-status").textContent).toBe("Connected"));
   expect(within(detailPage).getByTestId("plugin-auth-card").textContent).toContain("gdocs (CLI)");
   expect(within(detailPage).getByTestId("plugin-auth-card").textContent).toContain("docs.googleapis.com");
-  expect(within(detailPage).getByTestId("plugin-account-row").textContent).toContain("gopal.t.gmail@gmail.com");
+  expect(within(detailPage).getByTestId("plugin-account-row").textContent).toContain("ada.home@example.com");
 
   // Add account triggers loopback Google OAuth again to attach a second Google account.
   fireEvent.click(within(detailPage).getByRole("button", { name: "Add account" }));
@@ -338,11 +390,11 @@ it("adds a Google plugin with one press, signs in through the browser, and turns
 
   // Add label persists through Keychain command; Sign out removes the account.
   fireEvent.click(within(detailPage).getAllByRole("button", { name: "Add label" })[0]);
-  fireEvent.change(within(detailPage).getByLabelText("Label for gopal.t.gmail@gmail.com"), { target: { value: "personal" } });
+  fireEvent.change(within(detailPage).getByLabelText("Label for ada.home@example.com"), { target: { value: "personal" } });
   fireEvent.click(within(detailPage).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(googleSetLabel).toHaveBeenCalledWith("gopal.t.gmail@gmail.com", "personal"));
+  await waitFor(() => expect(googleSetLabel).toHaveBeenCalledWith("ada.home@example.com", "personal"));
   fireEvent.click(within(detailPage).getAllByRole("button", { name: "Sign out" })[0]);
-  await waitFor(() => expect(googleSignOut).toHaveBeenCalledWith("gopal.t.gmail@gmail.com"));
+  await waitFor(() => expect(googleSignOut).toHaveBeenCalledWith("ada.home@example.com"));
 
   expect(within(detailPage).getByTestId("plugin-overview-doc")).toBeTruthy();
   expect(within(detailPage).getByRole("button", { name: "/gdocs" })).toBeTruthy();

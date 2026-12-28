@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::agent_configs::Homes;
 use crate::store::configuration::{DEFAULT_SKILLS_SYNC_SUBCOMMAND, SKILLS_SYNC_SUBCOMMANDS};
 
 const LOCKFILE_NAME: &str = "skills-lock.json";
@@ -449,7 +450,7 @@ fn validate_installed_skill_dir(
 
 fn find_installed_skill(
     project: &Path,
-    home: Option<&Path>,
+    homes: Option<&Homes>,
     skill_name: &str,
 ) -> Option<InstalledSkillMatch> {
     let repo_roots = [
@@ -461,10 +462,10 @@ fn find_installed_skill(
             return Some(found);
         }
     }
-    if let Some(home) = home {
+    if let Some(homes) = homes {
         let personal_roots = [
-            home.join(".agents/skills"),
-            home.join(".claude/skills"),
+            homes.home.join(".agents/skills"),
+            homes.claude_dir.join("skills"),
         ];
         for root in &personal_roots {
             if let Some(found) =
@@ -479,10 +480,10 @@ fn find_installed_skill(
 
 fn evaluate_entry(
     project: &Path,
-    home: Option<&Path>,
+    homes: Option<&Homes>,
     entry: LockedSkillEntry,
 ) -> SkillLockEntryStatus {
-    let Some(installed) = find_installed_skill(project, home, &entry.name) else {
+    let Some(installed) = find_installed_skill(project, homes, &entry.name) else {
         return SkillLockEntryStatus {
             name: entry.name,
             source: entry.source,
@@ -494,7 +495,7 @@ fn evaluate_entry(
             status: SkillSyncState::Missing,
             installed_scope: None,
             installed_path: None,
-            reason: Some("Not installed in .agents/skills, .claude/skills, ~/.agents/skills, or ~/.claude/skills".into()),
+            reason: Some("Not installed in .agents/skills, .claude/skills, ~/.agents/skills, or your own Claude skills folder".into()),
         };
     };
 
@@ -551,8 +552,8 @@ fn evaluate_entry(
 }
 
 /// Inspect `skills-lock.json` in `project` against installed repo/personal skills
-/// using an explicit `home` directory (for deterministic tests).
-pub(crate) fn inspect_with_home(project: &Path, home: Option<&Path>) -> SkillsLockStatus {
+/// using explicit homes (for deterministic tests).
+pub(crate) fn inspect_with_homes(project: &Path, homes: Option<&Homes>) -> SkillsLockStatus {
     let project_str = project.to_string_lossy().into_owned();
     let (auto_sync_enabled, trust_required, recommended_subcommand) =
         read_repo_sync_policy(project);
@@ -643,7 +644,7 @@ pub(crate) fn inspect_with_home(project: &Path, home: Option<&Path>) -> SkillsLo
     let skills: Vec<SkillLockEntryStatus> = parsed
         .skills
         .into_iter()
-        .map(|entry| evaluate_entry(project, home, entry))
+        .map(|entry| evaluate_entry(project, homes, entry))
         .collect();
 
     let total = skills.len();
@@ -697,8 +698,8 @@ fn read_repo_sync_policy(project: &Path) -> (bool, bool, String) {
 
 /// Inspect `skills-lock.json` status for `project`.
 pub fn inspect(project: &Path) -> SkillsLockStatus {
-    let home = dirs::home_dir();
-    inspect_with_home(project, home.as_deref())
+    let homes = Homes::current().ok();
+    inspect_with_homes(project, homes.as_ref())
 }
 
 /// Validate that `subcommand` is one of the safe allowlisted `npx skills` subcommands.
@@ -1051,7 +1052,7 @@ mod tests {
         )
         .unwrap();
 
-        let status = inspect_with_home(project.path(), Some(home.path()));
+        let status = inspect_with_homes(project.path(), Some(&Homes::in_home(home.path())));
         assert!(status.lockfile_exists);
         assert!(status.parse_error.is_none());
         assert_eq!(status.total, 3);
@@ -1081,7 +1082,7 @@ mod tests {
     fn returns_absent_when_no_lockfile_exists() {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
-        let status = inspect_with_home(project.path(), Some(home.path()));
+        let status = inspect_with_homes(project.path(), Some(&Homes::in_home(home.path())));
         assert!(!status.lockfile_exists);
         assert_eq!(status.total, 0);
         assert!(status.parse_error.is_none());
@@ -1092,7 +1093,7 @@ mod tests {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         fs::write(project.path().join("skills-lock.json"), "{ not valid json").unwrap();
-        let status = inspect_with_home(project.path(), Some(home.path()));
+        let status = inspect_with_homes(project.path(), Some(&Homes::in_home(home.path())));
         assert!(status.lockfile_exists);
         assert!(status.parse_error.is_some());
         assert_eq!(status.total, 0);
@@ -1108,7 +1109,7 @@ mod tests {
         fs::write(&secret, r#"{"skills":{"leaked":{"source":"x"}}}"#).unwrap();
         symlink(&secret, project.path().join("skills-lock.json")).unwrap();
 
-        let status = inspect_with_home(project.path(), None);
+        let status = inspect_with_homes(project.path(), None);
         assert!(status.lockfile_exists);
         assert!(status.parse_error.is_some());
         assert_eq!(status.total, 0);
@@ -1131,9 +1132,21 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_skill_is_looked_for_in_the_claude_folder_that_is_set() {
+        let project = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        let claude = dir.path().join("claude-work");
+        write_skill(&claude.join("skills"), "alpha-skill", "alpha-skill", "In the folder that is set");
+        let lock = serde_json::json!({ "version": 1, "skills": { "alpha-skill": { "source": "external/example", "sourceType": "github" } } });
+        fs::write(project.path().join("skills-lock.json"), serde_json::to_vec(&lock).unwrap()).unwrap();
+        let homes = Homes::at(dir.path().join("home"), Some(claude), None, dir.path().join("backups"));
+        assert_eq!(inspect_with_homes(project.path(), Some(&homes)).missing_count, 0);
+    }
+
+    #[test]
     fn does_not_classify_terminalx_embedded_skills_as_installed() {
         // Even if a lockfile declares a skill name matching an embedded CLI skill,
-        // inspect_with_home must only look in .agents/skills, .claude/skills, ~/.agents/skills, ~/.claude/skills.
+        // inspect_with_homes must only look in .agents/skills, .claude/skills, ~/.agents/skills, ~/.claude/skills.
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         let lock = serde_json::json!({
@@ -1150,7 +1163,7 @@ mod tests {
             serde_json::to_vec(&lock).unwrap(),
         )
         .unwrap();
-        let status = inspect_with_home(project.path(), Some(home.path()));
+        let status = inspect_with_homes(project.path(), Some(&Homes::in_home(home.path())));
         assert_eq!(status.missing_count, 1);
         assert_eq!(status.skills[0].status, SkillSyncState::Missing);
     }

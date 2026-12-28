@@ -8,16 +8,17 @@
 //! overwritten or deleted). Shared utility skills (such as `uv`, `credentials`,
 //! `workflow-skill-creator`, `pubmed-database`, and `literature-search-openalex`)
 //! remain installed as long as at least one enabled Science plugin provides them.
+//!
+//! `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` move these folders, as they move the CLIs.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
-#[cfg(feature = "desktop")]
-use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 
+use crate::agent_configs::Homes;
 use crate::keychain::SecretStore;
 #[cfg(feature = "desktop")]
 use crate::keychain::Keychain;
@@ -695,11 +696,11 @@ fn sync_skill_root(skills_root: &Path, enabled: &HashSet<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Synchronize managed Science `SKILL.md` files for both Claude Code and Codex under `home`.
-pub fn sync_runtime_in(home: &Path, enabled_plugins: &[String]) -> Result<()> {
+/// Synchronize managed Science `SKILL.md` files for both Claude Code and Codex, in the folders `homes` names.
+pub fn sync_runtime_in(homes: &Homes, enabled_plugins: &[String]) -> Result<()> {
     let enabled: HashSet<&str> = enabled_plugins.iter().map(String::as_str).collect();
-    sync_skill_root(&home.join(".claude").join("skills"), &enabled)?;
-    sync_skill_root(&home.join(".codex").join("skills"), &enabled)?;
+    sync_skill_root(&homes.claude_dir.join("skills"), &enabled)?;
+    sync_skill_root(&homes.codex_dir.join("skills"), &enabled)?;
     Ok(())
 }
 
@@ -707,8 +708,7 @@ pub fn sync_runtime_in(home: &Path, enabled_plugins: &[String]) -> Result<()> {
 #[tauri::command]
 pub async fn science_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not determine home directory."))?;
-        sync_runtime_in(&home, &enabled_plugins)
+        sync_runtime_in(&Homes::current()?, &enabled_plugins)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -768,7 +768,7 @@ mod tests {
             "chemistry".to_string(),
             "mass-spectrometry".to_string(),
         ];
-        sync_runtime_in(home, &enabled).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &enabled).unwrap();
 
         for slug in [
             "citation-checker",
@@ -789,14 +789,14 @@ mod tests {
         }
 
         // Disabling chemistry removes chemistry-only skills but keeps shared pubmed-database & uv for literature.
-        sync_runtime_in(home, &["scientific-literature".to_string()]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &["scientific-literature".to_string()]).unwrap();
         assert!(!home.join(".claude/skills/rdkit-general/SKILL.md").exists());
         assert!(!home.join(".claude/skills/sirius/SKILL.md").exists());
         assert!(home.join(".claude/skills/pubmed-database/SKILL.md").is_file());
         assert!(home.join(".claude/skills/uv/SKILL.md").is_file());
 
         // Disabling all Science plugins removes everything managed.
-        sync_runtime_in(home, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &[]).unwrap();
         assert!(!home.join(".claude/skills/pubmed-database/SKILL.md").exists());
         assert!(!home.join(".codex/skills/uv/SKILL.md").exists());
     }
@@ -810,13 +810,13 @@ mod tests {
         std::fs::create_dir_all(custom_skill.parent().unwrap()).unwrap();
         std::fs::write(&custom_skill, "# My custom RDKit workflow\n").unwrap();
 
-        sync_runtime_in(home, &["chemistry".to_string()]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &["chemistry".to_string()]).unwrap();
         assert_eq!(
             std::fs::read_to_string(&custom_skill).unwrap(),
             "# My custom RDKit workflow\n"
         );
 
-        sync_runtime_in(home, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &[]).unwrap();
         assert!(custom_skill.is_file());
     }
 
@@ -865,5 +865,24 @@ mod tests {
         let after_remove = remove_api_key_in(&store, "ncbi").unwrap();
         assert_eq!(after_remove.len(), 1);
         assert_eq!(after_remove[0].provider_id, "openalex");
+    }
+
+    #[test]
+    fn writes_only_into_the_folders_that_are_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = dir.path().join("claude-work");
+        let codex = dir.path().join("codex-work");
+        std::fs::create_dir_all(&home).unwrap();
+        let homes = Homes::at(home.clone(), Some(claude.clone()), Some(codex.clone()), dir.path().join("backups"));
+
+        sync_runtime_in(&homes, &["chemistry".to_string()]).unwrap();
+        assert!(claude.join("skills/rdkit-general/SKILL.md").is_file());
+        assert!(codex.join("skills/rdkit-general/SKILL.md").is_file());
+
+        sync_runtime_in(&homes, &[]).unwrap();
+        assert!(!claude.join("skills/rdkit-general/SKILL.md").exists());
+        assert!(!codex.join("skills/rdkit-general/SKILL.md").exists());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the standard folders are left alone");
     }
 }

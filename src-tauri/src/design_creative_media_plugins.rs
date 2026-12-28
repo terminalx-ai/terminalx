@@ -8,14 +8,16 @@
 //! 2. Registers or removes matching managed remote HTTP MCP entries in
 //!    `~/.claude.json` (`mcpServers`) and `~/.codex/config.toml` (`mcp_servers`)
 //!    without clobbering any custom user-defined MCP server of the same name.
+//!
+//! `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` move these files, as they move the CLIs.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
-#[cfg(feature = "desktop")]
-use anyhow::anyhow;
 use serde_json::{Map, Value, json};
+
+use crate::agent_configs::{claude_json_to_edit, codex_toml_to_edit, write_back, Homes};
 
 #[cfg(feature = "desktop")]
 type CmdResult<T> = std::result::Result<T, String>;
@@ -597,18 +599,15 @@ fn sync_skill_root(skills_root: &Path, enabled: &HashSet<&str>) -> Result<()> {
     Ok(())
 }
 
-fn sync_claude_mcp_entries(claude_json_path: &Path, enabled: &HashSet<&str>) -> Result<()> {
+fn sync_claude_mcp_entries(homes: &Homes, enabled: &HashSet<&str>) -> Result<()> {
     let any_enabled = DESIGN_MEDIA_MCPS
         .iter()
         .any(|spec| enabled.contains(spec.plugin_name));
 
-    let mut root: Map<String, Value> = if claude_json_path.is_file() {
-        let raw = std::fs::read_to_string(claude_json_path)?;
-        serde_json::from_str(&raw).unwrap_or_default()
-    } else if !any_enabled {
-        return Ok(());
-    } else {
-        Map::new()
+    let mut root: Map<String, Value> = match claude_json_to_edit(homes)? {
+        Some(root) => root,
+        None if !any_enabled => return Ok(()),
+        None => Map::new(),
     };
 
     let servers_val = root
@@ -646,26 +645,18 @@ fn sync_claude_mcp_entries(claude_json_path: &Path, enabled: &HashSet<&str>) -> 
     if !changed {
         return Ok(());
     }
-    if let Some(parent) = claude_json_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(root))?;
-    std::fs::write(claude_json_path, bytes)?;
-    Ok(())
+    write_back(homes, &homes.claude_json, &serde_json::to_vec_pretty(&Value::Object(root))?)
 }
 
-fn sync_codex_mcp_entries(codex_toml_path: &Path, enabled: &HashSet<&str>) -> Result<()> {
+fn sync_codex_mcp_entries(homes: &Homes, enabled: &HashSet<&str>) -> Result<()> {
     let any_enabled = DESIGN_MEDIA_MCPS
         .iter()
         .any(|spec| enabled.contains(spec.plugin_name));
 
-    let mut doc: toml::Table = if codex_toml_path.is_file() {
-        let raw = std::fs::read_to_string(codex_toml_path)?;
-        raw.parse::<toml::Table>().unwrap_or_default()
-    } else if !any_enabled {
-        return Ok(());
-    } else {
-        toml::Table::new()
+    let mut doc: toml::Table = match codex_toml_to_edit(homes)? {
+        Some(doc) => doc,
+        None if !any_enabled => return Ok(()),
+        None => toml::Table::new(),
     };
 
     let entry = doc
@@ -714,22 +705,20 @@ fn sync_codex_mcp_entries(codex_toml_path: &Path, enabled: &HashSet<&str>) -> Re
     if !changed {
         return Ok(());
     }
-    if let Some(parent) = codex_toml_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let rendered = toml::to_string_pretty(&doc)?;
-    std::fs::write(codex_toml_path, rendered)?;
-    Ok(())
+    write_back(homes, &homes.codex_toml(), toml::to_string_pretty(&doc)?.as_bytes())
 }
 
 /// Synchronize managed Design, Creative & Media `SKILL.md` files and HTTP MCP entries
-/// for both Claude Code and Codex under `home`.
-pub fn sync_runtime_in(home: &Path, enabled_plugins: &[String]) -> Result<()> {
+/// for both Claude Code and Codex, in the folders `homes` names.
+pub fn sync_runtime_in(homes: &Homes, enabled_plugins: &[String]) -> Result<()> {
     let enabled: HashSet<&str> = enabled_plugins.iter().map(String::as_str).collect();
-    sync_skill_root(&home.join(".claude").join("skills"), &enabled)?;
-    sync_skill_root(&home.join(".codex").join("skills"), &enabled)?;
-    sync_claude_mcp_entries(&home.join(".claude.json"), &enabled)?;
-    sync_codex_mcp_entries(&home.join(".codex").join("config.toml"), &enabled)?;
+    // Both files are read before anything is written: one with a mistake in it stops here, with nothing half done.
+    claude_json_to_edit(homes)?;
+    codex_toml_to_edit(homes)?;
+    sync_skill_root(&homes.claude_dir.join("skills"), &enabled)?;
+    sync_skill_root(&homes.codex_dir.join("skills"), &enabled)?;
+    sync_claude_mcp_entries(homes, &enabled)?;
+    sync_codex_mcp_entries(homes, &enabled)?;
     Ok(())
 }
 
@@ -737,8 +726,7 @@ pub fn sync_runtime_in(home: &Path, enabled_plugins: &[String]) -> Result<()> {
 #[tauri::command]
 pub async fn design_creative_media_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not determine home directory."))?;
-        sync_runtime_in(&home, &enabled_plugins)
+        sync_runtime_in(&Homes::current()?, &enabled_plugins)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -761,7 +749,7 @@ mod tests {
             "kling-ai".to_string(),
             "mobbin".to_string(),
         ];
-        sync_runtime_in(home, &enabled).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &enabled).unwrap();
 
         for slug in [
             "canva-brand-check",
@@ -813,7 +801,7 @@ mod tests {
         );
 
         // Disabling removes managed files and MCP entries cleanly.
-        sync_runtime_in(home, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &[]).unwrap();
         assert!(!home.join(".claude/skills/figma-design-to-code/SKILL.md").exists());
         assert!(!home.join(".codex/skills/canva-brand-check/SKILL.md").exists());
         let claude_after: Value =
@@ -838,7 +826,7 @@ mod tests {
         )
         .unwrap();
 
-        sync_runtime_in(home, &["figma".to_string()]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &["figma".to_string()]).unwrap();
         assert_eq!(
             std::fs::read_to_string(&custom_skill).unwrap(),
             "# Custom Figma skill\n"
@@ -851,7 +839,7 @@ mod tests {
             "https://custom.internal/figma"
         );
 
-        sync_runtime_in(home, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &[]).unwrap();
         assert!(custom_skill.is_file());
         let claude_after: Value =
             serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap())
@@ -860,5 +848,64 @@ mod tests {
             claude_after["mcpServers"]["figma"]["url"],
             "https://custom.internal/figma"
         );
+    }
+
+    #[test]
+    fn writes_only_into_the_folders_that_are_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = dir.path().join("claude-work");
+        let codex = dir.path().join("codex-work");
+        std::fs::create_dir_all(&home).unwrap();
+        let homes = Homes::at(home.clone(), Some(claude.clone()), Some(codex.clone()), dir.path().join("backups"));
+
+        sync_runtime_in(&homes, &["figma".to_string()]).unwrap();
+        assert!(claude.join("skills/figma-design-to-code/SKILL.md").is_file());
+        assert!(codex.join("skills/figma-design-to-code/SKILL.md").is_file());
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap()).unwrap();
+        assert!(json["mcpServers"].get("figma").is_some());
+        let config: toml::Table = std::fs::read_to_string(codex.join("config.toml")).unwrap().parse().unwrap();
+        assert!(config["mcp_servers"].get("figma").is_some());
+
+        sync_runtime_in(&homes, &[]).unwrap();
+        assert!(!claude.join("skills/figma-design-to-code/SKILL.md").exists());
+        assert!(!codex.join("skills/figma-design-to-code/SKILL.md").exists());
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap()).unwrap();
+        assert!(json["mcpServers"].get("figma").is_none());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the standard folders are left alone");
+    }
+
+    #[test]
+    fn a_settings_file_with_a_mistake_stops_the_sync_and_keeps_every_byte() {
+        let claude_broken = "{\"projects\": {\"mine\": 1},,}\n";
+        let codex_broken = "model = \"mine\"\n[mcp_servers\nkey = \"secret-value\"\n";
+        for (claude, codex, named) in [(claude_broken, "model = \"mine\"\n", ".claude.json"), ("{\"mine\": 1}\n", codex_broken, "config.toml")] {
+            let dir = tempfile::tempdir().unwrap();
+            let homes = Homes::in_home(dir.path());
+            std::fs::create_dir_all(&homes.codex_dir).unwrap();
+            std::fs::write(&homes.claude_json, claude).unwrap();
+            std::fs::write(homes.codex_toml(), codex).unwrap();
+
+            for plugins in [vec!["figma".to_string()], Vec::new()] {
+                let error = format!("{:#}", sync_runtime_in(&homes, &plugins).unwrap_err());
+                assert!(error.contains(named) && error.contains("left as it is"), "{error}");
+                assert!(!error.contains("secret-value"), "{error}");
+            }
+            assert_eq!(std::fs::read_to_string(&homes.claude_json).unwrap(), claude);
+            assert_eq!(std::fs::read_to_string(homes.codex_toml()).unwrap(), codex);
+            assert!(!homes.claude_dir.join("skills").exists(), "nothing is half done");
+        }
+    }
+
+    #[test]
+    fn empty_settings_files_count_as_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes::in_home(dir.path());
+        std::fs::create_dir_all(&homes.codex_dir).unwrap();
+        std::fs::write(&homes.claude_json, "\n").unwrap();
+        std::fs::write(homes.codex_toml(), "").unwrap();
+        sync_runtime_in(&homes, &["figma".to_string()]).unwrap();
+        assert!(std::fs::read_to_string(&homes.claude_json).unwrap().contains("mcpServers"));
+        assert!(std::fs::read_to_string(homes.codex_toml()).unwrap().contains("mcp_servers"));
     }
 }

@@ -10,6 +10,7 @@ import { Blank, Notice, Page, PageHeader, Row, Rows, Section, StateWord, Toolbar
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { useAccount } from "@/lib/account";
 import { errorMessage, skills } from "@/lib/api";
+import { dismissErrorKey, showError } from "@/lib/errorToasts";
 import { googlePluginAuth, pluginApiKeys, type GooglePluginAccount, type PluginApiKeyAccount } from "@/lib/googlePluginAuth";
 import { invalidateLocalCommands } from "@/lib/localCommands";
 import { addMarketplacePlugin, removeMarketplacePlugin, setMarketplacePluginDisabled, useMarketplacePlugins } from "@/lib/marketplacePlugins";
@@ -48,11 +49,14 @@ function reaches(skill: DiscoveredSkill, agent: Exclude<AgentFilter, null>) {
   return agent === "both" ? skill.agents.includes("claude") && skill.agents.includes("codex") : skill.agents.includes(agent);
 }
 
+/** Which shelf's files could not be written, and why. Kept between visits, so the same reason is said once and not on each. */
+const unwritten = new Map<string, string>();
+
 /**
  * Writes the files of the plugins that are on for the agents on this computer, whenever that set changes. Nothing is
- * written on opening the page while there is nothing to write.
+ * written on opening the page while there is nothing to write, or to take away again after a failure.
  */
-function useRuntimeSync(names: string[], sync: ((names: string[]) => Promise<unknown>) | undefined) {
+function useRuntimeSync(shelf: string, names: string[], sync: ((names: string[]) => Promise<unknown>) | undefined) {
   const key = [...names].sort().join(",");
   const synced = useRef<string | null>(null);
   useEffect(() => {
@@ -60,8 +64,16 @@ function useRuntimeSync(names: string[], sync: ((names: string[]) => Promise<unk
     const first = synced.current === null;
     if (synced.current === key) return;
     synced.current = key;
-    if (first && !key) return;
-    void Promise.resolve(sync(key ? key.split(",") : [])).then(() => invalidateLocalCommands()).catch(() => {});
+    if (first && !key && !unwritten.has(shelf)) return;
+    void Promise.resolve(sync(key ? key.split(",") : [])).then(() => {
+      if (unwritten.delete(shelf) && !unwritten.size) dismissErrorKey("plugin-files");
+      invalidateLocalCommands();
+    }, (cause) => {
+      const reason = errorMessage(cause);
+      const said = [...unwritten.values()].includes(reason);
+      unwritten.set(shelf, reason);
+      if (!said) showError("The agents on this computer don’t have your latest plugin changes", cause, { title: "Couldn’t update the plugins", key: "plugin-files" });
+    });
   }, [key]);
 }
 
@@ -132,10 +144,10 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
 
   const on = marketplaceState.added.filter((name) => !marketplaceState.disabled.includes(name));
   const googleOn = ALL_CATALOG_ITEMS.filter((item) => item.auth?.providerId === "google" && on.includes(item.name)).map((item) => item.name);
-  useRuntimeSync(googleOn, googlePluginAuth?.syncRuntime);
-  useRuntimeSync(on.filter((name) => BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(name)), googlePluginAuth?.syncBuildWithGoogleRuntime);
-  useRuntimeSync(on.filter((name) => DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(name)), googlePluginAuth?.syncDesignCreativeMediaRuntime);
-  useRuntimeSync(on.filter((name) => SCIENCE_PLUGIN_NAMES.has(name)), googlePluginAuth?.syncScienceRuntime);
+  useRuntimeSync("google", googleOn, googlePluginAuth?.syncRuntime);
+  useRuntimeSync("build-with-google", on.filter((name) => BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(name)), googlePluginAuth?.syncBuildWithGoogleRuntime);
+  useRuntimeSync("design", on.filter((name) => DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(name)), googlePluginAuth?.syncDesignCreativeMediaRuntime);
+  useRuntimeSync("science", on.filter((name) => SCIENCE_PLUGIN_NAMES.has(name)), googlePluginAuth?.syncScienceRuntime);
 
   useEffect(() => {
     let live = true;

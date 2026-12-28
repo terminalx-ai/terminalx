@@ -15,6 +15,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 
+use crate::agent_configs::{claude_json_to_edit, codex_toml_to_edit, write_back, Homes};
 use crate::google_plugin_oauth;
 
 pub const GOOGLE_MCP_SERVER_NAME: &str = "google-workspace";
@@ -1074,14 +1075,11 @@ fn sync_skill_root(skills_root: &Path, enabled: &HashSet<&str>) -> Result<()> {
     Ok(())
 }
 
-fn sync_claude_mcp_entry(claude_json_path: &Path, exe: &Path, enable: bool) -> Result<()> {
-    let mut root: Map<String, Value> = if claude_json_path.is_file() {
-        let raw = std::fs::read_to_string(claude_json_path)?;
-        serde_json::from_str(&raw).unwrap_or_default()
-    } else if !enable {
-        return Ok(());
-    } else {
-        Map::new()
+fn sync_claude_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<()> {
+    let mut root: Map<String, Value> = match claude_json_to_edit(homes)? {
+        Some(root) => root,
+        None if !enable => return Ok(()),
+        None => Map::new(),
     };
 
     let servers_val = root
@@ -1104,22 +1102,14 @@ fn sync_claude_mcp_entry(claude_json_path: &Path, exe: &Path, enable: bool) -> R
         return Ok(());
     }
 
-    if let Some(parent) = claude_json_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(root))?;
-    std::fs::write(claude_json_path, bytes)?;
-    Ok(())
+    write_back(homes, &homes.claude_json, &serde_json::to_vec_pretty(&Value::Object(root))?)
 }
 
-fn sync_codex_mcp_entry(codex_toml_path: &Path, exe: &Path, enable: bool) -> Result<()> {
-    let mut doc: toml::Table = if codex_toml_path.is_file() {
-        let raw = std::fs::read_to_string(codex_toml_path)?;
-        raw.parse::<toml::Table>().unwrap_or_default()
-    } else if !enable {
-        return Ok(());
-    } else {
-        toml::Table::new()
+fn sync_codex_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<()> {
+    let mut doc: toml::Table = match codex_toml_to_edit(homes)? {
+        Some(doc) => doc,
+        None if !enable => return Ok(()),
+        None => toml::Table::new(),
     };
 
     let entry = doc
@@ -1147,26 +1137,24 @@ fn sync_codex_mcp_entry(codex_toml_path: &Path, exe: &Path, enable: bool) -> Res
         return Ok(());
     }
 
-    if let Some(parent) = codex_toml_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let rendered = toml::to_string_pretty(&doc)?;
-    std::fs::write(codex_toml_path, rendered)?;
-    Ok(())
+    write_back(homes, &homes.codex_toml(), toml::to_string_pretty(&doc)?.as_bytes())
 }
 
 /// Synchronize managed Google Workspace `SKILL.md` files and the `google-workspace`
-/// stdio MCP entry for both Claude Code and Codex under `home`.
-pub fn sync_runtime_in(home: &Path, exe: &Path, enabled_plugins: &[String]) -> Result<()> {
+/// stdio MCP entry for both Claude Code and Codex, in the folders `homes` names.
+pub fn sync_runtime_in(homes: &Homes, exe: &Path, enabled_plugins: &[String]) -> Result<()> {
     let enabled: HashSet<&str> = enabled_plugins.iter().map(String::as_str).collect();
     let any_google_enabled = GOOGLE_WORKSPACE_SKILLS
         .iter()
         .any(|spec| enabled.contains(spec.plugin_name));
 
-    sync_skill_root(&home.join(".claude").join("skills"), &enabled)?;
-    sync_skill_root(&home.join(".codex").join("skills"), &enabled)?;
-    sync_claude_mcp_entry(&home.join(".claude.json"), exe, any_google_enabled)?;
-    sync_codex_mcp_entry(&home.join(".codex").join("config.toml"), exe, any_google_enabled)?;
+    // Both files are read before anything is written: one with a mistake in it stops here, with nothing half done.
+    claude_json_to_edit(homes)?;
+    codex_toml_to_edit(homes)?;
+    sync_skill_root(&homes.claude_dir.join("skills"), &enabled)?;
+    sync_skill_root(&homes.codex_dir.join("skills"), &enabled)?;
+    sync_claude_mcp_entry(homes, exe, any_google_enabled)?;
+    sync_codex_mcp_entry(homes, exe, any_google_enabled)?;
     Ok(())
 }
 
@@ -1174,9 +1162,8 @@ pub fn sync_runtime_in(home: &Path, exe: &Path, enabled_plugins: &[String]) -> R
 #[tauri::command]
 pub async fn google_plugin_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not determine home directory."))?;
         let exe: PathBuf = std::env::current_exe().context("Could not determine TerminalX binary path.")?;
-        sync_runtime_in(&home, &exe, &enabled_plugins)
+        sync_runtime_in(&Homes::current()?, &exe, &enabled_plugins)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1261,7 +1248,7 @@ mod tests {
         std::fs::write(user_skill_dir.join("SKILL.md"), "# User Custom Sheets Skill").unwrap();
 
         // Enable google-docs and google-sheets.
-        sync_runtime_in(home, exe, &["google-docs".into(), "google-sheets".into()]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), exe, &["google-docs".into(), "google-sheets".into()]).unwrap();
 
         let gdocs_claude = home.join(".claude").join("skills").join("gdocs").join("SKILL.md");
         let gdocs_codex = home.join(".codex").join("skills").join("gdocs").join("SKILL.md");
@@ -1287,12 +1274,71 @@ mod tests {
         );
 
         // Disabling all Google plugins removes managed gdocs skills & MCP entries, while keeping the user's custom gsheets skill.
-        sync_runtime_in(home, exe, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), exe, &[]).unwrap();
         assert!(!gdocs_claude.exists());
         assert!(!gdocs_codex.exists());
         assert!(user_skill_dir.join("SKILL.md").is_file());
         let claude_after: Value =
             serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert!(claude_after["mcpServers"].get("google-workspace").is_none());
+    }
+
+    #[test]
+    fn writes_only_into_the_folders_that_are_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = dir.path().join("claude-work");
+        let codex = dir.path().join("codex-work");
+        std::fs::create_dir_all(&home).unwrap();
+        let homes = Homes::at(home.clone(), Some(claude.clone()), Some(codex.clone()), dir.path().join("backups"));
+
+        sync_runtime_in(&homes, Path::new("/opt/terminalx/raccoon"), &["google-docs".to_string()]).unwrap();
+        assert!(claude.join("skills/gdocs/SKILL.md").is_file());
+        assert!(codex.join("skills/gdocs/SKILL.md").is_file());
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap()).unwrap();
+        assert!(json["mcpServers"].get("google-workspace").is_some());
+        let config: toml::Table = std::fs::read_to_string(codex.join("config.toml")).unwrap().parse().unwrap();
+        assert!(config["mcp_servers"].get("google-workspace").is_some());
+
+        sync_runtime_in(&homes, Path::new("/opt/terminalx/raccoon"), &[]).unwrap();
+        assert!(!claude.join("skills/gdocs/SKILL.md").exists());
+        assert!(!codex.join("skills/gdocs/SKILL.md").exists());
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap()).unwrap();
+        assert!(json["mcpServers"].get("google-workspace").is_none());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the standard folders are left alone");
+    }
+
+    #[test]
+    fn a_settings_file_with_a_mistake_stops_the_sync_and_keeps_every_byte() {
+        let claude_broken = "{\"projects\": {\"mine\": 1},,}\n";
+        let codex_broken = "model = \"mine\"\n[mcp_servers\nkey = \"secret-value\"\n";
+        for (claude, codex, named) in [(claude_broken, "model = \"mine\"\n", ".claude.json"), ("{\"mine\": 1}\n", codex_broken, "config.toml")] {
+            let dir = tempfile::tempdir().unwrap();
+            let homes = Homes::in_home(dir.path());
+            std::fs::create_dir_all(&homes.codex_dir).unwrap();
+            std::fs::write(&homes.claude_json, claude).unwrap();
+            std::fs::write(homes.codex_toml(), codex).unwrap();
+
+            for plugins in [vec!["google-docs".to_string()], Vec::new()] {
+                let error = format!("{:#}", sync_runtime_in(&homes, Path::new("/opt/terminalx/raccoon"), &plugins).unwrap_err());
+                assert!(error.contains(named) && error.contains("left as it is"), "{error}");
+                assert!(!error.contains("secret-value"), "{error}");
+            }
+            assert_eq!(std::fs::read_to_string(&homes.claude_json).unwrap(), claude);
+            assert_eq!(std::fs::read_to_string(homes.codex_toml()).unwrap(), codex);
+            assert!(!homes.claude_dir.join("skills").exists(), "nothing is half done");
+        }
+    }
+
+    #[test]
+    fn empty_settings_files_count_as_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes::in_home(dir.path());
+        std::fs::create_dir_all(&homes.codex_dir).unwrap();
+        std::fs::write(&homes.claude_json, "\n").unwrap();
+        std::fs::write(homes.codex_toml(), "").unwrap();
+        sync_runtime_in(&homes, Path::new("/opt/terminalx/raccoon"), &["google-docs".to_string()]).unwrap();
+        assert!(std::fs::read_to_string(&homes.claude_json).unwrap().contains("mcpServers"));
+        assert!(std::fs::read_to_string(homes.codex_toml()).unwrap().contains("mcp_servers"));
     }
 }

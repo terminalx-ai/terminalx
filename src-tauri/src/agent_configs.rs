@@ -176,20 +176,33 @@ impl Homes {
     pub fn current() -> Result<Self> {
         let home = dirs::home_dir().context("no home directory")?;
         let env_dir = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let (claude_dir, claude_json) = match env_dir("CLAUDE_CONFIG_DIR") {
+        let backups = crate::store::root()?.join("backups");
+        Ok(Self::at(home, env_dir("CLAUDE_CONFIG_DIR"), crate::harness::codex::home::user_root(), backups))
+    }
+
+    /// The homes under `home`, with `claude` and `codex` standing in for
+    /// `~/.claude` and `~/.codex` where they are given. A Claude folder of
+    /// its own holds its `.claude.json` too.
+    pub(crate) fn at(home: PathBuf, claude: Option<PathBuf>, codex: Option<PathBuf>, backups: PathBuf) -> Self {
+        let (claude_dir, claude_json) = match claude {
             Some(dir) => (dir.clone(), dir.join(".claude.json")),
             None => (home.join(".claude"), home.join(".claude.json")),
         };
-        let codex_dir = crate::harness::codex::home::user_root().unwrap_or_else(|| home.join(".codex"));
-        let backups = crate::store::root()?.join("backups");
-        Ok(Homes { home, claude_json, claude_dir, codex_dir, backups })
+        let codex_dir = codex.unwrap_or_else(|| home.join(".codex"));
+        Homes { home, claude_json, claude_dir, codex_dir, backups }
     }
 
-    fn codex_toml(&self) -> PathBuf {
+    /// The standard homes under `home`, with nothing set to move them.
+    #[cfg(test)]
+    pub(crate) fn in_home(home: &Path) -> Self {
+        Self::at(home.to_path_buf(), None, None, home.join("terminalx-backups"))
+    }
+
+    pub(crate) fn codex_toml(&self) -> PathBuf {
         self.codex_dir.join("config.toml")
     }
 
-    fn pretty(&self, path: &Path) -> String {
+    pub(crate) fn pretty(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
             Ok(rest) if !rest.as_os_str().is_empty() => {
                 let rest = rest.to_string_lossy();
@@ -1446,6 +1459,36 @@ fn write_file(path: &Path, bytes: &[u8], made: &mut Vec<PathBuf>) -> Result<()> 
         make_dirs(parent, made).with_context(|| format!("create {}", parent.display()))?;
     }
     crate::store::write_atomic(&real, bytes)
+}
+
+/// The text of an agent's settings file, to change it and write it back;
+/// `None` when it is not there or empty. One that cannot be read is an error,
+/// so that nothing is ever written over it.
+fn text_to_edit(homes: &Homes, path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok((!text.trim().is_empty()).then_some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow!("{} can't be read, so it was left as it is ({e}).", homes.pretty(path))),
+    }
+}
+
+/// `~/.claude.json`, to change it and write it back: see [`text_to_edit`]. One that does not parse is an error too.
+pub(crate) fn claude_json_to_edit(homes: &Homes) -> Result<Option<serde_json::Map<String, Value>>> {
+    let Some(text) = text_to_edit(homes, &homes.claude_json)? else { return Ok(None) };
+    serde_json::from_str(&text).map(Some).map_err(|e| anyhow!("{} has a mistake in it, so it was left as it is. Correct the file, then try again ({e}).", homes.pretty(&homes.claude_json)))
+}
+
+/// Codex's `config.toml`, to change it and write it back: see [`text_to_edit`]. One that does not parse is an error too.
+pub(crate) fn codex_toml_to_edit(homes: &Homes) -> Result<Option<toml::Table>> {
+    let path = homes.codex_toml();
+    let Some(text) = text_to_edit(homes, &path)? else { return Ok(None) };
+    // Its message alone: the whole error quotes the line, which may hold a key.
+    text.parse::<toml::Table>().map(Some).map_err(|e| anyhow!("{} has a mistake in it, so it was left as it is. Correct the file, then try again ({}).", homes.pretty(&path), e.message()))
+}
+
+/// Writes one of those files in a single step, through a link if it is one, so a stop part way leaves the old file whole.
+pub(crate) fn write_back(homes: &Homes, path: &Path, bytes: &[u8]) -> Result<()> {
+    write_file(path, bytes, &mut Vec::new()).with_context(|| format!("write {}", homes.pretty(path)))
 }
 
 /// Where the link at `link` leads, for a refusal: the folder it resolves to,
