@@ -3861,11 +3861,11 @@ pub fn remote_url(cwd: &Path) -> Option<String> {
 }
 
 /// The URL `branch` is pushed to, as `git push` picks the remote: the branch's
-/// `pushRemote`, else `remote.pushDefault`, else the branch's `remote`. Often
-/// a fork when the work goes to someone else's repository by pull request.
-/// Uses `--push` so a configured `pushurl` overrides the fetch `url`.
+/// `pushRemote`, else `remote.pushDefault`, else the branch's `remote`, else
+/// `"origin"` (matching how untracked branches are pushed). Uses `--push` so a
+/// configured `pushurl` or `url.*.pushInsteadOf` rewrite overrides the fetch `url`.
 pub fn push_remote_url(cwd: &Path, branch: &str) -> Option<String> {
-    let remote = push_remote(cwd, branch)?;
+    let remote = push_remote(cwd, branch).unwrap_or_else(|| "origin".into());
     reject_dash_arg("remote", &remote).ok()?;
     run(cwd, &["remote", "get-url", "--push", "--", &remote]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }

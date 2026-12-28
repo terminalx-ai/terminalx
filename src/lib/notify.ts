@@ -689,6 +689,8 @@ export function noteMachinePipeline(pipeline: IssuePipeline, previous: IssuePipe
 /** Ready to merge as last said, or as first seen: pipeline id → what a person would merge. */
 const readySeen = new Map<string, string>();
 const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeline.reviewCommit ?? "";
+/** Last `needsYou` note already seen before an answered turn moved the pipeline to `working`. */
+const needsYouNoteSeen = new Map<string, string>();
 
 function sameStopValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -708,13 +710,22 @@ function sameStopValue(a: unknown, b: unknown): boolean {
 /**
  * When a person asks a follow-up question in a session whose pipeline is already
  * stopped on `needsYou`, the engine temporarily marks it `working` with
- * `answered` holding the prior stop and puts the exact same stop back if the
- * turn settles nothing. Re-restoring that identical stop is not new news.
+ * `answered` holding the prior stop and puts the exact same stop and note back
+ * if the turn settles nothing. If the note changed (for example `message_held`
+ * adding a terminal action note), it is new news and still notifies.
  */
 function restoredSameStop(pipeline: IssuePipeline, previous?: IssuePipeline): boolean {
   if (pipeline.state !== "needsYou" || previous?.state !== "working") return false;
   if (!previous.answered || !pipeline.reason) return false;
-  return sameStopValue(previous.answered, pipeline.reason);
+  if (!sameStopValue(previous.answered, pipeline.reason)) return false;
+  const nextNote = (pipeline.note ?? "").trim();
+  const seenNote = needsYouNoteSeen.get(pipeline.id);
+  if (seenNote !== undefined) return seenNote === nextNote;
+  const priorNeedsYou = pipeline.events?.filter((event) => event.kind === "needsYou") ?? [];
+  if (priorNeedsYou.length >= 2) {
+    return priorNeedsYou[priorNeedsYou.length - 2].message.trim() === nextNote;
+  }
+  return false;
 }
 
 /**
@@ -727,8 +738,14 @@ function restoredSameStop(pipeline: IssuePipeline, previous?: IssuePipeline): bo
  */
 export function notePipelineState(pipeline: IssuePipeline, previous?: IssuePipeline) {
   if (previous?.state === "readyToMerge") readySeen.set(previous.id, readyFor(previous));
-  if (!needsPerson(pipeline)) return;
+  if (previous?.state === "needsYou") needsYouNoteSeen.set(previous.id, (previous.note ?? "").trim());
+  if (!needsPerson(pipeline)) {
+    if (!pipeline.answered) needsYouNoteSeen.delete(pipeline.id);
+    return;
+  }
   if (restoredSameStop(pipeline, previous)) return;
+  if (pipeline.state === "needsYou") needsYouNoteSeen.set(pipeline.id, (pipeline.note ?? "").trim());
+  else needsYouNoteSeen.delete(pipeline.id);
   const ready = pipeline.state === "readyToMerge";
   // Stopped since: ready again is news again, whatever the commit.
   if (!ready) readySeen.delete(pipeline.id);

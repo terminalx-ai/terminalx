@@ -209,11 +209,11 @@ it("replaces a start when its issue pipeline needs the reader", () => {
   expect(screen.queryByText("Session started")).toBeNull();
 });
 
-it("does not re-notify when an unsettled turn restores the exact same pipeline stop, but notifies on a retry or new reason", () => {
+it("does not re-notify when an unsettled turn restores the exact same pipeline stop, but notifies on message_held or retry", () => {
   render(<Toasts />);
   const failedReason = { kind: "failed", step: "Opening the pull request", message: "Remote mismatch." };
-  const restored: IssuePipeline = {
-    id: "pipeline",
+  const stopped: IssuePipeline = {
+    id: "pipeline-restore",
     projectPath: "/repo",
     branch: "raccoon/demo",
     author: { sessionId: session.id, tabId: "t1" },
@@ -230,15 +230,31 @@ it("does not re-notify when an unsettled turn restores the exact same pipeline s
     created: "2026-12-28T00:00:00Z",
     modified: "2026-12-28T00:00:00Z",
   };
+  const answeredWorking: IssuePipeline = {
+    ...stopped,
+    state: "working",
+    reason: null,
+    note: "Answered; waiting for the author session to report.",
+    answered: { ...failedReason },
+  };
 
-  // Same stop restored verbatim from `previous.answered` after a Q&A turn: stay quiet.
-  act(() => notePipelineState(restored, { ...restored, state: "working", reason: null, answered: { ...failedReason } }));
+  // Leaving needsYou records the already-seen note without raising a toast.
+  act(() => notePipelineState(answeredWorking, stopped));
   expect(screen.queryByRole("status")).toBeNull();
 
-  // A new reason (or a real retry where `enter()` cleared `answered`) still notifies.
-  act(() => notePipelineState(restored, { ...restored, state: "working", reason: null, answered: null }));
+  // Same stop and same note restored after an unsettled Q&A turn: stay quiet.
+  act(() => notePipelineState(stopped, answeredWorking));
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // Same reason restored by message_held with a new terminal-action note: must notify.
+  const heldNote = `${stopped.note} The agent is waiting in its terminal, so the message for it was held, not sent.`;
+  act(() => notePipelineState({ ...stopped, note: heldNote }, answeredWorking));
   expect(screen.getAllByRole("status")).toHaveLength(1);
-  expect(screen.getByRole("status").textContent).toContain("raccoon/demo needs you");
+  expect(screen.getByRole("status").textContent).toContain("held, not sent");
+
+  // A real retry where `enter()` cleared `answered` also notifies even with the same note.
+  act(() => notePipelineState({ ...stopped, id: "pipeline-retry" }, { ...answeredWorking, id: "pipeline-retry", answered: null }));
+  expect(screen.getAllByRole("status")).toHaveLength(2);
 });
 
 it("shows setting-link toasts beside the other notices", async () => {

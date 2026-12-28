@@ -826,6 +826,19 @@ fn gh_resolved_base_repo(cwd: &Path) -> Option<String> {
     None
 }
 
+/// The single effective push URL for `remote`, expanding `url.*.pushInsteadOf`
+/// and `url.*.insteadOf` rewrites just as `git push` does. Returns `None` when
+/// multiple push URLs are configured so we never guess among them.
+fn resolved_single_push_url(cwd: &Path, remote: &str) -> Option<String> {
+    let out = crate::git::run(cwd, &["remote", "get-url", "--push", "--all", "--", remote]).ok()?;
+    let mut urls = out.lines().map(str::trim).filter(|url| !url.is_empty());
+    let first = urls.next()?;
+    if urls.next().is_some() {
+        return None;
+    }
+    Some(first.to_string())
+}
+
 fn pr_create_remote_context(cwd: &Path, repo_override: Option<&str>) -> PrCreateRemoteContext {
     let branch = crate::git::current_branch(cwd);
     let push_remote = branch
@@ -840,7 +853,7 @@ fn pr_create_remote_context(cwd: &Path, repo_override: Option<&str>) -> PrCreate
     let push_repo = push_remote
         .as_deref()
         .filter(|r| !r.starts_with('-'))
-        .and_then(|r| crate::git::configured_push_url(cwd, r).ok())
+        .and_then(|r| resolved_single_push_url(cwd, r))
         .and_then(|u| remote_repo(&u));
     let base_repo = repo_override
         .map(str::to_string)
@@ -3152,9 +3165,9 @@ mod tests {
         git(&["remote", "set-url", "--push", "origin", "git@github.com:fork-owner/widgets.git"]);
         git(&["remote", "add", "fork", "git@github.com:fork-owner/widgets.git"]);
         git(&["config", "remote.fork.gh-resolved", "base"]);
-        git(&["config", "branch.raccoon/split-push.remote", "origin"]);
 
-        // push_remote_url and branch_head_repositories see the pushurl repository.
+        // Even before upstream tracking is set (worktrees are created with --no-track),
+        // push_remote_url and branch_head_repositories see origin's pushurl repository.
         assert_eq!(crate::git::push_remote_url(dir.path(), "raccoon/split-push").as_deref(), Some("git@github.com:fork-owner/widgets.git"));
         let heads = branch_head_repositories(dir.path(), "raccoon/split-push");
         assert!(heads.iter().any(|repo| repo == "fork-owner/widgets"), "{heads:?}");
@@ -3191,13 +3204,26 @@ mod tests {
         assert!(format!("{auth_err:#}").contains("HTTP 403"));
 
         // Matching fetch and push URLs keep the default gh pr create invocation without --head.
-        git(&["remote", "set-url", "--push", "origin", "https://github.com/upstream-org/widgets.git"]);
+        git(&["config", "--unset", "remote.origin.pushurl"]);
         let mut normal_args = Vec::new();
         create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, args| {
             normal_args = args.iter().map(|s| (*s).to_string()).collect();
             Ok("https://github.com/upstream-org/widgets/pull/14\n".into())
         }).unwrap();
         assert!(!normal_args.iter().any(|arg| arg == "--head"), "{normal_args:?}");
+
+        // Git url.*.pushInsteadOf rewrites are also respected when resolving push_repo.
+        git(&["config", "url.git@github.com:rewrite-owner/.pushInsteadOf", "https://github.com/upstream-org/"]);
+        let mut rewrite_args = Vec::new();
+        create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, args| {
+            rewrite_args = args.iter().map(|s| (*s).to_string()).collect();
+            Ok("https://github.com/upstream-org/widgets/pull/15\n".into())
+        }).unwrap();
+        assert!(rewrite_args.windows(2).any(|pair| pair == ["--head", "rewrite-owner:raccoon/split-push"]), "{rewrite_args:?}");
+        let rewrite_err = create_pr_with(dir.path(), "Fix", "Details", Some("main"), false, |_, _| {
+            Err(anyhow!("pull request create failed: GraphQL: not all refs are readable (createPullRequest)"))
+        }).unwrap_err();
+        assert!(format!("{rewrite_err:#}").contains("rewrite-owner/widgets"), "{rewrite_err:#}");
     }
 
     fn output(success: bool, stdout: &str, stderr: &str) -> GhOutput {
