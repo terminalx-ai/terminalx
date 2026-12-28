@@ -171,7 +171,7 @@ export function GitSettingsTab() {
           setting="git.treatOptionalChecksAsBlocking"
           control={
             <Switch
-              aria-label="Treat optional checks as blocking"
+              aria-label="Wait for optional checks"
               checked={prefs.treatOptionalChecksAsBlocking}
               onCheckedChange={(on) => setPrefs({ treatOptionalChecksAsBlocking: on })}
             />
@@ -182,7 +182,7 @@ export function GitSettingsTab() {
           setting="git.showAutomergeButton"
           control={
             <Switch
-              aria-label="Show an automerge button"
+              aria-label="Offer automerge"
               checked={prefs.showAutomergeButton}
               onCheckedChange={(on) => setPrefs({ showAutomergeButton: on })}
             />
@@ -204,7 +204,7 @@ export function GitSettingsTab() {
           setting="git.useStackedPrs"
           control={
             <Switch
-              aria-label="Use stacked pull requests"
+              aria-label="Let agents stack pull requests"
               checked={prefs.useStackedPrs}
               onCheckedChange={(on) => setPrefs({ useStackedPrs: on })}
             />

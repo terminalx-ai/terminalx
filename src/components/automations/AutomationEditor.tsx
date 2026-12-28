@@ -151,6 +151,16 @@ interface StarterTemplate {
   apply: (isGit: boolean, current: AutomationInput) => Partial<AutomationInput>;
 }
 
+const WEEK = [
+  { code: "MO", label: "Monday" },
+  { code: "TU", label: "Tuesday" },
+  { code: "WE", label: "Wednesday" },
+  { code: "TH", label: "Thursday" },
+  { code: "FR", label: "Friday" },
+  { code: "SA", label: "Saturday" },
+  { code: "SU", label: "Sunday" },
+];
+
 const STARTER_TEMPLATES: StarterTemplate[] = [
   {
     id: "daily-pr-review",
@@ -1253,21 +1263,27 @@ export function AutomationEditor({
                 {cadenceChoice === "weekly" && (
                   <>
                     <span>on</span>
-                    <OnyxSelect
-                      aria-label="Day"
-                      variant="pill"
-                      value={input.schedule.weekdays[0] ?? "MO"}
-                      onValueChange={(day) => patchSchedule({ weekdays: [day] })}
-                      options={[
-                        { value: "MO", label: "Monday" },
-                        { value: "TU", label: "Tuesday" },
-                        { value: "WE", label: "Wednesday" },
-                        { value: "TH", label: "Thursday" },
-                        { value: "FR", label: "Friday" },
-                        { value: "SA", label: "Saturday" },
-                        { value: "SU", label: "Sunday" },
-                      ]}
-                    />
+                    <span role="group" aria-label="Days" className="inline-flex flex-wrap items-center gap-1">
+                      {WEEK.map(({ code, label }) => {
+                        const on = input.schedule.weekdays.includes(code);
+                        return (
+                          <Button
+                            key={code}
+                            variant={on ? "secondary" : "ghost"}
+                            size="xs"
+                            aria-label={label}
+                            aria-pressed={on}
+                            // One day is always left: a week without a day would never run.
+                            onClick={() => {
+                              const next = WEEK.map((day) => day.code).filter((day) => (day === code ? !on : input.schedule.weekdays.includes(day)));
+                              if (next.length) patchSchedule({ weekdays: next });
+                            }}
+                          >
+                            {label.slice(0, 3)}
+                          </Button>
+                        );
+                      })}
+                    </span>
                   </>
                 )}
                 {cadenceChoice === "hourly" && (

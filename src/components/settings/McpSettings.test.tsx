@@ -1,5 +1,5 @@
 import { secretStoreShort } from "@/lib/platform";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountStatus } from "@/lib/api";
 import type { McpImportScan, McpListing, McpServerRow } from "@/lib/mcpServers";
@@ -133,6 +133,17 @@ describe("Installed (design 10.09)", () => {
 });
 
 describe("the Add MCP server form (designs 10.11, 10.12)", () => {
+  it("shows a server added or removed elsewhere on the page", async () => {
+    const { mcp } = await import("@/lib/mcpServers");
+    render(<McpPage />);
+    await screen.findByText("sentry");
+    listing = { ...listing, servers: [...INSTALLED.slice(1), server("orders", "https://orders.example.com/mcp")] };
+    await act(async () => { await mcp.remove("local/linear"); });
+    expect(await screen.findByText("orders")).toBeTruthy();
+    expect(screen.queryByText("linear")).toBeNull();
+    expect(calls.filter(([command, args]) => command === "mcp_server_check" && (args as { key: string }).key === "local/orders")).toHaveLength(1);
+  });
+
   it("adds a command server for Claude Code only, without authentication", async () => {
     render(<McpPage />);
     await screen.findByText("linear");

@@ -226,6 +226,23 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     expect(screen.getByTestId("inspector-setup")).toBeTruthy();
   });
 
+  it("shows every waiting question where it is asked", () => {
+    const items = [1, 2, 3, 4, 5].map((number): BotItem => ({
+      number, title: `Item ${number}`, state: "needsYou", askedBy: "owner", addedBy: "b1",
+      created: "2026-11-20T09:00:00Z", modified: "2026-11-20T09:00:00Z", spentUsd: 0,
+      question: { id: `q${number}`, text: `Question ${number}?`, answers: ["No", "Yes"], asked: "2026-11-20T09:10:00Z" },
+    }));
+    mocks.needs = { entries: items.map((item) => ({ kind: "item", botId: "b1", at: item.modified, item })), counts: [{ botId: "b1", needsYou: 5, inProgress: 0 }] };
+    mocks.itemsByBot = { b1: { items, unreadable: 0 } };
+    view();
+    const bar = within(screen.getByTestId("bot-needs-you-bar"));
+    expect(bar.queryByText("Question 5?")).toBeNull();
+    fireEvent.click(bar.getByRole("button", { name: "Show 2 more" }));
+    for (const item of items) expect(bar.getByText(item.question!.text)).toBeTruthy();
+    fireEvent.click(bar.getByRole("button", { name: "Show fewer" }));
+    expect(bar.queryByText("Question 5?")).toBeNull();
+  });
+
   it("asks what needs the person once, in the band over the chat, with the recommended answer and the item a press away", async () => {
     const askingItem: BotItem = {
       number: 14, title: "Move macOS CI", state: "needsYou", askedBy: "owner", addedBy: "b1",

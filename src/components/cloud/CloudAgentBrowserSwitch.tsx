@@ -101,8 +101,8 @@ export function CloudAgentBrowserSwitch({ item }: { item: CloudWorkspaceListItem
     <p className="text-muted-foreground" data-testid="agent-browser-signed-in">{SIGNED_IN}</p>
     <p className="text-muted-foreground" data-testid="agent-browser-limits">{NOT_A_BOUNDARY} {RESTARTS}</p>
     {missing && <div className="space-y-2 rounded-md border border-warning/40 px-3 py-2" data-testid="agent-browser-missing">
-      <p>This environment was built without the Linux desktop and Chrome. Add them in Cloud compute › Environment, then restart the VM.</p>
-      <Button size="xs" variant="outline" onClick={() => openOrganizationSettings(w.orgId)}><ExternalLink /> Open Cloud compute</Button>
+      <p>This environment was built without the Linux desktop and Chrome. Add them in the organization's Environment, then restart the VM.</p>
+      <Button size="xs" variant="outline" onClick={() => openOrganizationSettings(w.orgId)}><ExternalLink /> Open organization settings</Button>
     </div>}
     {state && !state.canChange && <p className="text-muted-foreground">Only the VM owner and admins can change this.</p>}
     {state && failure && <p role="alert" className="text-destructive">{failure}</p>}

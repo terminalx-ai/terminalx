@@ -28,6 +28,15 @@ function questionFor(tool: string, title: string | undefined): string {
 
 const SUBJECTS = ["command", "cmd", "file_path", "path", "notebook_path", "url", "query", "plan", "pattern"] as const;
 
+/** A command's description is the agent's words about it; any other tool's is something the call sends. */
+export const isCommandTool = (tool: string | undefined) => COMMAND.test(tool?.trim() ?? "");
+
+/**
+ * A call whose one named thing is all there is to it: a command, something to read, a page or a search. Any other,
+ * a change to a file or a tool only the agent knows, may do more than its request says here.
+ */
+export const isPlainTool = (tool: string | undefined) => [COMMAND, READ, /^web(?:fetch|search)$/i].some((known) => known.test(tool?.trim() ?? ""));
+
 export function askWords(ask: Pick<PendingAsk, "toolName" | "title" | "input">): AskWords {
   const tool = ask.toolName?.trim() ?? "";
   const question = questionFor(tool, ask.title);

@@ -28,6 +28,8 @@ const NEEDS_STATUS_IDS = new Set([
   "checks_failing",
 ]);
 
+const PULL_REQUEST_TROUBLE_IDS = new Set(["merge_conflict", "checks_failing"]);
+
 const WORKING_STATUS_IDS = new Set([
   "stopping",
   "setting_up",
@@ -45,8 +47,11 @@ const REVIEW_STATUS_IDS = new Set([
 ]);
 
 /** Map a session's sidebar status (plus archived flag) into its Sessions tab group. */
-export function sessionStatusBucket(status: Pick<StatusDescription, "id">, archived = false): SessionStatusGroupId {
+export function sessionStatusBucket(status: Pick<StatusDescription, "id">, archived = false, needsYou?: boolean): SessionStatusGroupId {
   if (archived) return "archived";
+  if (needsYou) return "needs";
+  // Known not to wait for the reader: a pull request in trouble is still one in review.
+  if (needsYou === false && NEEDS_STATUS_IDS.has(status.id)) return PULL_REQUEST_TROUBLE_IDS.has(status.id) ? "review" : "idle";
   if (NEEDS_STATUS_IDS.has(status.id)) return "needs";
   if (WORKING_STATUS_IDS.has(status.id)) return "working";
   if (REVIEW_STATUS_IDS.has(status.id)) return "review";
@@ -208,6 +213,8 @@ export interface SessionChipTarget {
   isLocal: boolean;
   isMine: boolean;
   status: Pick<StatusDescription, "id">;
+  /** Whether Overview lists it under Needs you. Absent: what its status says. */
+  needsYou?: boolean;
   searchText: string;
 }
 
@@ -218,7 +225,7 @@ export function sessionMatchesFilterChip(
   saved: readonly PaletteSavedFilter[],
 ): boolean {
   if (chipId === "all") return true;
-  if (chipId === "needs") return !target.archived && sessionStatusBucket(target.status, false) === "needs";
+  if (chipId === "needs") return !target.archived && sessionStatusBucket(target.status, false, target.needsYou) === "needs";
   if (chipId === "working") return !target.archived && sessionStatusBucket(target.status, false) === "working";
   if (chipId === "mine") return target.isMine;
   if (chipId.startsWith("project:")) {

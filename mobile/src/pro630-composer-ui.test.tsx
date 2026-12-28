@@ -393,6 +393,23 @@ describe("PRO-630 Rich Composer UI", () => {
     await click("Remove");
     expect(onCancel).toHaveBeenCalledWith("q1");
 
+    // The queue moves while a menu is open: the menu stays with its message, and closes once that message is gone.
+    const tray = (items: typeof held.items) => act(async () => {
+      root.render(<HeldQueueTray held={{ ...held, items }} canEdit pendingItemId={null} onEdit={onEdit} onCancel={onCancel} onSendNow={onSendNow} />);
+    });
+    onCancel.mockClear();
+    await click("Options for queued message #2");
+    await tray([held.items[1]]);
+    await click("Remove");
+    expect(onCancel.mock.calls).toEqual([["q2"]]);
+    await tray(held.items);
+    await click("Options for queued message #1");
+    await tray([held.items[1]]);
+    expect(container.querySelector('[aria-label="Remove"]')).toBeNull();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    await tray(held.items);
+    expect(container.querySelector('[aria-label="Remove"]')).toBeNull();
+
     // Viewer mode: read-only, no mutating controls
     await act(async () => {
       root.render(

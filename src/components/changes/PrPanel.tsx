@@ -760,7 +760,7 @@ export function PrPanel({
       {/* Clean-up's word on a merged workspace goes under the merged pull request's WHAT NEXT; with no such row shown
           (GitHub unreachable, say), it stands on its own here. */}
       {inline && cwd && !source.cloud && !visibleRows.some((row) => row.current && row.pr?.state === "MERGED") && <div className="px-3 empty:hidden"><MergedWorkspaceStep cwd={cwd} /></div>}
-      {loading && prs.length === 0 && !inline && <div className="px-3 py-3 text-xs text-faint">Loading…</div>}
+      {loading && prs.length === 0 && !inline && <div className="tx-late px-3 py-3 text-xs text-faint">Loading…</div>}
       {graphiteEnabled && graphiteState?.status === "missing_cli" && (
         <section
           data-testid="graphite-missing-cli"

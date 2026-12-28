@@ -387,7 +387,7 @@ export function McpGatewaySettings() {
                 setting="mcp.gatewayMode"
                 control={
                   <Segmented
-                    aria-label="Gateway mode"
+                    aria-label="Where it runs"
                     value={config.mode}
                     options={MCP_GATEWAY_MODE_OPTIONS.map((opt) => ({
                       value: opt.value,
@@ -403,7 +403,7 @@ export function McpGatewaySettings() {
               <div className="flex flex-col items-end gap-1">
                 <input
                   type="url"
-                  aria-label="Gateway endpoint URL"
+                  aria-label="Address"
                   placeholder={config.mode === "local" ? DEFAULT_MCP_GATEWAY_ENDPOINT_URL : "https://executor.example.com/mcp"}
                   value={endpointDraft}
                   disabled={busy}
@@ -423,7 +423,7 @@ export function McpGatewaySettings() {
               <div className="flex flex-col items-end gap-1">
                 <input
                   type="text"
-                  aria-label="Gateway server name"
+                  aria-label="Name agents see"
                   placeholder={DEFAULT_MCP_GATEWAY_SERVER_NAME}
                   value={serverNameDraft}
                   disabled={busy}
@@ -443,7 +443,7 @@ export function McpGatewaySettings() {
               <div className="flex flex-col items-end gap-1">
                 <input
                   type="text"
-                  aria-label="Default gateway profile"
+                  aria-label="Profile"
                   placeholder="Optional profile name"
                   value={defaultProfileDraft}
                   disabled={busy}

@@ -165,7 +165,7 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
         <Heading>{commits?.length === 8 ? "Latest 8 commits" : "Commits"}</Heading>
         {choice.scope === "commit" && choice.commit && !commits?.some((commit) => commit.sha.startsWith(choice.commit!)) && <CommitOption sha={choice.commit} subject="" chosen onSelect={() => setOpen(false)} />}
         {commitsFailed ? <p className="px-2.5 py-1.5 text-xs text-faint">Could not load branch commits.</p>
-          : commits === null ? <p className="px-2.5 py-1.5 text-xs text-faint">Loading commits…</p>
+          : commits === null ? <p className="tx-late px-2.5 py-1.5 text-xs text-faint">Loading commits…</p>
           : commits.length === 0 ? <p className="px-2.5 py-1.5 text-xs text-faint">No commits ahead of {against}.</p>
           : commits.map((commit) => <CommitOption key={commit.sha} sha={commit.shortSha || short(commit.sha)} subject={commit.subject}
             chosen={choice.scope === "commit" && !!choice.commit && commit.sha.startsWith(choice.commit)} onSelect={() => pick({ ...choice, scope: "commit", commit: commit.sha })} />)}

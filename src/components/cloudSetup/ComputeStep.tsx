@@ -311,7 +311,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
         providersError ? (
           <Notice tone="failed" title="The providers could not be read" action={<Button size="sm" variant="secondary" onClick={() => void loadProviders()}>Try again</Button>}>{providersError}</Notice>
         ) : (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+          <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground" role="status">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading compute providers…
           </div>
         )

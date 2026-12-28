@@ -141,8 +141,6 @@ export function BotsSidebarSection() {
   const skipped = useBotsSidebarSkipped();
   const store = useBotStore();
   if (!on) return null;
-  // With no bots there is nothing to list: New session and ⌘K both offer one, so the section waits for the first.
-  if (store.loaded && !store.error && store.bots.length === 0 && store.unreadable === 0) return null;
   if (skipped && store.bots.length === 0) return null;
   return <BotsList />;
 }

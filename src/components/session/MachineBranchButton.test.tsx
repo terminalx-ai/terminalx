@@ -1,3 +1,4 @@
+import { useBranchStepView } from "@/lib/branchStepView";
 import { act, cleanup, fireEvent, render as renderView, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -18,6 +19,18 @@ const { MACHINE_STATUS_EVERY_MS, MachineBranchButton, MachineDiffSize, useMachin
 
 const HEAD = "1".repeat(40);
 const MOVED = "2".repeat(40);
+
+/** The real key handling needs a focused window; this keeps each shortcut's newest handler to press. */
+const keys = vi.hoisted(() => {
+  const handlers = new Map<string, (event: KeyboardEvent) => unknown>();
+  return { handlers, press: (id: string) => handlers.get(id)!(new KeyboardEvent("keydown", { key: "p" })) };
+});
+vi.mock("@/lib/hotkeys", async (original) => ({
+  ...await original<typeof import("@/lib/hotkeys")>(),
+  useShortcut: (id: string, handler: (event: KeyboardEvent) => unknown) => { keys.handlers.set(id, handler); },
+}));
+const errors = vi.hoisted(() => ({ showError: vi.fn() }));
+vi.mock("@/lib/errorToasts", async (original) => ({ ...await original<typeof import("@/lib/errorToasts")>(), showError: errors.showError }));
 
 let status: SourceStatus;
 let prs: PullRequest[];
@@ -85,6 +98,7 @@ function render(tabs: TabEntry[] = idle, baseRef: string | null = null) {
   };
 }
 beforeEach(() => {
+  errors.showError.mockReset();
   status = { isRepo: true, dirty: false, branch: "feature", upstream: null, ahead: 0, behind: 0, defaultBranch: "main", aheadOfBase: 2, head: HEAD, conflicted: [], operation: null };
   prs = [];
   prsFail = null;
@@ -240,6 +254,59 @@ describe("machine session header Git step (PRO-404, 21.08)", () => {
     await waitFor(() => expect(git.push).toHaveBeenCalled());
     expect(git.commitForPush).toHaveBeenCalledWith("Add markers", "feature", HEAD);
     expect(git.push).toHaveBeenCalledWith("feature", MOVED);
+  });
+
+  it("says why a step failed where the header has no button and Changes is closed", async () => {
+    status = { ...status, upstream: "origin/feature", dirty: true };
+    prs = [pr()];
+    const source = makeSource();
+    function Closed() {
+      const session = { id: "machine:m1:p1:s1", cwd: "/work/app", projectPath: "", title: "Add read markers", tabs: idle } as unknown as SessionEntry;
+      const branch = useMachineBranch({
+        session, machineName: "Mac mini", backend: { send } as unknown as SessionBackend, gitSource: source, fileSource,
+        remote: "git@github.com:octo/app.git", connected: true, tabId: "t1", baseRef: null,
+      });
+      const step = useBranchStepView(session.id);
+      return <><MachineBranchButton branch={branch} keysOnly /><button type="button" disabled={!step?.enabled} onClick={() => step?.run()}>Press the shortcut</button></>;
+    }
+    renderView(<TooltipProvider><Closed /></TooltipProvider>);
+    git.push.mockRejectedValueOnce(new Error("rejected: fetch first."));
+    const press = await screen.findByRole("button", { name: "Press the shortcut" }) as HTMLButtonElement;
+    await waitFor(() => expect(press.disabled).toBe(false));
+    fireEvent.click(press);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Commit message"), { target: { value: "Add markers" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await waitFor(() => expect(errors.showError).toHaveBeenCalledWith("Couldn't finish “Commit and push” on Mac mini", expect.stringContaining("Committed on Mac mini, but the push failed: rejected: fetch first."), { key: "branch-step:machine:m1:p1:s1" }));
+    expect(screen.queryByTestId("machine-branch-button")).toBeNull();
+  });
+
+  it("says that nothing was done when its panel closes before the step could start", async () => {
+    status = { ...status, upstream: "origin/feature", dirty: true };
+    prs = [pr()];
+    const view = render();
+    fireEvent.click(await screen.findByRole("button", { name: "Commit and push" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Commit message"), { target: { value: "Add markers" } });
+    let read!: () => void;
+    git.workStatus.mockImplementationOnce(() => new Promise((resolve) => { read = () => resolve({ ...status }); }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await waitFor(() => expect(read).toBeTruthy());
+    view.unmount();
+    read();
+    await waitFor(() => expect(errors.showError).toHaveBeenCalledWith("Couldn't finish “Commit and push” on Mac mini", expect.stringContaining("nothing was done"), expect.anything()));
+    expect(git.commitForPush).not.toHaveBeenCalled();
+  });
+
+  it("says on a key that the branch could not be read, where the header has no button", async () => {
+    const source = makeSource();
+    git.workStatus.mockRejectedValue(new Error("The machine did not answer."));
+    renderView(<TooltipProvider><Harness tabs={idle} source={source} inChanges /></TooltipProvider>);
+    await waitFor(() => expect(git.workStatus).toHaveBeenCalled());
+    await waitFor(() => {
+      keys.press("git.commitPush");
+      expect(errors.showError).toHaveBeenCalledWith("Couldn't read the branch on Mac mini", "The machine did not answer.", { key: "branch-step:machine:m1:p1:s1" });
+    });
   });
 
   it("says the commit is safe on the machine when only its push failed", async () => {

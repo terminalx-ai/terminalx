@@ -54,14 +54,14 @@ it("is read-only for drivers and viewers", async () => {
   expect((screen.getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("says the environment lacks the desktop packages and links to Cloud compute", async () => {
+it("says the environment lacks the desktop packages and links to the organization's settings", async () => {
   m.get.mockResolvedValue({ enabled: true, canChange: true });
   rememberCloudBrowserOffer(KEY, "packages-missing");
   render(<CloudAgentBrowserSwitch item={item} />);
   await screen.findByTestId("agent-browser-missing");
   state("Not offered · this environment has no desktop packages");
   expect((screen.getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Open Cloud compute" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open organization settings" }));
   expect(m.settings).toHaveBeenCalledWith("org");
 });
 

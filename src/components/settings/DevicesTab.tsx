@@ -18,7 +18,7 @@ function DevicesTabContent() {
 
   if (!pairing.ready) {
     return (
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="tx-late flex items-center gap-2 text-sm text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading devices…
       </div>
     );

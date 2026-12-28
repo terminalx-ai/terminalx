@@ -6,6 +6,9 @@ import type { ChatRow } from "./session-list";
 /** How many waiting sessions the list reads the question of. More than this and the person opens them one by one. */
 export const WAITING_READS = 4;
 
+const RETRY_FIRST_MS = 3_000;
+const RETRY_MOST_MS = 60_000;
+
 export interface WaitingAsk {
   ask: PendingAsk;
   tabId: string;
@@ -41,6 +44,9 @@ export function useWaitingAsks({ api, hostId, connected, rows, onAnswered }: {
   // In flight as a ref too: a second tap lands before the first one's render.
   const busy = useRef(false);
   const inFlight = useRef(new Set<string>());
+  /** Reads that did not work: how often, and when each may be tried again. */
+  const failed = useRef(new Map<string, { times: number; at: number }>());
+  const [retry, setRetry] = useState(0);
   // For the page's whole life, not for one pass of the effect: one answer arriving must not drop the others.
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -48,25 +54,39 @@ export function useWaitingAsks({ api, hostId, connected, rows, onAnswered }: {
   const wanted = useMemo(() => hostId ? rows.filter((row) => row.needsYou && !row.archived && row.tabId).slice(0, WAITING_READS) : [], [hostId, rows]);
 
   useEffect(() => {
+    // Connected again, what could not be read is read at once.
+    if (!connected) for (const read of failed.current.values()) read.at = 0;
     if (!connected || !hostId || typeof api?.tail !== "function") return;
     for (const row of wanted) {
       const key = readKey(hostId, row);
-      if (key in read || inFlight.current.has(key)) continue;
+      // A question that was read without knowing whether this phone may answer it is asked about again.
+      const before = failed.current.get(key);
+      if ((key in read && !before) || inFlight.current.has(key) || (before && before.at > Date.now())) continue;
       inFlight.current.add(key);
       void Promise.all([
         api.tail(row.session.id, row.tabId),
-        typeof api.canDrive === "function" ? api.canDrive().catch(() => false) : false,
-        typeof api.features === "function" ? api.features().catch(() => null) : null,
+        typeof api.canDrive === "function" ? api.canDrive().catch(() => null) : false,
+        typeof api.features === "function" ? api.features().catch(() => null) : ({} as { questions?: number }),
       ]).then(([page, drives, features]) => {
         const ask = buildTranscript(page.events, true).pendingAsks[0];
-        const takes = ask?.kind === "permission" || features?.questions === 1;
-        return ask ? { ask, tabId: row.tabId, answerable: drives === true && takes } : null;
-      }).catch(() => null).then((found) => {
+        const permission = ask?.kind === "permission";
+        if (mounted.current) setRead((current) => ({ ...current, [key]: ask ? { ask, tabId: row.tabId, answerable: drives === true && (permission || features?.questions === 1) } : null }));
+        return !ask || (drives !== null && (permission || features !== null));
+      }).catch(() => false).then((known) => {
+        // Not read is not "asks nothing": it is tried again, less and less often.
         inFlight.current.delete(key);
-        if (mounted.current) setRead((current) => ({ ...current, [key]: found }));
+        const times = (failed.current.get(key)?.times ?? 0) + 1;
+        if (known) failed.current.delete(key);
+        else failed.current.set(key, { times, at: Date.now() + Math.min(RETRY_FIRST_MS * 2 ** (times - 1), RETRY_MOST_MS) });
+        if (!known && mounted.current) setRetry((count) => count + 1);
       });
     }
-  }, [api, connected, hostId, read, wanted]);
+    // The next one due, whichever row it is for.
+    const due = wanted.map((row) => failed.current.get(readKey(hostId, row))?.at ?? 0).filter((at) => at > Date.now());
+    if (!due.length) return;
+    const timer = setTimeout(() => setRetry((count) => count + 1), Math.min(...due) - Date.now());
+    return () => clearTimeout(timer);
+  }, [api, connected, hostId, read, retry, wanted]);
 
   const askOf = useCallback((row: ChatRow): WaitingAsk | null => (hostId ? read[readKey(hostId, row)] ?? null : null), [hostId, read]);
 

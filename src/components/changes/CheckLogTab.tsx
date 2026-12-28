@@ -172,7 +172,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     <div ref={body} className="min-h-0 flex-1 overflow-auto bg-terminal scrollbar-thin" data-testid="check-log-body">
       {running ? <p className="p-3 text-xs text-muted-foreground">This check is still running. Its log shows here once it finishes.</p>
         : error ? <div role="alert" className="flex items-center gap-2 p-3 text-xs text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>
-        : !log ? <p role="status" className="p-3 text-xs text-muted-foreground">Loading the log…</p>
+        : !log ? <p role="status" className="tx-late p-3 text-xs text-muted-foreground">Loading the log…</p>
         : !log.text ? <p className="p-3 text-xs text-muted-foreground">{isCloud ? "Full run logs for cloud VMs open on GitHub." : "GitHub has no log output for this check. Open it on GitHub for details."}</p>
         : <>
           {log.truncated && <p className="px-3 pt-2 text-xs text-muted-foreground">Showing the last 256 KB. Open on GitHub for the whole log.</p>}

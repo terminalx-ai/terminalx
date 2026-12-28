@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, BookOpen, Check, ChartLine, CircleDot, Bug, CreditCard, Database, DatabaseZap, Download, Drama, EllipsisVertical, Flame, Github, Hash, Info, NotebookText, PenTool, Plus, RefreshCw, Search, SearchX, Server, Triangle, Users, X, type LucideIcon } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -8,7 +8,7 @@ import { organizationName } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
-import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, mcpSettingsOffered, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
+import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, mcpSettingsOffered, onMcpListing, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { Notice } from "@/components/ui/page";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ExternalMcpSettings } from "./ExternalMcpSettings";
@@ -71,6 +71,17 @@ export function McpPage() {
     return () => { live = false; };
   }, [install]);
 
+  // A server added or removed elsewhere on the page this list is part of. What is done here says itself what to check.
+  const own = useRef(false);
+  own.current = busy || dialog !== null;
+  const shown = useRef(listing);
+  shown.current = listing;
+  useEffect(() => onMcpListing((next) => {
+    if (own.current || !shown.current) return;
+    const had = new Set(shown.current.servers.map((server) => server.key));
+    install(next, next.servers.filter((server) => !had.has(server.key)).map((server) => server.key));
+  }), [install]);
+
   const run = async (work: () => Promise<McpListing | void>, failure: string, recheck?: string[]) => {
     setBusy(true); setError(null); setNotice(null);
     try {
@@ -99,7 +110,7 @@ export function McpPage() {
     {error && dialog === null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
     {listing?.problems.map((problem) => <p key={problem} role="alert" className="text-xs text-destructive">{problem}</p>)}
-    {listing === null ? (error ? null : <p className="text-xs text-muted-foreground">Loading MCP servers…</p>)
+    {listing === null ? (error ? null : <p className="tx-late text-xs text-muted-foreground">Loading MCP servers…</p>)
       : tab === "installed"
         ? <Installed servers={servers} statuses={statuses} busy={busy} manages={manages} orgName={orgName}
             onAdd={(recommended) => setDialog({ kind: "add", recommended })} onImport={() => setTab("recommended")} onCheck={check} onSignIn={signIn}

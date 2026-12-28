@@ -14,7 +14,7 @@ Plugins picture was taken while that page was still reading its folders.
 | [Home](#home) | One box to write in. The model, the place and the permission mode are under it, and nothing competes with them. |
 | [Chat](#chat) | The conversation comes first. Finished steps fold into one line, and actions show when you point at a message. |
 | [Side panel](#side-panel) | One set of tabs with one row each. Pull request details are in its menu. |
-| [Runs](#runs) | One page with List, Board and Map, instead of separate tabs for the board and the graph. |
+| [Runs](#runs) | One page with List, Board and Map, instead of separate tabs for the board and the graph. Runs are switched off for everyone in this version, so the picture shows what is ready, not what you can open. |
 | [Overview](#overview) | What needs you comes first. One search, one Filter. |
 | [Issues](#issues) | One Filter instead of five pills. |
 | [Automations](#automations) | Say what should run and when, in one box. Below it is what runs now. |
@@ -78,22 +78,21 @@ Plugins picture was taken while that page was still reading its folders.
 | --- | --- | --- |
 | Setup | The Quick setup window and a checklist on Home | One guide with four steps, on Home. Again from Settings → General |
 | macOS permissions | Asked for when first needed, with no overview | "What TerminalX may use on this computer" in the guide |
-| Permission mode, dictation, new automation | The + menu | The mode is under the box, dictation is under + → More, and automations are on their page |
-| Plan a run | Beside Start session | The options of Start session |
+| Permission mode, dictation, new automation | The + menu | The mode is under the box, dictation is the microphone in it, and automations are on their page |
+| Plan a run (switched off in this version) | Beside Start session | The options of Start session |
 | Session, worker and cost tiles | Home and Overview | Removed. Usage is in the status bar and in Settings → Usage |
 
 ### Chat and side panel
 
 | What | Before | Now |
 | --- | --- | --- |
-| Copy, retry, fork and time | Always shown at a message | When you point at the message or reach it with the keyboard |
+| Copy, retry, fork and time | Always shown at a message | At your own message, when you point at it or reach it with the keyboard. Under an answer they stay, or are in its ⋮ menu |
 | Cache hits and speed | On the line under a turn | Turn details |
-| Session overview | A button in the header | The first tab of the side panel |
+| Session overview | A button in the header | The side panel's start page: there while no tab is open, and under + beside the tabs |
 | Verify and unlink a pull request | Buttons on the pull request | Its ⋮ menu |
 | Diff options | A row of icons above the diff | View options |
 | Browser tools | Buttons beside the address | The browser's menu |
-| Terminal actions | A row of buttons | The dock's ⋮ menu |
-| Board and graph of a run | The tabs Swarm Board and Task DAG | List, Board and Map on the run |
+| Board and graph of a run (switched off in this version) | The tabs Swarm Board and Task DAG | List, Board and Map on the run |
 
 ### Pages
 
@@ -104,12 +103,12 @@ Plugins picture was taken while that page was still reading its folders.
 | Connecting a tracker | A page before the list | The project menu of Issues, and Settings → Connections |
 | Refresh and Set up compute for cloud VMs | The header | The page's ⋮ menu |
 | Desktop of a cloud VM | A button on every row | The row's ⋮ menu |
-| Bots | A shortcut and tiles | "All bots" in the sidebar: Team, Duties, Hand-offs and Team brief on one page |
+| Bots | A shortcut and tiles | "All bots" in the sidebar, while Bots are on: Team, Duties, Hand-offs and Team brief on one page |
 | Hiring a bot | A page of its own | The New bot dialog |
 | Portfolio | Its own menu on the left | Workstreams, Limits and History at the top |
 | Installed, Marketplace and Skills in Plugins | Tabs | In use here and Discover, with a Filter |
-| Switching organization | A menu in the sidebar | The account menu |
-| A project's page | Only from the command palette | "Project page" in the project's menu |
+| Switching organization | An organization's own menu, Settings and the command palette | The account menu too |
+| A project's page | File → Open Recent, and its name in one of the sidebar's layouts | "Project page" in the project's menu |
 
 ### Settings
 
@@ -119,10 +118,9 @@ Plugins picture was taken while that page was still reading its folders.
 | What agents may do | Security & Sandbox, Agents, General and Advanced | Limits and safety |
 | Where links open | General | Browser and links |
 | Chat behaviour | General and Appearance | Chats |
-| GitHub, Linear and Jira | Connections, a page of its own | Account → Connections |
 | Environment | Environment | Secrets and variables |
 | Transcription | Transcription | Voice |
-| Orchestrator | Orchestrator | Runs |
+| Orchestrator | Orchestrator | Runs (hidden while runs are switched off) |
 | Stats | Stats & usage | Usage |
 | Scrollback, shell and folders | Advanced | General → Terminal and folders |
 | Version and help | About | Updates and devices |
@@ -132,7 +130,7 @@ Plugins picture was taken while that page was still reading its folders.
 | What | Before | Now |
 | --- | --- | --- |
 | Session details | Pills in the session's header | "…" in the header |
-| Filters and sorting of the lists | A row above each list | "…" on each list |
+| Filters and sorting of the lists | A row above each list | "…" on most lists. Artifacts, Customizations and a machine's page on a tablet keep their row |
 | Permission mode | A label on the box | The box's options, with the desktop's words |
 
 ### Words

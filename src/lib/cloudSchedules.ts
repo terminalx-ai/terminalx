@@ -274,7 +274,7 @@ const ERRORS: Record<string, string> = {
   cloud_ticket_provider_bills_asleep: "This VM's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
   cloud_ticket_label_required: "Name the label that starts a ticket. Without one, every new issue would start a VM.",
   cloud_ticket_run_over: "This run is already over.",
-  cloud_ticket_running_limit_reached: "The organization has as many VMs running as it allows. Stop one, or raise the limit under Cloud compute in the organization's settings.",
+  cloud_ticket_running_limit_reached: "The organization has as many VMs running as it allows. Stop one, or raise the limit in Settings → Organizations → Compute.",
   cloud_ticket_runs_disabled: "Ticket runs are turned off on this server. A run that had started can still be stopped.",
   cloud_ticket_spend_cap_reached: "A spending cap is reached, so nothing new starts. An owner or admin can raise it.",
   cloud_schedule_estimate_not_supported: "This server cannot say yet what a scheduled task costs, so a new one cannot be saved here. Tasks that exist can still be paused, resumed and deleted.",

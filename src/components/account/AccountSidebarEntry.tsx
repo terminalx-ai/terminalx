@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PRIVACY_MESSAGE, useDataPrivacy } from "@/lib/dataPrivacy";
-import { AlertTriangle, Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
+import { AlertTriangle, ArrowLeftRight, Check, Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import * as accountStore from "@/lib/account";
+import { organizationName, organizationSwitchTargets, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
+import { thisComputer } from "@/lib/platform";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import { openPlans } from "@/lib/sessions";
 import { AccountAvatar } from "./AccountAvatar";
 import { RelayStatus } from "./RelayStatus";
@@ -14,7 +18,7 @@ import { cn } from "@/lib/cn";
 import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
- * The account in the sidebar: signed in, its picture and name opening the account menu (Settings, Log out);
+ * The account in the sidebar: signed in, its picture and name opening the account menu (organization, Settings, Log out);
  * signed out, Sign in. `compact`: the quiet sidebar footer's form, the picture (or a person) alone, same menu.
  */
 export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpenAccount: () => void; compact?: boolean }) {
@@ -39,6 +43,12 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
   const plan = privacy.ready && !privacy.enabled
     ? account.status.organizations?.find((org) => org.id === identity?.organizationId)?.plan
     : undefined;
+  // Which organization the sidebar shows; none is marked while it shows them all.
+  const switching = useOrganizationSwitchingEnabled();
+  const visibility = useOrganizationVisibility();
+  const { organizationDisplay } = usePrefs();
+  const organizations = switching ? organizationSwitchTargets(account.status) : [];
+  const shownOrganization = organizationDisplay === "one" ? visibility.selectedOrganization : null;
   if (account.status.state === "signed-in" && identity) {
     return (
       // One line, the picture and the name, opening a menu: the email it is signed in as, Settings, and Log out. Relay's state
@@ -93,6 +103,23 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                 <Gem className={plan.plan === "free" ? "text-warning" : undefined} />
                 <span>{plan.plan === "free" ? "Upgrade to Pro" : "View plans"}</span>
               </DropdownMenuItem>
+            )}
+            {organizations.length > 1 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger><ArrowLeftRight /> Switch organization</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-56">
+                  <DropdownMenuItem role="menuitemradio" aria-checked={shownOrganization === null} onSelect={() => { setPrefs({ organizationDisplay: "all" }); }}>
+                    {shownOrganization === null ? <Check /> : <span aria-hidden className="size-4 shrink-0" />}
+                    <span className="truncate">All organizations</span>
+                  </DropdownMenuItem>
+                  {organizations.map(({ id, org }) => (
+                    <DropdownMenuItem key={id} role="menuitemradio" aria-checked={id === shownOrganization} onSelect={() => { switchOrganization(id); }}>
+                      {id === shownOrganization ? <Check /> : <span aria-hidden className="size-4 shrink-0" />}
+                      <span className="truncate">{org ? organizationName(org) : `Only ${thisComputer}`}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
             )}
             <DropdownMenuItem onSelect={onOpenAccount}><Settings /> Settings</DropdownMenuItem>
             <DropdownMenuSeparator />

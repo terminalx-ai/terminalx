@@ -243,7 +243,7 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
 
     // Only one authoritative Stable/Beta channel switch is rendered (no duplicate inside ReleaseRolloutCard).
     expect(screen.queryByRole("radiogroup", { name: "Release channel" })).toBeNull();
-    const updateChannelGroup = screen.getByRole("radiogroup", { name: "Update channel" });
+    const updateChannelGroup = screen.getByRole("radiogroup", { name: "Version you get" });
 
     // Switching Beta -> Stable via the single Update channel switch invokes the downgrade guard in ReleaseRolloutCard.
     fireEvent.click(updateChannelGroup.querySelectorAll('[role="radio"]')[0]);

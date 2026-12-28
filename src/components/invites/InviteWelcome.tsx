@@ -268,7 +268,7 @@ export function InviteWelcome({ invite, onClose }: { invite: MyInvite; onClose: 
           )}
           <Note>
             {building && "You can join now; cloud sessions can start once the computer finishes building. "}
-            Joining doesn’t touch your local projects. Switch between Local and {organization} from the top of the sidebar.{" "}
+            Joining doesn’t touch your local projects. Switch between this computer and {organization} in the account menu at the bottom of the sidebar.{" "}
             {routeNote
               ? <>After you join, choose your own model route in Settings → {organization} → Model access.</>
               : <button type="button" className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setRouteNote(true)}>Use my own model route</button>}

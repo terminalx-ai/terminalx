@@ -56,7 +56,7 @@ import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { machineTickets, setMachineAutomationEnabled, useMachineAutomations } from "@/lib/machineAutomations";
 import { useMachineConnections } from "@/lib/machineConnections";
 import { PERMISSION_MODES } from "@/lib/models";
-import { ThisComputer } from "@/lib/platform";
+import { thisComputer } from "@/lib/platform";
 import { useSessionStore } from "@/lib/sessions";
 import { ago } from "@/lib/time";
 import type { Automation, AutomationRun, AutomationRunStatus } from "@/types/automations";
@@ -546,7 +546,7 @@ export function AutomationsView({
           />
         </Section>
 
-        <EarlierRuns runs={earlier} nowMs={nowMs} expandedRun={expandedRun} onExpandedRunChange={setExpandedRun} filter={runFilter} onFilter={setRunFilter} />
+        <EarlierRuns runs={earlier} nowMs={nowMs} expandedRun={expandedRun} onExpandedRunChange={setExpandedRun} filter={runFilter} onFilter={setRunFilter} stoppingRunId={stoppingRunId} onStop={place ? undefined : (run) => void stopActiveRun(run)} />
       </Page>
     );
   }
@@ -622,12 +622,12 @@ export function AutomationsView({
     <Page>
       <PageHeader
         title="Automations"
-        lead={standing(rows) ?? "Agents that start by themselves, and how their last run went."}
+        lead={standing(rows, !!organizationId) ?? "Agents that start by themselves, and how their last run went."}
         actions={organizationId && orgCloudWorkspaces.length > 0 ? (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild><Button variant="secondary"><Plus aria-hidden /> New automation <ChevronDown aria-hidden className="text-faint" /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-60">
-              <DropdownMenuItem onSelect={() => setEditing(null)}><Monitor aria-hidden className="size-4 text-muted-foreground" /> On {ThisComputer.toLowerCase()} or a paired machine</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setEditing(null)}><Monitor aria-hidden className="size-4 text-muted-foreground" /> On {thisComputer} or a paired machine</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>In a cloud VM</DropdownMenuLabel>
               {orgCloudWorkspaces.map((ws) => (
@@ -708,7 +708,12 @@ export function AutomationsView({
 const offWord = (automation: Automation) => (automation.schedule.kind === "once" && automation.lastRunAt ? "Finished" as const : "Paused" as const);
 
 /** The page's question, answered in one line: how many run by themselves, and whether the last runs worked. */
-function standing(rows: AutomationRowModel[]): string | null {
+function standing(rows: AutomationRowModel[], cloudToo: boolean): string | null {
+  // An organization's page lists the cloud's too, which are read apart: this speaks only of what it has counted.
+  if (cloudToo) {
+    const here = standing(rows, false)?.replace(" Nothing went wrong last time.", "");
+    return here ? `On ${thisComputer} and paired machines: ${here.charAt(0).toLowerCase()}${here.slice(1)}` : null;
+  }
   if (rows.length === 0) return null;
   const on = rows.filter((row) => !row.off).length;
   const look = rows.filter((row) => row.attention).length;

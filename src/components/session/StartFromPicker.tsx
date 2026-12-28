@@ -568,7 +568,7 @@ export function StartFromPicker({
                     ))}
                   </div>
                   {waiting && (
-                    <p role="status" className="px-3 py-3 text-xs text-faint">
+                    <p role="status" className="tx-late px-3 py-3 text-xs text-faint">
                       Loading…
                     </p>
                   )}

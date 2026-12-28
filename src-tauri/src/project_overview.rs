@@ -25,7 +25,7 @@ const FIELD: char = '\u{1f}';
 pub struct ProjectOverview {
     /// The default branch, as named on the remote (`main`), when it can be told.
     pub default_branch: Option<String>,
-    /// Commits on the default branch in the last [`RECENT_DAYS`] days.
+    /// Commits on every branch in the last [`RECENT_DAYS`] days, merges left out.
     pub recent_commits: u32,
     /// Local branches, the most recently committed to first.
     pub branches: Vec<BranchInfo>,
@@ -104,20 +104,17 @@ pub fn overview(project: &Path) -> ProjectOverview {
     let context = crate::landed::list_context(project);
     let base = context.base().map(String::from);
     let today = Local::now().date_naive();
-    let recent_since = format!("--since={RECENT_DAYS}.days");
+    // The number and the people under it are read from the same commits: every branch, without merges.
+    let recent = recent_log(project);
     let (pull_requests, pull_request_note) = match pull_requests(project, today) {
         Ok(prs) => (Some(prs), None),
         Err(error) => (None, Some(gh_note(&format!("{error:#}")))),
     };
     ProjectOverview {
         default_branch: base.as_deref().map(|b| b.strip_prefix("origin/").unwrap_or(b).to_string()),
-        recent_commits: base
-            .as_deref()
-            .and_then(|b| git::run(project, &["rev-list", "--count", &recent_since, b]).ok())
-            .and_then(|n| n.trim().parse().ok())
-            .unwrap_or(0),
+        recent_commits: recent.lines().count() as u32,
         branches: branches(project, base.as_deref()),
-        contributors: contributors(&git::run(project, &["log", "--all", "--no-merges", &recent_since, "--format=%an%x1f%ae%x1f%aI"]).unwrap_or_default(), today),
+        contributors: contributors(&recent, today),
         latest: base
             .as_deref()
             .map(|b| commits(&git::run(project, &["log", "-n", "8", "--no-merges", "--format=%h%x1f%an%x1f%ae%x1f%aI%x1f%s", b]).unwrap_or_default()))
@@ -125,6 +122,12 @@ pub fn overview(project: &Path) -> ProjectOverview {
         pull_requests,
         pull_request_note,
     }
+}
+
+/// Who committed, and when, on any branch here or on the remote. Not `--all`: that also counts what only a tag or a stash holds.
+fn recent_log(project: &Path) -> String {
+    let since = format!("--since={RECENT_DAYS}.days");
+    git::run(project, &["log", "--branches", "--remotes", "--no-merges", &since, "--format=%an%x1f%ae%x1f%aI"]).unwrap_or_default()
 }
 
 fn branches(project: &Path, base: Option<&str>) -> Vec<BranchInfo> {
@@ -256,6 +259,24 @@ mod tests {
         assert_eq!(people[0].days.iter().sum::<u32>(), 2);
         assert_eq!(people[1].login.as_deref(), Some("bo"));
         assert_eq!(people[1].days[STRIP_DAYS - 2], 1);
+    }
+
+    #[test]
+    fn recent_commits_are_those_of_every_branch_and_not_of_a_tag_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let sh = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(p).output().unwrap().status.success(), "{args:?}");
+        sh(&["init", "-q", "-b", "main"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        sh(&["checkout", "-qb", "feature"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        sh(&["checkout", "-q", "--detach"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "only a tag"]);
+        sh(&["tag", "kept"]);
+        sh(&["checkout", "-q", "main"]);
+        let log = recent_log(p);
+        assert_eq!(log.lines().count(), 2);
+        assert_eq!(contributors(&log, Local::now().date_naive())[0].commits, 2, "the people add up to the same number");
     }
 
     #[test]

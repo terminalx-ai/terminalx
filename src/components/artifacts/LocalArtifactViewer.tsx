@@ -223,7 +223,7 @@ export function LocalArtifactViewer({
             {error}
           </div>
         ) : !content ? (
-          <div className="p-6 text-xs text-muted-foreground">Loading artifact…</div>
+          <div className="tx-late p-6 text-xs text-muted-foreground">Loading artifact…</div>
         ) : content.kind === "html" && content.text != null ? (
           <iframe
             title={title}
@@ -255,7 +255,7 @@ export function LocalArtifactViewer({
           </div>
         ) : content.kind === "pdf" && content.dataBase64 ? (
           <div data-testid="local-artifact-pdf" className="flex h-full w-full flex-col">
-            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading PDF…</div>}>
+            <Suspense fallback={<div className="tx-late p-6 text-xs text-muted-foreground">Loading PDF…</div>}>
               <PdfSurface data={content.dataBase64} name={title} />
             </Suspense>
           </div>

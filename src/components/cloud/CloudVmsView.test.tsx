@@ -646,12 +646,23 @@ describe("CloudVmsView", () => {
 
     // Wake & Desktop button on suspended VM resumes VM and opens inline desktop drawer
     mocks.resumeCloudWorkspace.mockClear();
+    let woken!: () => void;
+    mocks.resumeCloudWorkspace.mockImplementationOnce(() => new Promise<undefined>((resolve) => { woken = () => resolve(undefined); }));
     openMenu(within(suspendedCard).getByTestId("cloud-vm-more"));
     await act(async () => {
       fireEvent.click(screen.getByTestId("cloud-vm-desktop"));
     });
     expect(mocks.resumeCloudWorkspace).toHaveBeenCalledWith(suspendedVm);
     expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
+    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Waking");
+    // Nothing wakes it any more: it is stopped, and says so.
+    await act(async () => woken());
+    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Stopped");
+    // Its own dialog role must not keep Escape from closing it.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
+    openMenu(within(suspendedCard).getByTestId("cloud-vm-more"));
+    await act(async () => { fireEvent.click(screen.getByTestId("cloud-vm-desktop")); });
     fireEvent.click(screen.getByTestId("cloud-vm-desktop-close"));
     expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
   });

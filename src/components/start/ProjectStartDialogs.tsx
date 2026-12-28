@@ -234,7 +234,7 @@ function CloneForm() {
               className={PROJECT_FIELD}
             />
             {repositories === null ? (
-              <div role="status" className="mt-1.5 flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+              <div role="status" className="tx-late mt-1.5 flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your repositories…
               </div>
             ) : repositories.status === "ready" && (<>
@@ -465,7 +465,7 @@ function NewProjectForm() {
         ) : templatesFailure ? (
           <FailureNote failure={templatesFailure} />
         ) : (
-          <div role="status" className="flex h-24 items-center gap-2 text-xs text-muted-foreground">
+          <div role="status" className="tx-late flex h-24 items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading templates…
           </div>
         )}

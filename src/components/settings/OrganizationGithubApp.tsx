@@ -248,7 +248,7 @@ export function OrganizationGithubApp({
       <div className="rounded-lg border border-hairline p-3">
         {header}
         {loading ? (
-          <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading GitHub access…
           </div>
         ) : (
@@ -525,7 +525,7 @@ function RepositoryChooser({
         </Button>
       </form>
       {chooser.loading && !live && (
-        <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading repositories from GitHub…
         </div>
       )}

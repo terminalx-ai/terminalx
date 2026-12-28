@@ -372,7 +372,7 @@ function SplitDiffPaneBody({
     [readOnly, targetTabId, session.id, session.activeTab, remote],
   );
   return (
-    <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading diff…</div>}>
+    <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading diff…</div>}>
       <ChangesPanel
         sessionId={session.id}
         cwd={remote ? remote.cloud.root : session.cwd}
@@ -492,7 +492,7 @@ function SplitPreviewPaneBody({
 
   if (page) {
     return (
-      <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading preview…</div>}>
+      <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading preview…</div>}>
         <BrowserView session={session} page={page} active compact />
       </Suspense>
     );
@@ -549,7 +549,7 @@ function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId
       data-testid={`split-swarm-pane-${leaf.id}`}
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
     >
-      <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading the team…</div>}>
+      <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading the team…</div>}>
         <LiveSwarmBoard swarmId={boundSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
       </Suspense>
     </div>

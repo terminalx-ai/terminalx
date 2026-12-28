@@ -43,6 +43,8 @@ export function ProjectOverview({ path }: { path: string }) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Why a session did not start: the project itself was read, so it is said apart from that. */
+  const [startError, setStartError] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
@@ -62,7 +64,8 @@ export function ProjectOverview({ path }: { path: string }) {
   const checkouts = store.workspaces[path] ?? [];
   const startOn = (branch: string) => {
     const checkout = checkouts.find((workspace) => workspace.branch === branch);
-    void startChat(checkout ? { projectPath: path, cwd: checkout.path } : { projectPath: path, fromBranch: branch }).catch((cause) => setError(errorMessage(cause)));
+    setStartError(null);
+    void startChat(checkout ? { projectPath: path, cwd: checkout.path } : { projectPath: path, fromBranch: branch }).catch((cause) => setStartError(errorMessage(cause)));
   };
 
   const mine = useMemo(() => store.sessions.filter((session) => session.projectPath === path && !session.archived), [store.sessions, path]);
@@ -79,7 +82,7 @@ export function ProjectOverview({ path }: { path: string }) {
   const prs = overview?.pullRequests ?? null;
   const open = prs?.recent.filter((pr) => pr.state === "OPEN") ?? [];
   const settled = prs?.recent.filter((pr) => pr.state !== "OPEN") ?? [];
-  const activity = overview && [overview.recentCommits > 0 && count(overview.recentCommits, "commit"), prs && prs.merged > 0 && `${count(prs.merged, "pull request")} merged`].filter(Boolean).join(", ");
+  const activity = overview && [overview.recentCommits > 0 && `${count(overview.recentCommits, "commit")} on all branches`, prs && prs.merged > 0 && `${count(prs.merged, "pull request")} merged`].filter(Boolean).join(", ");
   const newSession = () => startSessionIn(path, path);
 
   return (
@@ -109,6 +112,8 @@ export function ProjectOverview({ path }: { path: string }) {
         />
 
         {error && <Notice tone="failed" title="This project could not be read" action={<Button size="sm" variant="secondary" onClick={() => setReloads((n) => n + 1)}>Try again</Button>}>{error}</Notice>}
+
+        {startError && <Notice tone="failed" title="The session could not be started" onDismiss={() => setStartError(null)}>{startError}</Notice>}
 
         {mine.length ? <OverviewList groups={groups} context={context} narrowed={false} />
           : store.loaded && <Blank className="py-8" title="No sessions here yet">Start one and it shows here: what it is doing, and when it needs you.</Blank>}

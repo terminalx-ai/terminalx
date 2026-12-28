@@ -82,6 +82,8 @@ function ScriptsPage({ project }: { project: Project }) {
   // Only a script whose effective value is the committed one waits for trust; a local override or policy replaces it.
   const untrusted = (kind: Kind) => !!trust?.required && trust.keys.includes(KEYS[kind]) && resolved?.values[KEYS[kind]]?.source === "repositoryShared";
   const scriptsNeedTrust = untrusted("setup") || untrusted("archive");
+  // Any setting of the repository's own can hold work up, not only its scripts; the error that says so leads here.
+  const otherKeys = scriptsNeedTrust || !trust?.required ? [] : trust.keys;
   const committed = (["setup", "archive"] as const).some((kind) => resolved?.values[KEYS[kind]]?.source === "repositoryShared");
   const environmentId = `${useId()}-environment`;
   const review = async () => {
@@ -89,7 +91,7 @@ function ScriptsPage({ project }: { project: Project }) {
     try {
       const trusted = await configuration.review(project.path);
       await reload();
-      setNotice(trusted ? "Repository scripts trusted. They run from the next workspace on." : "Not trusted. Nothing runs.");
+      setNotice(!trusted ? "Not trusted. Nothing runs." : scriptsNeedTrust ? "Repository scripts trusted. They run from the next workspace on." : "Repository settings trusted. Work can start.");
     } catch (cause) { setActionError(errorMessage(cause)); }
     finally { setTrusting(false); }
   };
@@ -100,9 +102,11 @@ function ScriptsPage({ project }: { project: Project }) {
       <h3 className="text-sm font-medium">Scripts</h3>
       <p className="mt-0.5 text-xs text-muted-foreground">Commands that run when a workspace is set up, run or removed.</p>
     </header>
-    {scriptsNeedTrust && !notNow && <div role="region" aria-label="Repository trust" className="-mt-2 flex items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3">
+    {(scriptsNeedTrust || otherKeys.length > 0) && !notNow && <div role="region" aria-label="Repository trust" className="-mt-2 flex items-center gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3">
       <ShieldAlert className="size-4 shrink-0 self-start text-warning" aria-hidden />
-      <p className="min-w-0 flex-1 text-xs leading-5"><span className="font-mono font-medium">{SHARED_FILE}</span> in this repository wants to run commands when a workspace is created or removed. Nothing runs until you trust it.</p>
+      <p className="min-w-0 flex-1 text-xs leading-5">{scriptsNeedTrust
+        ? <><span className="font-mono font-medium">{SHARED_FILE}</span> in this repository wants to run commands when a workspace is created or removed. Nothing runs until you trust it.</>
+        : <>This project’s settings file sets <span className="break-words font-mono">{otherKeys.join(", ")}</span>. No work starts here until you trust the file, and that covers everything in it.</>}</p>
       <Button variant="outline" size="sm" className="shrink-0 whitespace-nowrap" disabled={trusting} onClick={() => setNotNow(true)}>Not now</Button>
       <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={trusting} onClick={() => void review()}>{trusting ? "Reviewing…" : "Review and trust"}</Button>
     </div>}
@@ -110,7 +114,7 @@ function ScriptsPage({ project }: { project: Project }) {
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {resolved?.warnings.filter((warning) => /setupScript|archiveScript|archiveTimeoutMinutes/.test(warning)).map((warning) => <p key={warning} role="status" className="text-xs text-warning">{warning}</p>)}
     {resolved ? <div className="flex flex-col gap-4">
-      <ScriptCard kind="setup" project={project} resolved={resolved} reload={reload} untrusted={untrusted("setup")} environmentId={environmentId} />
+      <ScriptCard kind="setup" project={project} resolved={resolved} reload={reload} untrusted={untrusted("setup")} held={!!trust?.required} environmentId={environmentId} />
       <RunCard project={project} />
       <ScriptCard kind="archive" project={project} resolved={resolved} reload={reload} untrusted={untrusted("archive")} environmentId={environmentId} />
       <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
@@ -119,7 +123,7 @@ function ScriptsPage({ project }: { project: Project }) {
           ? <span>Scripts from <span className="font-mono">{SHARED_FILE}</span> are committed in the repository, so everyone on the project gets the same ones. Scripts from a newly cloned repository ask before they run.</span>
           : <span>Saved on this computer for this project as you leave each script. Leave one blank to skip it. Run is the first action in this project's Run menu.</span>}
       </p>
-    </div> : !error && <p role="status" className="text-xs text-muted-foreground">Loading scripts…</p>}
+    </div> : !error && <p role="status" className="tx-late text-xs text-muted-foreground">Loading scripts…</p>}
     <section id={environmentId} aria-labelledby={`${environmentId}-title`} className="flex min-w-0 scroll-mt-6 flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-56">
@@ -162,7 +166,7 @@ const saveKey = (event: KeyboardEvent, save: () => void) => {
   }
 };
 
-function ScriptCard({ kind, project, resolved, reload, untrusted, environmentId }: { kind: Kind; project: Project; resolved: Configuration; reload: () => Promise<void>; untrusted: boolean; environmentId: string }) {
+function ScriptCard({ kind, project, resolved, reload, untrusted, held = false, environmentId }: { kind: Kind; project: Project; resolved: Configuration; reload: () => Promise<void>; untrusted: boolean; /** Nothing runs in this project until its settings are trusted. */ held?: boolean; environmentId: string }) {
   const entry = resolved.values[KEYS[kind]];
   const source: ConfigurationLayer = entry?.source ?? "defaults";
   const value = typeof entry?.value === "string" ? entry.value : "";
@@ -251,7 +255,7 @@ function ScriptCard({ kind, project, resolved, reload, untrusted, environmentId 
           <button type="button" disabled={busy} className="whitespace-nowrap text-foreground underline underline-offset-2 hover:opacity-80" onClick={() => void save({ reset: true })}>Remove local override</button></>}
         {source === "managed" && <span>Set by your organization's managed policy. It cannot be changed here.</span>}
       </p>
-      {kind === "setup" && <RunSetupNow project={project} disabled={dirty || busy || !value.trim() || untrusted} />}
+      {kind === "setup" && <RunSetupNow project={project} disabled={dirty || busy || !value.trim() || untrusted || held} />}
     </div>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {message && <p role="status" className="text-xs text-muted-foreground">{message}</p>}

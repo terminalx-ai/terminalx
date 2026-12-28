@@ -183,7 +183,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
         setting="integrations.portForwardingStrategy"
         control={
           <Segmented<PortForwardingStrategy>
-            aria-label="Local port strategy"
+            aria-label="Which port to use here"
             value={config.strategy}
             disabled={busy}
             onChange={(strategy) => void persist({ ...config, strategy })}
@@ -203,7 +203,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               <input
                 type="text"
                 inputMode="numeric"
-                aria-label="Local port range start"
+                aria-label="Your range, first port"
                 value={rangeFrom}
                 disabled={busy}
                 onChange={(event) => {
@@ -221,7 +221,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               <input
                 type="text"
                 inputMode="numeric"
-                aria-label="Local port range end"
+                aria-label="Your range, last port"
                 value={rangeTo}
                 disabled={busy}
                 onChange={(event) => {

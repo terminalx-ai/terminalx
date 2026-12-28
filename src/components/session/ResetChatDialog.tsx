@@ -231,7 +231,7 @@ export function ResetChatDialog({
               )}
 
               {loadingPreview && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="reset-preview-loading">
+                <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground" data-testid="reset-preview-loading">
                   <ProcessingMark tone="current" decorative className="size-3.5" />
                   <span>Loading file changes…</span>
                 </div>

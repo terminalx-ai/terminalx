@@ -123,7 +123,7 @@ export function NotificationsSettingsTab() {
           setting="general.sounds"
           control={<Switch aria-label="Sounds" checked={prefs.sounds} onCheckedChange={toggleSounds} />}
         />
-        <RegisteredSetting setting="notifications.completionSound" disabled={!prefs.sounds} control={<CompletionSoundControl />} />
+        <RegisteredSetting setting="notifications.completionSound" disabled={!prefs.sounds} control={<CompletionSoundControl disabled={!prefs.sounds} />} />
         <RegisteredSetting
           setting="notifications.volume"
           disabled={!prefs.sounds}

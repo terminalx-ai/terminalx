@@ -180,6 +180,21 @@ afterEach(() => {
 });
 
 describe("NewBotModal menus and functionality", () => {
+  it("says that the roles could not be read, and reads them again", async () => {
+    const roles = await mocks.loadBotTemplates();
+    mocks.templates = null;
+    mocks.loadBotTemplates.mockRejectedValueOnce(new Error("The roles file is damaged."));
+    render(<NewBotModal open onClose={vi.fn()} />);
+    const error = await screen.findByTestId("new-bot-roles-error");
+    expect(error.textContent).toContain("The roles file is damaged. You can still say what it should do.");
+    // Nothing to choose from: no way to an empty list.
+    expect(screen.queryByTestId("new-bot-template-trigger")).toBeNull();
+    mocks.loadBotTemplates.mockResolvedValue(roles);
+    fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("new-bot-roles-error")).toBeNull());
+    expect(screen.getAllByTestId("new-bot-role").length).toBeGreaterThan(0);
+  });
+
   it("supports picture carousel navigation, color swatches, and persists avatar config on create", async () => {
     const created = makeBot("b-avatar", "Nova");
     mocks.createBot.mockResolvedValue(created);

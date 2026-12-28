@@ -123,7 +123,7 @@ const SIDEBAR_LINES = ["80%", "64%", "72%", "56%", "68%"];
  * composer. The tokens are that theme's, scoped by `data-theme` and
  * `data-mode`, so a palette change redraws its card with no second list.
  */
-function ThemePreview({ theme, mode }: { theme: ThemeId; mode: "light" | "dark" }) {
+function ThemePreview({ theme, mode, accent }: { theme: ThemeId; mode: "light" | "dark"; /** The accent chosen for every theme; "default" leaves each its own. */ accent: string }) {
   const edge = "1px solid var(--border)";
   const card = { background: "var(--surface-card)", border: edge };
   return (
@@ -131,6 +131,7 @@ function ThemePreview({ theme, mode }: { theme: ThemeId; mode: "light" | "dark" 
       aria-hidden
       data-theme={theme}
       data-mode={mode}
+      data-accent={accent === "default" ? undefined : accent}
       data-theme-preview
       className="flex h-20 min-w-0 overflow-hidden rounded-lg"
       style={{ background: "var(--surface-page)", border: edge }}
@@ -157,7 +158,7 @@ function ThemePreview({ theme, mode }: { theme: ThemeId; mode: "light" | "dark" 
 
 /** How the app looks. What most people change is open; the rest is in folds named after what is in them. */
 export function AppearanceTab() {
-  const { theme, mode, resolvedMode } = useTheme();
+  const { theme, mode, resolvedMode, accent } = useTheme();
   const prefs = usePrefs();
   const status = useStatus();
   const order = useSidebarOrder();
@@ -195,7 +196,7 @@ export function AppearanceTab() {
                     theme === t.id ? "border-ring" : "border-transparent hover:border-hairline-strong",
                   )}
                 >
-                  <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
+                  <ThemePreview accent={accent} theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
                   <span className="truncate px-0.5 text-xs font-medium leading-4">{t.name}</span>
                   <span className="-mt-1 truncate px-0.5 text-xs leading-4 text-muted-foreground" title={t.caption}>{t.caption}</span>
                 </button>

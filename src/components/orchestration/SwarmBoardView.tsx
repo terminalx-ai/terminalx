@@ -475,6 +475,12 @@ function planStatusToOverviewState(status: SwarmPlanTask["status"]): SwarmOvervi
   }
 }
 
+/** Every task has a place in the list: one that belongs to no thread shown goes under "Other tasks". */
+function withOtherTasks(threads: UnifiedThread[], tasks: UnifiedTask[]): UnifiedThread[] {
+  if (tasks.length === 0) return threads;
+  return [...threads, { id: "unassigned-tasks", title: threads.length === 0 ? "Tasks" : "Other tasks", status: deriveThreadStatus(tasks), tasks }];
+}
+
 function deriveThreadStatus(
   tasks: readonly UnifiedTask[],
   fallback?: "active" | "blocked" | "completed",
@@ -1000,17 +1006,7 @@ export function SwarmBoardView({
         };
       });
 
-      const orphanTasks = taskList.filter((t) => !assignedIds.has(t.id));
-      if (orphanTasks.length > 0) {
-        threadsList.push({
-          id: "unassigned-tasks",
-          title: threadsList.length === 0 ? "Tasks" : "Other tasks",
-          status: deriveThreadStatus(orphanTasks),
-          tasks: orphanTasks,
-        });
-      }
-
-      return { unifiedTasks: taskList, unifiedThreads: threadsList };
+      return { unifiedTasks: taskList, unifiedThreads: withOtherTasks(threadsList, taskList.filter((t) => !assignedIds.has(t.id))) };
     }
 
     const planList: UnifiedTask[] = (tasks ?? []).map((t) => {
@@ -1035,7 +1031,8 @@ export function SwarmBoardView({
       };
     });
 
-    return { unifiedTasks: planList, unifiedThreads: threadsList };
+    const shownThreads = new Set(state.threads.map((th) => th.id));
+    return { unifiedTasks: planList, unifiedThreads: withOtherTasks(threadsList, planList.filter((t) => !shownThreads.has(t.threadId ?? "general"))) };
   }, [effectiveOverview, tasks, state.threads, workerByHandle, ownersDoneAfterOverview]);
 
   // Open tasks (active, review, blocked, needs-you, or non-done tasks owned by a working

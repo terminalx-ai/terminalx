@@ -43,7 +43,7 @@ export function StatsUsageView() {
 
       {(error || activityNotice) && (
         <Notice tone="failed" action={retryable && <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>Try again</Button>}>
-          {error && <p>Could not refresh local usage: {error}. What was read before stays below.</p>}
+          {error && <p>{`Could not ${snapshot ? "refresh" : "read"} local usage: ${error.replace(/[.\s]+$/, "")}.${snapshot ? " What was read before stays below." : ""}`}</p>}
           {activityNotice && <p>{activityNotice}</p>}
         </Notice>
       )}

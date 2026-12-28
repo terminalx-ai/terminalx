@@ -13,7 +13,7 @@ import { errorMessage, skills } from "@/lib/api";
 import { googlePluginAuth, pluginApiKeys, type GooglePluginAccount, type PluginApiKeyAccount } from "@/lib/googlePluginAuth";
 import { invalidateLocalCommands } from "@/lib/localCommands";
 import { addMarketplacePlugin, removeMarketplacePlugin, setMarketplacePluginDisabled, useMarketplacePlugins } from "@/lib/marketplacePlugins";
-import { checkedOnOpen, mcp, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
+import { checkedOnOpen, mcp, onMcpListing, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { organizationName } from "@/lib/organizationName";
 import { thisComputer } from "@/lib/platform";
 import {
@@ -166,6 +166,8 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       live = false;
     };
   }, [refresh]);
+
+  useEffect(() => onMcpListing(setMcpListing), []);
 
   // '/' puts the keyboard in the search. Escape leaves a plugin or a skill; the search clears itself.
   useEffect(() => {

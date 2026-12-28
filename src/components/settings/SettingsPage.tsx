@@ -1155,7 +1155,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               <section
                 ref={content}
                 className={cn(
-                  "@container/settings min-w-0 flex-1 overflow-y-auto scrollbar-thin",
+                  "@container/settings min-w-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin",
                   "[&_[data-setting-highlight]]:rounded-md [&_[data-setting-highlight]]:transition-[background-color,box-shadow] [&_[data-setting-highlight]]:duration-700 [&_[data-setting-highlight]]:ease-out motion-reduce:[&_[data-setting-highlight]]:transition-none",
                   "[&_[data-setting-highlight=on]]:bg-selected [&_[data-setting-highlight=on]]:shadow-[0_0_0_6px_var(--color-selected),0_0_0_7px_color-mix(in_oklab,var(--color-accent)_40%,transparent)]",
                 )}

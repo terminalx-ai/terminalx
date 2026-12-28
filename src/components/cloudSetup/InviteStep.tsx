@@ -530,7 +530,7 @@ function InviteStepContent(props: InviteStepProps) {
     >
       {!roster ? (
         rosterState.loading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-4" /> Loading members…
           </p>
         ) : (

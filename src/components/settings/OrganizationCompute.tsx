@@ -188,7 +188,7 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
       <div className="rounded-lg border border-hairline p-3">
         <div className="text-sm font-medium">Cloud compute</div>
         {loading ? (
-          <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="tx-late mt-2 flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading compute limits…
           </div>
         ) : (

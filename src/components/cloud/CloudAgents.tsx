@@ -269,7 +269,7 @@ export function CloudAgentSessions({
       {error && <p role="alert" className="border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Agent: {error}</p>}
       {tabsError && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">
-          <span className="min-w-0 flex-1 break-words">Couldn’t read this workspace’s agent tabs. {tabsError}</span>
+          <span className="min-w-0 flex-1 break-words">Couldn’t read this VM’s agent tabs. {tabsError}</span>
           <Button size="xs" variant="outline" className="shrink-0" onClick={() => { setTabsError(null); setTabsAttempt((n) => n + 1); }}>Retry</Button>
         </div>
       )}

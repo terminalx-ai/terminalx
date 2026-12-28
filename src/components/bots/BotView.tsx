@@ -272,10 +272,6 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
                 setInspectorTab("home");
                 setOpenItem(number);
               }}
-              onInspectWork={() => {
-                setInspectorOpen(true);
-                setInspectorTab("home");
-              }}
               onOpenSessionId={(sessionId) => selectSession(sessionId)}
             />
           )}
@@ -533,16 +529,15 @@ function NeedsYouTopBar({
   bot,
   entries,
   onInspectItem,
-  onInspectWork,
   onOpenSessionId,
 }: {
   bot: Bot;
   entries: NeedsYouEntry[];
   onInspectItem: (number: number) => void;
-  onInspectWork: () => void;
   onOpenSessionId: (sessionId: string) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
+  const [all, setAll] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const first = entries[0];
@@ -625,9 +620,9 @@ function NeedsYouTopBar({
       </div>
       {!collapsed && entries.length > 1 && (
         <div className="flex flex-col gap-1.5">
-          {entries.slice(1, 3).map((entry) => renderEntryRow(entry, false))}
+          {entries.slice(1, all ? undefined : 3).map((entry) => renderEntryRow(entry, false))}
           {entries.length > 3 && (
-            <Button size="xs" variant="ghost" className="w-fit" onClick={onInspectWork}>Show {entries.length - 3} more</Button>
+            <Button size="xs" variant="ghost" className="w-fit" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${entries.length - 3} more`}</Button>
           )}
         </div>
       )}

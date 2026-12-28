@@ -35,7 +35,7 @@ export function LocalRuntimeSettings() {
   if (!available) return null;
   return (
     <RegisteredSetting setting="general.quitBehavior">
-      <section aria-label="Quitting TerminalX" className="flex flex-col gap-2.5 px-4 py-3.5">
+      <section aria-label="When quitting TerminalX" className="flex flex-col gap-2.5 px-4 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
             <label className="block text-sm font-medium text-foreground" htmlFor="local-runtime-quit-behavior">When quitting TerminalX</label>

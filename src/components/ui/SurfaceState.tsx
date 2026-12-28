@@ -33,7 +33,7 @@ export function SurfaceState({ status, title, description, icon, action, seconda
 }) {
   const Glyph = status === "loading" ? null : icon ?? ICONS[status];
   return (
-    <div className={cn("flex flex-col items-center gap-3 px-4 py-8 text-center", className)}>
+    <div className={cn("flex flex-col items-center gap-3 px-4 py-8 text-center", status === "loading" && "tx-late", className)}>
       <div role={status === "error" ? "alert" : "status"} aria-atomic="true" className="flex max-w-sm flex-col items-center gap-1">
         {status === "loading"
           ? <ProcessingMark decorative className="mb-1 size-4" />

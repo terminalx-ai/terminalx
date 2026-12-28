@@ -80,7 +80,7 @@ export function ProjectTemplatesSettings() {
           {error && <p role="alert" className="mb-2 text-xs text-destructive">{error}</p>}
           {notice && <p role="status" className="mb-2 text-xs text-muted-foreground">{notice}</p>}
           {templates === null && !error ? (
-            <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark decorative /> Loading templates…</p>
+            <p role="status" className="tx-late flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark decorative /> Loading templates…</p>
           ) : own.length ? (
             <Rows label="Your templates">
               {own.map((template) => (

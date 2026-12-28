@@ -138,7 +138,7 @@ describe("SecuritySandboxSettings", () => {
     expect(unrestrictedCard.getAttribute("aria-checked")).toBe("false");
 
     // Enforcement segmented control reflects active profile enforcement.
-    const enforcementGroup = screen.getByRole("radiogroup", { name: "Enforcement mode" });
+    const enforcementGroup = screen.getByRole("radiogroup", { name: "How strictly" });
     expect(within(enforcementGroup).getByRole("radio", { name: "Enforce" }).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -164,17 +164,37 @@ describe("SecuritySandboxSettings", () => {
     ).toBeTruthy();
   });
 
-  it("verifies runtime and shows dry-run command preview on clicking Check it works", async () => {
+  it("verifies runtime and shows how a command would run, without claiming that one ran", async () => {
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
     openFold("Exact rules");
 
-    fireEvent.click(screen.getByRole("button", { name: "Check it works" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
 
     const preview = await screen.findByTestId("sandbox-runtime-preview");
-    expect(preview.textContent).toContain("A test command ran inside seatbelt");
+    expect(preview.textContent).toContain("A command would run inside seatbelt");
+    expect(preview.textContent).not.toMatch(/\bran\b/);
     expect(preview.textContent).toContain("/usr/bin/sandbox-exec");
     expect(mocks.previewCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what Enforce and Warn do on a computer that cannot keep the limits", async () => {
+    mocks.status.mockResolvedValue({ ...readySeatbeltStatus, platform: "windows", backend: "none", available: false, binaryPath: null, supportsNetworkIsolation: false, supportsFilesystemIsolation: false, diagnostics: ["No sandbox here."] });
+    mocks.previewCommand.mockResolvedValue({ profileId: PRESET_WORKSPACE_NETWORK, enforcement: "enforce", backend: "none", sandboxApplied: false, program: "git", args: ["status"], warnings: [], blockedReason: "No sandbox here." });
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("This computer cannot keep these limits, so a chat that needs them does not start.");
+    expect(screen.queryByText("What crosses a limit is stopped.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect((await screen.findByTestId("sandbox-runtime-preview")).textContent).toContain("A command would not start");
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "How strictly" })).getByRole("radio", { name: "Warn" }));
+    await screen.findByText("This computer cannot keep these limits, so chats run without them.");
+  });
+
+  it("does not say that Warn lets through what the system still stops", async () => {
+    mocks.getSettings.mockResolvedValue({ ...structuredClone(defaultSettings), enforcementOverride: "warn" });
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("Chats are held to the same limits, but where one cannot be kept, work goes on anyway.");
+    expect(screen.queryByText(/you are told/)).toBeNull();
   });
 
   it("switches presets and enforcement mode and persists via set_security_profiles_settings", async () => {
@@ -192,7 +212,7 @@ describe("SecuritySandboxSettings", () => {
       screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_STRICT}`).getAttribute("aria-checked"),
     ).toBe("true");
 
-    const enforcementGroup = screen.getByRole("radiogroup", { name: "Enforcement mode" });
+    const enforcementGroup = screen.getByRole("radiogroup", { name: "How strictly" });
     fireEvent.click(within(enforcementGroup).getByRole("radio", { name: "Warn" }));
     await waitFor(() =>
       expect(mocks.saveSettings).toHaveBeenLastCalledWith(

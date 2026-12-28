@@ -11,7 +11,7 @@ import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
 import { copyShareLink } from "@/lib/localSharing";
 import { showPanelTab } from "@/lib/panelTab";
 import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
-import { isUnread } from "@/lib/dashboard";
+import { bucketSessions, isUnread, type DashboardSession } from "@/lib/dashboard";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { setSelectedAgent } from "@/lib/terminal";
 import { editLocalSection, openSectionDialog, useLocalSections, type LocalSectionEdit } from "@/lib/localSections";
@@ -155,7 +155,7 @@ import { api, errorMessage, files, gh, issues, type FileHit, type Issue, type Pu
 import { openFile } from "@/lib/editors";
 import { runShortcut, useHotkey } from "@/lib/hotkeys";
 import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@/lib/issueSession";
-import { pipelineSettings, startPipeline } from "@/lib/issuePipeline";
+import { pipelineSettings, startPipeline, useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
@@ -178,7 +178,7 @@ import {
   useSessionStore,
 } from "@/lib/sessions";
 import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
-import { openCloudSession, openCloudWorkspaceChat, useCloudDashboard } from "@/lib/cloudDashboard";
+import { isCloudDashboardSession, openCloudSession, openCloudWorkspaceChat, useCloudDashboard } from "@/lib/cloudDashboard";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { useAccount } from "@/lib/account";
 import { defaultOrgId, lastActivity, liveCloudOrgIds } from "@/lib/cloudCatalog";
@@ -711,6 +711,7 @@ export function CommandPalette({
   const privacy = useDataPrivacy();
   // Live row facts for local sessions so both session rows (PRO-197) and state-gated session actions (PRO-201) stay in sync with the sidebar.
   const localRowFacts = useSessionRowFacts(open ? store.sessions : []);
+  const pipelines = useSessionPipelines();
   // Lightweight local branch snapshot for the open session's PR URL, failing check count and branch actions (PRO-201).
   const [branchSnapshot, setBranchSnapshot] = useState<BranchSnapshot | null>(null);
   useEffect(() => {
@@ -1277,15 +1278,21 @@ export function CommandPalette({
     void setActiveTab(tab.sessionId, tab.tabId);
   }, []);
 
+  // Overview's own rule, as the sidebar's line uses it. Sessions on paired machines are not in the palette.
+  const needsYouIds = useMemo(() => new Set(open ? bucketSessions(withPipelines<DashboardSession>([
+    ...store.sessions.map((session) => ({ ...session, rowStatus: localRowFacts[session.id] ?? session.rowStatus })),
+    ...cloudSessions,
+  ], pipelines)).needs.map((session) => (isCloudDashboardSession(session) ? session.key : session.id)) : []), [open, store.sessions, localRowFacts, cloudSessions, pipelines]);
+
   const needsYouCount = useMemo(() => {
     if (!open) return 0;
     let count = 0;
     for (const item of paletteIndex.sessions) {
       if (item.archived) continue;
-      if (sessionStatusBucket(statusForSession(item.sessionId, item.cloudKey), false) === "needs") count++;
+      if (needsYouIds.has(item.cloudKey ?? item.sessionId)) count++;
     }
     return count;
-  }, [open, paletteIndex.sessions, statusForSession]);
+  }, [open, paletteIndex.sessions, needsYouIds]);
 
   const sessionFilterChips = useMemo(
     () => buildSessionFilterChips(store.projects, filterState.saved, needsYouCount),
@@ -1725,6 +1732,7 @@ export function CommandPalette({
       for (const match of combined) {
         const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
         const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
+        const needsYou = needsYouIds.has(match.item.cloudKey ?? match.item.sessionId);
         const isMine = !match.item.cloudKey ? !local?.bot && !local?.botStarted : true;
         const passes = sessionMatchesFilterChip(
           {
@@ -1733,13 +1741,14 @@ export function CommandPalette({
             isLocal: !match.item.cloudKey,
             isMine,
             status: rowStatus,
+            needsYou,
             searchText: `${match.item.primary} ${match.item.secondary}`,
           },
           activeSessionChipId,
           filterState.saved,
         );
         if (!passes) continue;
-        const bucket = sessionStatusBucket(rowStatus, match.item.archived);
+        const bucket = sessionStatusBucket(rowStatus, match.item.archived, needsYou);
         const bucketRows = byBucket.get(bucket) ?? [];
         const childTabs = matchedTabsBySession.get(match.item.sessionId) ?? [];
         if (searched && !sessionPool.some((entry) => entry.item.sessionId === match.item.sessionId) && childTabs.length > 0) {

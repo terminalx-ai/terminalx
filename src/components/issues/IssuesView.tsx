@@ -993,7 +993,7 @@ export function IssuesView({
                     : "No issues match."}
             </div>
           ) : shownList.length === 0 ? (
-            <div role="status" className="flex items-center gap-1.5 px-4 py-6 text-sm text-faint">
+            <div role="status" className="tx-late flex items-center gap-1.5 px-4 py-6 text-sm text-faint">
               <ProcessingMark tone="current" decorative className="size-3.5" /> Loading issues…
             </div>
           ) : (
@@ -1229,7 +1229,7 @@ export function IssuesView({
             <div className="border-t border-hairline">
               {pipeline && <IssuePipelinePanel key={pipeline.id} pipeline={pipeline} />}
               <div className="mx-auto w-full max-w-3xl px-5 py-4">
-                {detailLoading && <div className="text-xs text-faint">Loading…</div>}
+                {detailLoading && <div className="tx-late text-xs text-faint">Loading…</div>}
                 {detailError && !detailLoading && (
                   <div role="alert" className="mb-2 text-xs text-destructive">
                     Couldn’t load this issue. {detailError}{" "}
