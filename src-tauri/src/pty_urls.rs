@@ -1,5 +1,6 @@
-//! Only explicit localhost ports from printed text. Terminal control strings
-//! (including OSC hyperlink targets) are not text and never become destinations.
+//! Only addresses of this computer with a port, from printed text: `localhost:3000`, and `127.0.0.1` where it is written
+//! as a whole web address. A bare `127.0.0.1:51234` is mostly the other end of a connection, as servers log each request.
+//! Terminal control strings (including OSC hyperlink targets) are not text and never become destinations.
 use std::sync::LazyLock;
 
 fn printed_text(bytes: &[u8]) -> String {
@@ -33,8 +34,8 @@ fn printed_text(bytes: &[u8]) -> String {
 
 pub(super) fn detect(bytes: &[u8]) -> Vec<String> {
     static URL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r#"(?i)(?:https?://)?localhost:[0-9]+(?:[/?#][^\s<>"'`\\]*)?"#,
-    ).expect("valid localhost URL pattern"));
+        r#"(?i)(?:(?:https?://)?localhost|https?://127\.0\.0\.1):[0-9]+(?:[/?#][^\s<>"'`\\]*)?"#,
+    ).expect("valid local URL pattern"));
     let text = printed_text(bytes);
     let mut urls = Vec::new();
     for found in URL.find_iter(&text) {
@@ -45,7 +46,7 @@ pub(super) fn detect(bytes: &[u8]) -> Vec<String> {
         let candidate = found.as_str().trim_end_matches(['.', ',', ';', ')', ']', '}']);
         let candidate = if candidate.to_ascii_lowercase().starts_with("http") { candidate.to_owned() } else { format!("http://{candidate}") };
         let Ok(url) = url::Url::parse(&candidate) else { continue; };
-        if url.host_str() != Some("localhost") || !url.username().is_empty() || url.password().is_some()
+        if !matches!(url.host_str(), Some("localhost" | "127.0.0.1")) || !url.username().is_empty() || url.password().is_some()
             || url.port_or_known_default().is_none_or(|port| port == 0) { continue; }
         let url = url.to_string();
         if !urls.contains(&url) { urls.push(url); }
@@ -62,6 +63,13 @@ mod tests {
     fn detects_bare_http_https_and_coloured_urls_with_paths() {
         assert_eq!(detect(b"Local: \x1b[32mhttp://localhost:\x1b[1m5173/\x1b[0m\r\nlocalhost:3000\n(https://localhost:4443/app?q=1#ready)\nhttp://localhost:5173/"),
             ["http://localhost:5173/", "http://localhost:3000/", "https://localhost:4443/app?q=1#ready"]);
+    }
+
+    #[test]
+    fn detects_the_loopback_address_only_where_it_is_a_whole_web_address() {
+        assert_eq!(detect(b"Shop on http://127.0.0.1:4173\r\nStarting server at http://\x1b[1m127.0.0.1\x1b[0m:8000/admin/\r\n"),
+            ["http://127.0.0.1:4173/", "http://127.0.0.1:8000/admin/"]);
+        assert!(detect(b"127.0.0.1:53422 - \"GET / HTTP/1.1\" 200 http://127.0.0.10:3000 http://127.0.0.1.evil.test:3000 http://user@127.0.0.1:3000 http://127.0.0.1:0 http://127.0.0.1:3000.evil ftp://127.0.0.1:3000 https://evil.test/http://127.0.0.1:3000").is_empty());
     }
 
     #[test]

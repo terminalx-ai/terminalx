@@ -11,13 +11,14 @@ import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { claimDockShell, dockPlaceOf, nextDockPlace, openDockPlace, useDockPlaces, type DockPlace } from "@/lib/dockPlaces";
-import { closeTerminal, dockPanes, moveTerminal, openDockTerminal, peekInstance, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
+import { closeTerminal, dockPanes, moveTerminal, openDockTerminal, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
 import { useSessionStore } from "@/lib/sessions";
 import { confirmEndShells } from "@/lib/tabActions";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import type { ActionRun } from "@/lib/actionRunner";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
 import { runStateText, startAction, useActionRuns } from "@/components/session/RunMenu";
+import { clearTerminal } from "./clearTerminal";
 import { DockAction, DockActions, DockShellTab, dockTabClass, dockTabIconClass } from "./DockChrome";
 import { TerminalView } from "./TerminalView";
 import { useWorkspaceSetups, type WorkspaceSetup } from "@/lib/workspaceSetup";
@@ -225,10 +226,7 @@ export function TerminalDock({
     if (target && isHere(target.id)) void close(target);
   }, { priority: 2 });
   const clearTarget = () => {
-    if (!target) return;
-    const instance = peekInstance(target.id);
-    instance?.term.clear();
-    instance?.term.focus();
+    if (target) void clearTerminal(target.id);
   };
   const setupMark = setupDot(setup);
   const runMark = runDot(runs);

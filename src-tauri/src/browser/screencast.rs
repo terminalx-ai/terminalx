@@ -872,6 +872,22 @@ enum SettleResult {
     Fatal(String),
 }
 
+/// Whether the page is loading, shared with the tasks that tell the window. Such a task first asks the page for its
+/// history, and the page may finish loading meanwhile: what was true when the task began would then arrive last and stay.
+#[derive(Clone, Default)]
+struct PageLoading(Arc<Mutex<bool>>);
+
+impl PageLoading {
+    fn set(&self, loading: bool) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = loading;
+    }
+
+    /// Hands `send` what is true now. It cannot change until `send` returns, so an older state is never sent after a newer one.
+    fn tell(&self, send: impl FnOnce(bool)) {
+        send(*self.0.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
 struct StreamState {
     format: String,
     quality: u8,
@@ -883,7 +899,7 @@ struct StreamState {
     scroll_offset_x: f64,
     scroll_offset_y: f64,
     main_frame_id: Option<String>,
-    loading: bool,
+    loading: PageLoading,
     hidpi_refresh_at: Option<tokio::time::Instant>,
     network_requests: HashMap<String, TrackedNetworkRequest>,
     network_request_order: VecDeque<String>,
@@ -922,7 +938,7 @@ impl StreamState {
             scroll_offset_x: 0.0,
             scroll_offset_y: 0.0,
             main_frame_id: None,
-            loading: false,
+            loading: PageLoading::default(),
             hidpi_refresh_at: None,
             network_requests: HashMap::new(),
             network_request_order: VecDeque::new(),
@@ -1703,7 +1719,7 @@ fn spawn_emit_page_state(
     rt: Arc<BrowserRuntime>,
     page_id: String,
     handle: PageHandle,
-    loading: bool,
+    loading: PageLoading,
     error: Option<String>,
 ) {
     tokio::spawn(async move {
@@ -1715,25 +1731,28 @@ fn spawn_emit_page_state(
             }
             Err(_) => (false, false),
         };
-        rt.emit(
-            PAGE_STATE_EVENT,
-            PageStatePayload {
-                page_id,
-                loading,
-                can_go_back,
-                can_go_forward,
-                error,
-            },
-        );
+        loading.tell(|loading| {
+            rt.emit(
+                PAGE_STATE_EVENT,
+                PageStatePayload {
+                    page_id,
+                    loading,
+                    can_go_back,
+                    can_go_forward,
+                    error,
+                },
+            );
+        });
     });
 }
 
+/// Brings the page's title (and its address, when given) and what the window knows of it up to date.
 fn spawn_navigation_sync(
     rt: Arc<BrowserRuntime>,
     page_id: String,
     handle: PageHandle,
     url: Option<String>,
-    loading: bool,
+    loading: PageLoading,
 ) {
     tokio::spawn(async move {
         let (title_res, hist_res) = tokio::join!(
@@ -1754,16 +1773,18 @@ fn spawn_navigation_sync(
             }
             Err(_) => (false, false),
         };
-        rt.emit(
-            PAGE_STATE_EVENT,
-            PageStatePayload {
-                page_id,
-                loading,
-                can_go_back,
-                can_go_forward,
-                error: None,
-            },
-        );
+        loading.tell(|loading| {
+            rt.emit(
+                PAGE_STATE_EVENT,
+                PageStatePayload {
+                    page_id,
+                    loading,
+                    can_go_back,
+                    can_go_forward,
+                    error: None,
+                },
+            );
+        });
     });
 }
 
@@ -1849,7 +1870,7 @@ async fn stream(
 
     connection.call("Page.startScreencast", state.screencast_start_params()).await?;
     rt.emit(SCREENCAST_STATE_EVENT, StatePayload { page_id: page_id.to_string(), state: "live", message: None });
-    spawn_emit_page_state(rt.clone(), page_id.to_string(), connection.handle(), state.loading, None);
+    spawn_emit_page_state(rt.clone(), page_id.to_string(), connection.handle(), state.loading.clone(), None);
     if state.needs_settle_capture() && state.css_width > 0.0 && state.css_height > 0.0 {
         state.arm_hidpi_refresh();
     }
@@ -2165,15 +2186,16 @@ fn handle_event(
         "Page.frameStartedLoading" => {
             let frame_id = params.get("frameId").and_then(Value::as_str);
             if state.main_frame_id.is_none() || frame_id == state.main_frame_id.as_deref() {
-                state.loading = true;
-                spawn_emit_page_state(rt.clone(), page_id.to_string(), connection.handle(), true, None);
+                state.loading.set(true);
+                spawn_emit_page_state(rt.clone(), page_id.to_string(), connection.handle(), state.loading.clone(), None);
             }
         }
         "Page.frameStoppedLoading" | "Page.loadEventFired" => {
             let frame_id = params.get("frameId").and_then(Value::as_str);
             if method == "Page.loadEventFired" || state.main_frame_id.is_none() || frame_id == state.main_frame_id.as_deref() {
-                state.loading = false;
-                spawn_emit_page_state(rt.clone(), page_id.to_string(), connection.handle(), false, None);
+                state.loading.set(false);
+                // The title too: when the navigation was reported, the page had not been read as far as its title.
+                spawn_navigation_sync(rt.clone(), page_id.to_string(), connection.handle(), None, state.loading.clone());
                 state.last_settle_generation = None;
                 state.arm_hidpi_refresh();
             }
@@ -2188,7 +2210,7 @@ fn handle_event(
                 state.dedup.reset();
                 state.bump_generation();
                 state.last_settle_generation = None;
-                spawn_navigation_sync(rt.clone(), page_id.to_string(), connection.handle(), url, state.loading);
+                spawn_navigation_sync(rt.clone(), page_id.to_string(), connection.handle(), url, state.loading.clone());
             }
         }
         "Page.navigatedWithinDocument" => {
@@ -2198,7 +2220,7 @@ fn handle_event(
                 state.dedup.reset();
                 state.bump_generation();
                 state.last_settle_generation = None;
-                spawn_navigation_sync(rt.clone(), page_id.to_string(), connection.handle(), url, state.loading);
+                spawn_navigation_sync(rt.clone(), page_id.to_string(), connection.handle(), url, state.loading.clone());
             }
         }
         "Page.windowOpen" => {
@@ -2278,6 +2300,38 @@ mod tests {
         casts.stops.lock().unwrap().insert(page.into(), (generation, stop));
         casts.inputs.lock().unwrap().insert(page.into(), (generation, input));
         generation
+    }
+
+    #[test]
+    fn a_page_that_loaded_while_its_history_was_read_is_not_told_as_loading() {
+        let loading = PageLoading::default();
+        let mut told = Vec::new();
+        // The page starts, and a task sets out to say so. It is slow: the page has loaded before it speaks.
+        loading.set(true);
+        let slow = loading.clone();
+        loading.set(false);
+        loading.tell(|now| told.push(now));
+        slow.tell(|now| told.push(now));
+        assert_eq!(told, [false, false], "the late task must not bring the loading bar back");
+    }
+
+    #[test]
+    fn what_is_told_cannot_change_while_it_is_sent() {
+        let loading = PageLoading::default();
+        loading.set(true);
+        let other = loading.clone();
+        let (tried, seen) = std::sync::mpsc::channel();
+        let mut finish = None;
+        loading.tell(|now| {
+            assert!(now);
+            finish = Some(std::thread::spawn(move || {
+                other.set(false);
+                tried.send(()).unwrap();
+            }));
+            assert!(seen.recv_timeout(Duration::from_millis(50)).is_err(), "it changed before it was sent");
+        });
+        finish.unwrap().join().unwrap();
+        loading.tell(|now| assert!(!now));
     }
 
     #[test]
