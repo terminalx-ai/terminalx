@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { TICKETS_REFRESH_MS } from "@/lib/ticketRefresh";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomationRowModel } from "./AutomationList";
@@ -103,6 +104,23 @@ describe("Organization automations list", () => {
     cloudAutomations.mockResolvedValue({ schedules: [] });
     render(<OrganizationAutomationsList {...props} locals={[]} />);
     expect(await screen.findByText("Nothing yet")).toBeTruthy();
+  });
+
+  it("refreshes an empty organization list to show its first cloud automation", async () => {
+    cloudAutomations.mockResolvedValueOnce({ schedules: [] }).mockResolvedValue({ schedules: [cloudRow] });
+    function RefreshableList() {
+      const [listVersion, setListVersion] = useState(0);
+      return <OrganizationAutomationsList {...props} locals={[]} listVersion={listVersion}
+        actions={<button onClick={() => setListVersion((version) => version + 1)}>Refresh automations</button>} />;
+    }
+    render(<RefreshableList />);
+    await screen.findByText("Nothing yet");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh automations" }));
+    expect(await screen.findByRole("button", { name: "Cloud check" })).toBeTruthy();
+    expect(cloudAutomations).toHaveBeenCalledTimes(2);
+    expect(cloudAutomations).toHaveBeenLastCalledWith(null, "org-a");
+    expect(screen.queryByText("Nothing yet")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Refresh automations" })).toHaveLength(1);
   });
 
   it("confirms spend and reuses the request key when the first result is lost", async () => {
