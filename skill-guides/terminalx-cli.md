@@ -1709,7 +1709,10 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
   and tab when run inside an agent tab; app changes are attributed to the person.
 
 Do not wait on a pipeline with `terminalx wait`: that waits for one session's turn. Poll
-`pipelines show` until `state` is `readyToMerge`, `needsYou`, `merged` or `stopped`.
+`pipelines show` until `state` is `readyToMerge`, `needsYou`, `merged` or `stopped`, or until
+`cameUpEmpty` is `true`: the author finished without a commit, as one does that only reviewed
+or answered something. There is no pull request to wait for then. `state` stays `working`, and
+the pipeline takes up a later commit by itself.
 
 ### Cloud workspaces
 
