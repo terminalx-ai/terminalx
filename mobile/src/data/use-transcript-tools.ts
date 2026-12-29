@@ -999,7 +999,7 @@ export type MediaPreviewEntry =
   | { status: "loaded"; path: string; mediaType: string; sizeBytes: number; uri: string }
   | { status: "oversized"; message: string }
   | { status: "forbidden"; message: string }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; code?: string };
 
 export interface MediaPreviewLoader {
   supported: boolean;
@@ -1279,7 +1279,7 @@ export function useMediaPreviewLoader(
           } else if (res.code === "path_forbidden" || res.code === "forbidden") {
             nextEntry = { status: "forbidden", message: res.message };
           } else {
-            nextEntry = { status: "error", message: res.message };
+            nextEntry = { status: "error", message: res.message, ...(res.code ? { code: res.code } : {}) };
           }
           if (requests === thumbInFlightRef.current) setThumbEntry(path, nextEntry);
           return nextEntry;
@@ -1370,7 +1370,7 @@ export function useMediaPreviewLoader(
           } else if (res.code === "path_forbidden" || res.code === "forbidden") {
             nextEntry = { status: "forbidden", message: res.message };
           } else {
-            nextEntry = { status: "error", message: res.message };
+            nextEntry = { status: "error", message: res.message, ...(res.code ? { code: res.code } : {}) };
           }
           if (requests === inFlightRef.current) setEntry(path, nextEntry);
           else releaseCachedMediaUri(nextEntry);
@@ -1671,7 +1671,7 @@ export function useCloudMediaPreviewLoader(
           } else if (isOversizedMediaCode(code, message)) {
             nextEntry = { status: "oversized", message };
           } else {
-            nextEntry = { status: "error", message };
+            nextEntry = { status: "error", message, ...(code ? { code } : {}) };
           }
           if (requests === inFlightRef.current) setEntry(path, nextEntry);
           return nextEntry;

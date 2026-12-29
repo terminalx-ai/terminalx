@@ -5,7 +5,7 @@
 //! filename matches. Capped so a monorepo can't pin a core.
 
 use crate::paths::Canonical;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -638,6 +638,115 @@ fn sniff_text_file(root: &Path, path: &Path, metadata: &std::fs::Metadata) -> bo
         .unwrap_or(false)
 }
 
+/// Bounded breadth-first search under `search_roots` for a unique non-secret regular file
+/// whose root-relative path equals `rel_lower` or ends with `suffix` (`/<rel_lower>`).
+/// Never follows symlinks and returns `None` when zero or multiple files match.
+pub(crate) fn bounded_workspace_unique_search(
+    search_roots: &[&Path],
+    rel_lower: &str,
+    suffix: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    const MAX_DEPTH: usize = 6;
+    const MAX_VISITED: usize = 10_000;
+    const SKIP_DIRS: &[&str] = &[
+        ".git",
+        "node_modules",
+        "target",
+        ".build",
+        "DerivedData",
+        "Pods",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".next",
+        ".turbo",
+        ".cache",
+        "dist",
+        "build",
+        ".raccoon",
+        ".terminalx",
+        ".gradle",
+        "Carthage",
+        "vendor",
+        ".cargo",
+    ];
+
+    let deadline = Instant::now() + Duration::from_millis(150);
+    let mut visited = 0usize;
+    let mut matched: Option<(PathBuf, PathBuf)> = None;
+
+    for &root in search_roots {
+        let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+        queue.push_back((root.to_path_buf(), 0));
+        while let Some((dir, depth)) = queue.pop_front() {
+            if visited >= MAX_VISITED || Instant::now() >= deadline {
+                break;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited >= MAX_VISITED || Instant::now() >= deadline {
+                    break;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                // Never follow symlinks during bounded search.
+                if ft.is_symlink() {
+                    continue;
+                }
+                let path = entry.path();
+                if ft.is_dir() {
+                    if depth < MAX_DEPTH {
+                        let name = entry.file_name();
+                        let name_s = name.to_string_lossy();
+                        if !SKIP_DIRS.iter().any(|s| name_s.eq_ignore_ascii_case(s)) {
+                            queue.push_back((path, depth + 1));
+                        }
+                    }
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                let Ok(rel_path) = path.strip_prefix(root) else {
+                    continue;
+                };
+                let rel_norm = rel_path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                if rel_norm != rel_lower && !rel_norm.ends_with(suffix) {
+                    continue;
+                }
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(crate::artifacts::is_secret_filename)
+                {
+                    continue;
+                }
+                let Ok(canon) = crate::paths::canonicalize(&path) else {
+                    continue;
+                };
+                if !canon.starts_with(root) || !canon.is_file() {
+                    continue;
+                }
+                let canon_buf = canon.to_path_buf();
+                if let Some((_, existing)) = &matched {
+                    if *existing != canon_buf {
+                        // Ambiguous filename across multiple subdirectories; do not guess.
+                        return None;
+                    }
+                } else {
+                    matched = Some((root.to_path_buf(), canon_buf));
+                }
+            }
+        }
+    }
+
+    matched
+}
+
 fn inspect_local_path_impl(
     base: &Path,
     requested: &Path,
@@ -662,7 +771,30 @@ fn inspect_local_path_impl(
         let resolved_base = canonical_base
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Workspace {} is unavailable", base.display()))?;
-        resolved_base.join(requested)
+        let direct = resolved_base.join(requested);
+        if std::fs::symlink_metadata(&direct).is_ok() {
+            direct
+        } else {
+            // Fall back to a bounded unique subdirectory match for bare filenames / partial
+            // relative paths (e.g. `demo.mp4` living in `e2e-runs/videos/demo.mp4`) without
+            // leaving `resolved_base` or following symlinks.
+            let raw_rel = requested.to_string_lossy().replace('\\', "/");
+            let clean_rel = raw_rel.trim_start_matches("./");
+            let safe_rel = !clean_rel.is_empty()
+                && !clean_rel.contains('*')
+                && !clean_rel.contains('?')
+                && !clean_rel.contains('\0')
+                && !clean_rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..");
+            if safe_rel {
+                let rel_lower = clean_rel.to_ascii_lowercase();
+                let suffix = format!("/{rel_lower}");
+                bounded_workspace_unique_search(&[resolved_base.as_path()], &rel_lower, &suffix)
+                    .map(|(_, found)| found)
+                    .unwrap_or(direct)
+            } else {
+                direct
+            }
+        }
     };
     let path = existing_local_path(&candidate)?;
     let metadata = path.metadata()?;
@@ -2506,5 +2638,28 @@ mod tree_tests {
         assert!(export_file(Path::new("relative.txt"), None, Some("x")).is_err());
         assert!(export_file(dir.path(), None, Some("x")).is_err());
         assert!(export_file(&to, None, None).is_err());
+    }
+
+    #[test]
+    fn inspect_local_path_resolves_unique_nested_bare_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = dir.path().join("e2e-runs/run-1/videos");
+        let other = dir.path().join("e2e-runs/run-2/videos");
+        std::fs::create_dir_all(&videos).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let clip = videos.join("unique-demo.mp4");
+        std::fs::write(&clip, b"mp4").unwrap();
+        std::fs::write(videos.join("dup.mp4"), b"1").unwrap();
+        std::fs::write(other.join("dup.mp4"), b"2").unwrap();
+        std::fs::write(videos.join("credentials.json"), b"{}").unwrap();
+
+        let found = inspect_local_path(dir.path(), Path::new("unique-demo.mp4")).unwrap();
+        assert_eq!(found.rel, "e2e-runs/run-1/videos/unique-demo.mp4");
+        assert!(!found.outside_workspace);
+
+        // Ambiguous filename across two folders, secret filename, and glob must fail cleanly.
+        assert!(inspect_local_path(dir.path(), Path::new("dup.mp4")).is_err());
+        assert!(inspect_local_path(dir.path(), Path::new("credentials.json")).is_err());
+        assert!(inspect_local_path(dir.path(), Path::new("unique-*.mp4")).is_err());
     }
 }

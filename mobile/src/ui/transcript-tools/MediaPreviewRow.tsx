@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
@@ -174,8 +174,20 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   const insets = useSafeAreaInsets();
   const [path, setPath] = useState<string | null>(null);
   const { load, supported, cancel } = loader;
+  const loaderGetRef = useRef(loader.get);
+  loaderGetRef.current = loader.get;
+  const openPreview = useCallback((nextPath: string) => {
+    setPath(nextPath);
+    if (!supported) return;
+    const current = loaderGetRef.current(nextPath);
+    if (current.status === "error") {
+      void load(nextPath, { priority: true, force: true });
+    } else {
+      void load(nextPath, { priority: true });
+    }
+  }, [load, supported]);
   useEffect(() => {
-    if (path && supported) void load(path);
+    if (path && supported) void load(path, { priority: true });
   }, [load, path, supported]);
   const entry = path && supported ? loader.get(path) : null;
   const close = () => {
@@ -186,7 +198,7 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   };
   const displayName = entry?.status === "loaded" ? fileBaseName(entry.path) : path ? fileBaseName(path) : "";
 
-  return <MediaLinkContext.Provider value={supported ? setPath : null}>
+  return <MediaLinkContext.Provider value={supported ? openPreview : null}>
     {children}
     {path && entry ? (
       <Modal visible animationType="fade" onRequestClose={close}>
@@ -401,17 +413,29 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
     }
   }, [paths, supported, load, loadThumbnail]);
 
+  const visibleItems = paths.flatMap((raw) => {
+    const path = attachmentLinkPath(raw)?.path ?? raw;
+    const entry = loader.get(path);
+    const thumbEntry = loader.getThumbnail?.(path);
+    const resolvedPath = entry.status === "loaded" ? entry.path : path;
+    const kind = classifyMediaEntry(resolvedPath, entry.status === "loaded" ? entry.mediaType : undefined);
+    // Match desktop ChatMedia: hide paths the host confirmed do not exist so prose
+    // mentions of missing/deleted files never render broken "Media file not found" cards.
+    const isConfirmedMissing =
+      (entry.status === "error" && entry.code === "not_found")
+      || (kind === "video" && entry.status !== "loaded" && thumbEntry?.status === "error" && thumbEntry.code === "not_found");
+    if (isConfirmedMissing) return [];
+    return [{ raw, path, entry, thumbEntry, resolvedPath, kind }];
+  });
+
+  if (visibleItems.length === 0) return null;
+
   return (
     <View testID="media-preview-row" style={styles.wrap}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-        {paths.map((raw) => {
-          const path = attachmentLinkPath(raw)?.path ?? raw;
-          const entry = loader.get(path);
-          const thumbEntry = loader.getThumbnail?.(path);
-          const resolvedPath = entry.status === "loaded" ? entry.path : path;
+        {visibleItems.map(({ raw, path, entry, thumbEntry, resolvedPath, kind }) => {
           const fileName = fileBaseName(resolvedPath);
           const ext = fileExtension(fileName);
-          const kind = classifyMediaEntry(resolvedPath, entry.status === "loaded" ? entry.mediaType : undefined);
           const badge = ext ? ext.toUpperCase().slice(0, 5) : kind === "video" ? "VIDEO" : kind === "document" ? "DOC" : "IMG";
 
           // Video cards always render immediately (using lightweight host thumbnail or styled poster)
