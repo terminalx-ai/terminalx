@@ -47,7 +47,7 @@ let privacy = false;
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const load = () => import("./agentUpdates");
 const phases = (updates: Awaited<ReturnType<typeof load>>) => updates.getAgentUpdates().runs.map((run) => `${run.release.harness}:${run.phase}`);
-const working = (harness: string, count: number) => [{ id: "s", archived: false, tabs: Array.from({ length: count }, (_, index) => ({ id: `t${index}`, harness, status: "in_progress" })) }] as unknown as SessionEntry[];
+const working = (harness: string, count: number, status = "in_progress") => [{ id: "s", archived: false, tabs: Array.from({ length: count }, (_, index) => ({ id: `t${index}`, harness, status })) }] as unknown as SessionEntry[];
 
 it("offers what is behind once, stays away after Later, and comes back for a newer release a day later", async () => {
   const updates = await load();
@@ -137,6 +137,23 @@ it("lets an update that replaces a working tab's files wait for its turn, and ot
   syncSessionActivity(working("codex", 0));
   await flush();
   expect(phases(updates)).toEqual(["codex:running", "claude:done"]);
+});
+
+it("waits for a tab that waits for an answer too: its turn goes on once it has one", async () => {
+  releases = [release("codex", { offer: inPlace })];
+  const updates = await load();
+  const { syncSessionActivity } = await import("./idleUpdate");
+  updates.startAgentUpdateChecks();
+  syncSessionActivity(working("codex", 1, "waiting"));
+  await updates.checkAgentUpdates();
+  updates.updateAgents(["codex"]);
+  await flush();
+  expect(phases(updates)).toEqual(["codex:queued"]);
+  expect(updates.waitsForTabs(updates.getAgentUpdates().runs[0])).toBe(1);
+
+  syncSessionActivity(working("codex", 1, "completed"));
+  await flush();
+  expect(phases(updates)).toEqual(["codex:running"]);
 });
 
 it("starts a waiting update when told not to wait", async () => {
