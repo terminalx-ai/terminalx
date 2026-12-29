@@ -11,7 +11,10 @@ vi.mock("@/lib/sessions", () => ({ getSessionStore: () => ({ sessions: [], harne
 vi.mock("@/lib/tabViews", () => ({ startTabAgent: vi.fn() }));
 vi.mock("@/lib/agentSetupFlow", async (original) => ({ ...(await original<object>()), startAgentSetup }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
-vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/ui/tooltip", () => {
+  const Plain = ({ children }: { children: React.ReactNode }) => children;
+  return { TooltipProvider: Plain, WithTooltip: Plain };
+});
 
 import { AgentUpdateDialogHost, AgentUpdatesButton, AgentUpdatesCard } from "./AgentUpdates";
 import { checkAgentUpdates, resetAgentUpdates } from "@/lib/agentUpdates";
@@ -104,6 +107,19 @@ it("says which agent was not updated and why, and shows what its updater printed
   await act(() => checkAgentUpdates());
   await press(output, "Try again");
   await vi.waitFor(() => expect(card().textContent).toContain("2 agents updated"));
+});
+
+it("is a corner card like the others: no solid button, and Escape in it closes it", async () => {
+  await show(CLAUDE, CODEX);
+  expect(card().className).toContain("tx-corner-notice");
+  for (const button of within(card()).getAllByRole("button")) expect(button.className).not.toContain("tx-control-solid");
+  const pageHeard = vi.fn();
+  document.addEventListener("keydown", pageHeard);
+  act(() => { fireEvent.keyDown(within(card()).getByRole("button", { name: "Later" }), { key: "Escape" }); });
+  document.removeEventListener("keydown", pageHeard);
+  expect(pageHeard).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("agent-updates-card")).toBeNull();
+  expect(screen.getByTestId("sidebar-agent-updates")).toBeTruthy();
 });
 
 it("counts the open tabs that still run the old version", async () => {
