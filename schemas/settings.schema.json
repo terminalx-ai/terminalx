@@ -1480,7 +1480,7 @@
           "type": "string"
         },
         "nameBranchesFromFirstMessage": {
-          "description": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+          "description": "After the first message, automatically rename unpushed auto-generated branches from the session title (or custom branch-naming instructions when configured). On by default.",
           "type": "boolean"
         },
         "onboardingStatus": {

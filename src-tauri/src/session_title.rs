@@ -268,7 +268,12 @@ fn message_of(request: &str) -> Option<String> {
 /// `fresh` is whether that message was the first in its tab. Returns at once;
 /// the work runs on its own thread and emits `session_updated` when the
 /// session is renamed.
-pub(crate) fn spawn(session_id: &str, fresh: bool, sink: Arc<dyn EventSink>) {
+pub(crate) fn spawn(
+    session_id: &str,
+    fresh: bool,
+    sink: Arc<dyn EventSink>,
+    status_publisher: Option<crate::branch_rename::StatusNoticePublisher>,
+) {
     // Tests never start the real Claude Code.
     if cfg!(test) {
         return;
@@ -292,7 +297,22 @@ pub(crate) fn spawn(session_id: &str, fresh: bool, sink: Arc<dyn EventSink>) {
     let spawned = std::thread::Builder::new()
         .name("session-title".into())
         .spawn(move || match name(&session_id, generate) {
-            Ok(Some(session)) => sink.emit("session_updated", &session),
+            Ok(Some(session)) => {
+                sink.emit("session_updated", &session);
+                if let Some(first_prompt) =
+                    crate::store::conversation_titles::first_title_request(&session)
+                {
+                    if let Err(error) = crate::branch_rename::rename_from_title(
+                        &sink,
+                        status_publisher.as_ref(),
+                        &session,
+                        &session.title,
+                        &first_prompt,
+                    ) {
+                        log::debug!("branch rename from title skipped: {error:#}");
+                    }
+                }
+            }
             Ok(None) => {}
             Err(error) => log::info!("session title for {session_id}: {error}"),
         });

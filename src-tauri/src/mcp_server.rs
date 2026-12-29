@@ -180,11 +180,10 @@ pub fn tool_count(session_tools: bool) -> u32 {
     )
 }
 
-/// Whether the session tools are offered: the setting is on, and the server
-/// runs with its tab's own scoped control token. Only that token holds a
-/// request to the tab's permission mode and orchestration role; a server that
-/// would fall back to the master token (`control::call`), for instance under an
-/// agent that does not pass the tab's variables on, offers none of them.
+/// Whether the session tools are offered: the setting is on and the server
+/// runs with its tab's own scoped control token. Unpaused full-access bot tabs
+/// also receive session tools live via `ToolExecutor::bot_session_tools_authorized`
+/// (verified server-side against the HMAC-authenticated tab token).
 pub fn session_tools_offered(turned_on: bool, control_token: Option<&str>) -> bool {
     turned_on && control_token.is_some_and(crate::hooks::is_tab_token)
 }
@@ -1511,6 +1510,13 @@ fn effective_portfolio_tools(explicit: Option<bool>) -> bool {
 /// tests inject deterministic or in-process `ControlService` executors.
 pub trait ToolExecutor: Send + Sync {
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, ToolError>;
+
+    /// Whether the calling tab is currently authorized by the control server
+    /// (using its HMAC-verified tab token and live bot state) to use MCP
+    /// session tools automatically as an unpaused full-access bot.
+    fn bot_session_tools_authorized(&self) -> bool {
+        false
+    }
 }
 
 /// Routes MCP tool calls to the running TerminalX app over the authenticated
@@ -1576,7 +1582,26 @@ fn call_control_chunked_wait(
     }
 }
 
+impl ControlExecutor {
+    fn tab_token_eligible_for_live_bot_session_tools(token: Option<&str>) -> bool {
+        token.is_some_and(crate::hooks::is_tab_token) && crate::bots::enabled()
+    }
+}
+
 impl ToolExecutor for ControlExecutor {
+    fn bot_session_tools_authorized(&self) -> bool {
+        let token = std::env::var(crate::hooks::CONTROL_TOKEN_ENV).ok();
+        if !Self::tab_token_eligible_for_live_bot_session_tools(token.as_deref()) {
+            return false;
+        }
+        crate::control::call("status", json!({}), DEFAULT_CALL_TIMEOUT)
+            .ok()
+            .filter(|resp| resp.ok)
+            .and_then(|resp| resp.result)
+            .and_then(|result| result.get("callerBotSessionTools").and_then(Value::as_bool))
+            .unwrap_or(false)
+    }
+
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, ToolError> {
         // The provider already records the full input on the calling turn.
         // No control socket or second copy of the checklist is needed.
@@ -1725,7 +1750,8 @@ pub fn handle_json_value_with_mode(
         "tools/list" => {
             let tools = match mode {
                 McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
-                    offered_tools_with_flags(session_tools, effective_portfolio_tools(portfolio_tools))
+                    let effective_session_tools = session_tools || executor.bot_session_tools_authorized();
+                    offered_tools_with_flags(effective_session_tools, effective_portfolio_tools(portfolio_tools))
                 }
                 McpExposureMode::Full(policy) => crate::mcp_full::full_tool_definitions_for_policy(policy),
             };
@@ -1766,7 +1792,8 @@ pub fn handle_json_value_with_mode(
                             format!("Tool {name} is not enabled in this tab: turn on Settings › Experimental › Portfolio & workstreams first."),
                         ));
                     }
-                    if is_session_tool(name) && !session_tools {
+                    let effective_session_tools = session_tools || executor.bot_session_tools_authorized();
+                    if is_session_tool(name) && !effective_session_tools {
                         return Some(jsonrpc_error(
                             id,
                             -32602,
@@ -2903,5 +2930,72 @@ mod tests {
         for tool in PORTFOLIO_TOOL_NAMES {
             assert!(on_names.iter().any(|n| n == tool), "offered when on: {tool}");
         }
+    }
+
+    #[test]
+    fn full_access_unpaused_bot_tabs_receive_mcp_session_tools_live_without_trusting_env() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct LiveBotExecutor {
+            authorized: AtomicBool,
+        }
+        impl ToolExecutor for LiveBotExecutor {
+            fn bot_session_tools_authorized(&self) -> bool {
+                self.authorized.load(Ordering::SeqCst)
+            }
+            fn call_tool(&self, name: &str, _arguments: Value) -> Result<Value, ToolError> {
+                Ok(json!({ "called": name }))
+            }
+        }
+
+        let exec = LiveBotExecutor { authorized: AtomicBool::new(true) };
+        let mode = McpExposureMode::TabScoped { session_tools: false, portfolio_tools: Some(false) };
+        let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string();
+        let call_req = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sessions_create", "arguments": {"project": "/tmp"}}}).to_string();
+
+        // While server-verified live authorization is true, SESSION_TOOLS are listed and callable.
+        let listed = handle_message_with_mode(&exec, &list_req, mode).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"sessions_create"));
+        let called = handle_message_with_mode(&exec, &call_req, mode).unwrap();
+        assert!(called.get("error").is_none(), "{called}");
+
+        // Live revocation (pause or access downgrade) immediately hides and refuses SESSION_TOOLS.
+        exec.authorized.store(false, Ordering::SeqCst);
+        let listed_after = handle_message_with_mode(&exec, &list_req, mode).unwrap();
+        let names_after: Vec<&str> = listed_after["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(!names_after.contains(&"sessions_create"));
+        let called_after = handle_message_with_mode(&exec, &call_req, mode).unwrap();
+        assert!(called_after.get("error").is_some(), "revoked bot must not invoke sessions_create");
+
+        // Verify ControlExecutor checks CONTROL_TOKEN_ENV (`TERMINALX_NEXT_TOKEN`),
+        // not the hex hook token (`RACCOON_HOOK_TOKEN`).
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.bots = true;
+        crate::store::settings::save(&settings).unwrap();
+        let cap = crate::hooks::TabCapability {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            launch_id: "l1".into(),
+            permission_mode: "bypassPermissions".into(),
+            bot_id: Some("b1".into()),
+            bot_access: Some("full".into()),
+            orchestration_role: "standard".into(),
+        };
+        let tab_token = crate::hooks::mint_tab_token("master-secret", &cap);
+        assert!(ControlExecutor::tab_token_eligible_for_live_bot_session_tools(Some(&tab_token)));
+        assert!(!ControlExecutor::tab_token_eligible_for_live_bot_session_tools(Some("0123456789abcdef")));
+        assert!(!ControlExecutor::tab_token_eligible_for_live_bot_session_tools(None));
+        assert_eq!(crate::hooks::CONTROL_TOKEN_ENV, "TERMINALX_NEXT_TOKEN");
     }
 }

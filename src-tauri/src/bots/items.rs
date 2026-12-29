@@ -62,7 +62,7 @@ const MAX_ACTIVITY_BYTES: usize = 64 * 1024;
 /// The owner's messages kept on an item while they wait to reach the bot.
 const MAX_UNDELIVERED: usize = 10;
 /// How many adds, questions and withdrawals a bot may make in [`RATE_WINDOW`].
-pub const RATE_LIMIT: usize = 40;
+pub const RATE_LIMIT: usize = 200;
 const RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const TITLE_CHARS: usize = 200;
 const LINE_CHARS: usize = 400;

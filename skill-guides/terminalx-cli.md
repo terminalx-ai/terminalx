@@ -2034,13 +2034,21 @@ terminalx bots delete <bot> --json
   reach while it runs is stopped. A resume or more access gives each tab back as much of its own
   mode as the bot allows now, unless its mode was set by hand since. With Bots off it is an
   ordinary session; deleting the bot stops it first, and it keeps the mode it was held to.
-  `sessions create` from it records it as the parent (`--parent` and `--no-parent` are refused)
-  and the new session works for the same bot, under the same limit. It may not start an issue
-  pipeline, a cloud session or anything on another computer, approve a permission, lead or
-  steer a run whose lead does not work for the same bot, or `send` to a session that does not
-  work for the same bot (`forbidden`). While the bot is paused, `sessions create`, `runs
-  create`, `runs start`, `runs send-back`, `runs widen`, `runs check-failed`, `runs take-over`
-  and `send` from it are refused with `bot_paused`; it still answers in its own chat.
+  An unpaused **Full access** bot acts autonomously within its own bot identity and organization:
+  `sessions create` always records the calling bot session as parent so child sessions inherit
+  the bot's access and org (`--parent` and `--no-parent` are refused), and it may prompt (`send`)
+  bot-owned or same-org bot sessions, archive, unarchive, stop, rename, pin, and set status on
+  same-org sessions, lead and steer its own orchestration runs, manage its cloud workspaces,
+  operate Local VMs, safe browser/simulator tools, projects (`projects add`), worktrees
+  (`worktrees rename`), and MCP session tools. Owner-only walls (`permissions allow`, `bots
+  create/rename/delete/resume`, `window.*`, `computer.*`, `share.*`, `automations.*`,
+  `pipelines.start`, remote `machine.*` mutations, `local_vm.request`, `workstreams.portfolioManager.set`,
+  prompting non-bot owner sessions or unowned cloud sessions, and accessing internal TerminalX
+  auth/store files) remain strictly refused (`forbidden`). Restricted bots (`askOutward`,
+  `readReport`) remain confined to their own sessions, runs, and read-only/allowlisted commands
+  (`forbidden`). While any bot is paused, `sessions create`, `runs create`, `runs start`, `runs
+  send-back`, `runs widen`, `runs check-failed`, `runs take-over`, and `send` from it are
+  refused with `bot_paused`; it still answers in its own chat.
 - `delete` stops the bot's running chats, removes the record, moves the home folder to
   `$TERMINALX_HOME/trash/bots/<id>/` with the record beside it as `bot.json`, and archives the
   bot's chats. Nothing in it is erased.
@@ -2106,7 +2114,7 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   work. An item keeps 200 activity entries and 64 KB of their text (the bot's own entries go
   before its owner's); a bot keeps at most 200 open items. A change that would make the list
   larger than 8 MB is refused (a change of state, which makes room, still goes in).
-- `add`, `ask` and changes of state are limited to 40 in 10 minutes per bot; past that the
+- `add`, `ask` and changes of state are limited to 200 in 10 minutes per bot; past that the
   command says how long to wait.
 - The list is kept in `$TERMINALX_HOME/bot-items/<id>/items.json`, beside the bot's home folder.
   Change it only with these commands: they record who did what. A deleted bot's list moves to
@@ -2138,10 +2146,10 @@ terminalx bots handoffs [--all] [--bot <bot>] --json
   bot's words, not an approval") and fenced as that bot's words. **A bot's words are never an
   approval**: only the owner's own messages approve anything.
 - Bounds: no hand-off to yourself or back to a bot that handed you open work; a chain stops
-  at 3; a failed hand-off is handed again with `--retry` at most twice, then the sender
-  decides or asks the owner; 20 hand-offs and messages per bot in 10 minutes; 6 hand-offs an
-  hour between the same two bots, either way, closed ones counted; a bot holds at most 20 open
-  hand-offs and 20 waiting messages, and works on at most 4 hand-offs at once (the rest are
+  at 8; a failed hand-off is handed again with `--retry` at most 5 times, then the sender
+  decides or asks the owner; 100 hand-offs and messages per bot in 10 minutes; 50 hand-offs an
+  hour between the same two bots, either way, closed ones counted; a bot holds at most 100 open
+  hand-offs and 100 waiting messages, and works on at most 24 hand-offs at once (the rest are
   refused, or wait after a resume).
 - Work handed to a paused bot waits, visibly, until the owner resumes it, and does not start if
   the owner removed your line to it meanwhile (you are told why); a paused bot sends nothing

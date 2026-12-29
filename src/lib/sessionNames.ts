@@ -16,11 +16,28 @@ const ATTRIBUTION = "[TerminalX Effective User v1] ";
 
 /** The provisional title shown while the session's agent generates one. */
 export function initialSessionTitle(prompt: string, limit = 60): string {
-  return sessionTitleLine(prompt).slice(0, limit);
+  let line = sessionTitleLine(body(prompt)).replace(/^[#*\-\s]+/, "").trim();
+  for (;;) {
+    const lead = startsWithAny(line.toLowerCase(), LEADERS);
+    if (!lead) break;
+    const rest = stripLead(line.slice(lead.length));
+    if (!rest) break;
+    line = rest;
+  }
+  if (!line) return sessionTitleLine(prompt).slice(0, limit);
+  if (line.length <= limit) return capitalize(line);
+  const words = line.split(/\s+/);
+  let out = "";
+  for (const word of words) {
+    const candidate = out ? `${out} ${word}` : word;
+    if (candidate.length > limit) break;
+    out = candidate;
+  }
+  return capitalize(out || line.slice(0, limit));
 }
 
 const PREAMBLES = ["you are", "you're", "you will be", "your role", "your job", "act as", "as the", "as a", "continue work from", "continue from", "continuing", "context", "background", "this is", "the goal", "goal", "why"];
-const LEADERS = ["please", "can you", "could you", "would you", "i want you to", "i need you to", "i'd like you to", "help me", "we need to", "we should", "let's", "lets", "go ahead and", "now", "first", "then", "your task is to", "your task", "task"];
+const LEADERS = ["hey", "hi", "hello", "ok", "okay", "so", "well", "um", "uh", "actually", "basically", "please", "can you", "could you", "would you", "i think", "i believe", "i want you to", "i need you to", "i'd like you to", "help me", "we need to", "we should", "let's", "lets", "go ahead and", "make sure to", "make sure", "now", "first", "then", "your task is to", "your task", "task"];
 const TRAILING_STOPWORDS = new Set(["a", "an", "the", "of", "to", "and", "or", "for", "in", "on", "with", "by", "at", "from", "that", "so"]);
 const SEPARATORS = new Set(["-", "—", "–", ":"]);
 

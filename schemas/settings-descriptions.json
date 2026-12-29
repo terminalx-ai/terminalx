@@ -130,7 +130,7 @@
   "preferences.markdownStyle": "How markdown file previews render. Chat transcripts stay in the default style.",
   "preferences.mentionNotifications": "When a teammate @mentions you in a shared session.",
   "preferences.mode": "System follows macOS and switches with it.",
-  "preferences.nameBranchesFromFirstMessage": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+  "preferences.nameBranchesFromFirstMessage": "After the first message, automatically rename unpushed auto-generated branches from the session title (or custom branch-naming instructions when configured). On by default.",
   "preferences.onboardingStatus": "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults.",
   "preferences.openPrIn": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
   "preferences.optionAsMeta": "On a Mac, Option in a terminal works as Meta, for the shell's Option-B and Option-F. Off, Option types the characters your keyboard layout puts on it, such as @, [ or | on many European layouts.",

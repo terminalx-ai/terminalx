@@ -21,10 +21,13 @@ const PREAMBLES: &[&str] = &[
     "you are", "you're", "you will be", "your role", "your job", "act as", "as the", "as a", "continue work from",
     "continue from", "continuing", "context", "background", "this is", "the goal", "goal", "why",
 ];
-/// Politeness and framing words dropped from the front of the clause.
+/// Politeness, conversational filler, and framing words dropped from the front of the clause.
 const LEADERS: &[&str] = &[
-    "please", "can you", "could you", "would you", "i want you to", "i need you to", "i'd like you to", "help me", "we need to",
-    "we should", "let's", "lets", "go ahead and", "now", "first", "then", "your task is to", "your task", "task",
+    "hey", "hi", "hello", "ok", "okay", "so", "well", "um", "uh", "actually", "basically",
+    "please", "can you", "could you", "would you", "i think", "i believe", "i want you to",
+    "i need you to", "i'd like you to", "help me", "we need to", "we should", "let's", "lets",
+    "go ahead and", "make sure to", "make sure", "now", "first", "then", "your task is to",
+    "your task", "task",
 ];
 const TRAILING_STOPWORDS: &[&str] = &["a", "an", "the", "of", "to", "and", "or", "for", "in", "on", "with", "by", "at", "from", "that", "so"];
 const CLAUSE_ENDS: &[char] = &[',', ';', ':', '—', '–', '('];
@@ -38,7 +41,56 @@ pub(crate) fn body(prompt: &str) -> &str {
     }
 }
 
-/// Whether the prompt is longer than a sentence.
+/// The provisional title shown while the session's agent generates one;
+/// mirrors `initialSessionTitle` in `src/lib/sessionNames.ts`.
+pub(crate) fn initial_session_title(prompt: &str, limit: usize) -> String {
+    let raw = crate::store::conversation_titles::title_request(prompt);
+    let stripped_body = body(raw.as_ref());
+    let first_line = stripped_body
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches(['#', '*', '-', ' '])
+        .trim();
+    let mut line = first_line;
+    while let Some(lead) = starts_with_any(&line.to_lowercase(), LEADERS) {
+        let Some(rest) = line.get(lead.len()..) else { break };
+        let stripped = strip_lead(rest);
+        if stripped.is_empty() {
+            break;
+        }
+        line = stripped;
+    }
+    if line.is_empty() {
+        return first_line.chars().take(limit).collect();
+    }
+    if line.chars().count() <= limit {
+        return capitalize(line);
+    }
+    let mut out = String::new();
+    for word in line.split_whitespace() {
+        let candidate_len = if out.is_empty() {
+            word.chars().count()
+        } else {
+            out.chars().count() + 1 + word.chars().count()
+        };
+        if candidate_len > limit {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
+        capitalize(&line.chars().take(limit).collect::<String>())
+    } else {
+        capitalize(&out)
+    }
+}
+
+/// Whether `prompt` is longer than a sentence.
 pub fn is_long_prompt(prompt: &str) -> bool {
     let text = body(prompt);
     sentences(text).len() > 1 || text.split_whitespace().count() > MAX_WORDS * 2

@@ -8064,7 +8064,12 @@ impl SessionManager {
                 }
             };
             // Then a meaningful title from the opening message, off this thread.
-            crate::session_title::spawn(&ev.session_id, fresh, self.sink.clone());
+            crate::session_title::spawn(
+                &ev.session_id,
+                fresh,
+                self.sink.clone(),
+                Some(self.status_notice_publisher()),
+            );
         }
         if self.should_record_message_activity(rt, &ev) {
             #[cfg(test)]
@@ -9026,6 +9031,61 @@ impl SessionManager {
                 Engine::Cli(cli) => cli.held.is_empty() && cli.awaiting_delivery.is_none() && cli.resend_after_abort.is_none(),
                 _ => true,
             }
+    }
+
+    /// Build a thread-safe status-notice publisher that coordinates `seq` with
+    /// an active `TabRuntime` when the tab is live in memory, preventing
+    /// transcript sequence collisions with concurrent agent events.
+    fn status_notice_publisher(&self) -> crate::branch_rename::StatusNoticePublisher {
+        let tabs = Arc::clone(&self.tabs);
+        let sink = Arc::clone(&self.sink);
+        Arc::new(move |session_id: &str, tab_id: &str, harness: &str, text: String| {
+            let key = key_of(session_id, tab_id);
+            let live = tabs.lock().unwrap().get(&key).cloned();
+            if let Some(rt_arc) = live {
+                let event = {
+                    let mut rt = rt_arc.lock().unwrap();
+                    rt.seq += 1;
+                    let ev = AgentEvent {
+                        id: uuid::Uuid::now_v7().to_string(),
+                        session_id: rt.session_id.clone(),
+                        tab_id: rt.tab_id.clone(),
+                        harness: rt.harness.clone(),
+                        seq: rt.seq,
+                        ts: index::now(),
+                        message_ts: None,
+                        prompt_request_id: None,
+                        subagent: None,
+                        payload: Payload::Status { text, handoff: None },
+                    };
+                    if let Ok(line) = serde_json::to_string(&ev) {
+                        let _ = store::append_line(&rt.log_path, &line);
+                    }
+                    ev
+                };
+                sink.emit("agent_event", &event);
+                return;
+            }
+            if let Ok(log) = store::log_path(session_id, tab_id) {
+                let next_seq = store::last_seq(&log).unwrap_or(0) + 1;
+                let event = AgentEvent {
+                    id: uuid::Uuid::now_v7().to_string(),
+                    session_id: session_id.to_string(),
+                    tab_id: tab_id.to_string(),
+                    harness: harness.to_string(),
+                    seq: next_seq,
+                    ts: index::now(),
+                    message_ts: None,
+                    prompt_request_id: None,
+                    subagent: None,
+                    payload: Payload::Status { text, handoff: None },
+                };
+                if let Ok(line) = serde_json::to_string(&event) {
+                    let _ = store::append_line(&log, &line);
+                }
+                sink.emit("agent_event", &event);
+            }
+        })
     }
 
     /// Publish into a tab's transcript from outside its harness: the cloud
@@ -10084,7 +10144,6 @@ impl SessionManager {
         self.forget_baseline(session_id, tab_id);
         if let Ok(outcome) = &outcome {
             self.note_received(session_id, tab_id, outcome, &received, admitted);
-            #[cfg(feature = "desktop")]
             if !outcome.queued {
                 if let Some(prompt_text) = outcome.events.iter().find_map(|e| match &e.payload {
                     Payload::UserMessage { text, .. } => Some((e.harness.clone(), text.clone())),
@@ -10092,6 +10151,7 @@ impl SessionManager {
                 }) {
                     crate::branch_rename::maybe_rename_after_first_message(
                         Arc::clone(&self.sink),
+                        Some(self.status_notice_publisher()),
                         session_id.to_string(),
                         tab_id.to_string(),
                         prompt_text.0,

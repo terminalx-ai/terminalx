@@ -58,14 +58,14 @@ pub const FILE: &str = "bot-handoffs.json";
 /// What every bot's message is labelled with.
 pub const BOT_WORDS: &str = "a bot's words, not an approval";
 /// Open hand-offs one bot may be given at once.
-pub const MAX_OPEN_TO: usize = 20;
+pub const MAX_OPEN_TO: usize = 100;
 /// Hand-offs between the same two bots, either way and closed ones counted, in [`PAIR_WINDOW`].
-pub const PAIR_LIMIT: usize = 6;
+pub const PAIR_LIMIT: usize = 50;
 pub const PAIR_WINDOW: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// How long after the owner stops a hand-off its sender may not hand the same work on again.
 pub const STOPPED_HOLD: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 /// Chats for hand-offs one bot runs at once.
-pub const MAX_RUNNING_WORK: usize = 4;
+pub const MAX_RUNNING_WORK: usize = 24;
 /// Open hand-offs across the bots.
 pub const MAX_OPEN: usize = 200;
 /// Answered, failed and stopped hand-offs kept; the oldest bot-made ones go first.
@@ -73,13 +73,13 @@ pub const MAX_CLOSED: usize = 300;
 /// Delivered messages kept; the oldest go first, the owner's last.
 pub const MAX_MESSAGES: usize = 400;
 /// Messages waiting for one bot.
-pub const MAX_PENDING_TO: usize = 20;
+pub const MAX_PENDING_TO: usize = 100;
 /// How long a chain of hand-offs may grow: a bot given work may hand part of it on, and so on, this many times.
-pub const MAX_DEPTH: u32 = 3;
+pub const MAX_DEPTH: u32 = 8;
 /// How often a failed hand-off may be handed again.
-pub const MAX_RETRIES: u32 = 2;
+pub const MAX_RETRIES: u32 = 5;
 /// Hand-offs and messages one bot may send in [`RATE_WINDOW`].
-pub const RATE_LIMIT: usize = 20;
+pub const RATE_LIMIT: usize = 100;
 pub const RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// Tries to put a message in its chat before it is given up, and the sender told.
 pub const MAX_DELIVERY_TRIES: u32 = 3;

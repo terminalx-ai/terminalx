@@ -251,6 +251,26 @@ pub fn note_start(id: &str, kind: &str, message: &str) -> Result<Pipeline> {
     })
 }
 
+/// Update the tracked branch name of an unpushed pipeline (`pr.is_none()`)
+/// authored by `session_id` when TerminalX auto-renames its local branch, so
+/// Autopilot stays in sync instead of flagging `WorkspaceMoved`.
+pub fn rename_branch(session_id: &str, old_branch: &str, new_branch: &str) -> Result<bool> {
+    update(|pipelines| {
+        let mut changed = false;
+        for pipeline in pipelines.iter_mut() {
+            if pipeline.author.session_id == session_id
+                && pipeline.branch == old_branch
+                && pipeline.pr.is_none()
+            {
+                pipeline.branch = new_branch.to_string();
+                pipeline.modified = crate::store::index::now();
+                changed = true;
+            }
+        }
+        Ok(changed)
+    })
+}
+
 /// The pipeline a session takes part in, as its author or its reviewer.
 /// The newest one, for a session whose earlier pipeline was replaced.
 pub fn for_session(session_id: &str) -> Result<Option<Pipeline>> {
