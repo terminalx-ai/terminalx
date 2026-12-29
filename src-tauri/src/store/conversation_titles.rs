@@ -541,6 +541,17 @@ mod tests {
         assert!(crate::session_ops::automatic_session_title(&session, attributed));
         session.title = initial_title(attributed).unwrap();
         assert!(crate::session_ops::automatic_session_title(&session, attributed));
+
+        // Desktop `initialSessionTitle` strips leaders, capitalizes, and truncates at 60/80 chars
+        // with no 8-word cap; `automatic_session_title` must recognize those outputs too.
+        let desktop_prompt = "[TerminalX Effective User v1] {\"authority\":\"host\",\"userId\":\"user\"}\nOkay, so I think our bots need full permissions across every workspace";
+        session.title = "Our bots need full permissions across every workspace".into();
+        assert!(crate::session_ops::automatic_session_title(&session, desktop_prompt));
+
+        let long_desktop_prompt = "hey please refactor the session title and branch naming pipeline across desktop rust and mobile apps today";
+        session.title = crate::session_names::initial_session_title(long_desktop_prompt, 80);
+        assert!(session.title.len() > 48 && session.title.len() <= 80);
+        assert!(crate::session_ops::automatic_session_title(&session, long_desktop_prompt));
     }
 
     #[test]

@@ -2034,17 +2034,21 @@ terminalx bots delete <bot> --json
   reach while it runs is stopped. A resume or more access gives each tab back as much of its own
   mode as the bot allows now, unless its mode was set by hand since. With Bots off it is an
   ordinary session; deleting the bot stops it first, and it keeps the mode it was held to.
-  An unpaused **Full access** bot acts as an autonomous employee with full permissions: it may
-  create, prompt (`send`), rename, archive, unarchive, stop, and pin sessions (including taking
-  over or unblocking stuck sessions), lead and steer orchestration runs, start and manage
-  Autopilot pipelines, operate cloud workspaces, paired SSH/remote machines, Local VMs,
-  browser/computer/simulator tools, projects, worktrees, automations, and MCP tools. It still
-  cannot approve permission cards (`permissions allow`), self-resume (`bots resume`), or modify
-  internal TerminalX auth/store files. Restricted bots (`askOutward`, `readReport`) remain
-  confined to their own sessions, runs, and read-only/allowlisted commands (`forbidden`). While
-  any bot is paused, `sessions create`, `runs create`, `runs start`, `runs send-back`,
-  `runs widen`, `runs check-failed`, `runs take-over`, and `send` from it are refused with
-  `bot_paused`; it still answers in its own chat.
+  An unpaused **Full access** bot acts autonomously within its own bot identity and organization:
+  `sessions create` always records the calling bot session as parent so child sessions inherit
+  the bot's access and org (`--parent` and `--no-parent` are refused), and it may prompt (`send`)
+  bot-owned or same-org bot sessions, archive, unarchive, stop, rename, pin, and set status on
+  same-org sessions, lead and steer its own orchestration runs, manage its cloud workspaces,
+  operate Local VMs, safe browser/simulator tools, projects (`projects add`), worktrees
+  (`worktrees rename`), and MCP session tools. Owner-only walls (`permissions allow`, `bots
+  create/rename/delete/resume`, `window.*`, `computer.*`, `share.*`, `automations.*`,
+  `pipelines.start`, remote `machine.*` mutations, `local_vm.request`, `workstreams.portfolioManager.set`,
+  prompting non-bot owner sessions or unowned cloud sessions, and accessing internal TerminalX
+  auth/store files) remain strictly refused (`forbidden`). Restricted bots (`askOutward`,
+  `readReport`) remain confined to their own sessions, runs, and read-only/allowlisted commands
+  (`forbidden`). While any bot is paused, `sessions create`, `runs create`, `runs start`, `runs
+  send-back`, `runs widen`, `runs check-failed`, `runs take-over`, and `send` from it are
+  refused with `bot_paused`; it still answers in its own chat.
 - `delete` stops the bot's running chats, removes the record, moves the home folder to
   `$TERMINALX_HOME/trash/bots/<id>/` with the record beside it as `bot.json`, and archives the
   bot's chats. Nothing in it is erased.

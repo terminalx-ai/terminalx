@@ -361,10 +361,46 @@ fn publish_status_notice(
     }
 }
 
+/// Whether automatic branch naming from the first message is enabled in
+/// preferences (`nameBranchesFromFirstMessage`, enabled by default).
+pub fn auto_rename_enabled() -> bool {
+    let settings = store::settings::load();
+    settings
+        .preferences
+        .get("nameBranchesFromFirstMessage")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Custom user or repository branch-naming instructions, when configured.
+fn configured_branch_instructions(project_path: &Path) -> Option<String> {
+    let settings = store::settings::load();
+    let custom = settings
+        .preferences
+        .get("actionPrompts")
+        .and_then(|v| v.get("branchNames"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let repo = store::projects::repository_prompts(project_path)
+        .branch_names
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let combined = [custom.as_deref(), repo.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!combined.is_empty()).then_some(combined)
+}
+
 /// Rename an unpushed auto-generated branch (placeholder or prompt-derived)
 /// from the AI-generated session `title` (called by `session_title` once a
-/// session gets its proper title). Keeps `index.json`, any unpushed Autopilot
-/// pipeline, and the transcript notice in sync.
+/// session gets its proper title). Respects `preferences.nameBranchesFromFirstMessage`,
+/// yields when custom branch-naming instructions are configured (handled by
+/// `maybe_rename_after_first_message`), and claims `ATTEMPTED` atomically
+/// before renaming so the two paths never race.
 pub fn rename_from_title(
     sink: &Arc<dyn EventSink>,
     publisher: Option<&StatusNoticePublisher>,
@@ -372,11 +408,19 @@ pub fn rename_from_title(
     title: &str,
     first_prompt: &str,
 ) -> Result<Option<SessionEntry>> {
+    if !auto_rename_enabled() {
+        return Ok(None);
+    }
     if session.worktree_removed || session.is_quick() || session.worktree_name.is_none() {
         return Ok(None);
     }
     let cwd = Path::new(&session.cwd);
     let project_path = Path::new(&session.project_path);
+    // When custom branch-naming instructions exist, `maybe_rename_after_first_message`
+    // owns the rename so those instructions are honored without racing.
+    if configured_branch_instructions(project_path).is_some() {
+        return Ok(None);
+    }
     let work = git::work_status(cwd);
     let Some(old_branch) = work.branch.as_deref() else {
         return Ok(None);
@@ -390,6 +434,11 @@ pub fn rename_from_title(
     };
     let mut candidate = prefixed_branch_name(&prefix, &slug);
     if candidate == old_branch {
+        return Ok(None);
+    }
+    // Atomically claim this session before touching git so concurrent rename
+    // paths can never race on `git branch -m`.
+    if !ATTEMPTED.lock().unwrap().insert(session.id.clone()) {
         return Ok(None);
     }
     if git::branch_exists(cwd, &candidate) {
@@ -413,7 +462,6 @@ pub fn rename_from_title(
     {
         return Ok(None);
     }
-    let _ = ATTEMPTED.lock().unwrap().insert(session.id.clone());
     if let Err(error) = crate::issue_pipeline::store::rename_branch(&session.id, old_branch, &candidate) {
         log::warn!("update pipeline branch for {} after rename: {error:#}", session.id);
     }
@@ -439,8 +487,12 @@ pub fn rename_notice(old_branch: &str, new_branch: &str) -> String {
     format!("Branch renamed from {old_branch} to {new_branch}")
 }
 
-/// Fire-and-forget post-first-message branch rename. Runs only when
-/// `preferences.nameBranchesFromFirstMessage` is explicitly true (off by default).
+/// Fire-and-forget post-first-message branch rename. Runs when
+/// `preferences.nameBranchesFromFirstMessage` is enabled AND custom branch
+/// naming instructions (`actionPrompts.branchNames` or repository branch-naming
+/// prompts) are configured; otherwise `session_title` + [`rename_from_title`]
+/// derives the branch slug from the single AI title call with no duplicate LLM
+/// invocation or `git branch -m` race.
 pub fn maybe_rename_after_first_message(
     sink: Arc<dyn EventSink>,
     publisher: Option<StatusNoticePublisher>,
@@ -449,26 +501,24 @@ pub fn maybe_rename_after_first_message(
     harness: String,
     prompt: String,
 ) {
-    let settings = store::settings::load();
-    let enabled = settings
-        .preferences
-        .get("nameBranchesFromFirstMessage")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !enabled {
+    if !auto_rename_enabled() {
         return;
     }
+    let settings = store::settings::load();
     let rename_session = settings
         .preferences
         .get("renameSessionWithBranch")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let custom_instructions = settings
-        .preferences
-        .get("actionPrompts")
-        .and_then(|v| v.get("branchNames"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let Ok(session) = store::index::get(&session_id) else {
+        return;
+    };
+    let custom_instructions = configured_branch_instructions(Path::new(&session.project_path));
+    if custom_instructions.is_none() {
+        // Without custom branch-name prompt instructions, `session_title::spawn`
+        // performs the single model call and delegates to `rename_from_title`.
+        return;
+    }
     if prompt.trim().is_empty() || prompt.trim().starts_with('/') {
         return;
     }
@@ -737,5 +787,30 @@ mod tests {
         assert_eq!(git::current_branch(&cwd).as_deref(), Some("raccoon/make-bots-autonomous-full-permissions"));
         let updated_pipeline = crate::issue_pipeline::store::get("pipe-1").unwrap();
         assert_eq!(updated_pipeline.branch, "raccoon/make-bots-autonomous-full-permissions");
+
+        // A second attempt for the same session is skipped by ATTEMPTED (no double rename).
+        assert!(rename_from_title(&sink, None, &renamed, "Another title", prompt).unwrap().is_none());
+
+        // When `nameBranchesFromFirstMessage` is explicitly false, auto-rename is skipped.
+        let mut pref_patch = std::collections::BTreeMap::new();
+        pref_patch.insert("nameBranchesFromFirstMessage".into(), serde_json::json!(false));
+        store::settings::file::update_user_preferences(pref_patch, false).unwrap();
+        let (_dir2, cwd2) = init_repo();
+        let old2 = "raccoon/calm-amber-fox";
+        git::run(&cwd2, &["checkout", "-b", old2]).unwrap();
+        let sess2: SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "sess-pref-off",
+            "projectPath": cwd2.to_string_lossy(),
+            "cwd": cwd2.to_string_lossy(),
+            "worktreeName": "calm-amber-fox",
+            "branch": old2,
+            "title": "Fix login bug",
+            "created": "2026-12-29T00:00:00Z",
+            "modified": "2026-12-29T00:00:00Z",
+            "tabs": [{"id": "tab-1", "harness": "claude", "created": "2026-12-29T00:00:00Z"}]
+        }))
+        .unwrap();
+        assert!(rename_from_title(&sink, None, &sess2, "Fix login bug", "Fix login bug").unwrap().is_none());
+        assert_eq!(git::current_branch(&cwd2).as_deref(), Some(old2));
     }
 }

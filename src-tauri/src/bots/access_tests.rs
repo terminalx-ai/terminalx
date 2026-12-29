@@ -320,10 +320,9 @@ fn no_level_lets_a_bot_change_its_own_record_or_the_settings() {
     let memory = home.join("MEMORY.md").to_string_lossy().into_owned();
     assert_eq!(gate(&BotAccess::Full, &edit(&memory)), Gate::Leave);
     assert_eq!(gate(&BotAccess::Full, &edit("/work/app/.vscode/settings.json")), Gate::Leave);
-    // Restricted bots cannot read `$TERMINALX_HOME/bots.json` outside workspace roots;
-    // Full-access bots can read files freely outside workspace roots while writes to
-    // `bots.json` and access to internal secrets remain protected.
+    // `bots.json` is protected from reads AND writes at every level, including Full access.
     assert!(is_refused(&gate(&BotAccess::ReadReport, &tool("Read", json!({"file_path": bots})))));
+    assert!(is_refused(&gate(&BotAccess::Full, &tool("Read", json!({"file_path": bots})))));
     assert_eq!(gate(&BotAccess::Full, &tool("Read", json!({"file_path": memory}))), Gate::Leave);
     assert_eq!(gate(&BotAccess::Full, &tool("Read", json!({"file_path": "/tmp/any-log.txt"}))), Gate::Leave);
     assert_eq!(gate(&BotAccess::Full, &shell("cat ~/.claude/settings.json", &home.to_string_lossy())), Gate::Leave);
@@ -633,8 +632,8 @@ fn a_terminalx_found_through_a_relative_folder_of_the_path_is_not_the_apps() {
 }
 
 /// PRO-494: a skill's inline command runs when it loads, which no hook sees;
-/// restricted and paused bots disable it, while unpaused Full-access bots keep
-/// skill shell execution enabled so skills run normally.
+/// every bot disables it at launch because Claude settings cannot be revoked
+/// mid-process on a live pause or downgrade.
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn a_bots_claude_sessions_run_no_skills_inline_command() {
@@ -642,19 +641,12 @@ fn a_bots_claude_sessions_run_no_skills_inline_command() {
     let full_bot = super::super::create(sink.as_ref(), "cto", "Atlas").unwrap();
     let mut full_settings = json!({"hooks": {}});
     claude_settings(Some(&full_bot.id), &mut full_settings);
-    assert_eq!(full_settings, json!({"hooks": {}}), "unpaused full-access bot runs skills normally");
+    assert_eq!(full_settings["disableSkillShellExecution"], true);
 
-    // Restricted, paused, or unknown bots still disable skill shell execution.
     set_access(sink.as_ref(), &full_bot.id, "readReport");
     let mut restricted_settings = json!({"hooks": {}});
     claude_settings(Some(&full_bot.id), &mut restricted_settings);
     assert_eq!(restricted_settings["disableSkillShellExecution"], true);
-
-    set_access(sink.as_ref(), &full_bot.id, "full");
-    super::super::pause(sink.as_ref(), &full_bot.id, super::super::OWNER).unwrap();
-    let mut paused_settings = json!({"hooks": {}});
-    claude_settings(Some(&full_bot.id), &mut paused_settings);
-    assert_eq!(paused_settings["disableSkillShellExecution"], true);
 
     let mut unknown_settings = json!({"hooks": {}});
     claude_settings(Some("missing-bot"), &mut unknown_settings);
@@ -800,12 +792,23 @@ fn opaque_shell_bypasses_are_refused_in_bot_gate_s20() {
             assert!(is_refused(&gate(&access, &shell(bypass, &cwd))), "{bypass} at {access:?}");
         }
     }
-    // Full-access unpaused bots can run everyday heredocs and scripts without being blocked.
+    // Full-access unpaused bots can run safe literal single-quoted heredocs...
     for normal_cmd in [
         "cat <<'EOF'\nhello\nEOF",
         "python3 - <<'EOF'\nprint('ok')\nEOF",
-        "sh scripts/check.sh",
     ] {
         assert_eq!(gate(&BotAccess::Full, &shell(normal_cmd, &cwd)), Gate::Leave, "{normal_cmd}");
+    }
+    // ...but opaque shell constructs and heredocs/expansions touching protected
+    // TerminalX paths fail closed even at Full access!
+    for opaque_bypass in [
+        "cat <<'EOF' > ~/.raccoon/settings.json\n{}\nEOF",
+        "cat <<EOF\n$TERMINALX_HOME/settings.json\nEOF",
+        "cat <<< \"$TERMINALX_HOME/settings.json\"",
+        "eval 'cat ~/.raccoon/settings.json'",
+        "sh scripts/check.sh",
+        "f=settings.json; cat \"$TERMINALX_HOME/$f\"",
+    ] {
+        assert!(is_refused(&gate(&BotAccess::Full, &shell(opaque_bypass, &cwd))), "{opaque_bypass} must be refused at Full");
     }
 }

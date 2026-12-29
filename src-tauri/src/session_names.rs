@@ -41,7 +41,56 @@ pub(crate) fn body(prompt: &str) -> &str {
     }
 }
 
-/// Whether the prompt is longer than a sentence.
+/// The provisional title shown while the session's agent generates one;
+/// mirrors `initialSessionTitle` in `src/lib/sessionNames.ts`.
+pub(crate) fn initial_session_title(prompt: &str, limit: usize) -> String {
+    let raw = crate::store::conversation_titles::title_request(prompt);
+    let stripped_body = body(raw.as_ref());
+    let first_line = stripped_body
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches(['#', '*', '-', ' '])
+        .trim();
+    let mut line = first_line;
+    while let Some(lead) = starts_with_any(&line.to_lowercase(), LEADERS) {
+        let Some(rest) = line.get(lead.len()..) else { break };
+        let stripped = strip_lead(rest);
+        if stripped.is_empty() {
+            break;
+        }
+        line = stripped;
+    }
+    if line.is_empty() {
+        return first_line.chars().take(limit).collect();
+    }
+    if line.chars().count() <= limit {
+        return capitalize(line);
+    }
+    let mut out = String::new();
+    for word in line.split_whitespace() {
+        let candidate_len = if out.is_empty() {
+            word.chars().count()
+        } else {
+            out.chars().count() + 1 + word.chars().count()
+        };
+        if candidate_len > limit {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
+        capitalize(&line.chars().take(limit).collect::<String>())
+    } else {
+        capitalize(&out)
+    }
+}
+
+/// Whether `prompt` is longer than a sentence.
 pub fn is_long_prompt(prompt: &str) -> bool {
     let text = body(prompt);
     sentences(text).len() > 1 || text.split_whitespace().count() > MAX_WORDS * 2

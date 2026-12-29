@@ -1865,14 +1865,22 @@ pub(crate) fn automatic_session_title(session: &SessionEntry, first_prompt: &str
 }
 
 /// Whether `title` is one the app made up: the untitled default, the opening
-/// prompt's first line (cut short, with or without an attribution envelope or
-/// leading slash command), or the name generated from that prompt.
+/// prompt's first line (cut short, with or without an attribution envelope,
+/// leading slash command, or stripped conversational/politeness leaders as in
+/// desktop `initialSessionTitle`), or the name generated from that prompt.
 fn automatic_title(title: &str, first_prompt: &str) -> bool {
     let title = title.trim();
+    let title_lower = title.to_lowercase();
     let stripped = crate::store::conversation_titles::title_request(first_prompt);
     let prompt_body = crate::session_names::body(first_prompt);
+    let desktop_60 = crate::session_names::initial_session_title(first_prompt, 60);
+    let desktop_80 = crate::session_names::initial_session_title(first_prompt, 80);
     let matches_opening_line = |source: &str| {
-        source.trim().lines().next().is_some_and(|line| line.trim().starts_with(title))
+        source
+            .trim()
+            .lines()
+            .next()
+            .is_some_and(|line| line.trim().to_lowercase().starts_with(&title_lower))
     };
     title.is_empty()
         || title == "New session"
@@ -1880,6 +1888,8 @@ fn automatic_title(title: &str, first_prompt: &str) -> bool {
         || matches_opening_line(first_prompt)
         || matches_opening_line(prompt_body)
         || matches_opening_line(&stripped)
+        || (!desktop_60.is_empty() && desktop_60.eq_ignore_ascii_case(title))
+        || (!desktop_80.is_empty() && desktop_80.eq_ignore_ascii_case(title))
         || crate::store::conversation_titles::initial_title(first_prompt).is_some_and(|name| name == title)
         || crate::store::conversation_titles::request_title(first_prompt).is_some_and(|name| name == title)
         || crate::session_names::generated_name(first_prompt).is_some_and(|name| name == title)

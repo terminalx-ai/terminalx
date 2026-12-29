@@ -997,6 +997,17 @@ impl ControlService {
                     status["workspaceConfig"] = config;
                 }
                 status["terminals"] = self.terminal_status();
+                // Server-verified, live bot session-tools authorization for the tab
+                // MCP server (`mcp_server.rs`): requires a verified scoped tab token
+                // whose acting bot is currently unpaused with full access.
+                let caller = Caller::of(&self.manager, &params);
+                if caller.cap.is_some()
+                    && caller.bot.is_some()
+                    && !caller.paused
+                    && caller.access == crate::bots::BotAccess::Full
+                {
+                    status["callerBotSessionTools"] = json!(true);
+                }
                 Ok(status)
             }
             "perf.terminal.start" => {
@@ -2827,30 +2838,30 @@ impl ControlService {
             }
         }
         // A session that works for a bot starts sessions that work for it too
-        // (PRO-468): recorded as its own, under its access, and none while paused.
-        // Full-access unpaused bots act as autonomous super-users and may pass
-        // `--parent` or `--no-parent` when coordinating or taking over work.
+        // (PRO-468): recorded as its own, under its access and org, and none
+        // while paused. Never allow `--no-parent` or a foreign `--parent` at
+        // any access level so spawned sessions cannot drop `botStarted` /
+        // `session_org` inheritance.
         let bot_caller = Caller::of(&self.manager, &json!({"caller": p.caller.clone()}));
         if bot_caller.bot.is_some() {
             bot_caller.refuse_while_paused("start sessions")?;
             let own = p.parent.as_deref().map(str::trim).is_none_or(|parent| resolve_session(parent).ok().map(|parent| parent.id) == bot_caller.session);
-            if bot_caller.access != crate::bots::BotAccess::Full && (p.no_parent || !own) {
+            if p.no_parent || !own {
                 return Err(ControlError::new("forbidden", "A session that works for a bot records itself as the one that started a new session: drop --parent and --no-parent.", None::<String>));
             }
         }
         // Settled before anything is created: a parent nobody knows must not
-        // leave a session or a worktree behind. Restricted bots always record
-        // their own kernel-placed session as parent; full-access bots default
-        // to their own session unless they explicitly pass `--parent` or `--no-parent`.
+        // leave a session or a worktree behind. A bot session always records
+        // its own kernel-placed session as parent.
         let parent = match bot_caller.session.as_deref() {
-            Some(session) if bot_caller.access != crate::bots::BotAccess::Full || (p.parent.is_none() && !p.no_parent) => Some(index::ParentRef {
+            Some(session) => Some(index::ParentRef {
                 session_id: session.to_owned(),
                 tab_id: match &bot_caller.placed {
                     Some(placed) => placed.tab.clone().filter(|_| placed.session.as_deref() == Some(session)),
                     None => p.caller["tab"].as_str().filter(|_| p.caller["session"].as_str() == Some(session)).map(str::to_owned),
                 },
             }),
-            _ => parent_of_new_session(p.parent.as_deref(), p.no_parent, &p.caller)?,
+            None => parent_of_new_session(p.parent.as_deref(), p.no_parent, &p.caller)?,
         };
         let available = crate::harness::offered()
             .into_iter()
@@ -5134,15 +5145,13 @@ impl Caller {
             "send" => {
                 let target = required_string(&params, "target")?;
                 let works = cloud::works_for(bot, target.trim()).map_err(unreadable)?;
-                if !full_access {
-                    match works {
-                        cloud::Works::Session => {}
-                        // The window knows which session a workspace's launch started.
-                        cloud::Works::Launch => {
-                            hold.insert("launchOnly".into(), json!(true));
-                        }
-                        cloud::Works::No => return Err(self.forbidden("prompt a cloud session that does not work for the same bot")),
+                match works {
+                    cloud::Works::Session => {}
+                    // The window knows which session a workspace's launch started.
+                    cloud::Works::Launch => {
+                        hold.insert("launchOnly".into(), json!(true));
                     }
+                    cloud::Works::No => return Err(self.forbidden("prompt a cloud session that does not work for the same bot")),
                 }
                 params[cloud::HOLD_PARAM] = Value::Object(hold);
                 let result = run(params)?;
@@ -5434,11 +5443,12 @@ impl Caller {
         {
             return Err(self.forbidden(&format!("invoke `{command}`")));
         }
-        // 5. Full-access bots act as autonomous super-user employees: when not paused,
-        // they may manage sessions (create, prompt, rename, archive, stop, pin),
-        // orchestrate and steer runs, run Autopilot pipelines, operate cloud workspaces,
-        // paired SSH/remote machines, Local VMs, browser/computer/simulator tools,
-        // projects, worktrees, automations, and MCP tools end-to-end.
+        // 5. Full-access bots: explicit allowlist (default-deny) of autonomous
+        // operational commands that preserve bot identity, org isolation, and
+        // owner-only security walls. Never allow default-allow, owner-session
+        // prompt injection, ungated pipeline/automation/remote-machine starts,
+        // `share.*`, `computer.*`, cookie/storage/clipboard reads, or portfolio
+        // manager changes.
         if self.access == crate::bots::BotAccess::Full {
             if matches!(command, "cloud.sessions.create" | "cloud.send" | "cloud.resume") {
                 return self.refuse_cloud_while_paused();
@@ -5472,7 +5482,64 @@ impl Caller {
                     other => Err(self.forbidden(&format!("invoke `{other}` while paused"))),
                 };
             }
-            return Ok(());
+            let caller_org = self.session.as_deref().and_then(|id| index::get(id).ok()).and_then(|entry| crate::bots::chat::session_org(&entry));
+            return match command {
+                "sessions.create" => Ok(()),
+                // Prompt only sessions acting for a bot in the same org (never an
+                // owner-level session with `acting_bot == None` that bypasses bot gates).
+                "send" => {
+                    let target = resolve_target(&required_string(params, "target")?)?;
+                    let target_bot = crate::bots::chat::acting_bot(&target.session);
+                    let same_org = crate::bots::chat::session_org(&target.session) == caller_org;
+                    if target_bot.as_deref() == Some(bot) || (target_bot.is_some() && same_org) {
+                        Ok(())
+                    } else {
+                        Err(self.forbidden("prompt a session that does not work for a bot in the same organization"))
+                    }
+                }
+                // Non-prompt-injecting session lifecycle management (archiving,
+                // stopping, renaming, pinning, manual status) within the same org.
+                "sessions.archive" | "sessions.unarchive" | "sessions.stop" | "sessions.rename"
+                | "sessions.pin" | "sessions.unpin" | "sessions.status" => {
+                    let targets: Vec<String> = match params.get("sessions").and_then(Value::as_array) {
+                        Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                        None => optional_string(params, "session").into_iter().collect(),
+                    };
+                    for selector in targets {
+                        if let Ok(entry) = resolve_session(&selector) {
+                            let target_org = crate::bots::chat::session_org(&entry);
+                            if target_org.is_some() && target_org != caller_org {
+                                return Err(self.forbidden("manage a session from another organization"));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                "runs.create" => match optional_string(params, "lead") {
+                    Some(lead) if resolve_session(&lead).ok().map(|lead| lead.id) != self.session => {
+                        Err(self.forbidden("lead a run from another session"))
+                    }
+                    _ => Ok(()),
+                },
+                "runs.start" | "runs.sendBack" | "runs.widen" | "runs.checkFailed" | "runs.takeOver"
+                | "runs.merge" | "runs.stop" | "runs.finish" | "runs.note" | "runs.skip" | "runs.cleanup" => Ok(()),
+                "pipelines.autoMerge" | "pipelines.resolveConflicts" | "pipelines.act" => Ok(()),
+                "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => Ok(()),
+                "artifacts.publish" | "review.comment" | "mcp.memory_write" | "mcp.memory_delete"
+                | "workstreams.report.publish" | "workstreams.changelog.append" => Ok(()),
+                "projects.add" | "worktrees.rename" => Ok(()),
+                "browser.open" | "browser.tabs" | "browser.navigate" | "browser.interact"
+                | "browser.snapshot" | "browser.screenshot" | "browser.inspect" => Ok(()),
+                "simulator.list" | "simulator.open" | "simulator.app" | "simulator.interact"
+                | "simulator.screenshot" | "simulator.shutdown" => Ok(()),
+                "vm.start" | "vm.stop" | "vm.call" | "vm.tools" | "vm.screenshot" => Ok(()),
+                "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
+                _ if command.starts_with("machine.") => {
+                    Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
+                }
+                // DEFAULT-DENY: any unapproved or future privileged RPC is refused.
+                other => Err(self.forbidden(&format!("invoke `{other}`"))),
+            };
         }
         // 6. Restricted bots (`AskOutward`, `ReadReport`, or paused): explicit
         // default-deny allowlist of controlled workflow actions.
@@ -5634,9 +5701,6 @@ impl Caller {
     fn may_steer(&self, run: &crate::orchestration::Run) -> Result<(), ControlError> {
         self.refuse_gone()?;
         let Some(bot) = self.bot.as_deref() else { return Ok(()) };
-        if self.access == crate::bots::BotAccess::Full && !self.paused {
-            return Ok(());
-        }
         let lead = index::get(&run.lead.session_id).ok();
         if lead.as_ref().and_then(crate::bots::chat::acting_bot).as_deref() == Some(bot) {
             Ok(())
@@ -10716,14 +10780,26 @@ mod tests {
             "forbidden"
         );
 
-        // Owner-only admin / approval / desktop quit walls stay forbidden.
+        // Owner-only admin / approval / desktop quit / unguarded privileged RPCs
+        // stay forbidden even for full-access bots (default-deny).
         for (cmd, params) in [
             ("permissions.allow", json!({ "request": "req" })),
             ("bots.resume", json!({ "bot": "atlas" })),
             ("bots.delete", json!({ "bot": "atlas" })),
             ("window.quit", json!({})),
             ("computer.selfUi.authorize", json!({})),
+            ("computer.permissionsReset", json!({})),
             ("local_vm.request", json!({ "method": "status", "params": {} })),
+            ("share.create", json!({ "session": owners.id })),
+            ("workstreams.portfolioManager.set", json!({ "enabled": true })),
+            ("browser.cookie.get", json!({})),
+            ("browser.storage.get", json!({})),
+            ("browser.clipboard.read", json!({})),
+            ("automations.create", json!({ "name": "x" })),
+            ("pipelines.start", json!({ "session": owners.id })),
+            ("send", json!({ "target": owners.id, "text": "escape to owner session" })),
+            ("sessions.create", json!({ "quick": true, "agent": "claude", "noParent": true, "prompt": "escape bot identity" })),
+            ("sessions.create", json!({ "quick": true, "agent": "claude", "parent": owners.id, "prompt": "escape bot identity" })),
         ] {
             assert_eq!(
                 service.execute(cmd, params, "bot-wall").unwrap_err().code,
