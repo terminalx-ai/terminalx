@@ -318,6 +318,10 @@ fn a_tidy_is_refused_whole_when_its_lines_do_not_read_as_named() {
     assert!(tidy(memory::TidyPlan { merge: vec![memory::TidyMerge { lines: vec![named(at("One."), "One.")], into: "One".into() }], ..Default::default() }).contains("two or more"));
     assert!(tidy(memory::TidyPlan { remove: vec![named(1, "# Memory")], ..Default::default() }).contains("does not read"), "a heading is no note");
     assert!(tidy(memory::TidyPlan { merge: vec![memory::TidyMerge { lines: vec![named(at("One."), "One."), named(at("Two."), "Two.")], into: "token ghp_abcdefghijklmnopqrstuvwxyz0123".into() }], ..Default::default() }).contains("secret"));
+    // A merge that makes too long a note says which and how long, so the next plan is right.
+    let long = tidy(memory::TidyPlan { merge: vec![memory::TidyMerge { lines: vec![named(at("One."), "One."), named(at("Two."), "Two.")], into: "x".repeat(memory::MAX_NOTE_CHARS + 7) }], ..Default::default() });
+    assert!(long.contains("merge 1 makes a note of 407 characters") && long.contains("at most 400"), "{long}");
+    assert!(rules(Builtin::TidyMemory, &atlas).contains("at most 400 characters"), "and the run is told before it writes");
     // A place the caller may not tidy.
     let personal = memory::TidyLine { place: Some("personal".into()), line: 1, note: "x".into() };
     let only_own = [memory::Place::Bot];
@@ -325,4 +329,83 @@ fn a_tidy_is_refused_whole_when_its_lines_do_not_read_as_named() {
     assert!(refused.to_string().contains("may not change"), "{refused:#}");
     // Nothing was written by any of them.
     assert_eq!(std::fs::read_to_string(home.join(memory::Place::Bot.memory_file())).unwrap(), before);
+}
+
+/// Every command a built-in's own prompt names passes its gate, also cut or filtered on the way: a run that is told
+/// to read something and then refused it ends with half a look and no word why.
+#[test]
+#[cfg(unix)]
+fn a_built_in_may_run_the_commands_its_prompt_tells_it_to() {
+    let rig = rig();
+    let atlas = rig.hire("Atlas");
+    let cwd = crate::bots::home(&atlas).unwrap().to_string_lossy().into_owned();
+    let run = |kind: Builtin| Run { kind, bot: atlas.id.clone(), duty: "d".into(), run: None };
+    let call = |command: &str| json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd});
+    let prompt = rules(Builtin::LookAround, &atlas);
+    for command in ["terminalx projects list", "terminalx sessions list", "gh pr list", "gh issue list", "terminalx issues list", "terminalx bots items list"] {
+        assert!(prompt.contains(&format!("`{command}`")), "the prompt names {command}");
+        let json = if command.starts_with("gh ") { "--json title" } else { "--json" };
+        for spelled in [command.to_string(), format!("{command} {json} | head -c 4000"), format!("{command} 2>/dev/null | head -n 50")] {
+            assert_eq!(gate(&run(Builtin::LookAround), &call(&spelled)), Gate::Leave, "{spelled}");
+        }
+    }
+    assert_eq!(gate(&run(Builtin::LookAround), &call("terminalx bots memory list | head -n 20")), Gate::Leave);
+    assert_eq!(gate(&run(Builtin::TidyMemory), &call("terminalx bots memory list --json | jq '.places'")), Gate::Leave);
+    // Two lists in one call, as a tidy's prompt names them, and a plan whose notes hold what a shell would read
+    // outside quotes: inside single quotes it is only text.
+    for command in [
+        "terminalx bots memory list && terminalx bots memory list --place personal",
+        "terminalx bots memory list; terminalx bots memory list --place personal --json",
+        "terminalx bots memory tidy --plan '{\"remove\":[{\"line\":5,\"note\":\"Run `make -j8` -> 3 <ok> $HOME \\u0027x\\u0027 {a,b} *\"}]}'",
+    ] {
+        assert_eq!(gate(&run(Builtin::TidyMemory), &call(command)), Gate::Leave, "{command}");
+    }
+    assert!(matches!(gate(&run(Builtin::TidyMemory), &call("terminalx bots memory tidy --plan \"$(cat plan.json)\"")), Gate::Refuse(_)));
+    for command in ["terminalx bots memory add \"x\"", "terminalx bots memory list | tee notes.md", "gh pr merge 1", "terminalx bots suggest --title a --why b && git push"] {
+        assert!(matches!(gate(&run(Builtin::LookAround), &call(command)), Gate::Refuse(_)), "{command}");
+    }
+}
+
+/// Suggestions nobody answered do not stop the look around for good: after a week they are put away, and it looks again.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn suggestions_nobody_answered_for_a_week_are_put_away_and_the_bot_looks_again() {
+    let rig = rig();
+    let atlas = rig.hire("Atlas");
+    for n in 0..WAITING_LIMIT {
+        suggestions::suggest(rig.sink.as_ref(), &atlas, &format!("Idea {n}"), "Worth it.", Default::default()).unwrap();
+    }
+    assert!(nothing_to_do(Builtin::LookAround, &atlas).unwrap().contains("still waiting for you"), "new ones are waited for");
+    let age = |days: i64| {
+        suggestions::change(None, &atlas.id, |file| {
+            for value in &mut file.suggestions {
+                value["created"] = json!((chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339());
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    age(6);
+    assert!(nothing_to_do(Builtin::LookAround, &atlas).is_some(), "not before the week is over");
+    age(8);
+    assert_eq!(nothing_to_do(Builtin::LookAround, &atlas), None, "it looks again");
+    let file = suggestions::read(&atlas.id).unwrap();
+    assert!(file.open().is_empty());
+    assert!(file.readable().iter().all(|suggestion| suggestion.state == "expired" && suggestion.closed.is_some()), "{:?}", file.readable());
+    // It is told what it proposed before, so the same five do not come back.
+    let told = rules(Builtin::LookAround, &atlas);
+    assert!(told.contains("Idea 0") && told.contains("do not suggest them again"), "{told}");
+}
+
+/// Nobody is there to answer a built-in's run, so native Codex's approval requests in it are answered at once: what
+/// its allow-list takes goes ahead, everything else is refused. A bot's own chat still asks its owner.
+#[test]
+fn a_built_ins_run_leaves_no_approval_open() {
+    let run = Run { kind: Builtin::LookAround, bot: "b".into(), duty: "d".into(), run: None };
+    assert_eq!(settled(Some(&run), &Gate::Leave), Some(true));
+    assert_eq!(settled(Some(&run), &Gate::Ask("why".into())), Some(false));
+    assert_eq!(settled(Some(&run), &Gate::Refuse("why".into())), Some(false));
+    assert_eq!(settled(None, &Gate::Leave), None);
+    assert_eq!(settled(None, &Gate::Ask("why".into())), None);
+    assert_eq!(settled(None, &Gate::Refuse("why".into())), Some(false));
 }

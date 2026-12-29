@@ -643,3 +643,188 @@ fn the_workers_of_a_bots_run_act_for_the_bot() {
     crate::bots::pause(lead.service.sink.as_ref(), &lead.atlas, crate::bots::OWNER).unwrap();
     assert_eq!(crate::bots::chat::mode_limit(&worker).map(|limit| limit.clamp("bypassPermissions")).as_deref(), Some("plan"), "a paused bot's worker plans only");
 }
+
+fn tick(lead: &Lead) {
+    crate::automations::evaluate(&lead.service.manager.automation_host()).unwrap();
+}
+
+/// Put `at` as when the bot's item 1 last changed, on disk.
+fn item_changed(lead: &Lead, minutes: i64) {
+    let path = crate::store::root().unwrap().join(crate::bots::items::DIR).join(&lead.atlas).join(crate::bots::items::FILE);
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["items"][0]["modified"] = json!((chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339());
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+}
+
+/// A report that comes while the bot is paused is not lost: the bot is woken for it once its owner resumes it.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_report_that_came_while_the_bot_was_paused_wakes_it_after_the_resume() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    lead.bot("bots.items.add", json!({"title": "Runner move", "start": true})).unwrap();
+    let helper = started_by(&lead, "report-of-atlas", &lead.chat.id);
+    lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
+    crate::bots::pause(lead.service.sink.as_ref(), &lead.atlas, crate::bots::OWNER).unwrap();
+    runs::reported(&lead.service.manager, &helper.id, Some(&report("done")), true);
+    tick(&lead);
+    assert!(woken().is_empty(), "paused: it waits");
+    crate::bots::resume(lead.service.sink.as_ref(), &lead.atlas).unwrap();
+    tick(&lead);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(wakes[0].1.contains("while you were paused") && wakes[0].1.contains("item #1"), "{}", wakes[0].1);
+    tick(&lead);
+    assert!(woken().is_empty(), "once");
+}
+
+/// A bot that waits for a report nobody can give any more (its worker was stopped, or an update cut it off) is woken
+/// to look for itself, instead of waiting for ever.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_check_back_on_a_report_that_can_no_longer_come_wakes_the_bot() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    lead.bot("bots.items.add", json!({"title": "Runner move", "start": true})).unwrap();
+    started_by(&lead, "report-of-atlas", &lead.chat.id);
+    lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
+    tick(&lead);
+    assert!(woken().is_empty(), "its worker may still be starting");
+    // A run that goes on will tell it.
+    let run = lead.run("run-goes", &lead.chat.id, "running");
+    lead.bot("bots.items.set", json!({"item": 1, "link": [format!("run:{}", run.id)]})).unwrap();
+    item_changed(&lead, 60);
+    tick(&lead);
+    assert!(woken().is_empty(), "its run goes on");
+    lead.set_run_state(&run.id, crate::orchestration::RunState::Stopped);
+    tick(&lead);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(wakes[0].1.contains("Nothing you wait for on item #1 is running any more"), "{}", wakes[0].1);
+    assert!(lead.item(1).check_back.is_none());
+    tick(&lead);
+    assert!(woken().is_empty(), "once");
+}
+
+/// A bot is told when a session its chat started ends its turn, though it set no check-back: once for each turn, not
+/// when it looked already, and never for a run's worker, whose run tells its lead.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bots_chat_is_told_when_a_session_it_started_ends_its_turn() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    let started = started_by(&lead, "work-of-atlas", &lead.chat.id);
+    let at = |session: &str, status: index::TabStatus, minutes: i64| {
+        index::update(|entries| {
+            let tab = &mut entries.iter_mut().find(|entry| entry.id == session).unwrap().tabs[0];
+            (tab.status, tab.modified) = (status, (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+    };
+    let turn = |minutes: i64| {
+        for payload in [json!({"type": "user_message", "text": "Work"}), json!({"type": "assistant_text", "text": "The fix is in."}), json!({"type": "turn_completed", "status": "ok"})] {
+            lead.service.manager.publish_external(&started.id, "t", serde_json::from_value(payload).unwrap()).unwrap();
+        }
+        at(&started.id, index::TabStatus::Completed, minutes);
+    };
+    at(&lead.chat.id, index::TabStatus::Completed, 60);
+    tick(&lead);
+    assert!(woken().is_empty(), "it has not ended a turn");
+    turn(5);
+    tick(&lead);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert_eq!(wakes[0].0, lead.chat.id);
+    assert!(wakes[0].1.contains(&format!("Session {}, which you started, ended its turn", started.id)) && wakes[0].1.contains(&format!("terminalx read {}", started.id)), "{}", wakes[0].1);
+    assert!(!wakes[0].1.contains("The fix is in."), "its words are not TerminalX's");
+    tick(&lead);
+    assert!(woken().is_empty(), "once a turn");
+    // It ends another turn, and the chat had one since: it was waiting for it, and saw it.
+    turn(5);
+    at(&lead.chat.id, index::TabStatus::Completed, 3);
+    tick(&lead);
+    assert!(woken().is_empty(), "the chat looked already");
+    // Long ago: an app that has just learnt to tell does not go through old work.
+    turn(60 * 48);
+    at(&lead.chat.id, index::TabStatus::Completed, 60 * 72);
+    tick(&lead);
+    assert!(woken().is_empty(), "old");
+}
+
+/// A session a bot starts in a project is recorded there as one a person starts: its project, folder, branch and
+/// worktree. The one thing added is which bot it works for.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_session_a_bot_starts_in_a_project_is_recorded_as_a_persons_is() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    let repo = super::tests::git_repo();
+    let project = crate::store::projects::add(&repo.path().to_string_lossy()).unwrap();
+    let start = |parent: Option<index::ParentRef>, worktree: bool| {
+        let request: crate::session_ops::NewSession = serde_json::from_value(json!({
+            "projectPath": project.path, "title": "Fix it", "useWorktree": worktree, "onMain": !worktree, "parent": parent,
+            "tab": {"harness": "claude", "model": ""},
+        }))
+        .unwrap();
+        crate::session_ops::create_named_session_blocking_on(lead.service.sink.as_ref(), request, None, None).unwrap()
+    };
+    let bot = || Some(index::ParentRef { session_id: lead.chat.id.clone(), tab_id: None });
+    for worktree in [true, false] {
+        let (person, bots) = (start(None, worktree), start(bot(), worktree));
+        assert_eq!((&bots.project_path, bots.kind, &bots.base_ref), (&person.project_path, person.kind, &person.base_ref));
+        assert_eq!(bots.project_path, project.path);
+        assert_eq!((bots.worktree_name.is_some(), bots.branch.is_some()), (person.worktree_name.is_some(), person.branch.is_some()));
+        assert!(bots.branch.is_some());
+        assert_eq!(bots.cwd == bots.project_path, !worktree);
+        assert_eq!(bots.unknown.keys().filter(|key| !person.unknown.contains_key(*key)).collect::<Vec<_>>(), [crate::bots::chat::STARTED_KEY]);
+        assert_eq!(crate::bots::chat::acting_bot(&bots).as_deref(), Some(lead.atlas.as_str()));
+        assert!(crate::bots::chat::session_bot(&bots).is_none(), "it is not one of the bot's chats");
+    }
+}
+
+/// A refusal names the way that is open, where there is one, so the bot goes on instead of asking its owner.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bot_refused_a_command_is_told_the_way_that_is_open() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    let owners: SessionEntry = serde_json::from_value(json!({
+        "id": "owners-own", "projectPath": "/fixture", "cwd": "/fixture", "title": "Mine", "created": "now", "modified": "now",
+        "tabs": [{"id": "t", "harness": "claude", "created": "now"}],
+    }))
+    .unwrap();
+    index::update(|entries| {
+        entries.push(owners.clone());
+        Ok(())
+    })
+    .unwrap();
+    let refused = lead.bot("send", json!({"target": "owners-own", "text": "Go on"})).unwrap_err();
+    assert_eq!(refused.code, "forbidden", "{refused:?}");
+    assert!(refused.recovery.as_deref().unwrap().contains("terminalx bots tell"), "{refused:?}");
+    let refused = lead.bot("pipelines.start", json!({})).unwrap_err();
+    assert!(refused.recovery.as_deref().unwrap().contains("terminalx sessions create"), "{refused:?}");
+}
+
+/// What cannot be read is said to the bot, never taken for nothing: its record, and its work list.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bot_whose_files_cannot_be_read_is_told_so_at_its_start() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    let note = || crate::bots::chat::launch_note(&lead.chat, &lead.chat.tabs[0]).unwrap_or_default();
+    lead.bot("bots.items.add", json!({"title": "Runner move"})).unwrap();
+    assert!(note().contains("Runner move"));
+    let root = crate::store::root().unwrap();
+    let list = root.join(crate::bots::items::DIR).join(&lead.atlas).join(crate::bots::items::FILE);
+    std::fs::write(&list, "{broken").unwrap();
+    assert!(note().contains("Your work list could not be read") && note().contains("Your role"), "{}", note());
+    std::fs::write(root.join("bots.json"), "{broken").unwrap();
+    assert!(note().contains("your record could not be read"), "{}", note());
+}

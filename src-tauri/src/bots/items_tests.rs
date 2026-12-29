@@ -339,7 +339,7 @@ fn unicode_line_and_paragraph_separators_break_a_line() {
 
 #[test]
 fn a_closed_item_whose_messages_wait_is_not_trimmed() {
-    let waiting = Undelivered { id: "m".into(), at: "2026-01-01T00:00:00Z".into(), kind: "comment".into(), text: "About item #1: hi".into(), error: String::new(), choice: None, label: String::new(), unknown: BTreeMap::new() };
+    let waiting = Undelivered { tried: None, tries: None, id: "m".into(), at: "2026-01-01T00:00:00Z".into(), kind: "comment".into(), text: "About item #1: hi".into(), error: String::new(), choice: None, label: String::new(), unknown: BTreeMap::new() };
     let closed = |number: u64| Item { number, state: ItemState::Dropped, closed: Some(format!("2026-11-{:02}T00:00:00Z", 1 + number % 28)), added_by: "bot".into(), ..add_template() };
     let mut items = vec![Item { undelivered: vec![waiting], ..closed(1) }];
     items.extend((2..=MAX_CLOSED as u64 + 10).map(closed));

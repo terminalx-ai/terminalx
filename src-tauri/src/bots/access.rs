@@ -124,6 +124,14 @@ fn without_heredoc(command: &str) -> Option<String> {
     Some(format!("{} {}", before.trim(), rest.trim()))
 }
 
+/// What [`own_settings`] says of a call whose files cannot be told before it runs: refused like a protected file, but
+/// the call is what has to change, not anything the owner decides.
+const CANNOT_BE_READ: [&str; 4] = [UNKNOWN_FOLDER, OWN_HOME, LONG_BRACES, OPAQUE_SHELL];
+const UNKNOWN_FOLDER: &str = "a folder the command changes to, which cannot be told before it runs";
+const OWN_HOME: &str = "a command that sets its own home folder and then goes by it, which cannot be followed";
+const LONG_BRACES: &str = "a brace expansion too long to read";
+const OPAQUE_SHELL: &str = "an opaque shell construct that cannot be verified against TerminalX's protected files";
+
 /// Why an unsigned post on GitHub did not run, and what to use for it.
 fn unsigned_post_refusal(what: &str) -> String {
     format!("TerminalX refused `{what}`: it would post on GitHub with your owner's login and no line saying a bot wrote it, so it could be taken for your owner's own words. This did not run. Post with `terminalx bots post github --pr PR|--issue ISSUE --text \"…\"` or `terminalx bots post linear --issue ISSUE --text \"…\"`, or answer a mention with `terminalx bots reply --text \"…\"`: they sign the post as yours.")
@@ -146,7 +154,11 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
     // fail closed (a Full-access bot may use a pure literal single-quoted
     // heredoc that names no protected path).
     if let Some(what) = own_settings(tool, input, cwd, access == BotAccess::Full) {
-        return Gate::Refuse(format!("TerminalX refused this: it accesses {what}, which is protected from bots. This did not run. Ask your owner in the chat if something there should change."));
+        return Gate::Refuse(if CANNOT_BE_READ.contains(&what) {
+            format!("TerminalX refused this: it holds {what}. This did not run. Nothing is forbidden about the work itself, so you need not ask your owner: write it so that it can be read before it runs. Use full paths in place of variables and substitutions, one plain command in each call, and your Read, Edit and Write tools for files.")
+        } else {
+            format!("TerminalX refused this: it accesses {what}, which is protected from bots. This did not run. Go on without it, and ask your owner in the chat if something there should change.")
+        });
     }
     // Full-access unpaused bots act autonomously, with no workspace-read
     // confinement. One thing they do not do: post on GitHub as the owner with
@@ -212,7 +224,7 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
         BotAccess::AskOutward => Gate::Ask(format!("This bot reads freely and asks before it changes anything or runs a command: {what}.")),
         _ => match single(tool, input, |program, args| app_cli(program, cwd) && report_command(program, args).is_some()) {
             true if opaque_shell.is_none() => Gate::Ask(format!("This bot reads and reports only, and asks before a report leaves this computer: {what}.")),
-            _ => Gate::Refuse(format!("TerminalX refused {what}: this bot is set to Read and report, so it changes nothing and runs only commands known to read. This did not run. Read with Read, Grep or Glob or with commands that only read, and report what you found in the chat.")),
+            _ => Gate::Refuse(format!("TerminalX refused {what}: this bot is set to Read and report, so it changes nothing and runs only commands known to read. This did not run. Read with Read, Grep or Glob or with commands that only read (`gh pr list`, `gh issue view`, `terminalx sessions list`, each also with `| jq` or `| head`), and report what you found in the chat.")),
         },
     }
 }
@@ -273,8 +285,143 @@ pub(crate) fn reads(tool: &str, input: &Value, cwd: Option<&str>) -> bool {
     if crate::harness::read_only::vetted(tool, input, scope).is_ok() {
         return true;
     }
-    // A `terminalx` read on its own: `terminalx sessions list --json`.
-    single(tool, input, |program, args| app_cli(program, cwd) && terminalx_read(program, args))
+    // A `terminalx` read on its own (`terminalx sessions list --json`), or reads one after the other, each cut or
+    // filtered on the way (`gh pr list --json title | jq length`).
+    single(tool, input, |program, args| app_cli(program, cwd) && terminalx_read(program, args)) || reads_or(tool, input, cwd, own_reads)
+}
+
+/// The reads among a bot's own notes, work list and hand-offs.
+fn own_reads(program: &str, args: &[&str]) -> bool {
+    terminalx_words(program, args).is_some_and(|(group, rest)| group == "bots" && matches!(rest.as_slice(), ["memory", "list", ..] | ["items", "list" | "show", ..] | ["handoffs", ..]))
+}
+
+/// Whether a shell call only reads, in one or more lists of plain commands: each list starts with a `terminalx` read,
+/// a GitHub read ([`gh_read`]) or a command `own` takes, and what follows a pipe only filters what it is given.
+/// Quoted text is text, whatever a shell would read in it outside quotes; everything the vetted parser does not know
+/// (a substitution, a redirect to a file, a variable) is no read.
+pub(crate) fn reads_or(tool: &str, input: &Value, cwd: Option<&str>, own: impl Fn(&str, &[&str]) -> bool) -> bool {
+    let Some(lists) = shell_command(tool, input).as_deref().and_then(crate::harness::read_only::piped) else { return false };
+    let path = std::ffi::OsString::from(crate::binpath::login_path());
+    // After a `cd` the folder a relative entry of the path names is not followed: none may come first then.
+    let mut at = cwd;
+    let mut read = false;
+    for list in &lists {
+        for (stage, words) in list.iter().enumerate() {
+            let Some((program, args)) = words.split_first() else { return false };
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if stage == 0 && list.len() == 1 && program == "cd" && args.len() == 1 && !args[0].starts_with('-') {
+                at = None;
+                continue;
+            }
+            if program_shadowed(program, &path, at) {
+                return false;
+            }
+            let passes = match stage {
+                0 => terminalx_read(program, &args) || gh_read(program, &args) || own(program, &args),
+                _ => jq_filter(program, &args) || crate::harness::read_only::filters(words),
+            };
+            if !passes {
+                return false;
+            }
+            read = true;
+        }
+    }
+    read
+}
+
+/// A GitHub command that only reads: its group and verb, its options that stand alone, and those with a value. As
+/// `gh` 2.70 lists them, less what does more than read or cannot be told here: `--web` (opens a browser), `--watch`
+/// (never ends by itself), `--template`. The same letter means different things to different commands (`-c`, `-a`),
+/// so each has its own. `gh api` is none: it may write. `-R` and `-q` are looked at more closely ([`gh_read`]).
+struct GhRead {
+    group: &'static str,
+    verb: &'static str,
+    flags: &'static [&'static str],
+    valued: &'static [&'static str],
+}
+
+const GH_READS: &[GhRead] = &[
+    GhRead { group: "pr", verb: "list", flags: &["-d", "--draft"], valued: &["--app", "-a", "--assignee", "-A", "--author", "-B", "--base", "-H", "--head", "--json", "-l", "--label", "-L", "--limit", "-S", "--search", "-s", "--state"] },
+    GhRead { group: "pr", verb: "view", flags: &["-c", "--comments"], valued: &["--json"] },
+    GhRead { group: "pr", verb: "checks", flags: &["--required"], valued: &["--json"] },
+    GhRead { group: "pr", verb: "diff", flags: &["--name-only", "--patch"], valued: &[] },
+    GhRead { group: "issue", verb: "list", flags: &[], valued: &["--app", "-a", "--assignee", "-A", "--author", "--json", "-l", "--label", "-L", "--limit", "--mention", "-m", "--milestone", "-S", "--search", "-s", "--state"] },
+    GhRead { group: "issue", verb: "view", flags: &["-c", "--comments"], valued: &["--json"] },
+    GhRead { group: "run", verb: "list", flags: &["-a", "--all"], valued: &["-b", "--branch", "-c", "--commit", "--created", "-e", "--event", "--json", "-L", "--limit", "-s", "--status", "-u", "--user", "-w", "--workflow"] },
+    GhRead { group: "run", verb: "view", flags: &["--exit-status", "--log", "--log-failed", "-v", "--verbose"], valued: &["-a", "--attempt", "-j", "--job", "--json"] },
+    GhRead { group: "release", verb: "list", flags: &["--exclude-drafts", "--exclude-pre-releases"], valued: &["--json", "-L", "--limit", "-O", "--order"] },
+    GhRead { group: "release", verb: "view", flags: &[], valued: &["--json"] },
+    GhRead { group: "label", verb: "list", flags: &[], valued: &["--json", "-L", "--limit", "--order", "-S", "--search", "--sort"] },
+    GhRead { group: "repo", verb: "view", flags: &[], valued: &["-b", "--branch", "--json"] },
+    GhRead { group: "workflow", verb: "list", flags: &["-a", "--all"], valued: &["--json", "-L", "--limit"] },
+    GhRead { group: "search", verb: "prs", flags: &["--draft", "--merged"], valued: &["--assignee", "--author", "-B", "--base", "--created", "-H", "--head", "--involves", "--json", "--label", "-L", "--limit", "--order", "--owner", "--review-requested", "--sort", "--state", "--updated"] },
+    GhRead { group: "search", verb: "issues", flags: &["--include-prs"], valued: &["--assignee", "--author", "--created", "--involves", "--json", "--label", "-L", "--limit", "--order", "--owner", "--sort", "--state", "--updated"] },
+];
+
+/// A `gh` command that only reads GitHub (`gh pr list`, `gh issue view 3`).
+///
+/// It reaches github.com alone: a repository is OWNER/NAME, never one on a host the call names, which would be sent
+/// what the call searches for. Every word that starts with `-` is read as an option, and refused when its command
+/// does not list it here; a value never starts with `-`, attached or not, so `gh` can never take a word for an option
+/// that was read as a value here, nor the other way round.
+fn gh_read(program: &str, args: &[&str]) -> bool {
+    let [group, verb, rest @ ..] = args else { return false };
+    let Some(known) = GH_READS.iter().find(|known| known.group == *group && known.verb == *verb).filter(|_| program == "gh") else { return false };
+    let part = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let repository = |name: &str| name.split('/').count() == 2 && name.split('/').all(part);
+    let mut words = rest.iter().copied();
+    while let Some(word) = words.next() {
+        if word.contains("://") && !word.starts_with("https://github.com/") {
+            return false;
+        }
+        if !word.starts_with('-') {
+            if *group == "repo" && !word.starts_with("https://github.com/") && !repository(word) {
+                return false;
+            }
+            continue;
+        }
+        if known.flags.contains(&word) {
+            continue;
+        }
+        // `--name=value`; a short option's value is the next word only (`-L 5`, not `-L5`).
+        let (name, attached) = match word.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+            _ => (word, None),
+        };
+        let special = matches!(name, "-q" | "--jq") && *verb != "diff" || matches!(name, "-R" | "--repo") && *group != "repo";
+        if !special && !known.valued.contains(&name) {
+            return false;
+        }
+        let Some(value) = attached.or_else(|| words.next()).filter(|value| !value.starts_with('-')) else { return false };
+        let fits = match name {
+            "-R" | "--repo" => repository(value),
+            "-q" | "--jq" => harmless_jq(value),
+            _ => !value.contains("://"),
+        };
+        if !fits {
+            return false;
+        }
+    }
+    true
+}
+
+/// A `jq` program that works on its input alone: it reads no variable of the environment and no other file.
+fn harmless_jq(filter: &str) -> bool {
+    let lower = filter.to_ascii_lowercase();
+    !["env", "import", "include", "input_filename", "$__prog", "debug", "stderr"].iter().any(|word| lower.contains(word))
+}
+
+/// `jq` with one program and nothing else to read: no file, no program or module from one.
+fn jq_filter(program: &str, args: &[&str]) -> bool {
+    if program != "jq" {
+        return false;
+    }
+    let (options, plain): (Vec<&str>, Vec<&str>) = args.iter().copied().partition(|arg| arg.starts_with('-') && arg.len() > 1);
+    let known = |option: &&str| match option.strip_prefix("--") {
+        Some(long) => matches!(long, "raw-output" | "compact-output" | "slurp" | "null-input" | "exit-status" | "sort-keys" | "join-output" | "ascii-output" | "tab"),
+        None => option[1..].chars().all(|c| matches!(c, 'r' | 'c' | 's' | 'n' | 'e' | 'S' | 'j' | 'a')),
+    };
+    options.iter().all(known) && matches!(plain.as_slice(), [filter] if harmless_jq(filter))
 }
 
 /// A shell call's program, as written, and its arguments when it is one plain command.
@@ -305,6 +452,7 @@ const TERMINALX_READS: &[(&str, &str)] = &[
     ("worktrees", "list"),
     ("issues", "list"),
     ("issues", "view"),
+    ("issues", "show"),
     ("review", "comments"),
     ("pipelines", "list"),
     ("pipelines", "show"),
@@ -413,9 +561,11 @@ fn help_or_version(program: &str, args: &[&str]) -> bool {
 /// to put a program there the bot would first have to write outside its
 /// work, which the gate asks about or refuses below Full access.
 pub(crate) fn shadowed_cli(program: &str, path: &std::ffi::OsStr, cwd: Option<&str>) -> bool {
-    if !matches!(program, "terminalx" | "tnx") {
-        return false;
-    }
+    matches!(program, "terminalx" | "tnx") && program_shadowed(program, path, cwd)
+}
+
+/// [`shadowed_cli`] for any program.
+fn program_shadowed(program: &str, path: &std::ffi::OsStr, cwd: Option<&str>) -> bool {
     for dir in std::env::split_paths(path) {
         if dir.is_absolute() {
             if is_program(&dir.join(program)) {
@@ -501,6 +651,13 @@ pub(crate) fn describe(tool: &str, input: &Value) -> String {
             None => format!("`{tool}`"),
         },
     }
+}
+
+/// All a call asks to do, for the owner to read before they allow it: a command as it is, else its input.
+pub(crate) fn asked_for(tool: &str, input: &Value) -> String {
+    shell_command(tool, input)
+        .or_else(|| input["url"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default())
 }
 
 /// A shell tool's command as one line: Claude's string, or Codex's words.
@@ -754,7 +911,7 @@ fn own_settings(
             let expanded = expand_home(target, &guarded.root);
             let written = expanded.to_string_lossy();
             if written.contains('$') || written.contains('`') {
-                return Some("a folder the command changes to, which cannot be told before it runs");
+                return Some(UNKNOWN_FOLDER);
             }
             let from = places.last().cloned().flatten();
             places.push(Some(resolved(&expanded, from.as_deref()).to_string_lossy().into_owned()));
@@ -765,7 +922,7 @@ fn own_settings(
     let sets = |word: &String| ["HOME=", "TERMINALX_HOME=", "RACCOON_HOME=", "CDPATH="].iter().any(|name| word.starts_with(name));
     let uses_home = |word: &String| word.starts_with('~') || ["$HOME", "${HOME}", "$TERMINALX_HOME", "${TERMINALX_HOME}", "$RACCOON_HOME", "${RACCOON_HOME}"].iter().any(|name| word.contains(name));
     if raw.iter().any(sets) && (changes || raw.iter().any(|word| !sets(word) && uses_home(word)) || raw.iter().filter(|word| sets(word)).any(|word| word.split_once('=').is_some_and(|(_, value)| uses_home(&value.to_string())))) {
-        return Some("a command that sets its own home folder and then goes by it, which cannot be followed");
+        return Some(OWN_HOME);
     }
     let named = |word: &str| places.iter().find_map(|place| guarded.word(word, place.as_deref()));
     // Every word as it is written, also those a program takes before its
@@ -777,7 +934,7 @@ fn own_settings(
     // expansion (`~/{.ssh,.aws}/config`) reaches it in pieces that name nothing.
     // Each such word is read as the shell would write it out.
     for word in raw.iter().filter(|word| word.contains('{')) {
-        let Some(written) = braces(word) else { return Some("a brace expansion too long to read") };
+        let Some(written) = braces(word) else { return Some(LONG_BRACES) };
         if let Some(what) = written.iter().find_map(|word| named(word)) {
             return Some(what);
         }
@@ -818,7 +975,7 @@ fn own_settings(
             if is_safe_literal_heredoc(&command, why, &guarded, cwd) {
                 None
             } else {
-                Some("an opaque shell construct that cannot be verified against TerminalX's protected files")
+                Some(OPAQUE_SHELL)
             }
         }
         guard::CommandScan::Clear => None,

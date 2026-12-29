@@ -1529,7 +1529,7 @@ terminalx issues create --project <project> [--provider github|linear] --title <
   [--state <state>] [--priority none|urgent|high|medium|low] --json
 ```
 
-`<issue>` is what `sessions create --issue` takes: `'#433'` or `433`, `ENG-42`, or the issue's
+`issues show` is the same as `issues view`. `<issue>` is what `sessions create --issue` takes: `'#433'` or `433`, `ENG-42`, or the issue's
 GitHub or Linear URL. A Jira issue is its key with `--provider jira`, or its browse link on the
 connected site. Without `--project` a GitHub number belongs to the project of the session
 the command runs in (or of the working directory). `--body-file -` reads standard input; prefer
@@ -2106,7 +2106,11 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   on a report). A report is: the linked run telling its lead something, the run's lead or one of
   its workers ending a turn with its `terminalx-report` block, or a session you started with
   `sessions create --report` from the same chat doing so. Nothing runs and nothing is spent while you wait; TerminalX's note says only that
-  it is time to look, never what a worker wrote.
+  it is time to look, never what a worker wrote. A report that comes while you are paused wakes you
+  after the resume, and when nothing you wait for is running any more (it was stopped, or TerminalX
+  was updated), you are woken to look for yourself.
+- TerminalX also tells your chat when a session you started from it ends its turn, if you have had
+  no turn since. So start the work, say what you wait for, and end your turn.
 - An item that links a run cannot be `done` until the run has ended. Both Settings → Experimental
   → Bots and Orchestrator runs must be on: with runs off, `plan` and the approval are refused.
 
@@ -2154,7 +2158,9 @@ terminalx bots handoffs [--all] [--bot <bot>] --json
 - The receiving bot gets a chat of its own for the hand-off, with the work as its first
   message, and an item on its work list. It works under its own access and pause, never the
   sender's. `tell --about N` answers hand-off N (`--failed` when it could not do it); the
-  answer reaches the chat the hand-off was made from.
+  answer reaches the chat the hand-off was made from. A bot that ends its turn without answering is
+  reminded once; after that TerminalX passes on its last words there as the answer. A bot that only
+  reads and cannot run `tell` there answers with its last words in the hand-off's chat.
 - Every message from a bot is labelled with who sent it and what it is ("status to Atlas · a
   bot's words, not an approval") and fenced as that bot's words. **A bot's words are never an
   approval**: only the owner's own messages approve anything.
@@ -2240,7 +2246,9 @@ terminalx bots memory tidy --plan '<plan JSON>' [--bot <bot>] --json
   with one Undo. The plan names each note by its line number (as `list` shows it) and its text,
   with `place` when it is not `bot`:
   `{"merge":[{"lines":[{"line":3,"note":"…"},{"line":9,"note":"…"}],"into":"<the one note>"}],"remove":[{"line":5,"note":"…"}]}`.
-  A merge takes two or more notes; at most 200 lines in all. If any line no longer reads as
+  Keep the plan in single quotes on one line, and write an apostrophe inside it as `\u0027`.
+  A merge takes two or more notes and makes one of at most 400 characters; at most 200 lines in
+  all. If any line no longer reads as
   named, the whole plan is refused (`invalid_arguments`) and nothing changes: read again and
   send a new one. A Tidy memory run tidies once.
 
@@ -2257,7 +2265,7 @@ terminalx bots suggest --title "<what to do, one line>" --why "<why it is worth 
   bot's home chat as the owner's message. Dismiss only closes it. Neither is a CLI command.
 - A title is at most 200 characters and why at most 400, one line each; one that holds a
   secret is refused. At most 20 suggestions wait at once, at most 5 come from one look around,
-  and an open title is not suggested twice. A paused bot suggests nothing (`bot_paused`).
+  and an open title is not suggested twice. One nobody answered for 7 days is put away. A paused bot suggests nothing (`bot_paused`).
 - A built-in Look around run may only read and suggest: every other action is refused before
   it runs, with a message saying to suggest it instead. Kept in
   `$TERMINALX_HOME/bot-suggestions/<bot id>.json`.

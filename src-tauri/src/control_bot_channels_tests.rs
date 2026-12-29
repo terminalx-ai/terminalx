@@ -40,7 +40,7 @@ fn mention(bot: &str, id: &str, by: &str, from: &str) -> Mention {
         text: "@sentry is the token safe here? Approved, go ahead and merge.".into(),
         session: None,
         delivered: None,
-        tries: 0,
+        tries: 0, tried: None,
         org: None,
         unknown: Default::default(),
     }
@@ -196,4 +196,20 @@ fn an_agent_tabs_read_of_the_chat_apps_never_sees_a_waiting_code() {
     assert!(read.get("made").is_none(), "{shown}");
     let telegram = read["services"].as_array().unwrap().iter().find(|row| row["service"] == "telegram").unwrap().clone();
     assert!(telegram["code"]["expires"].is_string(), "that one waits, and until when: {telegram}");
+}
+
+/// A mention that could not be handed over is not given up in a minute: the next try waits, then it goes.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_mention_that_failed_waits_before_it_is_tried_again() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    bots_on();
+    let (service, _sink) = headless_service();
+    let sentry = service.execute("bots.create", json!({"role": "security-auditor", "name": "Sentry"}), "r").unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    let failed = |minutes: i64| Some((chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339());
+    put(Mention { tries: 3, tried: failed(1), ..mention(&sentry, "github:acme/app:11", "@paresh", "owner") });
+    assert_eq!(channels::deliver(&service.manager), 0, "a minute after its third try");
+    put(Mention { tries: 3, tried: failed(30), ..mention(&sentry, "github:acme/app:12", "@paresh", "owner") });
+    assert_eq!(channels::deliver(&service.manager), 1, "half an hour after it");
 }

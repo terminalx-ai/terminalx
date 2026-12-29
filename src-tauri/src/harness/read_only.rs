@@ -349,6 +349,15 @@ struct ShellCommand {
 /// comments, variables, globs and shell control syntax. Quoted text stays a
 /// single literal argument; substitutions inside double quotes still ask.
 fn parse(source: &str) -> Option<Vec<ShellCommand>> {
+    parse_with(source, false)
+}
+
+/// The redirects that only say where error text goes: with the output, or away.
+const STDERR_ONLY: [&str; 3] = ["2>&1", "2>/dev/null", "2> /dev/null"];
+
+/// [`parse`], and for [`piped`] the redirects in [`STDERR_ONLY`] are allowed as words of their own, which leave
+/// no word behind. They are read as part of the line, so what separates commands around them still does.
+fn parse_with(source: &str, piped: bool) -> Option<Vec<ShellCommand>> {
     if source.len() > 64 * 1024 {
         return None;
     }
@@ -369,6 +378,20 @@ fn parse(source: &str) -> Option<Vec<ShellCommand>> {
                 word.push(c);
             }
             continue;
+        }
+        // zsh writes a word that starts with `=` out as a program's path, and may read `^` as a pattern.
+        if piped && (c == '^' || c == '=' && !started) {
+            return None;
+        }
+        if piped && c == '2' && !started {
+            let rest: String = std::iter::once(c).chain(chars.clone().take(STDERR_ONLY[2].len())).collect();
+            let found = STDERR_ONLY.iter().find(|redirect| {
+                rest.strip_prefix(**redirect).is_some_and(|after| after.chars().next().is_none_or(|next| matches!(next, ' ' | '\t' | '\n' | '|' | ';' | '&')))
+            });
+            if let Some(redirect) = found {
+                chars.nth(redirect.len() - 2);
+                continue;
+            }
         }
         match c {
             '\'' | '"' => {
@@ -434,6 +457,84 @@ fn parse(source: &str) -> Option<Vec<ShellCommand>> {
         return None;
     }
     (!commands.is_empty()).then_some(commands)
+}
+
+/// The lists of a command line, each as the commands of its pipe, for a caller that vets the programs itself: the
+/// same language as [`parse`], with a redirect of the error text alone allowed ([`STDERR_ONLY`]). A control character
+/// other than a tab or a new line is refused: shells do not agree on which of them part words.
+pub(crate) fn piped(source: &str) -> Option<Vec<Vec<Vec<String>>>> {
+    if source.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n')) {
+        return None;
+    }
+    let mut lists = vec![Vec::new()];
+    for command in parse_with(source, true)? {
+        lists.last_mut()?.push(command.words);
+        if !matches!(command.next, "|" | "") {
+            lists.push(Vec::new());
+        }
+    }
+    lists.retain(|list| !list.is_empty());
+    Some(lists)
+}
+
+/// Whether the command only filters what a pipe gives it: one of a few text tools, in the form that reads its input
+/// alone. It names no file, to read or to write, and its options are only those listed here. `rg` is left out: it
+/// reads a settings file that can name a program for it to run.
+pub(crate) fn filters(words: &[String]) -> bool {
+    let Some((name, args)) = words.split_first() else { return false };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Options that stand alone, those with a value, and how many words may stand beside them.
+    let (flags, valued, plain) = match name.as_str() {
+        "head" => ("q0123456789", "nc", 0),
+        "tail" => ("q0123456789", "nc", 0),
+        "cat" => ("nbs", "", 0),
+        "wc" => ("lwcm", "", 0),
+        "uniq" => ("cdui", "", 0),
+        "sort" => ("rnufhVbg", "kt", 0),
+        "cut" => ("s", "dfcb", 0),
+        // Its pattern, as the one word beside the options or after `-e`.
+        "grep" => ("iEFGPvwxcnohsqa", "mABC", 1),
+        "sed" => return matches!(args.as_slice(), ["-n", script] if prints_lines(script)),
+        _ => return false,
+    };
+    let mut left = plain;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let Some(letters) = arg.strip_prefix('-') else {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            continue;
+        };
+        if letters.is_empty() {
+            return false;
+        }
+        for (at, letter) in letters.char_indices() {
+            if valued.contains(letter) {
+                // Attached, or the next word, which is never one that looks like an option.
+                if at + letter.len_utf8() == letters.len() && args.next().is_none_or(|value| value.starts_with('-')) {
+                    return false;
+                }
+                break;
+            }
+            if !flags.contains(letter) {
+                return false;
+            }
+        }
+    }
+    // `grep` with no pattern beside its options takes the next thing for one: only the whole form is read.
+    plain == 0 || left == 0
+}
+
+/// `12p`, `1,40p` or `5,$p`: a `sed` script that prints lines by number and does nothing else.
+fn prints_lines(script: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.len() <= 9 && text.bytes().all(|b| b.is_ascii_digit());
+    let Some(lines) = script.strip_suffix('p') else { return false };
+    match lines.split_once(',') {
+        Some((from, to)) => number(from) && (number(to) || to == "$"),
+        None => number(lines),
+    }
 }
 
 fn safe_command(words: &[String]) -> bool {

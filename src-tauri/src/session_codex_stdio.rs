@@ -1167,23 +1167,23 @@ impl SessionManager {
                     // A bot's session (PRO-478): native Codex runs no hooks, so its approval
                     // requests are where the bot's gate meets its calls. The card says why it
                     // asks; one the gate refuses is shown with the reason and denied at once.
-                    let mut refused = None;
+                    let mut settled = None;
                     if let Payload::PermissionRequested { request_id, tool_name, input, cwd, reason, .. } = &mut payload {
-                        match crate::bots::builtins::approval_gate(rt.bot_builtin.as_ref(), rt.acting_bot.as_deref(), tool_name, input, cwd.as_deref()) {
-                            crate::bots::access::Gate::Leave => {}
-                            crate::bots::access::Gate::Ask(why) => *reason = Some(why),
-                            crate::bots::access::Gate::Refuse(why) => {
+                        let gate = crate::bots::builtins::approval_gate(rt.bot_builtin.as_ref(), rt.acting_bot.as_deref(), tool_name, input, cwd.as_deref());
+                        // One nobody is there to answer, in a built-in's run, is answered here too.
+                        settled = crate::bots::builtins::settled(rt.bot_builtin.as_ref(), &gate).map(|allow| (request_id.clone(), if allow { "allow" } else { "deny" }));
+                        if let crate::bots::access::Gate::Ask(why) | crate::bots::access::Gate::Refuse(why) = gate {
+                            if settled.is_some() {
                                 log::info!("bot session {}/{}: {why}", rt.session_id, rt.tab_id);
-                                *reason = Some(why);
-                                refused = Some(request_id.clone());
                             }
+                            *reason = Some(why);
                         }
                     }
                     let turn_end = matches!(payload, Payload::TurnCompleted { .. });
                     self.apply(rt, payload, None);
-                    if let Some(request) = refused {
+                    if let Some((request, answer)) = settled {
                         let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
-                        let actions = engine.answer(&request, "deny")?;
+                        let actions = engine.answer(&request, answer)?;
                         self.apply_codex_actions_with_approval(rt, actions, None)?;
                     }
                     // A refused sign-in: the next turn starts Codex again on the

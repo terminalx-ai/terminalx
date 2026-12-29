@@ -181,7 +181,7 @@ fn trim_bytes_to_drops_oldest_sent_messages_then_closed_bot_handoffs_in_one_pass
             session: None,
             pending: i == 11, // Keep pending message untrimmed.
             delivered: None,
-            tries: 0,
+            tries: 0, tried: None,
             error: String::new(),
             unknown: BTreeMap::new(),
         });

@@ -240,6 +240,9 @@ pub struct CheckBack {
     /// The session that set it: the one woken while it still works for the bot, else the home chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// What reported while the bot was paused, in the app's words: it is woken for it once it is resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<String>,
     #[serde(flatten, default)]
     pub unknown: BTreeMap<String, Value>,
 }
@@ -260,6 +263,11 @@ pub struct Undelivered {
     pub text: String,
     #[serde(default)]
     pub error: String,
+    /// When it was last tried and could not be sent, and how often: tried again later by itself ([`upkeep`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u32>,
     /// A chosen answer: its number (counted from 1) and the bot's label, so the owner is shown "You chose answer N"
     /// with the label as the bot's text, not the fenced message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -597,7 +605,7 @@ fn queue(item: &mut Item, kind: &str, text: String) -> Result<String> {
         )));
     }
     let id = uuid::Uuid::now_v7().to_string();
-    item.undelivered.push(Undelivered { id: id.clone(), at: index::now(), kind: kind.into(), text, error: String::new(), choice: None, label: String::new(), unknown: BTreeMap::new() });
+    item.undelivered.push(Undelivered { id: id.clone(), at: index::now(), kind: kind.into(), text, error: String::new(), tried: None, tries: None, choice: None, label: String::new(), unknown: BTreeMap::new() });
     Ok(id)
 }
 
@@ -1211,8 +1219,12 @@ pub fn is_agent_question(tool: &str) -> bool {
     matches!(tool, "AskUserQuestion" | "request_user_input")
 }
 
+/// The most of what a permission question asks for that its entry carries.
+const ASK_CHARS: usize = 2000;
+
 /// Everything waiting on the owner, across the bots: each item that needs
-/// them, and each question card open in a session that works for a bot.
+/// them, and each question open in a session that works for a bot: its
+/// agent's own (`agentQuestion`), or whether it may do something (`permission`).
 pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
     super::require_enabled()?;
     let bots = crate::store::bots::list()?;
@@ -1256,11 +1268,31 @@ pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
         }
     }
     // Read without waiting on a tab's lock: a slow launch holds one for seconds, and the window waits on this read.
-    for ask in manager.pending_permissions_now().into_iter().filter(|ask| is_agent_question(&ask.tool_name)) {
+    for ask in manager.pending_permissions_now() {
         let Some(entry) = sessions.iter().find(|entry| entry.id == ask.session_id) else { continue };
         let Some(bot) = super::chat::acting_bot(entry).filter(|id| counts.contains_key(id)) else { continue };
         counts.entry(bot.clone()).or_default().0 += 1;
         let title = entry.title.clone();
+        if !is_agent_question(&ask.tool_name) {
+            // Said whole or marked as cut: the owner is never offered to allow what they were not shown.
+            let whole = super::access::asked_for(&ask.tool_name, &ask.input);
+            let detail: String = whole.chars().take(ASK_CHARS).collect();
+            entries.push(json!({
+                "kind": "permission",
+                "botId": bot,
+                "at": entry.modified,
+                "sessionId": ask.session_id,
+                "tabId": ask.tab_id,
+                "requestId": ask.request_id,
+                "sessionTitle": title,
+                "tool": ask.tool_name,
+                "what": super::access::describe(&ask.tool_name, &ask.input).split_whitespace().collect::<Vec<_>>().join(" "),
+                "cut": detail.len() < whole.len(),
+                "detail": detail,
+                "options": ask.options,
+            }));
+            continue;
+        }
         entries.push(json!({
             "kind": "agentQuestion",
             "botId": bot,
@@ -1273,6 +1305,16 @@ pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
         }));
     }
     entries.sort_by(|a, b| b["at"].as_str().unwrap_or_default().cmp(a["at"].as_str().unwrap_or_default()));
+    // What the bots propose, beside what they wait for: it holds nothing up, so it is in no count. They were kept only
+    // on each bot's own page, where nobody answered them.
+    let mut suggestions: Vec<Value> = Vec::new();
+    for bot in &bots {
+        match super::suggestions::read(&bot.id) {
+            Ok(file) => suggestions.extend(file.open().into_iter().map(|open| json!({"botId": bot.id, "number": open.number, "title": open.title, "why": open.why, "at": open.created}))),
+            Err(error) => log::warn!("read the suggestions of bot {}: {error:#}", bot.id),
+        }
+    }
+    suggestions.sort_by(|a, b| b["at"].as_str().unwrap_or_default().cmp(a["at"].as_str().unwrap_or_default()));
     let counts: Vec<Value> = counts
         .into_iter()
         .map(|(id, (needs, working))| match errors.get(&id) {
@@ -1280,12 +1322,18 @@ pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
             None => json!({"botId": id, "needsYou": needs, "inProgress": working}),
         })
         .collect();
-    Ok(json!({"entries": entries, "counts": counts, "undelivered": undelivered}))
+    Ok(json!({"entries": entries, "counts": counts, "undelivered": undelivered, "suggestions": suggestions}))
 }
 
 /// What a launch of the bot's chat is told of its list: its open items, as its own notes.
 pub fn launch_note(bot: &Bot, place: &super::memory::Place) -> Option<String> {
-    let list = read(&bot.id).ok()?;
+    let list = match read(&bot.id) {
+        Ok(list) => list,
+        Err(error) => {
+            log::warn!("bot {}: read its work items for a launch: {error:#}", bot.id);
+            return Some("# Your work items\n\n(Your work list could not be read just now, so what is open is not shown here. Do not take it for empty: try `terminalx bots items list`, and tell your owner if that fails too.)".into());
+        }
+    };
     // The items of the place the conversation works in only (PRO-483).
     let mut open: Vec<&Item> = list.items.iter().filter(|item| !item.state.closed() && in_place(bot, item, place)).collect();
     if open.is_empty() {
@@ -1338,6 +1386,19 @@ pub fn deliver_waiting(manager: &crate::session::SessionManager, id: &str) {
     if waits {
         let delivery = deliver(manager, id, None);
         log::info!("bot {id}'s home chat started; its owner's waiting messages: {delivery}");
+    }
+}
+
+/// The scheduler's look (`upkeep`): the owner's messages that have not reached a bot are tried again by themselves.
+/// The question they answer is closed, so without this the bot waits for an answer its owner thinks it has.
+pub(super) fn upkeep(manager: &crate::session::SessionManager, bot: &Bot, now: chrono::DateTime<chrono::Utc>) {
+    let Ok(list) = read(&bot.id) else { return };
+    let ready = list.items.iter().any(|item| {
+        super::memory::place_of(bot, item.org.as_deref()) != super::memory::Place::Bot && item.undelivered.iter().any(|message| super::upkeep::may_try(message.tries.unwrap_or(1), message.tried.as_deref(), now))
+    });
+    if ready {
+        let delivery = deliver(manager, &bot.id, None);
+        log::info!("bot {}: its owner's waiting messages were tried again: {delivery}", bot.id);
     }
 }
 
@@ -1611,6 +1672,8 @@ fn deliver(manager: &crate::session::SessionManager, id: &str, newest: Option<&s
                     message.error = why.clone();
                 } else if let Some(error) = &failure {
                     message.error = error.clone();
+                    message.tried = Some(index::now());
+                    message.tries = Some(message.tries.unwrap_or(0).saturating_add(1));
                 }
             }
         }

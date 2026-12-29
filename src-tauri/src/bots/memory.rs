@@ -58,7 +58,7 @@ pub const ARCHIVE_FILE: &str = "archive.md";
 pub const ORGS_DIR: &str = "orgs";
 /// The place key for the notes that go with the bot.
 pub const BOT_PLACE: &str = "bot";
-const MAX_NOTE_CHARS: usize = 400;
+pub const MAX_NOTE_CHARS: usize = 400;
 /// How many changes the screen is given, newest first.
 const SHOWN_CHANGES: usize = 200;
 
@@ -1066,7 +1066,18 @@ pub fn tidy(sink: &dyn EventSink, bot: &Bot, plan: &TidyPlan, places: &[Place], 
     if plan.merge.iter().any(|merge| merge.lines.len() < 2) {
         return Err(refused("A merge makes two or more notes one: name each of them."));
     }
-    let merged: Vec<String> = plan.merge.iter().map(|merge| clean_note(&merge.into)).collect::<Result<_>>()?;
+    let merged: Vec<String> = plan
+        .merge
+        .iter()
+        .enumerate()
+        .map(|(at, merge)| {
+            let chars = merge.into.trim().chars().count();
+            if chars > MAX_NOTE_CHARS {
+                return Err(refused(format!("Nothing was tidied: merge {} makes a note of {chars} characters, and a note is at most {MAX_NOTE_CHARS}. Say it shorter, or leave those notes apart, and send the whole plan again.", at + 1)));
+            }
+            clean_note(&merge.into)
+        })
+        .collect::<Result<_>>()?;
     let place_of = |line: &TidyLine| -> Result<Place> {
         let place = Place::parse(bot, line.place.as_deref().unwrap_or(BOT_PLACE))?;
         if !places.contains(&place) {
