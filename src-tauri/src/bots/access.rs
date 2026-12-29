@@ -115,6 +115,15 @@ pub fn gate(access: &BotAccess, payload: &Value) -> Gate {
     gate_for_bot(None, access, payload)
 }
 
+/// Line 1 of a command without its one `<<'TAG'` / `<<-'TAG'` operator: the
+/// command a literal heredoc feeds, as [`is_safe_literal_heredoc`] vetted it.
+fn without_heredoc(command: &str) -> Option<String> {
+    let (before, after) = command.lines().next()?.split_once("<<")?;
+    let after = after.strip_prefix('-').unwrap_or(after).trim_start();
+    let (_, rest) = after.strip_prefix('\'')?.split_once('\'')?;
+    Some(format!("{} {}", before.trim(), rest.trim()))
+}
+
 /// Why an unsigned post on GitHub did not run, and what to use for it.
 fn unsigned_post_refusal(what: &str) -> String {
     format!("TerminalX refused `{what}`: it would post on GitHub with your owner's login and no line saying a bot wrote it, so it could be taken for your owner's own words. This did not run. Post with `terminalx bots post github --pr PR|--issue ISSUE --text \"…\"` or `terminalx bots post linear --issue ISSUE --text \"…\"`, or answer a mention with `terminalx bots reply --text \"…\"`: they sign the post as yours.")
@@ -144,8 +153,20 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
     // no line saying a bot wrote it (PRO-502). Their signed post needs no asking.
     if access == BotAccess::Full {
         if let Some(command) = shell_command(tool, input) {
-            if let guard::CommandScan::Matched(what) = guard::scan_command(&command, &unsigned_post) {
-                return Gate::Refuse(unsigned_post_refusal(&what));
+            let scan = match guard::scan_command(&command, &unsigned_post) {
+                // `own_settings` let one opaque thing through: a literal heredoc
+                // that feeds a single command. That command is read without it,
+                // or `gh pr comment -F - <<'EOF'` would post what no scan saw.
+                guard::CommandScan::Opaque(why) => match without_heredoc(&command) {
+                    Some(line) => guard::scan_command(&line, &unsigned_post),
+                    None => guard::CommandScan::Opaque(why),
+                },
+                scan => scan,
+            };
+            match scan {
+                guard::CommandScan::Matched(what) => return Gate::Refuse(unsigned_post_refusal(&what)),
+                guard::CommandScan::Opaque(why) => return Gate::Refuse(format!("TerminalX refused this shell command: {why}. It cannot be told whether it posts on GitHub without a bot's signature. This did not run.")),
+                guard::CommandScan::Clear => {}
             }
         }
         return Gate::Leave;
@@ -661,6 +682,21 @@ fn own_settings(
                 }
             }
         }
+        // A search goes down from where it starts, and by its own pattern.
+        if matches!(tool, "Grep" | "Glob") {
+            let base = ["path", "directory"].iter().find_map(|key| input[*key].as_str()).or(cwd);
+            if let Some(what) = base.and_then(|base| guarded.above(base, cwd)) {
+                return Some(what);
+            }
+            let base = base.map(|base| resolved(&expand_home(base, &guarded.root), cwd).to_string_lossy().into_owned());
+            for key in if tool == "Glob" { ["pattern", "glob"] } else { ["glob", "include"] } {
+                if let Some(pattern) = input[key].as_str() {
+                    if let Some(what) = guarded.holds(pattern).or_else(|| guarded.pattern(pattern, base.as_deref(), true)) {
+                        return Some(what);
+                    }
+                }
+            }
+        }
         // `Grep` / `Glob` / `LS` with no explicit path operate on `cwd`.
         if is_read_tool
             && FILE_READ_TOOLS.contains(&tool)
@@ -682,10 +718,29 @@ fn own_settings(
         return None;
     }
     let command = shell_command(tool, input)?;
+    // A relative path is one from wherever the command has gone by then:
+    // `cd ~ && cat .ssh/id_rsa`. Each word is read from the folder the call
+    // runs in and from every folder the command changes to.
+    let trim = |word: &str| word.trim_matches(|c| matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')')).to_string();
+    let raw: Vec<String> = command.split_whitespace().map(trim).collect();
+    let mut places: Vec<Option<String>> = vec![cwd.map(str::to_owned)];
+    for pair in raw.windows(2) {
+        if matches!(pair[0].as_str(), "cd" | "pushd") && !pair[1].is_empty() && !pair[1].starts_with('-') {
+            let from = places.last().cloned().flatten();
+            places.push(Some(resolved(&expand_home(&pair[1], &guarded.root), from.as_deref()).to_string_lossy().into_owned()));
+        }
+    }
+    let named = |word: &str| places.iter().find_map(|place| guarded.word(word, place.as_deref()));
+    // The scan below reads `{` and `}` as the ends of commands, so a brace
+    // expansion (`~/{.ssh,.aws}/config`) reaches it in pieces that name nothing.
+    // Each such word is read as the shell would write it out.
+    if let Some(what) = raw.iter().filter(|word| word.contains('{')).flat_map(|word| braces(word)).find_map(|word| named(&word)) {
+        return Some(what);
+    }
     match guard::scan_command(&command, &|program, args| {
         std::iter::once(program)
             .chain(args.iter().copied())
-            .find_map(|word| guarded.word(word, cwd))
+            .find_map(named)
     }) {
         guard::CommandScan::Matched(what) => Some(what),
         guard::CommandScan::Opaque(why) => {
@@ -701,6 +756,40 @@ fn own_settings(
         }
         guard::CommandScan::Clear => None,
     }
+}
+
+/// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`),
+/// lists only, and no more than a shell command would sensibly hold. A word
+/// with no list in braces stands for nothing here: it is read as it is.
+fn braces(word: &str) -> Vec<String> {
+    const MOST: usize = 64;
+    let mut done = Vec::new();
+    let mut open = vec![word.to_string()];
+    let mut expanded = false;
+    while let Some(word) = open.pop() {
+        if done.len() + open.len() >= MOST { break; }
+        let list = word.char_indices().filter(|(_, c)| *c == '{').find_map(|(start, _)| {
+            let mut depth = 0;
+            let mut commas = Vec::new();
+            for (at, c) in word[start..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => { depth -= 1; if depth == 0 { return (!commas.is_empty()).then_some((start, start + at, commas)); } }
+                    ',' if depth == 1 => commas.push(start + at),
+                    _ => {}
+                }
+            }
+            None
+        });
+        let Some((start, end, commas)) = list else { done.push(word); continue };
+        expanded = true;
+        let mut from = start + 1;
+        for to in commas.into_iter().chain([end]) {
+            open.push(format!("{}{}{}", &word[..start], &word[from..to], &word[end + 1..]));
+            from = to + 1;
+        }
+    }
+    if expanded { done } else { Vec::new() }
 }
 
 /// Non-code-executing commands that may receive a single literal single-quoted
@@ -939,15 +1028,77 @@ impl Guarded {
         {
             return Some("TerminalX's protected home directory");
         }
-        // A file a program is told to send: `curl -d @file`, `-F name=@file`, `-F name=<file`,
-        // with or without what follows a `;` (`;type=text/plain`).
-        let sent = |value: &str| {
-            let file = value.strip_prefix(['@', '<'])?;
-            self.names(file, cwd, false).or_else(|| file.split_once(';').and_then(|(file, _)| self.names(file, cwd, false)))
-        };
         self.names(word, cwd, false)
-            .or_else(|| sent(word))
-            .or_else(|| word.split_once('=').and_then(|(_, value)| self.names(value, cwd, false).or_else(|| sent(value))))
+            .or_else(|| word.split_once('=').and_then(|(_, value)| self.names(value, cwd, false)))
+            // However a program takes a file (`-d@file`, `-Tfile`, `name=@file;type=x`,
+            // `file://…`), the path is written somewhere in the word.
+            .or_else(|| self.holds(word))
+            .or_else(|| self.pattern(word, cwd, false))
+    }
+
+    /// Every protected path with the ways it is written: whole, and from the
+    /// home folder or TerminalX's own as a shell names them. In lower case.
+    fn spellings(&self) -> Vec<(String, &'static str)> {
+        let lower = |path: &Path| path.to_string_lossy().to_lowercase().trim_end_matches('/').to_string();
+        let mut homes: Vec<(String, &[&str])> = vec![(lower(&self.root), &["$terminalx_home", "${terminalx_home}", "$raccoon_home", "${raccoon_home}"])];
+        if let Some(home) = dirs::home_dir() {
+            let real = crate::paths::canonicalize(&home).unwrap_or_else(|_| home.clone());
+            for home in [real, home] { homes.push((lower(&home), &["~", "$home", "${home}"])); }
+        }
+        let mut all = Vec::new();
+        for (path, what) in self.secret_files.iter().chain(&self.secret_dirs) {
+            let path = lower(path);
+            for (home, names) in &homes {
+                if let Some(rest) = path.strip_prefix(home.as_str()).filter(|rest| rest.starts_with('/')) {
+                    all.extend(names.iter().map(|name| (format!("{name}{rest}"), *what)));
+                }
+            }
+            all.push((path, *what));
+        }
+        all
+    }
+
+    /// A protected path written anywhere inside a word, as a name of its own:
+    /// `~/.sshx` and `~/.netrc.bak` are other files.
+    fn holds(&self, word: &str) -> Option<&'static str> {
+        let word = word.to_lowercase();
+        self.spellings().into_iter().find_map(|(path, what)| {
+            word.match_indices(&path).any(|(at, _)| {
+                word[at + path.len()..].chars().next().is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '_' | '-' | '.')))
+            }).then_some(what)
+        })
+    }
+
+    /// A pattern (`*`, `?`, `[`, `{`) that could match a protected path, by
+    /// what is written before its first such character. A shell's `*` and `?`
+    /// match no name that starts with a dot; a search tool's do (`hidden`).
+    fn pattern(&self, word: &str, cwd: Option<&str>, hidden: bool) -> Option<&'static str> {
+        let word = word.trim_matches(|c| matches!(c, '"' | '\''));
+        let at = word.find(['*', '?', '[', '{'])?;
+        let meta = word[at..].chars().next()?;
+        let literal = &word[..at];
+        let expanded = expand_home(literal, &self.root);
+        let mut start = expanded.to_string_lossy().to_lowercase();
+        if expanded.is_relative() {
+            let cwd = cwd?;
+            let cwd = crate::paths::canonicalize(Path::new(cwd)).unwrap_or_else(|_| PathBuf::from(cwd));
+            start = format!("{}/{start}", cwd.to_string_lossy().to_lowercase().trim_end_matches('/'));
+        }
+        self.secret_files.iter().chain(&self.secret_dirs).find_map(|(path, what)| {
+            let path = path.to_string_lossy().to_lowercase();
+            // Inside a protected folder already, or on the way to one.
+            if start == path || start.starts_with(&format!("{path}/")) { return Some(*what); }
+            let rest = path.strip_prefix(&start)?;
+            let skips_dot = !hidden && start.ends_with('/') && matches!(meta, '*' | '?') && rest.starts_with('.');
+            (!skips_dot).then_some(*what)
+        })
+    }
+
+    /// A folder that has a protected path somewhere below it: a search from
+    /// there reads into it.
+    fn above(&self, dir: &str, cwd: Option<&str>) -> Option<&'static str> {
+        let dir = resolved(&expand_home(dir, &self.root), cwd);
+        self.secret_files.iter().chain(&self.secret_dirs).find(|(path, _)| dir.parent().is_none() || (path != &dir && path_is_or_under(path, &dir))).map(|(_, what)| *what)
     }
 }
 
@@ -1027,6 +1178,12 @@ fn expand_home(path: &str, tx_root: &Path) -> PathBuf {
         .or_else(|| path.strip_prefix("${TERMINALX_HOME}/"))
     {
         return tx_root.join(rest);
+    }
+    // The home folder itself, as a search may be told to start there.
+    if matches!(path, "~" | "$HOME" | "${HOME}") {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
     }
     let rest = path
         .strip_prefix("~/")
