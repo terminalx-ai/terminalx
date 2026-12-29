@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react-native";
 import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
-import { audioMediaTypeForExtension } from "@mobile/data/media-types";
+import { audioMediaTypeForExtension, baseMediaType } from "@mobile/data/media-types";
 import { attachmentLinkPath, type AttachmentMediaKind } from "@mobile/data/media-path";
 import { Markdown } from "../Markdown";
 import { MediaLinkContext } from "../mediaLink";
@@ -52,6 +52,11 @@ function classifyMediaEntry(path: string, mediaType?: string): AttachmentMediaKi
   return attachmentLinkPath(path)?.kind ?? "image";
 }
 
+function isPlaybackMedia(path: string, mediaType: string): boolean {
+  const mime = baseMediaType(mediaType);
+  return mime.startsWith("audio/") || classifyMediaEntry(path, mime) === "video";
+}
+
 function isTextDocument(mediaType: string, ext: string): boolean {
   const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (
@@ -76,7 +81,7 @@ function isMarkdownDocument(mediaType: string, ext: string): boolean {
 function documentKindStyle(ext: string, mediaType: string) {
   const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (mime.startsWith("audio/") || (!mime && audioMediaTypeForExtension(ext))) {
-    return { label: ext ? ext.toUpperCase().slice(0, 5) : "AUDIO", color: palette.accent, icon: Play, description: "Audio", audio: true };
+    return { label: ext ? ext.toUpperCase().slice(0, 5) : "AUDIO", icon: Play, description: "Audio", audio: true };
   }
   if (mime === "application/pdf" || ext === "pdf") {
     return { label: "PDF", icon: FileText, description: "PDF document" };
@@ -212,8 +217,8 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   };
   const displayName = entry?.status === "loaded" ? fileBaseName(entry.path) : path ? fileBaseName(path) : "";
 
-  // A document is read on the page's own ground, in the person's colours; a picture or a film is looked at on black.
-  const reading = entry?.status === "loaded" && classifyMediaEntry(entry.path, entry.mediaType) === "document";
+  // Reading uses the page's colours; images and playback use black so the player's white controls stay legible.
+  const reading = entry?.status === "loaded" && !isPlaybackMedia(entry.path, entry.mediaType) && classifyMediaEntry(entry.path, entry.mediaType) === "document";
   const ink = reading ? palette.ink : "#ffffff";
   return <MediaLinkContext.Provider value={supported ? openPreview : null}>
     {children}
@@ -389,7 +394,7 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
     return spinner;
   }
   const kind = classifyMediaEntry(entry.path, entry.mediaType);
-  if (kind === "video" || /^audio\//i.test(entry.mediaType.trim())) {
+  if (isPlaybackMedia(entry.path, entry.mediaType)) {
     return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} stream={entry.stream} /></Suspense>;
   }
   if (kind === "document") {
