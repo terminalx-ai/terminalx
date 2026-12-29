@@ -74,7 +74,7 @@ try {
     await page.waitForFunction(() => document.querySelector("#start-quick-name")?.value === "tx-review-lab");
     return dialog;
   };
-  const radio = (dialog, name) => dialog.getByRole("radio", { name: new RegExp(`^${name.replace(/\+/g, "\\+")}`) });
+  const radio = (dialog, name) => dialog.getByRole("radio", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
 
   // The default state, as the design draws it.
   let dialog = await openDialog("start");
