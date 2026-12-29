@@ -620,7 +620,8 @@ async function launchDestinationSession(params: {
     prompt,
   } = params;
   const title = scrubHandoffPromptText(source.title?.trim() || outcome.projectName);
-  const mode = source.permissionMode || "default";
+  // Older chats have none, or Claude's own word for asking every time, which a machine refuses.
+  const mode = !source.permissionMode || source.permissionMode === "default" ? "manual" : source.permissionMode;
 
   if (destination.kind === "local") {
     const projectPath = outcome.localProjectPath;

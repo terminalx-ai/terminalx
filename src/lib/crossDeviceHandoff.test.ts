@@ -266,6 +266,8 @@ describe("continueSessionOnDevice", () => {
         cwd: "/srv/terminalx-app",
       }),
     );
+    // Machines do not know "default", which older chats still have; to ask every time is "manual" there.
+    expect(createAgentTab.mock.calls[0]).toEqual(expect.arrayContaining([expect.objectContaining({ mode: "manual" })]));
     expect(mocks.selectCloudSession).toHaveBeenCalledWith("machine:studio-1:proj-42:remote-sess-9");
     expect(phases).toEqual(["fencing", "resolving", "resolving", "transferring", "transferring", "launching", "done"]);
   });
