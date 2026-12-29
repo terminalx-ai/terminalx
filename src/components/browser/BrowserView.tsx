@@ -3,6 +3,7 @@ import { copyText } from "@/lib/clipboard";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -125,7 +126,7 @@ import { ArtifactPreviewSurface } from "@/components/preview/ArtifactPreviewSurf
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { isMac } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
-import { errorMessage } from "@/lib/api";
+import { browser as browserApi, errorMessage } from "@/lib/api";
 import type { SessionEntry } from "@/types/session";
 
 const modifiersFrom = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => ({
@@ -163,6 +164,9 @@ function useDevicePixelRatio(): number {
 }
 
 const EMPTY_CONSOLE: BrowserConsoleEntry[] = [];
+
+/** What went wrong in words alone: the browser puts its own code (`browser_error: `) in front, for programs. */
+const withoutCode = (message: string) => message.replace(/^[a-z]+(?:_[a-z]+)+: (?=\S)/, "");
 
 /**
  * One browser page: a toolbar, and the page itself. The page runs in a
@@ -250,6 +254,8 @@ export function BrowserView({
   const [profilePopoverOpen, setProfilePopoverOpen] = useState(false);
   const [availableProfiles, setAvailableProfiles] = useState<string[]>([]);
   const [newProfileName, setNewProfileName] = useState("");
+  const [newProfileError, setNewProfileError] = useState<string | null>(null);
+  const newProfileErrorId = useId();
   const [switchingProfile, setSwitchingProfile] = useState(false);
 
   const frameBoxRef = useRef<HTMLDivElement>(null);
@@ -760,6 +766,29 @@ export function BrowserView({
     }
   };
 
+  /** Opens this page in the profile of that name. One that is not there yet is made first: a page cannot open in it before. */
+  const handleNewProfile = async () => {
+    const label = newProfileName.trim();
+    if (!label || switchingProfile) return;
+    setNewProfileError(null);
+    let profile = mergedProfiles.find((id) => id.toLowerCase() === label.toLowerCase());
+    if (!profile) {
+      setSwitchingProfile(true);
+      try {
+        profile = (await browserApi.createProfile(label)).id;
+      } catch (e) {
+        // Said at the field, which keeps the name, so it can be changed and tried again.
+        if (mountedRef.current) setNewProfileError(withoutCode(errorMessage(e)));
+        return;
+      } finally {
+        if (mountedRef.current) setSwitchingProfile(false);
+      }
+      if (!mountedRef.current) return;
+    }
+    setNewProfileName("");
+    await handleSwitchProfile(profile);
+  };
+
   const run = async (label: string, action: () => Promise<unknown>) => {
     const targetPageId = page.id;
     setBusy(label);
@@ -1243,7 +1272,8 @@ export function BrowserView({
     return { aspectRatio: `${frameDims.width} / ${frameDims.height}` };
   }, [explicitZoomSize, frameDims.width, frameDims.height, surfaceSize.width, surfaceSize.height]);
   const hasExplicitFitRect = !explicitZoomSize && surfaceSize.width > 0 && surfaceSize.height > 0 && frameDims.width > 0 && frameDims.height > 0;
-  const pageError = error ?? pageState?.error ?? null;
+  const failure = error ?? pageState?.error;
+  const pageError = failure ? withoutCode(failure) : null;
 
   return (
     <div
@@ -2212,18 +2242,17 @@ export function BrowserView({
                   className="flex items-center gap-1 border-t border-hairline pt-2"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const trimmed = newProfileName.trim();
-                    if (!trimmed) return;
-                    setNewProfileName("");
-                    void handleSwitchProfile(trimmed);
+                    void handleNewProfile();
                   }}
                 >
                   <input
                     type="text"
                     value={newProfileName}
-                    onChange={(e) => setNewProfileName(e.target.value)}
+                    onChange={(e) => { setNewProfileName(e.target.value); setNewProfileError(null); }}
                     placeholder="New profile…"
                     aria-label="New profile name"
+                    aria-invalid={newProfileError ? true : undefined}
+                    aria-describedby={newProfileError ? newProfileErrorId : undefined}
                     data-testid="browser-new-profile-input"
                     className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
                   />
@@ -2239,6 +2268,7 @@ export function BrowserView({
                     Open
                   </Button>
                 </form>
+                {newProfileError && <p role="alert" id={newProfileErrorId} data-testid="browser-new-profile-error" className="text-xs text-destructive">{newProfileError}</p>}
                 {onOpenImport && (
                   <div className="border-t border-hairline pt-1.5">
                     <Button

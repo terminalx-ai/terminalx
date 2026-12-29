@@ -186,6 +186,14 @@ describe("settings row search", () => {
     expect(tone.descriptionRanges.map(({ start, end }) => tone.row.description.slice(start, end))).toEqual(["tone"]);
   });
 
+  it("marks the typed word in a title when the row's search terms are the better match", () => {
+    const found = searchSettings("font").filter((match) => /font/i.test(match.row.title));
+    expect(found.length).toBeGreaterThan(1);
+    for (const match of found) {
+      expect(match.titleRanges.map(({ start, end }) => match.row.title.slice(start, end).toLowerCase()), match.row.title).toContain("font");
+    }
+  });
+
   it("returns at most 30 rows", () => {
     expect(SETTINGS_SEARCH_LIMIT).toBe(30);
     expect(SETTINGS_ROWS.filter((row) => row.title.toLowerCase().includes("a")).length).toBeGreaterThan(30);

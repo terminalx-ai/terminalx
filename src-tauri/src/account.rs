@@ -156,6 +156,8 @@ pub struct AccountStatus {
     agent_command_wake: bool,
     /// The account service implements shared issue work status.
     work_claims: bool,
+    /// The account service exposes Grok Build Cloud Agents (`cloud.agents.grok-build.v1`).
+    grok_build_cloud_agents: bool,
     phase2_readiness: BTreeMap<String, Vec<&'static str>>,
     /// The agents that can finish a ticket with nobody there, by
     /// organization. The server's list, so another agent needs no new app.
@@ -2846,6 +2848,7 @@ fn snapshot(inner: &Inner) -> AccountStatus {
                 .collect()
         }).unwrap_or_default(),
         work_claims: inner.session.as_ref().is_some_and(|session| session.capabilities.flags.get(crate::work_claims::CAPABILITY) == Some(&true)),
+        grok_build_cloud_agents: inner.session.as_ref().is_some_and(|session| session.capabilities.flags.get(crate::grok_build::CAPABILITY) == Some(&true)),
     }
 }
 

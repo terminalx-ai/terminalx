@@ -245,7 +245,7 @@ export function RunActionsSetupSheet({
   return (
     <Modal
       visible={visible}
-      transparent
+      transparent statusBarTranslucent
       animationType="slide"
       onRequestClose={onClose}
     >

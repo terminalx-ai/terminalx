@@ -7,7 +7,7 @@ import { useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { SettingsFileError } from "./SettingsFile";
 import { useInvites } from "@/lib/myInvites";
 import { CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
-import { Fragment, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AppWindow,
   BarChart3,
@@ -310,7 +310,7 @@ function InviteBadge({ count, className }: { count: number; className?: string }
 /** The listbox option id of a search result. */
 const resultId = (id: string) => `settings-result-${id}`;
 
-export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initialProjectPath, openRequest = 0, onOpenSkills }: {
+export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initialProjectPath, openRequest = 0, onOpenSkills, onDrawn }: {
   onBack: () => void;
   initialTab?: SettingsTab;
   /** The repository instance for a repository-scoped row link. */
@@ -318,6 +318,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   /** Repeated requests return to the requested row even after navigation within Settings. */
   openRequest?: number;
   onOpenSkills?: () => void;
+  /** Told when this page is on screen, with its own window buttons, and when it is gone. */
+  onDrawn?: (drawn: boolean) => void;
 }) {
   const localBoundary = useSettingsLeaveBoundary();
   const { guards: leaveGuards, warning: leaveWarning, canLeave } = useContext(SettingsLeaveBoundaryContext) ?? localBoundary;
@@ -581,11 +583,17 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     };
   }, []);
 
+  useLayoutEffect(() => {
+    onDrawn?.(true);
+    return () => onDrawn?.(false);
+  }, [onDrawn]);
+
   const trapDialogTab = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab" || hasChildOverlay()) return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusables = [...dialog.querySelectorAll<HTMLElement>(
+    // The whole page, not the dialog alone: the window's buttons sit above it, and Tab reaches them too.
+    const page = dialogRef.current?.parentElement;
+    if (!page) return;
+    const focusables = [...page.querySelectorAll<HTMLElement>(
       'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     )].filter((el) => {
       if (el.closest("[hidden], [aria-hidden='true'], [inert]")) return false;
@@ -597,11 +605,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     const last = focusables[focusables.length - 1];
     const active = document.activeElement as HTMLElement | null;
     if (event.shiftKey) {
-      if (!active || active === first || !dialog.contains(active)) {
+      if (!active || active === first || !page.contains(active)) {
         event.preventDefault();
         last.focus();
       }
-    } else if (!active || active === last || !dialog.contains(active)) {
+    } else if (!active || active === last || !page.contains(active)) {
       event.preventDefault();
       first.focus();
     }
@@ -789,6 +797,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <SettingsLeaveGuardContext.Provider value={leaveGuards}>
       <main
         aria-label="Settings"
+        onKeyDown={trapDialogTab}
         onClick={(event) => { if (event.target === event.currentTarget) close(); }}
         className={cn(
           "fixed inset-0 z-(--z-dialog-overlay) flex items-center justify-center bg-(--scrim) p-4 sm:p-7",
@@ -810,7 +819,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           aria-modal="true"
           aria-label="Settings"
           data-testid="settings-modal"
-          onKeyDown={trapDialogTab}
           className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 flex-col overflow-hidden rounded-dialog border border-border-control bg-background text-foreground outline-none shadow-elevated min-[720px]:flex-row"
         >
           <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-chrome/95 px-3 pr-12 min-[720px]:hidden" data-testid="settings-narrow-header">

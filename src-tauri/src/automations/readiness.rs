@@ -37,6 +37,11 @@ pub(crate) struct Need {
     pub tickets: bool,
     /// It works on text from outside with no person looking at that first.
     pub unasked: bool,
+    /// Its run stops at the agent's question whether to trust the project's
+    /// folder, where that was never answered. For a ticket's run and one that
+    /// looks for upkeep it is answered (`ticket_folder`), and a session that
+    /// is there already is past it.
+    pub asks_trust: bool,
 }
 
 impl Need {
@@ -47,7 +52,7 @@ impl Need {
         let autopilot = input.pipeline.as_ref().is_some_and(|options| options.automates());
         let pushes = input.issue_trigger.is_some() || event || autopilot;
         let upkeep = matches!(input.tickets, Some(Some(_)));
-        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: pushes || upkeep, pushes, autopilot, tickets, unasked: input.issue_trigger.is_some() || upkeep }
+        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: pushes || upkeep, pushes, autopilot, tickets, unasked: input.issue_trigger.is_some() || upkeep, asks_trust: input.harness == "claude" && !tickets && !upkeep && input.workspace == super::AutomationWorkspace::NewWorktree }
     }
 
     /// Whether it would start an agent on outside text that cannot be held to
@@ -83,7 +88,7 @@ pub(crate) enum Standing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Item {
-    /// `gh`, `gitPush`, `gitIdentity`, `agent`, `ticketAgent`, `root`, `account`, `trial` or `personMerges`.
+    /// `gh`, `gitPush`, `gitIdentity`, `agent`, `ticketAgent`, `root`, `account`, `trial`, `personMerges` or `trust`.
     pub id: &'static str,
     pub standing: Standing,
     /// For a person, one or two sentences.
@@ -135,6 +140,8 @@ pub(super) struct Facts {
     /// TerminalX runs as root, and Claude Code refuses bypass mode for it.
     pub root: bool,
     pub merges: Merges,
+    /// A person has said in the app that agents may work in this project.
+    pub trusted: bool,
     /// Only looked for where GitHub is needed.
     pub github: Option<GithubFacts>,
 }
@@ -182,6 +189,10 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
     }
     if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {
         items.push(item("root", missing, "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.", &[]));
+    }
+    // Not held back: the agent may have been told outside the app, where this cannot see it.
+    if need.asks_trust && !facts.trusted {
+        items.push(item("trust", Standing::Advice, &format!("Nobody has said here that {agent} may trust this project. If it asks, no one is there to answer and the run fails. Start a session in the project once, answer the question, then check again."), &[]));
     }
     // No fault, and it holds nothing back. Unsaid, a merge would be waited for that never comes.
     match facts.merges {
@@ -248,7 +259,7 @@ pub(crate) mod stand_in {
     pub(super) fn facts(need: &Need) -> Facts {
         let out = SAID.lock().unwrap_or_else(|error| error.into_inner()).get(&need.project).copied().unwrap_or(false);
         let github = GithubFacts { gh: if out { Gh::SignedOut } else { Gh::Connected }, push: Push::Allowed, name: true, email: true, account: true };
-        Facts { agent: Agent::Ready, root: false, merges: super::merges(&need.project), github: need.github.then_some(github) }
+        Facts { agent: Agent::Ready, root: false, merges: super::merges(&need.project), trusted: true, github: need.github.then_some(github) }
     }
 }
 
@@ -275,6 +286,7 @@ fn look(need: &Need) -> Facts {
             // A run's Claude Code starts in a terminal (`run_tab`).
             root: need.harness == "claude" && crate::harness::claude::root::refuses_bypass(&need.project, crate::harness::claude::root::Start::Terminal),
             merges: merges(&need.project),
+            trusted: !need.asks_trust || crate::store::configuration::is_agent_trusted(&need.project),
             github: github.map(|(gh, push)| GithubFacts {
                 gh: gh.join().unwrap_or(Gh::Unknown),
                 push: push.join().unwrap_or(Push::Unknown),

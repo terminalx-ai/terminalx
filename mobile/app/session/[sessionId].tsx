@@ -6,12 +6,13 @@ import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
+import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, Check, CornerDownLeft, FileText, Film, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
 import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
+import { useResumableUploader, type ResumableUploadItem } from "@mobile/data/resumable-uploader";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
@@ -130,9 +131,18 @@ import {
 } from "@mobile/terminal/runtime";
 import { getActiveNativeTerminalModule, resolveNativeTerminalSurface } from "@mobile/terminal/NativeTerminalSurface";
 
-const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+/** Inline fallback ceiling used ONLY when talking to an older host without `resumableUploads`. */
+const LEGACY_INLINE_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENT_COUNT = 8;
 const DRAFT_SAVE_DEBOUNCE_MS = 450;
+
+function formatUploadBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 const keyOfConversationItem = (item: ConversationItem) => item.key;
 const keyOfTerminalRow = (row: ScreenRow) => row.key;
@@ -1059,7 +1069,10 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const history = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
   const queue = useMessageQueue(sessionId, tabId, events, connected && features?.messageQueue === 1, epoch);
   const resendQueued = useCallback(
-    (entry: PendingQueuedSend) => app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
+    (entry: PendingQueuedSend) =>
+      entry.uploadedRefs?.length
+        ? app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, features?.autoPr === 1, entry.uploadedRefs)
+        : app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
     [app.api, features?.autoPr, tabId],
   );
   const { pendingSends, recordQueued } = usePendingSends({
@@ -1576,7 +1589,14 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const tabBarInset = useTabBarInset();
   const composerBottomInset = Math.max(insets.bottom, tabBarInset);
   const isViewer = deviceScope === "viewer";
-  const offersAutoPr = useHostFeatures(app.api, hostId)?.autoPr === 1;
+  const hostFeatures = useHostFeatures(app.api, hostId);
+  const offersAutoPr = hostFeatures?.autoPr === 1;
+  const hasResumableUploads =
+    hostFeatures?.resumableUploads === 1 &&
+    typeof app.api?.attachmentUploadInit === "function" &&
+    typeof app.api?.attachmentUploadChunk === "function" &&
+    typeof app.api?.attachmentUploadFinish === "function" &&
+    typeof app.api?.attachmentUploadCancel === "function";
   const autoPr = useAutoPr(app.api, sessionId, connected && offersAutoPr, String(!!status));
   const [autoPrOpen, setAutoPrOpen] = useState(false);
   const [draft, setDraft] = useConversationState(`${stateKey}:draft`, "");
@@ -1598,6 +1618,12 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   // `stop`: the computer wants the agent stopped first. Its turn has ended, so the status line offers no Stop.
   const [sendFailure, setSendFailure] = useState<{ message: string; resend?: boolean; stop?: boolean } | null>(null);
   const [attachments, setAttachments] = useConversationState<MobileAttachment[]>(`${stateKey}:attachments`, []);
+  const uploader = useResumableUploader({
+    api: hasResumableUploads ? app.api : null,
+    sessionId,
+    connected,
+    enabled: hasResumableUploads,
+  });
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const draftEdited = useRef(false);
   const cacheKey = `terminalx:draft:${hostId}:${sessionId}:${tabId}`;
@@ -1779,7 +1805,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const send = async (released = false) => {
     if (!available) return;
     const text = draft.trim();
-    if (!text && !attachments.length) return;
+    const hasAnyAttachments = attachments.length > 0 || uploader.items.length > 0;
+    if (!text && !hasAnyAttachments) return;
     // What was heard is in the draft already: a result still on its way would come after the send.
     if (dictation.listening) dictation.cancel();
     if (twoWayVoice.active) twoWayVoice.markProcessing();
@@ -1806,7 +1833,11 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       // The reply can be lost after the Mac has the message. Sending the same
       // draft again goes under the same id, and a Mac that has it answers as
       // it did the first time instead of taking it twice (#675).
-      const sendId = draftIdFor(draftId, draftContent(sendToAgent ? "agent" : "note", text, attachments.map(({ id }) => id)));
+      const attachmentKeys = [
+        ...attachments.map(({ id }) => id),
+        ...uploader.items.map(({ uploadId }) => uploadId),
+      ];
+      const sendId = draftIdFor(draftId, draftContent(sendToAgent ? "agent" : "note", text, attachmentKeys));
       if (sendId !== draftId) {
         setDraftId(sendId);
         // Saved before the message can reach the Mac, for a retry after the app is closed.
@@ -1817,13 +1848,29 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       // a failed promotion left a note behind for every retry (#541).
       // A failed send leaves the draft and its attachments where they are.
       if (sendToAgent) {
+        let uploadedRefs: { uploadId: string; name?: string; mediaType?: string }[] = [];
+        if (uploader.items.length > 0) {
+          const uploaded = await uploader.waitForAll();
+          if (!uploaded.ok) return showError(uploaded.message);
+          uploadedRefs = uploaded.refs;
+        }
         const inputs = attachments.map(({ mediaType, data, name }) => ({ mediaType, data, name }));
-        const sent = await app.api.sendSession(tabId, text, inputs, sendId.id, ...(offersAutoPr ? [true] : []));
+        const sent = uploadedRefs.length
+          ? await app.api.sendSession(tabId, text, inputs, sendId.id, offersAutoPr, uploadedRefs)
+          : await app.api.sendSession(tabId, text, inputs, sendId.id, ...(offersAutoPr ? [true] : []));
         if (!sent.sent) return showError(sent.message);
         if (sent.queued) {
-          await onQueuedSend({ id: sendId.id, text, inputs, createdAt: Date.now() });
+          await onQueuedSend({
+            id: sendId.id,
+            text,
+            inputs,
+            ...(uploadedRefs.length ? { uploadedRefs } : {}),
+            createdAt: Date.now(),
+          });
         }
       } else {
+        // Files still held from the agent's message are not a note's: said, and never dropped with it.
+        if (hasAnyAttachments) return showError("A worktree note takes no files. Remove them, or switch back to the agent.");
         const posted = await app.api.postNote(sessionId, text, sendId.id);
         if (!posted.sent) return showError(posted.message);
         onNotePosted(posted.note);
@@ -1832,6 +1879,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       setDraft("");
       setDraftId(null);
       setAttachments([]);
+      uploader.clearAll();
       setAttachmentError(null);
       await Promise.all([AsyncStorage.removeItem(cacheKey), AsyncStorage.removeItem(draftIdKey)]);
     } catch (error) {
@@ -1865,8 +1913,43 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     else if (connected) void takeHeldSend(stateKey)?.();
   }, [connected, held, stateKey]);
 
-  /** Adds picked files within the limits: at most eight, 5 MB together. */
+  /** Adds picked files: streams via resumable chunked uploader (no 5 MB limit) when supported. */
   const addPicked = async (assets: { uri: string; name: string; mimeType?: string | null; size?: number | null; base64?: string | null; id: string }[]) => {
+    const existingCount = attachments.length + uploader.items.length;
+    if (hasResumableUploads) {
+      const toEnqueue: { id: string; uri: string; name: string; mediaType: string; size: number; base64?: string | null }[] = [];
+      for (const asset of assets) {
+        if (existingCount + toEnqueue.length >= MAX_ATTACHMENT_COUNT) {
+          setAttachmentError(`You can attach up to ${MAX_ATTACHMENT_COUNT} files.`);
+          break;
+        }
+        const mediaType = asset.mimeType?.toLowerCase() || "application/octet-stream";
+        let size = asset.size ?? 0;
+        if (!size && asset.base64) {
+          size = base64Size(asset.base64);
+        }
+        if (!size && asset.uri) {
+          try {
+            const info = new ExpoFile(asset.uri);
+            if (typeof info.size === "number" && info.size > 0) size = info.size;
+          } catch {
+            // Resolved lazily by openUploadChunkReader when reading the file.
+          }
+        }
+        toEnqueue.push({
+          id: asset.id,
+          uri: asset.uri,
+          name: asset.name,
+          mediaType,
+          size,
+          base64: asset.base64 ?? null,
+        });
+      }
+      if (toEnqueue.length) uploader.enqueue(toEnqueue);
+      return;
+    }
+
+    // Legacy inline fallback for older desktop hosts without `resumableUploads: 1`.
     const picked: MobileAttachment[] = [];
     let totalBytes = attachments.reduce((total, attachment) => total + attachment.size, 0);
     for (const asset of assets) {
@@ -1876,14 +1959,14 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       }
       const mediaType = asset.mimeType?.toLowerCase() || "application/octet-stream";
       const size = asset.size ?? 0;
-      if (size && totalBytes + size > MAX_ATTACHMENT_BYTES) {
-        setAttachmentError("Attachments may total up to 5 MB.");
+      if (size && totalBytes + size > LEGACY_INLINE_ATTACHMENT_BYTES) {
+        setAttachmentError("Update TerminalX on your computer to upload files larger than 5 MB.");
         continue;
       }
       const data = asset.base64 ?? await new ExpoFile(asset.uri).base64();
       const actualSize = base64Size(data) || size;
-      if (totalBytes + actualSize > MAX_ATTACHMENT_BYTES) {
-        setAttachmentError("Attachments may total up to 5 MB.");
+      if (totalBytes + actualSize > LEGACY_INLINE_ATTACHMENT_BYTES) {
+        setAttachmentError("Update TerminalX on your computer to upload files larger than 5 MB.");
         continue;
       }
       const resolved = resolveImageAttachmentMeta(data, mediaType, asset.name);
@@ -1900,7 +1983,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         type: "*/*",
         multiple: true,
         copyToCacheDirectory: true,
-        base64: true,
+        base64: !hasResumableUploads,
       });
       if (result.canceled) return;
       await addPicked(result.assets.map((asset, index) => ({ ...asset, id: `${asset.uri}:${asset.lastModified}:${index}` })));
@@ -1909,30 +1992,36 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     }
   };
 
-  /** Photos from the library, through the system's picker: it asks for no access to the whole library. */
+  /** Photos and videos from the library, through the system's picker. */
   const pickPhotos = async () => {
     setAttachmentError(null);
     try {
+      const remaining = Math.max(1, MAX_ATTACHMENT_COUNT - attachments.length - uploader.items.length);
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
+        mediaTypes: hasResumableUploads ? ["images", "videos"] : ["images"],
         allowsMultipleSelection: true,
-        selectionLimit: Math.max(1, MAX_ATTACHMENT_COUNT - attachments.length),
-        // Sent as JPEG, compressed, so a few photos fit in a message.
-        quality: 0.7,
-        base64: true,
+        selectionLimit: remaining,
+        quality: hasResumableUploads ? 0.9 : 0.7,
+        base64: !hasResumableUploads,
       });
       if (result.canceled) return;
-      await addPicked(result.assets.map((asset, index) => ({
-        id: `${asset.assetId ?? asset.uri}:${index}`,
-        uri: asset.uri,
-        name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Photo ${index + 1}.jpg`,
-        // With `base64` the picker hands back JPEG data, whatever the original was.
-        mimeType: asset.base64 ? "image/jpeg" : asset.mimeType,
-        size: null,
-        base64: asset.base64,
-      })));
+      await addPicked(result.assets.map((asset, index) => {
+        const isVideo = asset.type === "video" || asset.mimeType?.toLowerCase().startsWith("video/");
+        const defaultName = isVideo ? `Video ${index + 1}.mp4` : `Photo ${index + 1}.jpg`;
+        const fileName = asset.fileName
+          ? (hasResumableUploads || isVideo ? asset.fileName : asset.fileName.replace(/\.(heic|heif|png)$/i, ".jpg"))
+          : defaultName;
+        return {
+          id: `${asset.assetId ?? asset.uri}:${index}`,
+          uri: asset.uri,
+          name: fileName,
+          mimeType: isVideo ? (asset.mimeType || "video/mp4") : (asset.base64 ? "image/jpeg" : (asset.mimeType || "image/jpeg")),
+          size: asset.fileSize ?? null,
+          base64: hasResumableUploads ? null : asset.base64,
+        };
+      }));
     } catch {
-      setAttachmentError("This photo could not be attached. Please try another one.");
+      setAttachmentError("This photo or video could not be attached. Please try another one.");
     }
   };
 
@@ -2085,7 +2174,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       "Choose file",
       ...(pasteFromMenu() ? ["Paste image"] : []),
       ...(hasComposerExtras ? ["Prompt snippets"] : []),
-      ...(attachments.length ? [] : ["Worktree note"]),
+      ...(attachments.length || uploader.items.length ? [] : ["Worktree note"]),
     ];
     showChoices("Add attachment", choices, (choice) => {
       if (choice === "Photo library") void pickPhotos();
@@ -2099,7 +2188,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
 
   // Not connected, a message can still be sent: it is held, and goes once the phone connects.
   // An unavailable/deleted conversation or Viewer device cannot accept or queue new messages.
-  const sendDisabled = !available || isViewer || (!draft.trim() && !attachments.length) || sending || held;
+  const sendDisabled = !available || isViewer || (!draft.trim() && !attachments.length && !uploader.items.length) || sending || held;
   // The model, effort and mode stay in place while not connected, dimmed (#983).
   const dimmed = connected ? undefined : styles.dimmed;
   const autoPrView = sendToAgent && offersAutoPr ? autoPr.view : null;
@@ -2156,6 +2245,104 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         />
       ) : null}
       {attachments.length ? <View style={styles.attachments}>{attachments.map((attachment) => <View key={attachment.id} style={styles.attachment}>{attachment.mediaType.startsWith("image/") ? <Image source={{ uri: attachment.uri }} accessibilityLabel={attachment.name} style={styles.attachmentImage} /> : <View accessibilityLabel={attachment.name} style={[styles.attachmentImage, styles.fileAttachment, { backgroundColor: palette.raised }]}><FileText size={22} color={palette.muted} /><Text numberOfLines={1} style={[styles.fileAttachmentName, { color: palette.muted }]}>{attachment.name}</Text></View>}<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${attachment.name}`} hitSlop={11} onPress={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))} style={styles.removeAttachment}><X size={13} color="#fff" /></Pressable></View>)}</View> : null}
+      {uploader.items.length ? (
+        <View style={styles.uploadList} testID="resumable-upload-tray">
+          {uploader.items.map((item: ResumableUploadItem) => {
+            const pct = item.totalBytes > 0 ? Math.min(100, Math.round((item.uploadedBytes / item.totalBytes) * 100)) : 0;
+            const isVideo = item.mediaType.startsWith("video/");
+            const isImage = item.mediaType.startsWith("image/");
+            const statusText =
+              item.status === "completed"
+                ? `Uploaded · ${formatUploadBytes(item.totalBytes)}`
+                : item.status === "waiting_reconnect"
+                  ? `Waiting for connection… ${pct}% (${formatUploadBytes(item.uploadedBytes)} / ${formatUploadBytes(item.totalBytes)})`
+                  : item.status === "paused"
+                    ? `Paused · ${pct}% (${formatUploadBytes(item.uploadedBytes)} / ${formatUploadBytes(item.totalBytes)})`
+                    : item.status === "finalizing"
+                      ? "Finalizing…"
+                      : item.status === "failed"
+                        ? (item.error || "Upload failed")
+                        : `Uploading ${pct}% · ${formatUploadBytes(item.uploadedBytes)} / ${formatUploadBytes(item.totalBytes)}`;
+            return (
+              <View
+                key={item.id}
+                testID={`upload-item-${item.id}`}
+                style={[styles.uploadRow, { backgroundColor: palette.card, borderColor: item.status === "failed" ? palette.danger : palette.border }]}
+              >
+                <View style={[styles.uploadIconBox, { backgroundColor: palette.raised }]}>
+                  {isImage ? (
+                    <Image source={{ uri: item.uri }} style={styles.uploadThumb} />
+                  ) : isVideo ? (
+                    <Film size={16} color={palette.accent} />
+                  ) : (
+                    <FileText size={16} color={palette.muted} />
+                  )}
+                </View>
+                <View style={styles.flex}>
+                  <Text numberOfLines={1} style={[styles.uploadName, { color: palette.ink }]}>{item.name}</Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.uploadMeta,
+                      { color: item.status === "failed" ? palette.danger : item.status === "completed" ? palette.success : palette.muted },
+                    ]}
+                  >
+                    {statusText}
+                  </Text>
+                  {item.status !== "completed" && item.status !== "failed" ? (
+                    <View style={[styles.uploadTrack, { backgroundColor: palette.raised }]}>
+                      <View
+                        style={[
+                          styles.uploadFill,
+                          {
+                            width: `${pct}%`,
+                            backgroundColor: item.status === "waiting_reconnect" || item.status === "paused" ? palette.warning : palette.accent,
+                          },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+                {item.status === "uploading" || item.status === "queued" ? (
+                  <Pressable
+                    testID={`upload-pause-${item.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Pause upload ${item.name}`}
+                    hitSlop={8}
+                    onPress={() => uploader.pause(item.id)}
+                    style={[styles.uploadActionBtn, { backgroundColor: palette.raised }]}
+                  >
+                    <Pause size={13} color={palette.ink} />
+                  </Pressable>
+                ) : item.status === "paused" || item.status === "failed" ? (
+                  <Pressable
+                    testID={`upload-resume-${item.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Resume upload ${item.name}`}
+                    hitSlop={8}
+                    onPress={() => uploader.resume(item.id)}
+                    style={[styles.uploadActionBtn, { backgroundColor: palette.raised }]}
+                  >
+                    <Play size={13} color={palette.accent} />
+                  </Pressable>
+                ) : item.status === "completed" ? (
+                  <Check size={15} color={palette.success} />
+                ) : null}
+                <Pressable
+                  testID={`upload-cancel-${item.id}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${item.name}`}
+                  hitSlop={8}
+                  onPress={() => uploader.cancel(item.id)}
+                  style={[styles.uploadActionBtn, { backgroundColor: palette.raised }]}
+                >
+                  <X size={13} color={palette.muted} />
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
       {attachmentError ? (
         <View style={[styles.feedbackCard, { backgroundColor: palette.card, borderColor: palette.danger }]}>
           <Text style={[styles.attachmentError, styles.flex, { color: palette.danger }]}>{attachmentError}</Text>
@@ -2802,6 +2989,36 @@ const styles = StyleSheet.create({
   fileAttachmentName: { width: 48, fontSize: 12, textAlign: "center" },
   removeAttachment: { position: "absolute", right: -4, top: -4, width: 22, height: 22, borderRadius: 11, backgroundColor: "#252525dd", alignItems: "center", justifyContent: "center" },
   attachmentError: { fontSize: 13, lineHeight: 18 },
+  uploadList: { gap: 6, marginBottom: 6 },
+  uploadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  uploadIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  uploadThumb: { width: "100%", height: "100%" },
+  uploadName: { fontSize: 13, fontWeight: "600" },
+  uploadMeta: { fontSize: 12, marginTop: 1, fontVariant: ["tabular-nums"] },
+  uploadTrack: { height: 4, borderRadius: 2, marginTop: 5, overflow: "hidden" },
+  uploadFill: { height: "100%", borderRadius: 2 },
+  uploadActionBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   disabled: { opacity: 0.4 },
   composeInput: { minHeight: 22, maxHeight: 150, padding: 0, fontSize: 16, lineHeight: 21 },
   voiceToggleBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },

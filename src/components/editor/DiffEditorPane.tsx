@@ -20,6 +20,7 @@ import { cn } from "@/lib/cn";
 import { diffFileKey, useDiffOptions } from "@/lib/diffOptions";
 import { editorLinkContext, fileKind, openDiff, openFile, isMarkdown, setDiffMode, updateDiffRange, type DiffEditorEntry, type DiffMode, type FileEditorEntry } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
+import { localProjectImages } from "@/lib/projectImages";
 import { isEditable } from "@/lib/hotkeys";
 import { OpenInSplitButton } from "@/components/external/OpenInButton";
 import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
@@ -111,6 +112,8 @@ function DiffEditorContent({
   const [entire, setEntire] = useState(mode === "entire");
   const [editing, setEditing] = useState(mode === "edit");
   const [previewed, setPreviewed] = useState(mode === "preview");
+  // The preview is the page as this comparison ends, so its pictures are read from the same revision.
+  const projectImages = useMemo(() => localProjectImages(entry.root, entry.rel, range?.head ?? null), [entry.root, entry.rel, range?.head]);
   useEffect(() => { if (mode === "entire") setEntire(true); if (mode === "edit") setEditing(true); if (mode === "preview") setPreviewed(true); }, [mode]);
   const fileEntry: FileEditorEntry = { ...entry, kind, name: entry.rel.split("/").pop() ?? entry.rel, viewMode: "source" };
   // The file as this scope lists it: its +/− for the header and its identity for the Viewed mark.
@@ -309,7 +312,7 @@ function DiffEditorContent({
           : !error && <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading file diff…</p>}
       </div>)}
       {previewed && <div className={cn("absolute inset-0", mode !== "preview" && "hidden")}>
-        {media ? <MediaPane entry={fileEntry} visible={visible && mode === "preview"} /> : <div className="h-full overflow-auto scrollbar-thin px-6 py-4 select-text"><Markdown text={pair?.after ?? ""} className="prose-chat" linkContext={editorLinkContext(entry)} webLinksOnly remoteImages={false} /></div>}
+        {media ? <MediaPane entry={fileEntry} visible={visible && mode === "preview"} /> : <div className="h-full overflow-auto scrollbar-thin px-6 py-4 select-text"><Markdown text={pair?.after ?? ""} className="prose-chat" linkContext={editorLinkContext(entry)} webLinksOnly remoteImages={false} projectImages={projectImages} /></div>}
       </div>}
       {editing && <div className={cn("absolute inset-0", mode !== "edit" && "hidden")}><EditorPane entry={fileEntry} visible={visible && mode === "edit"} embedded /></div>}
     </div>

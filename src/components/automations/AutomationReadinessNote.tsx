@@ -16,6 +16,15 @@ export interface ReadinessState {
   /** Something is plainly missing: the automation cannot be switched on. */
   held: boolean;
   check: () => void;
+  /** The answer is still on its way: whoever saves now waits for `settled`. */
+  waiting: () => boolean;
+  /** Whether something is plainly missing, once the computer has answered. An unanswered check holds nothing. */
+  settled: () => Promise<boolean>;
+}
+
+/** Why it was not saved, without the code a local refusal starts with. */
+export function saveProblem(cause: unknown): string {
+  return errorMessage(cause).replace(/^internal: /, "");
 }
 
 /** Asks the computer the automation runs on again whenever what it needs changes. */
@@ -28,6 +37,9 @@ export function useAutomationReadiness(input: AutomationInput, open: boolean): R
   const latest = useRef(input);
   latest.current = input;
   const asked = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+  /** What was asked last, until the next change: null while nothing has been asked about these needs. */
+  const asking = useRef<{ answer: Promise<boolean>; done: boolean } | null>(null);
   const needs = JSON.stringify([
     input.projectPath,
     input.harness,
@@ -37,38 +49,56 @@ export function useAutomationReadiness(input: AutomationInput, open: boolean): R
     !!(input.pipeline?.autoMerge || input.pipeline?.resolveConflicts || input.pipeline?.trial),
     !!input.tickets,
   ]);
-  const check = useCallback(async () => {
+  const ask = useCallback(async (): Promise<boolean> => {
     const mine = ++asked.current;
-    if (!latest.current.projectPath || !latest.current.harness) {
+    const about = latest.current;
+    if (!about.projectPath || !about.harness) {
       setAnswer(null);
-      return;
+      return false;
     }
     setChecking(true);
     setError(null);
     try {
-      const asking = latest.current;
-      const next = await (isMachineKey(asking.projectPath) ? machineAutomationReadiness(asking) : automationsApi.readiness(asking));
-      if (mine === asked.current) setAnswer({ projectPath: asking.projectPath, report: next });
+      const next = await (isMachineKey(about.projectPath) ? machineAutomationReadiness(about) : automationsApi.readiness(about));
+      if (mine === asked.current) setAnswer({ projectPath: about.projectPath, report: next });
+      return next ? !next.ready : false;
     } catch (cause) {
       if (mine === asked.current) {
         setAnswer(null);
         setError(errorMessage(cause));
       }
+      return false;
     } finally {
       if (mine === asked.current) setChecking(false);
     }
   }, []);
+  const check = useCallback((): Promise<boolean> => {
+    window.clearTimeout(timer.current);
+    const mine = { answer: ask(), done: false };
+    asking.current = mine;
+    void mine.answer.then(() => { mine.done = true; });
+    return mine.answer;
+  }, [ask]);
   useEffect(() => {
     if (!open) return;
     setAnswer(null);
-    const timer = window.setTimeout(() => void check(), 250);
+    timer.current = window.setTimeout(() => void check(), 250);
     return () => {
       asked.current++;
+      asking.current = null;
       setChecking(false);
-      window.clearTimeout(timer);
+      window.clearTimeout(timer.current);
     };
   }, [open, needs, check]);
-  return { report, checking, error, held: report ? !report.ready : false, check: () => void check() };
+  return {
+    report,
+    checking,
+    error,
+    held: report ? !report.ready : false,
+    check: () => void check(),
+    waiting: () => open && !asking.current?.done,
+    settled: () => asking.current?.answer ?? check(),
+  };
 }
 
 function Command({ text }: { text: string }) {
@@ -101,7 +131,7 @@ export function leadsToAutopilot(state: ReadinessState): boolean {
 }
 
 /** What is missing on the computer an automation runs on, and what mends it. Nothing while all is there. */
-export function AutomationReadinessNote({ state, place, onAutopilot }: { state: ReadinessState; place: string; onAutopilot?: () => void }) {
+export function AutomationReadinessNote({ state, place, onAutopilot, onTrust }: { state: ReadinessState; place: string; onAutopilot?: () => void; /** To where the agent asks whether to trust the project. */ onTrust?: () => void }) {
   const items = (state.report?.items ?? []).filter((item) => item.standing !== "ready");
   if (state.checking && !state.report) {
     return (
@@ -140,6 +170,7 @@ export function AutomationReadinessNote({ state, place, onAutopilot }: { state: 
           <li key={item.id} className="min-w-0 leading-relaxed text-muted-foreground">
             <span className={cn(item.standing === "missing" && "text-foreground")}>{item.text}</span>
             {onAutopilot && AUTOPILOT_ITEMS.includes(item.id) && <Button type="button" variant="outline" size="xs" className="mt-1.5 flex" onClick={onAutopilot}>Autopilot settings</Button>}
+            {onTrust && item.id === "trust" && <Button type="button" variant="outline" size="xs" className="mt-1.5 flex" onClick={onTrust}>Start a session there</Button>}
             {item.commands?.map((command) => <Command key={command} text={command} />)}
           </li>
         ))}

@@ -56,3 +56,12 @@ it("says a commit's files could not be read, and reads them again on Retry", asy
   await waitFor(() => expect(calls("changes_between")).toBeGreaterThan(before));
   await waitFor(() => expect(screen.queryByText(/Couldn’t read this commit/)).toBeNull());
 });
+
+it("lets the words about commit messages wrap in a narrow panel instead of leaving their box", async () => {
+  render(<TooltipProvider><RepoPanel cwd={cwd} active view="uncommitted" onViewChange={() => {}} /></TooltipProvider>);
+  const label = (await screen.findByRole("checkbox", { name: "Write commit messages with the agent" })).closest("label")!;
+  // The checkbox keeps its size by default; here it is the words that have to give.
+  expect(label.classList.contains("shrink-0")).toBe(false);
+  expect(label.classList.contains("min-w-0")).toBe(true);
+  expect(label.className).not.toMatch(/whitespace-nowrap|truncate/);
+});

@@ -381,7 +381,7 @@ export default function SwarmScreen() {
       {/* Rename swarm Title Sheet */}
       <Modal
         visible={renameOpen}
-        transparent
+        transparent statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setRenameOpen(false)}
       >

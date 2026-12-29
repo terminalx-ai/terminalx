@@ -143,7 +143,7 @@ describe("deleting", () => {
     expect(m.showError).not.toHaveBeenCalled();
     m.remove.mockResolvedValueOnce({ worktreeKept: true });
     await askToDeleteMachineSession(ROW);
-    expect(m.showError).toHaveBeenLastCalledWith("Deleted “Add read markers”.", "The worktree stayed: other sessions still use it.", { title: "Session deleted", tone: "success" });
+    expect(m.showError).toHaveBeenLastCalledWith("Deleted “Add read markers”.", "The worktree stayed: other sessions still use it.", { title: "Session deleted", tone: "success", stays: true });
     m.remove.mockResolvedValueOnce({ keptBranch: "read-markers" });
     await askToDeleteMachineSession(ROW);
     expect(m.showError.mock.calls.at(-1)![1]).toContain("The branch read-markers was kept");

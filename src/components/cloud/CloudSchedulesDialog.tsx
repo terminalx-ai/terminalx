@@ -215,7 +215,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
     <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }}>
       <DialogContent layout="pinned" width="max-w-[44rem]" className="@container/page max-h-[min(48rem,calc(100dvh-2rem))]" data-testid="cloud-schedules-dialog">
         <DialogHeader>
-          <DialogTitle className="truncate pe-8 text-base font-semibold">Scheduled tasks for {name}</DialogTitle>
+          <DialogTitle className="pe-8 text-base font-semibold">Scheduled tasks for {name}</DialogTitle>
           <DialogDescription className="max-w-[64ch] text-xs text-muted-foreground">
             Each sends one prompt to an agent on {webhookAvailable ? `a timer, ${ticketsAvailable ? "ticket, " : ""}GitHub event or webhook` : ticketsAvailable ? "a timer, ticket or GitHub event" : "a timer or GitHub event"}, and starts billed compute by itself. Only owners and admins can change them.
           </DialogDescription>

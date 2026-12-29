@@ -39,7 +39,7 @@ export function BotQuestionSheet({ bot, item, connected, busy, error, onAnswer, 
   };
   const blocked = !connected || busy;
   const reply = typed.trim();
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <KeyboardAvoidingView style={styles.fill} behavior={keyboardAvoidingBehavior()}>
       {/* The chat it came from stays in sight behind, dimmed: a tap there closes the sheet. */}
       <Pressable testID="bot-question-backdrop" accessibilityRole="button" accessibilityLabel="Close the question" onPress={onClose} style={[styles.fill, styles.backdrop]} />

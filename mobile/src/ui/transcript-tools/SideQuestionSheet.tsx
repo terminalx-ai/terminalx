@@ -45,7 +45,7 @@ export function SideQuestionSheet({ visible, controller, onClose }: SideQuestion
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close side question" style={styles.backdrop} onPress={onClose} />
       <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
         <View

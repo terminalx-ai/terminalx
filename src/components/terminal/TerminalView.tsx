@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { clearTerminal } from "./clearTerminal";
 import { TerminalMoveButton } from "./TerminalMoveButton";
 import { TerminalMenu } from "./TerminalMenu";
 import { TERMINAL_KEYS, TerminalTools, useTerminalKey } from "./TerminalTools";
@@ -460,12 +461,7 @@ export function TerminalView({
     return () => cancelAnimationFrame(frame);
   }, [id, shown, fit, focused]);
 
-  const clear = useCallback(() => {
-    const term = peekInstance(id)?.term;
-    if (!term) return;
-    term.clear();
-    term.focus();
-  }, [id]);
+  const clear = useCallback(() => void clearTerminal(id), [id]);
   useTerminalKey(TERMINAL_KEYS.clear.chord, frame, clear, shown && shell);
   const header = redraw || !!actions || moveToDock || moveToTab;
 

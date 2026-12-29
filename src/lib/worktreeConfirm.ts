@@ -29,7 +29,7 @@ export const WORKTREE_GOES_TOO = " Its worktree and branch are also removed if n
 /** Tell the person what stayed after a session elsewhere was deleted. Nothing where all of it went. */
 export function reportSessionDeletion(title: string, outcome: SessionDeletion) {
   const stayed = [outcome.worktreeKept ? "The worktree stayed: other sessions still use it." : null, branchNotice(outcome)].filter(Boolean).join(" ");
-  if (stayed) showError(`Deleted “${title}”.`, stayed, { title: "Session deleted", tone: "success" });
+  if (stayed) showError(`Deleted “${title}”.`, stayed, { title: "Session deleted", tone: "success", stays: true });
 }
 
 /** Tell the person when a removal kept or made a branch, and why. */

@@ -61,7 +61,7 @@ export function MenuSheet({ visible, title, note, groups, onClose, testID = "men
   const insets = useSafeAreaInsets();
   if (!visible) return null;
   const shown = groups.map((group) => ({ ...group, items: group.items.filter((item): item is MenuItem => !!item) })).filter((group) => group.items.length);
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <Pressable accessibilityRole="button" accessibilityLabel="Close menu" onPress={onClose} style={styles.backdrop} />
     <View testID={testID} accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.page, borderColor: palette.border, paddingBottom: Math.max(insets.bottom, 16) }]}>
       <View style={[styles.grabber, { backgroundColor: palette.faint }]} />

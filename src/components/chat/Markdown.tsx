@@ -1,10 +1,11 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { cloneElement, isValidElement, memo, useMemo, useRef, useSyncExternalStore, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { cloneElement, isValidElement, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type AnchorHTMLAttributes, type ReactElement, type ReactNode } from "react";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown, type ExtraProps } from "streamdown";
 import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
 import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
 import { shikiThemesFor, type CodeThemeId } from "@/lib/codeThemes";
+import { cn } from "@/lib/cn";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
 import { chunkStreamIncremental, type ChunkStreamState } from "@/lib/markdownChunks";
@@ -20,6 +21,7 @@ import { StepResultRow } from "./StepResultRow";
 import { parseStepResult } from "@/lib/stepResult";
 import { openImageViewer } from "@/lib/imageViewer";
 import { openPanelImage } from "@/lib/editors";
+import { projectImagePath, type ProjectImages } from "@/lib/projectImages";
 
 function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
   const langs = base.getSupportedLanguages().filter((lang) => isCommonShikiLang(lang));
@@ -166,6 +168,44 @@ function buildHardenedRehypePlugins() {
 
 const hardenedRehypePlugins = buildHardenedRehypePlugins();
 
+/** The element a project's own picture becomes: only `ProjectImage` draws it, and it carries a path, never an address the web view could load. */
+const PROJECT_IMAGE = "project-image";
+
+/** A `<picture>` is dropped whole with its sources, so the picture inside it is taken out first. */
+function unwrapPictures() {
+  const walk = (node: HastNode) => {
+    node.children = node.children?.flatMap((child) => (child.tagName === "picture" ? child.children?.filter((inner) => inner.tagName === "img") ?? [] : [child]));
+    node.children?.forEach(walk);
+  };
+  return walk;
+}
+
+/** After the page is made safe: its pictures from the project get their path, and its links to project files are plain words, as `webLinksOnly` draws them. */
+function markProjectImages({ page }: { page: string }) {
+  const walk = (node: HastNode) => {
+    const { src, href, alt, width } = node.properties ?? {};
+    if (node.tagName === "img" && typeof src === "string") {
+      const path = projectImagePath(src, page);
+      if (path) {
+        node.tagName = PROJECT_IMAGE;
+        node.properties = { path, alt, width };
+      }
+    } else if (node.tagName === "a" && typeof href === "string" && !/^(#|\/\/|[a-z][a-z\d+.-]*:)/i.test(href)) {
+      node.tagName = "span";
+      node.properties = {};
+    }
+    node.children?.forEach(walk);
+  };
+  return walk;
+}
+
+function projectRehypePlugins(page: string) {
+  const [raw, ...rest] = hardenedRehypePlugins;
+  const harden = rest.pop();
+  // The page is an option, not a closure: Streamdown keeps its processors by each plugin's name and options.
+  return [raw, unwrapPictures, ...rest, [markProjectImages, { page }], harden] as typeof hardenedRehypePlugins;
+}
+
 /** Loopback hosts must never be fetched via Markdown `<img>` (prevents blind GET SSRF). */
 function isLoopbackImageUrl(src: string): boolean {
   try {
@@ -192,7 +232,7 @@ function remarkDropHtml() {
 const textOnlyRemarkPlugins = [...citedRemarkPlugins, remarkDropHtml];
 const routedTextOnlyRemarkPlugins = [...routedRemarkPlugins, remarkDropHtml];
 
-const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContext, remoteImages = false, webLinksOnly = false, rawHtml = true }: { remoteImages?: boolean; webLinksOnly?: boolean; rawHtml?: boolean; text: string; streaming: boolean; mode: string; codeTheme: CodeThemeId; linkContext?: ChatLinkContext }) {
+const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContext, remoteImages = false, webLinksOnly = false, rawHtml = true, projectImages }: { projectImages?: ProjectImages; remoteImages?: boolean; webLinksOnly?: boolean; rawHtml?: boolean; text: string; streaming: boolean; mode: string; codeTheme: CodeThemeId; linkContext?: ChatLinkContext }) {
   // Streamdown would complete unfinished Markdown itself; done here, it leaves Codex file citations whole (#776).
   const source = useMemo(() => (streaming ? completeStreamingMarkdown(text) : text), [text, streaming]);
   const activeCodePlugin = useMemo(() => codePluginFor(codeTheme), [codeTheme]);
@@ -221,6 +261,11 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       }
       return null;
     },
+    ...(projectImages && {
+      [PROJECT_IMAGE]: ({ path, alt, width }: Record<string, unknown> & ExtraProps) => (
+        <ProjectImage images={projectImages} path={String(path)} alt={typeof alt === "string" ? alt : undefined} width={typeof width === "number" || typeof width === "string" ? width : undefined} linkContext={linkContext} />
+      ),
+    }),
     // Untrusted code stays literal instead of turning file: URLs into actions.
     inlineCode: ({ children }: { children?: ReactNode }) => <code>{webLinksOnly ? children : <LinkedText text={String(children ?? "")} context={linkContext} />}</code>,
     pre: ({ children }: { children?: ReactNode }) => {
@@ -234,7 +279,8 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       if (webLinksOnly || !textLinks(code).some((part) => part.href)) return cloneElement(child, { "data-block": "true" });
       return <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
     },
-  }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin]);
+  }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin, projectImages]);
+  const rehypePlugins = useMemo(() => (projectImages ? projectRehypePlugins(projectImages.page) : hardenedRehypePlugins), [projectImages]);
   const activePlugins = useMemo(() => streamdownPluginsFor(codeTheme), [codeTheme]);
   const remarkPlugins = !rawHtml
     ? (linkContext ? routedTextOnlyRemarkPlugins : textOnlyRemarkPlugins)
@@ -253,7 +299,7 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
         controls={STREAMDOWN_CONTROLS}
         lineNumbers={false}
         components={components}
-        rehypePlugins={hardenedRehypePlugins}
+        rehypePlugins={rehypePlugins}
         remarkPlugins={remarkPlugins}
         linkSafety={STREAMDOWN_LINK_SAFETY}
         codeBlockMaxHeight="24rem"
@@ -274,7 +320,7 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
  * An image in a reply, inline as Markdown draws it, that opens the image viewer. Not a button: it may sit inside a
  * link (a badge), where a button is invalid; there the click is the link's, and the viewer stays out of it.
  */
-function ViewableImage({ src, alt, linkContext }: { src: string; alt?: string; linkContext?: ChatLinkContext }) {
+function ViewableImage({ src, alt, width, linkContext }: { src: string; alt?: string; width?: number | string; linkContext?: ChatLinkContext }) {
   const view = (event: { currentTarget: HTMLElement; preventDefault: () => void }) => {
     if (event.currentTarget.closest("a")) return;
     event.preventDefault();
@@ -293,14 +339,29 @@ function ViewableImage({ src, alt, linkContext }: { src: string; alt?: string; l
     <PrivacyImage
       src={src}
       alt={alt ?? ""}
+      width={width}
       role="button"
       tabIndex={0}
       aria-label={`View ${alt || "image"}`}
       onClick={view}
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") view(event); }}
-      className="inline-block max-h-96 max-w-full cursor-zoom-in rounded-lg [a_&]:cursor-pointer"
+      // A page that sets a width means it; held to a height as well, the picture would be squeezed.
+      className={cn("inline-block max-w-full cursor-zoom-in rounded-lg [a_&]:cursor-pointer", width == null && "max-h-96")}
     />
   );
+}
+
+/** A picture kept in the project, read when it is drawn. One that is missing or cannot be read is said by its description. */
+function ProjectImage({ images, path, alt, width, linkContext }: { images: ProjectImages; path: string; alt?: string; width?: number | string; linkContext?: ChatLinkContext }) {
+  const [src, setSrc] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    setSrc(undefined);
+    images.load(path).then((found) => { if (current) setSrc(found); }, () => { if (current) setSrc(null); });
+    return () => { current = false; };
+  }, [images, path]);
+  if (src) return <ViewableImage src={src} alt={alt} width={width} linkContext={linkContext} />;
+  return src === null ? <span className="text-muted-foreground">{alt || path} (picture not found)</span> : null;
 }
 
 export const Markdown = memo(function Markdown({
@@ -311,6 +372,7 @@ export const Markdown = memo(function Markdown({
   remoteImages,
   webLinksOnly,
   rawHtml,
+  projectImages,
 }: {
   text: string;
   streaming?: boolean;
@@ -327,6 +389,8 @@ export const Markdown = memo(function Markdown({
    * past `remoteImages`.
    */
   rawHtml?: boolean;
+  /** For a page of a project: draws the pictures kept in that project. Keep it the same object between renders. */
+  projectImages?: ProjectImages;
 }) {
   const { resolvedMode } = useTheme();
   const codeTheme = useSyncExternalStore(subscribePrefs, () => getPrefs().codeTheme, () => getPrefs().codeTheme);
@@ -357,7 +421,7 @@ export const Markdown = memo(function Markdown({
   return (
     <div className={className}>
       {chunks.map((c, i) => (
-        <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} codeTheme={codeTheme} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} />
+        <Block key={i} text={c} streaming={!!streaming && i === last} mode={resolvedMode} codeTheme={codeTheme} linkContext={linkContext} remoteImages={remoteImages} webLinksOnly={webLinksOnly} rawHtml={rawHtml} projectImages={projectImages} />
       ))}
     </div>
   );

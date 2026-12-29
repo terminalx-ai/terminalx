@@ -16,6 +16,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agent_configs::Homes;
+
 pub(crate) const SKILL_FILE_LIMIT: u64 = 256 * 1024;
 const PLUGIN_METADATA_LIMIT: u64 = 4 * 1024 * 1024;
 const SCAN_TTL: Duration = Duration::from_secs(10);
@@ -145,22 +147,23 @@ fn pretty_path(path: &Path, home: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn fixed_roots(home: &Path, project: Option<&Path>) -> Vec<RootSpec> {
+fn fixed_roots(homes: &Homes, project: Option<&Path>) -> Vec<RootSpec> {
+    let (claude, codex) = (homes.claude_dir.join("skills"), homes.codex_dir.join("skills"));
     let mut roots = vec![
         RootSpec {
-            path: home.join(".claude/skills"),
+            source_label: homes.pretty(&claude),
+            path: claude,
             source: SkillSource::Personal,
-            source_label: "~/.claude/skills".into(),
             agents: vec!["claude".into()],
         },
         RootSpec {
-            path: home.join(".codex/skills"),
+            source_label: homes.pretty(&codex),
+            path: codex,
             source: SkillSource::Personal,
-            source_label: "~/.codex/skills".into(),
             agents: vec!["codex".into()],
         },
         RootSpec {
-            path: home.join(".agents/skills"),
+            path: homes.home.join(".agents/skills"),
             source: SkillSource::Personal,
             source_label: "~/.agents/skills".into(),
             agents: vec!["claude".into(), "codex".into()],
@@ -221,12 +224,12 @@ fn managed_settings_path() -> Option<&'static Path> {
 
 fn resolve_enabled_plugins(
     managed_path: Option<&Path>,
-    home: &Path,
+    homes: &Homes,
     project: Option<&Path>,
 ) -> HashMap<String, bool> {
     let mut enabled = HashMap::new();
-    merge_enabled_plugins(&home.join(".claude/settings.json"), &mut enabled);
-    merge_enabled_plugins(&home.join(".claude/settings.local.json"), &mut enabled);
+    merge_enabled_plugins(&homes.claude_dir.join("settings.json"), &mut enabled);
+    merge_enabled_plugins(&homes.claude_dir.join("settings.local.json"), &mut enabled);
     if let Some(project) = project {
         merge_enabled_plugins(&project.join(".claude/settings.json"), &mut enabled);
         merge_enabled_plugins(&project.join(".claude/settings.local.json"), &mut enabled);
@@ -241,12 +244,12 @@ fn resolve_enabled_plugins(
 
 fn plugin_roots_with_managed(
     managed_path: Option<&Path>,
-    home: &Path,
+    homes: &Homes,
     project: Option<&Path>,
 ) -> Vec<RootSpec> {
-    let enabled = resolve_enabled_plugins(managed_path, home, project);
+    let enabled = resolve_enabled_plugins(managed_path, homes, project);
 
-    let manifest = home.join(".claude/plugins/installed_plugins.json");
+    let manifest = homes.claude_dir.join("plugins/installed_plugins.json");
     let Ok(value) = read_json_limited(&manifest) else {
         return Vec::new();
     };
@@ -278,8 +281,8 @@ fn plugin_roots_with_managed(
     roots
 }
 
-fn plugin_roots(home: &Path, project: Option<&Path>) -> Vec<RootSpec> {
-    plugin_roots_with_managed(managed_settings_path(), home, project)
+fn plugin_roots(homes: &Homes, project: Option<&Path>) -> Vec<RootSpec> {
+    plugin_roots_with_managed(managed_settings_path(), homes, project)
 }
 
 fn is_executable(metadata: &fs::Metadata) -> bool {
@@ -541,17 +544,17 @@ fn deduplicate(found: Vec<FoundSkill>) -> Vec<DiscoveredSkill> {
 }
 
 pub fn discover(project_path: Option<&str>, refresh: bool) -> Result<Vec<DiscoveredSkill>> {
-    let home = dirs::home_dir().context("no home directory")?;
+    let homes = Homes::current()?;
     let project = project_path
         .filter(|path| !path.trim().is_empty())
         .map(Path::new);
-    let mut roots = fixed_roots(&home, project);
-    roots.extend(plugin_roots(&home, project));
+    let mut roots = fixed_roots(&homes, project);
+    roots.extend(plugin_roots(&homes, project));
     let now = Instant::now();
     let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
     let mut found = Vec::new();
     for root in &roots {
-        found.extend(cached_scan(root, &home, refresh, now, &mut cache));
+        found.extend(cached_scan(root, &homes.home, refresh, now, &mut cache));
     }
     Ok(deduplicate(found))
 }
@@ -596,14 +599,14 @@ fn collect_files(dir: &Path, relative: &Path, out: &mut Vec<SkillFile>) -> Resul
     Ok(())
 }
 
-fn authorized_skill_roots(home: &Path) -> Vec<RootSpec> {
-    let mut roots = fixed_roots(home, None);
-    roots.extend(plugin_roots(home, None));
+fn authorized_skill_roots(homes: &Homes) -> Vec<RootSpec> {
+    let mut roots = fixed_roots(homes, None);
+    roots.extend(plugin_roots(homes, None));
     if let Ok((projects, _)) = crate::store::projects::list() {
         for project in projects {
             let project_path = Path::new(&project.path);
-            roots.extend(fixed_roots(home, Some(project_path)));
-            roots.extend(plugin_roots(home, Some(project_path)));
+            roots.extend(fixed_roots(homes, Some(project_path)));
+            roots.extend(plugin_roots(homes, Some(project_path)));
         }
     }
     roots
@@ -648,7 +651,7 @@ fn detail_authorized(dir: &Path, roots: &[RootSpec], cached_dirs: &[PathBuf]) ->
 }
 
 pub fn detail(dir: &Path) -> Result<SkillDetail> {
-    let home = dirs::home_dir().context("no home directory")?;
+    let homes = Homes::current()?;
     let cached_dirs: Vec<PathBuf> = {
         let guard = cache().lock().unwrap_or_else(|error| error.into_inner());
         guard
@@ -657,7 +660,7 @@ pub fn detail(dir: &Path) -> Result<SkillDetail> {
             .flat_map(|entry| entry.skills.iter().map(|skill| skill.canonical_dir.clone()))
             .collect()
     };
-    let roots = authorized_skill_roots(&home);
+    let roots = authorized_skill_roots(&homes);
     detail_authorized(dir, &roots, &cached_dirs)
 }
 
@@ -701,7 +704,7 @@ mod tests {
     fn root_table_names_the_two_agents_and_repo_scope() {
         let home = Path::new("/home/reader");
         let project = Path::new("/code/project");
-        let roots = fixed_roots(home, Some(project));
+        let roots = fixed_roots(&Homes::in_home(home), Some(project));
         assert_eq!(roots.len(), 5);
         assert_eq!(roots[0].path, home.join(".claude/skills"));
         assert_eq!(roots[0].agents, ["claude"]);
@@ -722,7 +725,7 @@ mod tests {
         skill(&canonical, "demo", "One folder, two placements.");
         fs::create_dir_all(home.join(".claude/skills")).unwrap();
         symlink(&canonical, home.join(".claude/skills/demo")).unwrap();
-        let roots = fixed_roots(home, None);
+        let roots = fixed_roots(&Homes::in_home(home), None);
         let found = roots
             .iter()
             .flat_map(|root| scan_root(root, home).unwrap_or_default())
@@ -772,7 +775,7 @@ mod tests {
         let outside_dir = temp.path().join("outside");
         skill(&outside_dir, "outside", "Arbitrary host folder with a SKILL.md.");
 
-        let roots = fixed_roots(&home, None);
+        let roots = fixed_roots(&Homes::in_home(&home), None);
         assert!(detail_authorized(&allowed_skill, &roots, &[]).is_ok());
         let err = detail_authorized(&outside_dir, &roots, &[]).unwrap_err();
         assert!(
@@ -868,8 +871,34 @@ mod tests {
         )
         .unwrap();
 
-        let roots = plugin_roots_with_managed(Some(&managed), &home, Some(&project));
+        let roots = plugin_roots_with_managed(Some(&managed), &Homes::in_home(&home), Some(&project));
         let labels: Vec<&str> = roots.iter().map(|r| r.source_label.as_str()).collect();
         assert_eq!(labels, vec!["allowed"]);
+    }
+
+    #[test]
+    fn folders_that_are_set_are_read_in_place_of_the_standard_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let (claude, codex) = (temp.path().join("claude-work"), temp.path().join("codex-work"));
+        let homes = Homes::at(home.clone(), Some(claude.clone()), Some(codex.clone()), temp.path().join("backups"));
+        skill(&home.join(".claude/skills/old-claude"), "old-claude", "In the standard folder.");
+        skill(&home.join(".codex/skills/old-codex"), "old-codex", "In the standard folder.");
+        skill(&claude.join("skills/new-claude"), "new-claude", "In the folder that is set.");
+        skill(&codex.join("skills/new-codex"), "new-codex", "In the folder that is set.");
+        let plugin = temp.path().join("plugin");
+        skill(&plugin.join("skills/from-plugin"), "from-plugin", "In a plugin installed there.");
+        fs::create_dir_all(claude.join("plugins")).unwrap();
+        fs::write(claude.join("plugins/installed_plugins.json"), serde_json::json!({ "plugins": { "tool@org": [{ "installPath": plugin }] } }).to_string()).unwrap();
+
+        let mut roots = fixed_roots(&homes, None);
+        roots.extend(plugin_roots_with_managed(None, &homes, None));
+        let rows = deduplicate(roots.iter().flat_map(|root| scan_root(root, &homes.home).unwrap_or_default()).collect());
+        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["from-plugin", "new-claude", "new-codex"]);
+        // What is listed can be opened; what is not, cannot.
+        for row in &rows {
+            assert!(detail_authorized(Path::new(&row.dir_path), &roots, &[]).is_ok(), "{}", row.name);
+        }
+        assert!(detail_authorized(&home.join(".claude/skills/old-claude"), &roots, &[]).is_err());
     }
 }

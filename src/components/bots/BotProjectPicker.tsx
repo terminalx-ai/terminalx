@@ -3,8 +3,12 @@ import { createPortal } from "react-dom";
 import { Check, FolderGit2, Plus, Search, Settings, X } from "@/icons";
 import { cn } from "@/lib/cn";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
+import { menuPlace, type MenuPlace } from "@/components/bots/menuPlace";
 import { openLocalProject } from "@/lib/projectStart";
 import type { Project } from "@/types/session";
+
+/** Search, a full list and the two rows under it. */
+const MENU_HEIGHT = 336;
 
 export function BotProjectPicker({
   open,
@@ -27,7 +31,7 @@ export function BotProjectPicker({
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const [pos, setPos] = useState<(MenuPlace & { left: number }) | null>(null);
 
   const sortedProjects = useMemo(
     () => [...projects].sort((a, b) => a.name.localeCompare(b.name)),
@@ -68,9 +72,7 @@ export function BotProjectPicker({
       const pad = 12;
       const width = Math.min(288, vw - pad * 2);
       const left = Math.max(pad, Math.min(rect.left, vw - width - pad));
-      const top = rect.bottom + 6;
-      const maxHeight = Math.max(180, vh - top - pad);
-      setPos({ top, left, maxHeight });
+      setPos({ ...menuPlace(rect, vh, MENU_HEIGHT), left });
     };
     update();
     window.addEventListener("resize", update);
@@ -105,7 +107,7 @@ export function BotProjectPicker({
             data-testid="new-bot-project-menu"
             style={
               pos
-                ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight }
+                ? pos
                 : { top: 0, left: 0, visibility: "hidden" }
             }
             className="pointer-events-auto fixed z-(--z-menu) flex w-72 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-elevated"

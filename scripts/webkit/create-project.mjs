@@ -142,7 +142,8 @@ try {
   dialog = await openDialog("palette");
   await dialog.getByRole("button", { name: "Add your own templates in Settings" }).click();
   await dialog.waitFor({ state: "detached" });
-  await page.getByRole("heading", { name: "Project templates", exact: true, level: 2 }).waitFor();
+  // The page's own title; the group of rows under it has the same name.
+  await page.getByRole("heading", { name: "Project templates", exact: true, level: 2 }).and(page.locator("#settings-section-title")).waitFor();
   const settings = page.locator('[data-setting-id="projects.templates"]');
   await settings.getByRole("list", { name: "Built-in templates" }).waitFor();
   await capture("06-settings-empty", page.locator("main"));

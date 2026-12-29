@@ -489,6 +489,12 @@ function mergeRanges(ranges: MatchRange[]): MatchRange[] {
   return merged;
 }
 
+/** Where `token` stands, letter for letter, in the row's own title or second line. */
+function exactIn(item: PaletteEntityBase, target: SearchField["target"], token: string): MatchRange[] {
+  const at = item.searchFields.find((field) => field.target === target)?.normalized.indexOf(token) ?? -1;
+  return at < 0 ? [] : [{ start: at, end: at + token.length }];
+}
+
 function matchItem<T extends PaletteEntityBase>(item: T, query: string): PaletteMatch<T> | null {
   const tokens = normalize(query).trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) return { item, score: 0, primaryRanges: [], secondaryRanges: [] };
@@ -508,6 +514,9 @@ function matchItem<T extends PaletteEntityBase>(item: T, query: string): Palette
     score += best.score;
     if (best.field.target === "primary") primaryRanges.push(...best.match.ranges);
     if (best.field.target === "secondary") secondaryRanges.push(...best.match.ranges);
+    // A field nobody sees, or the second line, matched better: the word is still marked where the row shows it.
+    if (best.field.target !== "primary") primaryRanges.push(...exactIn(item, "primary", token));
+    if (best.field.target === "keywords") secondaryRanges.push(...exactIn(item, "secondary", token));
   }
   return { item, score, primaryRanges: mergeRanges(primaryRanges), secondaryRanges: mergeRanges(secondaryRanges) };
 }

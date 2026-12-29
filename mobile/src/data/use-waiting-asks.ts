@@ -17,11 +17,12 @@ export interface WaitingAsk {
 }
 
 /** One question with a few answers to choose one from: short enough to answer in a list. */
-export function quickAnswers(ask: PendingAsk): { label: string; answers: Record<string, string> }[] {
+export interface QuickAnswer { label: string; /** What choosing it means, where the agent says so. */ description?: string; answers: Record<string, string> }
+export function quickAnswers(ask: PendingAsk): QuickAnswer[] {
   const questions = ask.kind === "questions" ? ask.questions ?? [] : [];
   const question = questions[0];
   if (!question || questions.length > 1 || question.multiSelect || question.secret || !question.options.length || question.options.length > 3) return [];
-  return question.options.map((option, index) => ({ label: option.label.replace(/\s*\(recommended\)\s*$/i, ""), answers: questionAnswers(questions, { 0: [index] }, {}) }));
+  return question.options.map((option, index) => ({ label: option.label.replace(/\s*\(recommended\)\s*$/i, ""), ...(option.description?.trim() ? { description: option.description.trim() } : {}), answers: questionAnswers(questions, { 0: [index] }, {}) }));
 }
 
 const readKey = (hostId: string, row: ChatRow) => `${hostId}:${row.session.id}:${row.tabId}:${row.status.status.id}:${row.time}`;

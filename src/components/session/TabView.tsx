@@ -578,17 +578,17 @@ export function TabView({
   // Actively running a turn: the composer's working placeholder, TurnTrackPill (Steer/Queue/Interrupt),
   // and Stop button belong only to an in-progress turn, never to a stopped/waiting/Needs-attention tab.
   const working = !readOnly && tab.status === "in_progress" && !recovery;
-  // Fork from a turn (PRO-379): supported for Claude and Codex PTY sessions locally, or cloud runtimes with fork.
+  // Fork from a turn (PRO-379): Claude and Codex, whatever their chat runs over here, or a remote runtime with fork.
   const forkSupportedAgent = tab.harness === "claude" || tab.harness === "codex";
-  const canFork = canReset && forkSupportedAgent && (local ? !tab.transport : !!turnActions?.fork);
+  const canFork = canReset && forkSupportedAgent && (local || !!turnActions?.fork);
   const chatUnavailable = useMemo(() => {
     if (readOnly) return undefined;
     if (!canFork && canReset && !backend.unavailable?.fork) {
       return {
         ...backend.unavailable,
         fork: !forkSupportedAgent
-          ? `Forking a turn isn't available for ${agentLabel} tabs.`
-          : "Forking a turn isn't supported for this tab transport.",
+          ? `${agentLabel} chats can't be forked from a turn.`
+          : "This chat can't be forked from a turn where it runs.",
       };
     }
     return backend.unavailable;
@@ -2800,7 +2800,7 @@ export function TabView({
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
-        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} sessionKey={backend.key} sessionCwd={session.cwd} tabId={tab.id} working={working} canAct={canActOnPipeline} />}
+        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} sessionKey={backend.key} sessionCwd={session.cwd} tabId={tab.id} working={working} canAct={canActOnPipeline} canSend={local && !readOnly && !fencedForHandoff && backend.caps.write && !gate?.blocked} />}
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.

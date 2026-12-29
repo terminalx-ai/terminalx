@@ -199,3 +199,32 @@ it("renders zero-layout-shift absolute overlay row actions in Changes file list"
     expect(wrapper.className).not.toContain("hidden");
   }
 });
+
+it("counts a file changed in another program as soon as the Uncommitted list shows it", async () => {
+  render(<RightPanel cwd="/repo/changed-outside" branch="fix/test" />);
+  openChanges();
+  expect((await screen.findByTestId("panel-changes-count")).textContent).toBe("2");
+  fireEvent.click(screen.getByRole("button", { name: "Changes scope" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Uncommitted changes/ }));
+  await waitFor(() => expect(screen.getAllByTitle("Modified · src/modified.ts")).toHaveLength(1));
+  // Past the panel's own first count, which would find the new file by itself.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+
+  const base = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args?: unknown) => {
+    const answer = await base(command, args);
+    const added = { path: "notes.md", status: "added", additions: 1, deletions: 0 };
+    return command === "changes_between" ? [...(answer as object[]), added] : answer;
+  });
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.getByTestId("panel-changes-count").textContent).toBe("3"), { timeout: 3000 });
+
+  // The same list read again asks for the number no more.
+  const asked = () => invoke.mock.calls.filter(([command]) => command === "review_range").length;
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const before = asked();
+  fireEvent.focus(window);
+  await waitFor(() => expect(asked()).toBe(before + 1));
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  expect(asked()).toBe(before + 1);
+});

@@ -496,7 +496,7 @@ function ChoiceSheet({ picker, onClose }: { picker: { title: string; choices: Ch
   const { palette } = useTheme();
   // The sheet’s foot clears the home indicator, and on Android the navigation bar drawn over the app.
   const insets = useSafeAreaInsets();
-  return <Modal visible={!!picker} transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible={!!picker} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={onClose} />
     <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
       <View style={[styles.grabber, { backgroundColor: palette.faint }]} />
@@ -531,7 +531,7 @@ function ContinueSheet({ tab, models, onClose, onStart }: { tab: TabControls; mo
       <Text style={{ color: option.selected ? palette.accentInk : palette.ink, fontSize: 15 }}>{option.label}</Text>
     </Pressable>)}</View>
   </View>;
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={onClose} />
     <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
       <View style={[styles.grabber, { backgroundColor: palette.faint }]} />

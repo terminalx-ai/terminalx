@@ -122,7 +122,7 @@ try {
       subPlacement.subSide === "right" && subPlacement.parentRight !== null && subPlacement.subLeft !== null && subPlacement.subLeft >= subPlacement.parentRight - 16;
     const copyItems = await copySub.locator(':scope > [role^="menuitem"]').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
     checks["Copy submenu lists what names the session"] =
-      copyItems[0] === "Link" && copyItems.at(-1) === "Session ID" && copyItems.includes("Project name");
+      !copyItems.includes("Link") && copyItems.at(-1) === "Session ID" && copyItems.includes("Project name"); // Link needs an account, and this window is signed out.
 
     // Move off Copy first, so Radix's submenu safe-triangle doesn't hold Copy open.
     await menu.getByRole("menuitem", { name: "Rename" }).hover();

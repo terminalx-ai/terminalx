@@ -1,6 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfirmDialogHost } from "./ConfirmDialog";
+import { ConfirmDialog, ConfirmDialogHost } from "./ConfirmDialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./menu";
 import { chooseInApp, confirmInApp, pendingConfirm, type ConfirmRequest } from "@/lib/confirm";
 
 const desktop = vi.hoisted(() => ({
@@ -238,6 +241,70 @@ describe("the app's confirmation dialog", () => {
       ["reply_to_quit_prompt", { id: "second", reply: "heartbeat" }],
       ["reply_to_quit_prompt", { id: "second", reply: "alternative" }],
     ]);
+  });
+});
+
+describe("Escape while a question is over a form", () => {
+  /** Escape pressed as the question is drawn, before any later effect. */
+  function PressedAtOnce() {
+    useLayoutEffect(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); }, []);
+    return null;
+  }
+
+  /** A form with the question over it. `inside` is drawn in the question. */
+  function setup(question: { busy?: boolean; inside?: ReactNode } = {}) {
+    const closeForm = vi.fn();
+    const cancel = vi.fn();
+    const view = (asking: boolean) => (
+      <>
+        <Dialog open onOpenChange={(open) => { if (!open) closeForm(); }}>
+          <DialogContent><DialogTitle>New task</DialogTitle><DialogDescription>A form</DialogDescription></DialogContent>
+        </Dialog>
+        <ConfirmDialog open={asking} title="Merge without you?" action="Merge" busy={question.busy} error={question.inside} onAction={() => {}} onCancel={cancel} />
+      </>
+    );
+    const { rerender } = render(view(false));
+    rerender(view(true));
+    return { closeForm, cancel };
+  }
+
+  // The form behind keeps its own Escape listener until effects have run after the question is drawn.
+  it("is the question's from the moment it is drawn", () => {
+    const { closeForm, cancel } = setup({ inside: <PressedAtOnce /> });
+    expect(closeForm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("is swallowed while the action is under way", () => {
+    const { closeForm, cancel } = setup({ busy: true, inside: <PressedAtOnce /> });
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(closeForm).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("closes only a menu that is open in the question, then the question", async () => {
+    const { closeForm, cancel } = setup({ inside: (
+      <DropdownMenu>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <DropdownMenuContent><DropdownMenuItem>Details</DropdownMenuItem></DropdownMenuContent>
+      </DropdownMenu>
+    ) });
+    fireEvent.keyDown(screen.getByRole("button", { name: "More" }), { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(cancel).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(closeForm).not.toHaveBeenCalled();
+  });
+
+  it("leaves a key that is part of composing text to the field", () => {
+    const seen = vi.fn();
+    const { closeForm, cancel } = setup({ inside: <input aria-label="Reason" onKeyDown={seen} /> });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Reason" }), { key: "Escape", isComposing: true });
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(closeForm).not.toHaveBeenCalled();
   });
 });
 

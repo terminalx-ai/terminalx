@@ -67,8 +67,9 @@ import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
 import { openExternalWebUrl } from "@/lib/externalUrl";
+import { isWindows } from "@/lib/platform";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
-import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
+import { noteChangesCount, useChangesCount, useChangesRead, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
 import {
   closeEditor,
@@ -129,6 +130,8 @@ export type { PanelTab };
 export const PANEL_MIN = 300;
 export const PANEL_MAX = 760;
 export const PANEL_DEFAULT = 400;
+/** From here a Windows tab row has room for the label as well as two tabs. */
+const TARGET_LABEL_MIN_WIDTH = 520;
 const PANEL_MIN_NARROW = 200;
 const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
@@ -1350,11 +1353,16 @@ export const RightPanel = memo(function RightPanel({
   const checksMark = useChecksMark(sessionId);
   const changesSource = isGit ? (gitSource ?? localGitSource(cwd)) : null;
   const changesCount = useChangesCount(changesSource?.key);
+  const changesRead = useChangesRead(changesSource?.key);
 
   const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
 
   useEffect(() => {
     setModifiedFiles([]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+
+  // Read again when the Changes view's own list changed: it may show another scope than the whole branch this counts.
+  useEffect(() => {
     if (optimistic || !changesSource || !wantsChangesSummary) return;
     let cancelled = false;
     const id = window.setTimeout(() => {
@@ -1381,7 +1389,7 @@ export const RightPanel = memo(function RightPanel({
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey, changesRead]);
 
   useEffect(() => {
     setSwarmWorkers([]);
@@ -1905,6 +1913,9 @@ export const RightPanel = memo(function RightPanel({
     openHubTabs.length +
     openSubagents.length +
     openBackgroundTasks.length;
+  // On Windows the row ends with the window's own buttons, and at its usual width the panel has room for either the
+  // label or a second tab. The tabs come first; the label is back on a wider panel.
+  const targetFits = !isWindows || openTabCount === 0 || maximized || clampedPanelWidth >= TARGET_LABEL_MIN_WIDTH;
 
   return (
     <aside
@@ -2489,8 +2500,8 @@ export const RightPanel = memo(function RightPanel({
         {/* Corner pair: [Maximize/Restore][Hide panel]. The toggle is always last and lines up with the
             middle header's Show panel button (size-7, gap-0.5, pr-2). */}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {targetLabel && (
-            <span className="max-w-24 truncate px-1 font-mono text-xs text-faint" title={targetLabel}>
+          {targetLabel && targetFits && (
+            <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}

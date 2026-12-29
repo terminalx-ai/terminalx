@@ -12,7 +12,7 @@ import { archiveSession } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { PairedMachine } from "@/types/machines";
 import type { SessionEntry } from "@/types/session";
-import { AskAnswers, askChoices, askSubject, askTitle, useOpenAsk } from "./askInPlace";
+import { AskAnswers, askChoices, askSubject, askTitle, useOpenAsk, useOpenWait } from "./askInPlace";
 import { branchFact, placeFact, sessionLine, stateFact, waitFact, type OverviewSession } from "./sessionFacts";
 import { TicketPlaceIcon } from "./TicketCard";
 import { ticketEnd, ticketOver, ticketRepository, ticketTitle, type TicketView } from "./overviewTickets";
@@ -56,8 +56,9 @@ function Lead({ entry }: { entry: OverviewEntry }) {
 const nameOf = ({ session, ticket }: OverviewEntry) => session?.title ?? ticketTitle(ticket!.ticket);
 
 function NeedsTitle({ entry, context }: { entry: OverviewEntry; context: EntryContext }) {
-  const ask = useOpenAsk(answerable(entry));
+  const { ask, terminal } = useOpenWait(answerable(entry));
   const said = ask ? askTitle(ask.ask)
+    : terminal ? terminal
     : entry.session ? sessionLine(entry.session, context.summaryOf(entry.id))
     : entry.ticket.ticket.note ?? entry.ticket.headline.label;
   // The question whole, as far as three lines go: it is what the person came to read.

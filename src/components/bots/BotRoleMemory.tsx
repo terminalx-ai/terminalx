@@ -11,6 +11,7 @@ import { organizationName } from "@/lib/organizationName";
 import { errorMessage, fs } from "@/lib/api";
 import { updateBot } from "@/lib/bots";
 import { botMemoryApi, byLabel, changeHeadline, changeSource, keepRoleDraft, placeLabel, placeName, placeNote, roleDraft, useBotRoleMemory } from "@/lib/botMemory";
+import { isMemoryNote } from "@/components/bots/memoryNotes";
 import { cn } from "@/lib/cn";
 import { restartRequired } from "@/lib/machines";
 import { recentTime } from "@/lib/time";
@@ -560,17 +561,11 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
 
 const DATED = /^- (\d{4}-\d{2}-\d{2}) (.*)$/;
 
-/** A line that is a note, dated or not: anything but a heading or a blank line (as `memory::is_note` has it). */
-function isNote(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed !== "" && !trimmed.startsWith("#");
-}
-
 function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const write = useWrite();
-  const notes = useMemo(() => place.lines.map((line, index) => ({ line, index, dated: DATED.exec(line), note: isNote(line) })), [place.lines]);
+  const notes = useMemo(() => place.lines.map((line, index) => ({ line, index, dated: DATED.exec(line), note: isMemoryNote(line) })), [place.lines]);
   // Tried again after a restart shown busy, and an add with the text in the box then.
   const act = (action: () => Promise<unknown>, after?: () => void, again?: () => void) => {
     setBusy(true);

@@ -1,5 +1,11 @@
 # TerminalX changelog
 
+## 0.2.86
+
+- Session header layout & toggle bar: aligned session header chips (pipeline, issue, automation, cloud location, quick-chat place, issue work, cloud chat switcher, and worktree base warning) on a single 24px baseline, fixed pipeline pinwheel vertical misalignment and clipping, and kept the CloudLocation hover highlight scoped to the interactive trigger button (#2189).
+- Mobile automation history: ordered mobile automation run history newest first by removing the redundant reverse in the phone RPC handler and sorting loaded runs descending on mobile (#2188).
+- Mobile release: bumped mobile to `0.1.20` (build `24`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.85
 
 - Mobile media, artifacts & chat UX: added inline video, image, and document thumbnails and published artifact cards in mobile chat and cloud workspaces, unified user and agent media and artifacts in the mobile Artifacts tab with Go-to-message jump and highlight, added chunked Rust artifact, document, and Windows-path streaming with hardened path-scope checks, added desktop video support in `LocalArtifactViewer` and `LocalArtifactsTab`, kept long user prompts in a single unified bubble on mobile, and fixed a native iOS `Uint8Array` JSI crash (#2187).

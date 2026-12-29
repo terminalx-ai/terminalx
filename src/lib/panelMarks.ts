@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { ChangedFile } from "@/types/session";
 import type { PrCheck } from "./api";
 import { checkBucket } from "./checks";
 
@@ -47,6 +48,26 @@ export function useChangesCount(sourceKey: string | undefined): number | null {
   return useSyncExternalStore(subscribe, () => (sourceKey ? changes.get(sourceKey) ?? null : null), () => null);
 }
 
+const reads = new Map<string, { list: string; changed: number }>();
+
+/**
+ * Noted by the Git source's key, each time the Changes view has read its list, whichever scope it shows. The view reads
+ * every few seconds, so a file changed in another program is in the list before anything else hears of it; the number
+ * on the tab, which counts the whole branch, is read again only when the list is not what it was.
+ */
+export function noteChangesRead(sourceKey: string, files: readonly Pick<ChangedFile, "path" | "status" | "additions" | "deletions">[]) {
+  const list = JSON.stringify(files.map((file) => [file.path, file.status, file.additions, file.deletions]));
+  const last = reads.get(sourceKey);
+  if (last?.list === list) return;
+  reads.set(sourceKey, { list, changed: last ? last.changed + 1 : 0 });
+  if (last) emit();
+}
+
+/** Goes up each time the Changes view read a list that differs from the one before. */
+export function useChangesRead(sourceKey: string | undefined): number {
+  return useSyncExternalStore(subscribe, () => (sourceKey ? reads.get(sourceKey)?.changed ?? 0 : 0), () => 0);
+}
+
 /**
  * Whether the Checks tab's PR draft is on screen for `cwd` with its own Push
  * and create button. Only then is the branch's Push step left out below it:
@@ -68,5 +89,6 @@ export function useDraftPushes(cwd: string): boolean {
 export function resetPanelMarks() {
   checks.clear();
   changes.clear();
+  reads.clear();
   draftPushes.clear();
 }

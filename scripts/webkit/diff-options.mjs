@@ -116,7 +116,8 @@ try {
   const pixel = (canvas) => [...canvas.getContext('2d').getImageData(10, 10, 1, 1).data];
   assert.deepEqual(await before.locator("canvas").evaluate(pixel), [255, 0, 0, 255]);
   assert.deepEqual(await after.locator("canvas").evaluate(pixel), [0, 0, 255, 255]);
-  await before.getByRole("button", { name: "Actual size" }).click();
+  // On a PDF this button reads "100%"; what it does is its title.
+  await before.getByTitle("Actual size", { exact: true }).click();
   await before.getByRole("button", { name: "Zoom in", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('canvas').style.width === '300px');
   await after.getByRole("button", { name: "Next page" }).click();

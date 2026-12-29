@@ -44,7 +44,7 @@ export function WorkClaimCollisionDialog({
   return (
     <Modal
       visible={visible}
-      transparent
+      transparent statusBarTranslucent
       animationType="fade"
       onRequestClose={busy ? undefined : onCancel}
     >

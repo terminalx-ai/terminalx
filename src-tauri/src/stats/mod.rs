@@ -509,6 +509,7 @@ fn discover_sources_at(
     discover_sources_with_homes(home, store_root, predecessor_root, None, None)
 }
 
+/// The set homes are read beside the standard ones, not instead of them, so older usage stays when somebody changes folder.
 fn discover_sources_with_homes(
     home: &Path,
     store_root: &Path,

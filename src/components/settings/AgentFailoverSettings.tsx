@@ -153,10 +153,11 @@ export function AgentFailoverSettings() {
     void save({ ...config, enabled, chain });
   };
 
+  // The same agent can be listed again only with another model, so its row with the default model has to change first.
+  const alreadyListed = config?.chain.some((t) => t.harness === addHarnessId && !t.model?.trim()) ?? false;
   const addTarget = () => {
     if (!config || !addHarnessId) return;
-    const alreadyDefault = config.chain.some((t) => t.harness === addHarnessId && !(t.model?.trim()));
-    if (alreadyDefault) return;
+    if (alreadyListed) return;
     void save({ ...config, chain: [...config.chain, { harness: addHarnessId, model: "" }] });
   };
 
@@ -348,7 +349,7 @@ export function AgentFailoverSettings() {
             )}
 
             {addableHarnesses.length > 0 && (
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2">
                 <select
                   aria-label="Fallback agent to add"
                   value={addHarnessId}
@@ -362,9 +363,14 @@ export function AgentFailoverSettings() {
                     </option>
                   ))}
                 </select>
-                <Button size="xs" variant="outline" disabled={busy || !addHarnessId} onClick={addTarget}>
+                <Button size="xs" variant="outline" disabled={busy || !addHarnessId || alreadyListed} aria-describedby={alreadyListed ? "agent-failover-listed" : undefined} onClick={addTarget}>
                   <Plus /> Add agent
                 </Button>
+                {alreadyListed && (
+                  <p id="agent-failover-listed" className="text-xs text-muted-foreground">
+                    {harnessById.get(addHarnessId)?.name ?? agentName(addHarnessId)} is already in the list. To add it again, first choose a model for it there.
+                  </p>
+                )}
               </div>
             )}
           </div>

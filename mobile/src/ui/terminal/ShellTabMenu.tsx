@@ -51,7 +51,7 @@ export function ShellTabMenu({
   const nonZeroExit = !tab.running && typeof tab.exitCode === "number" && tab.exitCode !== 0;
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityLabel="Close shell terminal menu" style={styles.backdrop} onPress={onClose} />
       <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()}>
         <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>

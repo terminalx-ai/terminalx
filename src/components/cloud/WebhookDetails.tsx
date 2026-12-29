@@ -109,7 +109,7 @@ export function WebhookDetails({ trigger, orgId, scheduleId, disabled, onRotated
       setRotated(true);
       setSecret(response.webhookSecret ?? null);
       setConfirming(false);
-      showError("Set the new secret in the tools that call this automation", undefined, { title: "Webhook secret rotated", tone: "success" });
+      showError("Set the new secret in the tools that call this automation", undefined, { title: "Webhook secret rotated", tone: "success", stays: true });
     } catch {
       if (current()) setError("Could not rotate the webhook secret. Check the connection and try again.");
     } finally {

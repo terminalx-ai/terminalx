@@ -1568,6 +1568,22 @@ describe("a read that fails (3.5)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each(["Linear", "Jira"])("takes down the GitHub list's error once %s, not connected yet, is chosen", async (tracker) => {
+    setPrefs({ issueProvider: "github" });
+    const backend = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "issues_list") throw new Error("This project has no GitHub remote");
+      if (command === "linear_status" || command === "jira_status") return { connected: false };
+      return backend(command, args);
+    });
+    render(<IssuesView onCreated={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("no GitHub remote");
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Raccoon" }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: `Connect ${tracker}…` }));
+    await waitFor(() => expect(screen.queryByText(/no GitHub remote/)).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("says an issue could not be read in its own pane, and reads it again on Retry", async () => {
     setPrefs({ issueProvider: "github" });
     let fail = true;

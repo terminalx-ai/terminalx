@@ -861,12 +861,32 @@ describe("the new-session box as designed (PRO-396)", () => {
   });
 
   it("turns the worktree off and on from the + popover menu", async () => {
+    const { startSessionIn } = await import("@/lib/sessions");
+    vi.mocked(startSessionIn).mockClear();
     withStartFrom();
     const view = render(<NewSessionView />);
     await openPlus();
     fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
     view.rerender(<NewSessionView />);
     expect(screen.queryByTestId("base-branch-chip")).toBeNull();
+    // Switched where it was pressed: opening the project afresh would leave Home for a form where it is still on.
+    expect(startSessionIn).not.toHaveBeenCalled();
+    await openPlus();
+    const copy = screen.getByRole("switch", { name: "Start on a new branch in a worktree" });
+    expect(copy.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(copy);
+    expect(copy.getAttribute("aria-checked")).toBe("true");
+    expect(startSessionIn).not.toHaveBeenCalled();
+  });
+
+  it("takes back a base branch the form was opened with when the worktree is turned off", async () => {
+    const { startSessionIn } = await import("@/lib/sessions");
+    withStartFrom();
+    store.newSessionPreset = { projectPath: project.path, cwd: null, fromBranch: "release/0.9" } as typeof store.newSessionPreset;
+    render(<NewSessionView />);
+    await openPlus();
+    fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
+    expect(startSessionIn).toHaveBeenCalledWith(project.path, null, undefined);
   });
 
   it("starts a file mention from the + popover menu and writes the picked path", async () => {

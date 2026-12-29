@@ -373,6 +373,37 @@ it("keeps the legacy owner preference when presence is held", () => {
   expect(getPrefs().dashboard.owners).toEqual([]);
 });
 
+it.each(["list", "board", "table"] as const)("leaves the arrows and Enter to the sidebar while it has the focus, over the %s", (view) => {
+  setPrefs({ dashboard: { ...DEFAULT_DASHBOARD_PREFERENCES, view } });
+  state.sessions = [session("Alpha"), session("Beta")];
+  render(<><AppDestinations onOpenHome={vi.fn()} onNewSession={vi.fn()} onSearch={vi.fn()} onOpenIssues={vi.fn()} onOpenAgents={vi.fn()} onOpenAutomations={vi.fn()} /><AgentDashboard /></>);
+  const overview = screen.getByRole("button", { name: /^Overview/ });
+  const pages = [...overview.closest("[role=toolbar]")!.querySelectorAll("button")];
+  overview.focus();
+  fireEvent.keyDown(overview, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(pages[pages.indexOf(overview as HTMLButtonElement) + 1]);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(overview);
+
+  // With the focus nowhere, the page has the arrows as before.
+  overview.blur();
+  fireEvent.keyDown(window, { key: "ArrowDown" });
+  if (view !== "board") expect(screen.getByTestId("overview").contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(window, { key: "ArrowDown" });
+
+  // A row of the sidebar's own list opens itself on Enter, not the session the page has marked.
+  const row = document.createElement("div");
+  row.tabIndex = 0;
+  document.body.append(row);
+  try {
+    row.focus();
+    fireEvent.keyDown(row, { key: "Enter" });
+    expect(state.select).not.toHaveBeenCalled();
+  } finally {
+    row.remove();
+  }
+});
+
 it("yields its keys to an open dialog", () => {
   state.sessions = [session("Alpha"), session("Beta")];
   render(<AgentDashboard />);

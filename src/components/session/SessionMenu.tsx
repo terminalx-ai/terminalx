@@ -248,10 +248,13 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
           ))}
           {!cloud && (
             <>
-              <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyLink}>
-                <Link /> Copy link
-                {shortcut("session.copyLink")}
-              </DropdownMenuItem>
+              {/* A link is shared from an account. Signed out, Share… is the one that offers the sign-in. */}
+              {accountStatus.state === "signed-in" && (
+                <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyLink}>
+                  <Link /> Copy link
+                  {shortcut("session.copyLink")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={() => openSessionShare(session.id)}>
                 <UserPlus /> Share…
               </DropdownMenuItem>

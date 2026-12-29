@@ -1,4 +1,16 @@
 import { z } from "zod";
+import {
+  GROK_BUILD_CAPABILITY,
+  GROK_BUILD_DISCLOSURE_VERSION,
+  type GrokBuildAgent,
+  type GrokBuildArtifact,
+  type GrokBuildArtifactDownload,
+  type GrokBuildEnvironment,
+  type GrokBuildLaunchRequest,
+  type GrokBuildModel,
+  type GrokBuildProviderSummary,
+  type GrokBuildRun,
+} from "@terminalx/portable/grokBuild";
 import { ORGANIZATION_DELETION_REFUSALS, organizationDeletionBlockers } from "@terminalx/portable/organizationDeletion";
 import { accountDeletionAttemptSchema, accountDeletionReadSchema, type AccountDeletionAttempt, type AccountDeletionRead } from "../account/deletion";
 import { isPhoneMode, type PhoneMode } from "./agent-settings";
@@ -1060,6 +1072,23 @@ export interface CloudApiOptions {
 
 const id = (value: string) => encodeURIComponent(value);
 
+function grokBuildPathId(value: string): string {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 160 ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    !/^[\x21-\x7e]+$/.test(trimmed)
+  ) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+  return encodeURIComponent(trimmed);
+}
+
 export class CloudApi {
   private readonly fetcher: typeof fetch;
 
@@ -1092,6 +1121,9 @@ export class CloudApi {
 
   /** Whether the server exposes mobile organization ownership transfer routes (PRO-643). */
   private phoneOrgOwnershipTransfer = false;
+
+  /** Whether the server exposes Grok Build Cloud Agents (`cloud.agents.grok-build.v1`). */
+  private phoneGrokBuildCloudAgents = false;
 
   constructor(private readonly options: CloudApiOptions) {
     this.fetcher = options.fetch ?? fetch;
@@ -1132,7 +1164,14 @@ export class CloudApi {
     this.phoneOrgOwnershipTransfer =
       parsed.capabilities?.flags[ORG_OWNERSHIP_TRANSFER_CAPABILITY] === true ||
       parsed.capabilities?.flags[ORG_OWNERSHIP_TRANSFER_ALT_CAPABILITY] === true;
+    this.phoneGrokBuildCloudAgents =
+      parsed.capabilities?.flags[GROK_BUILD_CAPABILITY] === true;
     return parsed.organizations;
+  }
+
+  /** Whether the account service exposes Grok Build Cloud Agents (`cloud.agents.grok-build.v1`). */
+  hasGrokBuildCloudAgents(): boolean {
+    return this.phoneGrokBuildCloudAgents;
   }
 
   /**
@@ -1955,6 +1994,136 @@ export class CloudApi {
     return answer.run;
   }
 
+  // ---- Grok Build Cloud Agents (`cloud.agents.grok-build.v1`)
+
+  async grokBuildProvider(orgId: string): Promise<GrokBuildProviderSummary> {
+    return read(grokBuildProviderSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build`));
+  }
+
+  async grokBuildConnect(
+    orgId: string,
+    credential: string,
+    disclosure: { version: string; providerBillingAccepted: boolean; organizationUseAccepted: boolean },
+  ): Promise<GrokBuildProviderSummary> {
+    const trimmed = credential.trim();
+    if (!trimmed) throw new CloudApiError("cloud_provider_credential_invalid", 422);
+    if (
+      disclosure.version !== GROK_BUILD_DISCLOSURE_VERSION ||
+      disclosure.providerBillingAccepted !== true ||
+      disclosure.organizationUseAccepted !== true
+    ) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body = {
+      credential: trimmed,
+      disclosure: {
+        version: disclosure.version,
+        providerBillingAccepted: true,
+        organizationUseAccepted: true,
+      },
+    };
+    return read(
+      grokBuildProviderSchema,
+      await this.request("POST", `${base(orgId)}/cloud-agent-providers/grok-build/connect`, body, {}, [trimmed]),
+    );
+  }
+
+  async grokBuildRevalidate(orgId: string): Promise<GrokBuildProviderSummary> {
+    return read(grokBuildProviderSchema, await this.request("POST", `${base(orgId)}/cloud-agent-providers/grok-build/revalidate`, {}));
+  }
+
+  async grokBuildDisconnect(orgId: string): Promise<GrokBuildProviderSummary> {
+    return read(grokBuildProviderSchema, await this.request("POST", `${base(orgId)}/cloud-agent-providers/grok-build/disconnect`, {}));
+  }
+
+  async grokBuildModels(orgId: string): Promise<GrokBuildModel[]> {
+    const answer = read(grokBuildModelsSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/models`));
+    return answer.models;
+  }
+
+  async grokBuildEnvironments(orgId: string, repository?: string): Promise<GrokBuildEnvironment[]> {
+    const q = repository?.trim() ? `?repository=${encodeURIComponent(repository.trim())}` : "";
+    const answer = read(grokBuildEnvironmentsSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/environments${q}`));
+    return answer.environments;
+  }
+
+  async grokBuildLaunchAgent(
+    orgId: string,
+    idempotencyKey: string,
+    input: GrokBuildLaunchRequest,
+  ): Promise<{ agent: GrokBuildAgent; run: GrokBuildRun; created: boolean }> {
+    if (!IDEMPOTENCY_KEY.test(idempotencyKey)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body: Record<string, unknown> = {
+      repository: input.repository,
+      platform: input.platform,
+      prompt: input.prompt,
+    };
+    if (input.branch?.trim()) body.branch = input.branch.trim();
+    if (input.model?.trim()) body.model = input.model.trim();
+    if (input.autoCreatePr !== undefined) body.autoCreatePr = input.autoCreatePr;
+    return read(
+      grokBuildLaunchResponseSchema,
+      await this.request(
+        "POST",
+        `${base(orgId)}/cloud-agent-providers/grok-build/agents`,
+        body,
+        { "Idempotency-Key": idempotencyKey },
+      ),
+    );
+  }
+
+  async grokBuildAgents(orgId: string, options?: { limit?: number; cursor?: string }): Promise<{ agents: GrokBuildAgent[]; nextCursor?: string }> {
+    const params = new URLSearchParams();
+    if (options?.limit) params.set("limit", String(options.limit));
+    if (options?.cursor) params.set("cursor", options.cursor);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return read(grokBuildAgentsListSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/agents${suffix}`));
+  }
+
+  async grokBuildAgent(orgId: string, agentId: string): Promise<{ agent: GrokBuildAgent; latestRun: GrokBuildRun | null }> {
+    return read(grokBuildAgentDetailSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}`));
+  }
+
+  async grokBuildSendFollowUp(
+    orgId: string,
+    agentId: string,
+    input: { prompt: string; model?: string | null },
+  ): Promise<{ agent: GrokBuildAgent; run: GrokBuildRun }> {
+    const body: Record<string, unknown> = { prompt: input.prompt };
+    if (input.model?.trim()) body.model = input.model.trim();
+    return read(
+      grokBuildFollowUpResponseSchema,
+      await this.request("POST", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}/runs`, body),
+    );
+  }
+
+  async grokBuildRuns(orgId: string, agentId: string, cursor?: string): Promise<{ runs: GrokBuildRun[]; nextCursor?: string }> {
+    const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    return read(grokBuildRunsListSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}/runs${suffix}`));
+  }
+
+  async grokBuildCancelAgent(orgId: string, agentId: string): Promise<{ agent: GrokBuildAgent; run: GrokBuildRun | null }> {
+    return read(grokBuildCancelResponseSchema, await this.request("POST", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}/cancel`, {}));
+  }
+
+  async grokBuildArchiveAgent(orgId: string, agentId: string): Promise<{ agent: GrokBuildAgent }> {
+    return read(grokBuildArchiveResponseSchema, await this.request("POST", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}/archive`, {}));
+  }
+
+  async grokBuildArtifacts(orgId: string, agentId: string): Promise<GrokBuildArtifact[]> {
+    const answer = read(grokBuildArtifactsSchema, await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}/artifacts`));
+    return answer.artifacts;
+  }
+
+  async grokBuildArtifactDownload(orgId: string, agentId: string, path: string): Promise<GrokBuildArtifactDownload> {
+    return read(
+      grokBuildArtifactDownloadSchema,
+      await this.request("GET", `${base(orgId)}/cloud-agent-providers/grok-build/agents/${grokBuildPathId(agentId)}/artifacts/download?path=${encodeURIComponent(path)}`),
+    );
+  }
+
   private async request(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}, secrets: readonly string[] = []): Promise<unknown> {
     const token = await this.options.accessToken();
     if (!token) throw new NotSentSignedOutError();
@@ -2198,3 +2367,166 @@ function orgScheduleUpdateBody(patch: CloudOrgScheduleUpdateInput): Record<strin
   }
   return body;
 }
+
+const grokBuildPlatformSchema = z.enum(["ubuntu", "windows", "macos"]);
+const grokBuildRunStatusSchema = z.enum(["creating", "running", "waiting", "finished", "error", "cancelled", "expired", "unknown"]).catch("unknown");
+const grokBuildAgentStatusSchema = z.enum(["launching", "creating", "running", "waiting", "finished", "error", "cancelled", "expired", "archived", "unknown"]).catch("unknown");
+
+const grokBuildProviderSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  kind: z.string(),
+  availability: z.enum(["not-connected", "available", "attention-required"]),
+  canManage: z.boolean(),
+  connection: z
+    .object({
+      state: z.enum(["connected", "attention-required"]),
+      connectedAt: z.number(),
+      lastValidatedAt: z.number().nullable(),
+      credentialFingerprint: z.string(),
+      keyName: z.string().nullable(),
+      keyOwner: z.enum(["user", "service-account"]).nullable(),
+    })
+    .nullish(),
+  credentialFields: z.array(
+    z.object({
+      name: z.string(),
+      kind: z.string(),
+      label: z.string(),
+      helpUrl: HTTPS_URL.nullish().catch(undefined),
+    }),
+  ),
+  platforms: z.array(
+    z.object({
+      id: grokBuildPlatformSchema,
+      label: z.string(),
+      beta: z.boolean(),
+      branchSelection: z.boolean(),
+    }),
+  ),
+  capabilities: z.object({
+    followUp: z.boolean(),
+    cancel: z.boolean(),
+    archive: z.boolean(),
+    stream: z.boolean(),
+    artifacts: z.boolean(),
+    autoCreatePr: z.boolean(),
+    webDesktop: z.boolean(),
+  }),
+  webUrl: HTTPS_URL,
+});
+
+const grokBuildModelsSchema = z.object({
+  models: z.array(
+    z.object({
+      id: z.string(),
+      displayName: z.string(),
+      description: z.string().nullish(),
+      aliases: z.array(z.string()).default([]),
+    }),
+  ),
+});
+
+const grokBuildEnvironmentsSchema = z.object({
+  environments: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string().nullable(),
+      owner: z.enum(["personal", "team"]),
+      repositories: z.array(z.string()).default([]),
+      managed: z.object({ repository: z.string(), platform: grokBuildPlatformSchema }).nullable(),
+      createdAt: z.number(),
+      updatedAt: z.number(),
+    }),
+  ),
+});
+
+const grokBuildAgentSchema = z.object({
+  id: z.string(),
+  providerAgentId: z.string(),
+  name: z.string().nullable(),
+  status: grokBuildAgentStatusSchema,
+  repository: z.string(),
+  branch: z.string().nullable(),
+  platform: grokBuildPlatformSchema,
+  model: z.string().nullable(),
+  autoCreatePr: z.boolean(),
+  latestRunId: z.string().nullable(),
+  pushedBranch: z.string().nullable(),
+  prUrl: HTTPS_URL.nullable(),
+  webUrl: HTTPS_URL,
+  launchedBy: z.string().nullable(),
+  launchedByMe: z.boolean(),
+  canManage: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  syncedAt: z.number().nullable(),
+});
+
+const grokBuildRunSchema = z.object({
+  id: z.string(),
+  status: grokBuildRunStatusSchema,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  durationMs: z.number().nullable(),
+  result: z.string().nullable(),
+  branches: z
+    .array(
+      z.object({
+        repository: z.string(),
+        branch: z.string().nullable(),
+        prUrl: HTTPS_URL.nullable(),
+      }),
+    )
+    .default([]),
+});
+
+const grokBuildLaunchResponseSchema = z.object({
+  agent: grokBuildAgentSchema,
+  run: grokBuildRunSchema,
+  created: z.boolean(),
+});
+
+const grokBuildAgentsListSchema = z.object({
+  agents: z.array(grokBuildAgentSchema),
+  nextCursor: z.string().optional(),
+});
+
+const grokBuildAgentDetailSchema = z.object({
+  agent: grokBuildAgentSchema,
+  latestRun: grokBuildRunSchema.nullable(),
+});
+
+const grokBuildFollowUpResponseSchema = z.object({
+  agent: grokBuildAgentSchema,
+  run: grokBuildRunSchema,
+});
+
+const grokBuildRunsListSchema = z.object({
+  runs: z.array(grokBuildRunSchema),
+  nextCursor: z.string().optional(),
+});
+
+const grokBuildCancelResponseSchema = z.object({
+  agent: grokBuildAgentSchema,
+  run: grokBuildRunSchema.nullable(),
+});
+
+const grokBuildArchiveResponseSchema = z.object({
+  agent: grokBuildAgentSchema,
+});
+
+const grokBuildArtifactsSchema = z.object({
+  artifacts: z.array(
+    z.object({
+      path: z.string(),
+      sizeBytes: z.number(),
+      updatedAt: z.number(),
+    }),
+  ),
+});
+
+const grokBuildArtifactDownloadSchema = z.object({
+  url: HTTPS_URL,
+  expiresAt: z.number(),
+});

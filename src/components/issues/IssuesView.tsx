@@ -430,9 +430,15 @@ export function IssuesView({
   // The list itself. Search is debounced because GitHub runs it server-side.
   useEffect(() => {
     // Nothing to read: not loading either, or the refresh would spin on with nothing coming.
-    if (!projectPath) return setLoading(false);
+    // What an earlier tracker's or project's read failed with is not about this one.
+    if (!projectPath) {
+      setError(null);
+      setLoading(false);
+      return;
+    }
     if ((provider === "linear" && !linear?.connected) || (provider === "jira" && (!jira?.connected || !filter.teamId))) {
       setList([]);
+      setError(null);
       setLoading(false);
       return;
     }

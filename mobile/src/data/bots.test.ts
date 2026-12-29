@@ -86,6 +86,7 @@ describe("saying it", () => {
     const duty = (schedule: BotDuty["schedule"], events = false): BotDuty => ({ id: "d", name: "Check", enabled: true, schedule, events, nextRunAt: "" });
     expect(dutyWhen(duty({ kind: "preset", preset: "daily", hour: 9, minute: 5 }))).toBe("Daily at 09:05");
     expect(dutyWhen(duty({ kind: "preset", preset: "weekly", hour: 13, minute: 30, weekdays: ["MO"] }))).toBe("Mondays at 13:30");
+    expect(dutyWhen(duty({ kind: "preset", preset: "weekly", hour: 9, minute: 0, weekdays: ["MO", "WE", "FR"] }))).toBe("Mondays, Wednesdays and Fridays at 09:00");
     expect(dutyWhen(duty({ kind: "preset", preset: "hourly" }))).toBe("Hourly");
     expect(dutyWhen(duty({ kind: "cron", cron: "*/30 * * * *" }))).toBe("Every 30 minutes");
     expect(dutyWhen(duty({ kind: "cron", cron: "0 9 * * 2" }))).toBe("Custom schedule");

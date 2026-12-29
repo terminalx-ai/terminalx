@@ -144,15 +144,29 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
             ) : (
               <div className="flex flex-wrap gap-3">
                 {input.schedule.preset === "weekly" && (
-                  <div className={`${LABEL} min-w-28 flex-1`}>
-                    <span>Day</span>
-                    <OnyxSelect
-                      aria-label="Day"
-                      className="h-8 text-xs"
-                      value={input.schedule.weekdays[0] ?? "MO"}
-                      onValueChange={(day) => patchSchedule({ weekdays: [day] })}
-                      options={DAYS.map(([value, label]) => ({ value, label }))}
-                    />
+                  <div className={LABEL}>
+                    <span>Days</span>
+                    <span role="group" aria-label="Days" className="inline-flex min-h-8 flex-wrap items-center gap-1">
+                      {DAYS.map(([code, label]) => {
+                        const on = input.schedule.weekdays.includes(code);
+                        return (
+                          <Button
+                            key={code}
+                            variant={on ? "secondary" : "ghost"}
+                            size="xs"
+                            aria-label={label}
+                            aria-pressed={on}
+                            // One day is always left: a week without a day would never run.
+                            onClick={() => {
+                              const next = DAYS.map(([day]) => day).filter((day) => (day === code ? !on : input.schedule.weekdays.includes(day)));
+                              if (next.length) patchSchedule({ weekdays: next });
+                            }}
+                          >
+                            {label.slice(0, 3)}
+                          </Button>
+                        );
+                      })}
+                    </span>
                   </div>
                 )}
                 <div className={`${LABEL} min-w-28 flex-1`}>

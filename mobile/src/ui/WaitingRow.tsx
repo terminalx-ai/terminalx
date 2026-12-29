@@ -10,6 +10,8 @@ import { useTheme } from "./theme";
 /** The most of a request the list shows whole. A longer one is read, and allowed, in its conversation. */
 const WHOLE_LINES = 6;
 const WHOLE_LENGTH = 240;
+/** The most of a question's answers, with what each means: none of it is cut off, so this only keeps the row from filling the page. */
+const ANSWERS_LENGTH = 700;
 
 /**
  * Characters that draw nothing, draw a blank or turn the text around: what is read is then not what would run.
@@ -26,7 +28,7 @@ function showsAll(ask: PendingAsk, { question, subject, rest }: AskWords): boole
   return fits([question, subject, ask.reason].filter(Boolean).join("\n"));
 }
 
-const fits = (said: string) => !UNSEEN.test(said) && said.length <= WHOLE_LENGTH && said.split(/\r\n|[\n\r]/).length <= WHOLE_LINES + 1;
+const fits = (said: string, most = WHOLE_LENGTH) => !UNSEEN.test(said) && said.length <= most && said.split(/\r\n|[\n\r]/).length <= WHOLE_LINES + 1;
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -57,8 +59,10 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
   const allow = ask?.options?.find((option) => option.kind === "allow_once");
   const deny = ask?.options?.find((option) => option.kind === "deny");
   const whole = !ask || !words || showsAll(ask, words);
-  // A question that does not fit is read, and answered, in its conversation.
-  const answers = ask && (words || fits(question)) ? quickAnswers(ask) : [];
+  // A question that does not fit with all its answers and what they mean is read, and answered, in its conversation.
+  const offered = ask ? quickAnswers(ask) : [];
+  const meant = offered.map(({ label, description }) => [label, description].filter(Boolean).join("\n")).join("\n");
+  const answers = fits(question) && fits(meant, ANSWERS_LENGTH) ? offered : [];
   const off = busy || disabled;
   return <View testID={`waiting-row-${row.session.id}`} style={[styles.card, { borderColor: `${palette.warning}66` }, first && styles.top, last && styles.bottom]}>
     {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}
@@ -87,7 +91,15 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
       {allow && whole ? <Button testID={`allow-${row.session.id}`} label={allow.label} accessibilityLabel={`${allow.label}, ${row.title}`} busy={busy} disabled={disabled} onPress={() => onRespond(allow.id)} style={styles.answer} /> : null}
     </View> : null}
     {waiting?.answerable && answers.length ? <View style={styles.choices}>
-      {answers.map((choice, index) => <Button key={choice.label} testID={`answer-${row.session.id}-${index}`} label={choice.label} accessibilityLabel={`${choice.label}, ${row.title}`} kind="secondary" disabled={off} onPress={() => onAnswer(choice.answers)} />)}
+      {answers.map((choice, index) => {
+        const answer = { testID: `answer-${row.session.id}-${index}`, accessibilityLabel: [choice.label, choice.description, row.title].filter(Boolean).join(", "), disabled: off, onPress: () => onAnswer(choice.answers) };
+        return choice.description
+          ? <Pressable key={choice.label} accessibilityRole="button" {...answer} style={({ pressed }) => [styles.choice, { backgroundColor: palette.raised, opacity: off ? 0.42 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+            <Text style={[styles.choiceLabel, { color: palette.ink }]}>{choice.label}</Text>
+            <Text style={[styles.choiceMeans, { color: palette.muted }]}>{choice.description}</Text>
+          </Pressable>
+          : <Button key={choice.label} label={choice.label} kind="secondary" {...answer} />;
+      })}
     </View> : null}
     {error ? <Text accessibilityRole="alert" style={[styles.error, { color: palette.danger }]}>{`${error} Open the session to see where it is.`}</Text> : null}
   </View>;
@@ -110,5 +122,8 @@ const styles = StyleSheet.create({
   answers: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   answer: { flex: 1, minWidth: 110, minHeight: 44 },
   choices: { gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
+  choice: { minHeight: 48, justifyContent: "center", gap: 2, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
+  choiceLabel: { fontSize: 16, fontWeight: "600" },
+  choiceMeans: { fontSize: 13, lineHeight: 18 },
   error: { fontSize: 13, lineHeight: 18, paddingHorizontal: 14, paddingBottom: 12 },
 });
