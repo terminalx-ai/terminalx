@@ -95,3 +95,11 @@ The new cloud range option adds no public endpoint, relay bypass, or filesystem 
 
 
 Final follow-up validation: 240 mobile tests across 17 files passed; root and mobile TypeScript checks passed; 15 headless filesystem tests, 9 Rust media-filter tests, the host artifact chunk/range test, and 3 desktop chat-media tests passed. The filesystem media-range test appears in both Rust filters. Existing iOS simulator-module and Android native-module builds remain valid because their native sources did not change in this follow-up. The full app, physical devices, and light appearance remain subject to the limits recorded above.
+
+## Playback identity review
+
+The player now receives the stable stream object from transcript and artifact previews. It retains an existing source only when that same stream completes, the incoming URI is its completed file, and the currently playing URI is the source supplied by that stream. No URL scheme or host prefix identifies a download. Other selections and later cache replays use their incoming source.
+
+The unchanged cleartext guard and player/preview integration checks passed: 39 tests across four files, plus mobile TypeScript. A regression first demonstrated stale-source retention for an unrelated source carrying old cache metadata, then passed with explicit stream identity. Additional regressions cover different streams sharing a cache path and a source that does not belong to the supplied stream.
+
+The owner additionally reported successful checks on both tested iOS versions, native PDF/Word previews, and Media3 OkHttp simulator playback. No further device or session was used for this review. The owner's separate full-suite subtitle expectation failure in `conversation-screen.test.tsx` remains pending their clean-base comparison; this targeted run does not claim a clean full mobile suite.

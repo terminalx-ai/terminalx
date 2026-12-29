@@ -1,20 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
 import { useEvent } from "expo";
 import { randomUUID } from "expo-crypto";
 import { File, Paths } from "expo-file-system";
 import { useVideoPlayer, VideoView } from "expo-video";
+import type { MediaStream } from "../../data/media-stream";
 
 /** Native players read the loopback range cache while the paired connection fills it. */
-export default function VideoPreview({ uri, mediaType, cacheUri }: { uri: string; mediaType: string; cacheUri?: string }) {
-  if (cacheUri && (uri === cacheUri || !uri.startsWith("file:"))) return <StreamPlayer key={cacheUri} initialUri={uri} />;
-  if (uri.startsWith("data:")) return <InlineVideo key={uri} uri={uri} mediaType={mediaType} />;
-  return <Player source={uri} />;
-}
-
-// Each download has one cache file. Keep its first URL until the viewer closes or selects another file.
-function StreamPlayer({ initialUri }: { initialUri: string }) {
-  const [source] = useState(initialUri);
+export default function VideoPreview({ uri, mediaType, stream }: {
+  uri: string;
+  mediaType: string;
+  stream?: Pick<MediaStream, "uri" | "fileUri">;
+}) {
+  const playing = useRef({ uri, stream });
+  // Retain the active source only when this exact download completes. A cache hit
+  // mounted later starts from the file, and another selection uses its incoming source.
+  if (!(stream && playing.current.stream === stream && uri === stream.fileUri && playing.current.uri === stream.uri)) {
+    playing.current = { uri, stream };
+  }
+  const source = playing.current.uri;
+  if (source.startsWith("data:")) return <InlineVideo key={source} uri={source} mediaType={mediaType} />;
   return <Player source={source} />;
 }
 

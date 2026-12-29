@@ -487,7 +487,7 @@ export function ArtifactPreviewCard({
                 <VideoPreview
                   key={`${artifact.id}:${artifact.version}`}
                   uri={mediaUri}
-                  cacheUri={"stream" in artifact ? artifact.stream?.fileUri : undefined}
+                  stream={"stream" in artifact ? artifact.stream : undefined}
                   mediaType={artifact.contentType || "video/mp4"}
                 />
               </Suspense>
@@ -1041,7 +1041,7 @@ export function ArtifactPreviewCard({
                 <VideoPreview
                   key={`${artifact.id}:${artifact.version}`}
                   uri={mediaUri}
-                  cacheUri={"stream" in artifact ? artifact.stream?.fileUri : undefined}
+                  stream={"stream" in artifact ? artifact.stream : undefined}
                   mediaType={artifact.contentType || "video/mp4"}
                 />
               </Suspense>

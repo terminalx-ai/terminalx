@@ -383,7 +383,7 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
   }
   const kind = classifyMediaEntry(entry.path, entry.mediaType);
   if (kind === "video" || entry.mediaType.startsWith("audio/")) {
-    return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} cacheUri={entry.stream?.fileUri} /></Suspense>;
+    return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} stream={entry.stream} /></Suspense>;
   }
   if (kind === "document") {
     return <DocumentLightboxView entry={entry} />;
