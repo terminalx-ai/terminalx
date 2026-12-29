@@ -9126,7 +9126,8 @@ mod tests {
         let ring = ["a", "b", "c"];
         let mut refused = None;
         for i in 0..PROMPT_RATE_LIMIT * 3 + 3 {
-            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64)) {
+            // Two a second: one a second would take longer than the window that is counted.
+            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64 / 2)) {
                 refused = Some((i, error));
                 break;
             }

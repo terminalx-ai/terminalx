@@ -802,6 +802,7 @@ fn opaque_shell_bypasses_are_refused_in_bot_gate_s20() {
     // ...but opaque shell constructs, interpreter heredocs, chained commands,
     // symlink targets, and heredocs/expansions touching protected TerminalX paths
     // fail closed even at Full access!
+    #[cfg(unix)]
     let symlink_dir = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     let symlink_target = {
