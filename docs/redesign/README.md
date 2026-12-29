@@ -98,6 +98,7 @@ Plugins picture was taken while that page was still reading its folders.
 
 | What | Before | Now |
 | --- | --- | --- |
+| Answering what an agent asks | In its session | Also on Overview, in the list and on the board: Allow, Deny or an answer, where the whole request fits there. Anything longer opens the session |
 | People and organizations in Overview | A column on the left | Filter → People |
 | Filters of Issues | Five pills | One Filter |
 | Connecting a tracker | A page before the list | The project menu of Issues, and Settings → Connections |

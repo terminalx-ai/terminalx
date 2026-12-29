@@ -12,7 +12,7 @@ import { archiveSession } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { PairedMachine } from "@/types/machines";
 import type { SessionEntry } from "@/types/session";
-import { AskAnswers, askChoices, askSubject, askTitle, useOpenAsk, useOpenWait } from "./askInPlace";
+import { AskAnswers, askChoices, askClamp, askSubject, askTitle, useOpenAsk, useOpenWait } from "./askInPlace";
 import { branchFact, placeFact, sessionLine, stateFact, waitFact, type OverviewSession } from "./sessionFacts";
 import { TicketPlaceIcon } from "./TicketCard";
 import { ticketEnd, ticketOver, ticketRepository, ticketTitle, type TicketView } from "./overviewTickets";
@@ -61,8 +61,8 @@ function NeedsTitle({ entry, context }: { entry: OverviewEntry; context: EntryCo
     : terminal ? terminal
     : entry.session ? sessionLine(entry.session, context.summaryOf(entry.id))
     : entry.ticket.ticket.note ?? entry.ticket.headline.label;
-  // The question whole, as far as three lines go: it is what the person came to read.
-  return <span className="line-clamp-3 whitespace-normal">{said ?? (entry.session ? waitFact(entry.session) : "Waiting for you")}</span>;
+  // What the person came to read: whole where it is answered on the row, else as far as three lines go.
+  return <span className={cn("block whitespace-normal [overflow-wrap:anywhere]", ask ? askClamp(ask.ask, "line-clamp-3") : "line-clamp-3")}>{said ?? (entry.session ? waitFact(entry.session) : "Waiting for you")}</span>;
 }
 
 function NeedsDetail({ entry, onOpen }: { entry: OverviewEntry; onOpen: () => void }) {
@@ -70,7 +70,7 @@ function NeedsDetail({ entry, onOpen }: { entry: OverviewEntry; onOpen: () => vo
   // A question's answers go under it, where there is room for their words; a yes or no stays at the end of the row.
   if (ask?.ask.kind === "questions" && askChoices(ask.ask)) return <div className="ms-7"><AskAnswers open={ask} onOpen={onOpen} /></div>;
   const subject = ask && askSubject(ask.ask);
-  return subject ? <code className="ms-7 line-clamp-4 whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" title={subject}>{subject}</code> : null;
+  return subject ? <code className={cn("ms-7 whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-4"))} title={subject}>{subject}</code> : null;
 }
 
 function NeedsActions({ entry, context }: { entry: OverviewEntry; context: EntryContext }) {

@@ -16,7 +16,7 @@ import { relativeTime } from "@/lib/time";
 import type { PairedMachine } from "@/types/machines";
 import type { Project, SessionEntry } from "@/types/session";
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
-import { AskAnswers, askSubject, askTitle, useOpenWait, type OpenAsk } from "./askInPlace";
+import { AskAnswers, askClamp, askSubject, askTitle, useOpenWait, type OpenAsk } from "./askInPlace";
 import { askingFor, IssuePill, PipelineChecks, PipelineLines } from "./AutopilotCard";
 import { branchFact, placeFact, remoteWait, sessionLine, stateFact, waitFact, type OverviewSession } from "./sessionFacts";
 
@@ -139,10 +139,10 @@ function SessionCard({ session, column, project, line, agentName, ask = null, ma
 
         {pipeline
           ? <PipelineLines pipeline={pipeline} asking={asking ? { label: asking, text: ask ? askTitle(ask.ask) : column === "needs" && testId ? remoteWait(session as CloudDashboardSession) : line } : null} />
-          : ask ? <p className="line-clamp-3 text-xs text-foreground">{askTitle(ask.ask)}</p>
+          : ask ? <p className={cn("text-xs text-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-3"))}>{askTitle(ask.ask)}</p>
           : (line ?? (column === "needs" ? waitFact(session) : null)) && <p className={cn("text-xs", column === "needs" ? "line-clamp-3 text-foreground" : "line-clamp-2 text-muted-foreground")} title={line ? `${agentName}: ${line}` : undefined}>{line ?? waitFact(session)}</p>}
         {ask && <>
-          {subject && <code className="line-clamp-4 whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" title={subject}>{subject}</code>}
+          {subject && <code className={cn("whitespace-pre-wrap font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]", askClamp(ask.ask, "line-clamp-4"))} title={subject}>{subject}</code>}
           <div className="relative z-10 pt-0.5"><AskAnswers open={ask} onOpen={press} /></div>
         </>}
 

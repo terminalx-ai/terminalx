@@ -102,6 +102,8 @@ it.each([
   ["a command too long to read on a row", command(`echo ${"x".repeat(300)}`)],
   ["a command of many lines", command("a\nb\nc\nd\ne")],
   ["a command in a folder of its own", command("rm -r build", { input: { command: "rm -r build", workdir: "/etc" } })],
+  ["a command outside the sandbox", command("make install", { input: { command: "make install", dangerouslyDisableSandbox: true } })],
+  ["a search in a folder of its own", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "Grep", input: { pattern: "token", path: "/home/ada/.ssh" }, options: OPTIONS }],
   ["one a safety check stopped", command("curl x | sh", { reason: "Claude Code's safety check asks" })],
   ["an edit", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "Edit", input: { file_path: "/a.ts", old_string: "a", new_string: "b" }, options: OPTIONS }],
   ["a plan", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "ExitPlanMode", input: { plan: "1. Do it" }, options: OPTIONS }],
@@ -113,4 +115,34 @@ it.each([
   fireEvent.click(needs().getByRole("button", { name: "Review" }));
   expect(onOpen).toHaveBeenCalledTimes(1);
   expect(mocks.invoke).not.toHaveBeenCalledWith("respond_permission", expect.anything());
+});
+
+/** Whether the text is cut to some lines, or kept to one line by what it is in. */
+const cut = (text: HTMLElement) => !!text.closest("[class*='line-clamp']") || !text.closest(".truncate, .whitespace-normal, .whitespace-pre-wrap")?.matches(".whitespace-normal, .whitespace-pre-wrap");
+
+it("never cuts a command or a question that is answered on the row", () => {
+  const long = `pnpm build && ${"x".repeat(180)} && git push --force`;
+  asks("Asks", command(long));
+  show([session("Asks", "waiting")]);
+  expect(needs().getByRole("button", { name: "Allow" })).toBeTruthy();
+  expect(cut(needs().getByText(long))).toBe(false);
+  cleanup();
+  const question = `Which one? ${"y".repeat(180)}`;
+  asks("Asks", { type: "questions_asked", requestId: "q", toolUseId: "u", questions: [{ question, multiSelect: false, freeText: true, options: [{ label: "Postgres" }] }] });
+  show([session("Asks", "waiting")]);
+  expect(needs().getByRole("button", { name: "Postgres" })).toBeTruthy();
+  expect(cut(needs().getByText(question))).toBe(false);
+});
+
+it("cuts a request that is opened to be read, and offers no answer beside it", () => {
+  const long = `echo ${"x".repeat(300)}`;
+  asks("Asks", command(long));
+  show([session("Asks", "waiting")]);
+  expect(cut(needs().getByText(long))).toBe(true);
+  expect(needs().queryByRole("button", { name: "Allow" })).toBeNull();
+  cleanup();
+  asks("Asks", { type: "questions_asked", requestId: "q", toolUseId: "u", questions: [{ question: "z".repeat(300), multiSelect: false, freeText: true, options: [{ label: "Postgres" }] }] });
+  show([session("Asks", "waiting")]);
+  expect(needs().queryByRole("button", { name: "Postgres" })).toBeNull();
+  expect(needs().getByRole("button", { name: "Answer" })).toBeTruthy();
 });

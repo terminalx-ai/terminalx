@@ -74,25 +74,38 @@ export function askSubject(ask: PendingAsk): string | null {
 
 export type AskChoice = { id: string; label: string; answer: { option: string } | { text: string; question: string } };
 
+const shortEnough = (text: string) => text.length <= LONGEST_COMMAND && text.split("\n").length <= MOST_LINES;
+
+/** Parts of a call that change what it does and are not in the text shown for it. */
+const UNSHOWN = ["workdir", "cwd", "dangerouslyDisableSandbox", "sandbox_permissions"];
+
 /** The answers a row can offer, or null where the request has to be opened to be read. */
 export function askChoices(ask: PendingAsk): AskChoice[] | null {
   if (ask.kind === "questions") {
     const [question, ...more] = ask.questions ?? [];
     if (!question || more.length || question.multiSelect || isSecretQuestion(question)) return null;
-    if (!question.options.length || question.options.length > MOST_CHOICES || question.options.some((option) => option.label.length > LONGEST_CHOICE)) return null;
+    if (!shortEnough(question.question) || !question.options.length || question.options.length > MOST_CHOICES || question.options.some((option) => option.label.length > LONGEST_CHOICE)) return null;
     return question.options.map((option, index) => ({ id: String(index), label: option.label, answer: { question: question.question, text: option.label } }));
   }
   // A safety check's reason and a folder of its own are part of what is allowed: the card says them, a row does not.
   const input = ask.input && typeof ask.input === "object" ? ask.input as Record<string, unknown> : {};
-  if (!WHOLE_ON_A_ROW.has(ask.toolName ?? "") || ask.reason?.trim() || input.workdir || input.cwd || isSecretRequestAsk(ask)) return null;
+  if (!WHOLE_ON_A_ROW.has(ask.toolName ?? "") || ask.reason?.trim() || UNSHOWN.some((field) => input[field]) || isSecretRequestAsk(ask)) return null;
   const subject = askSubject(ask);
-  if (!subject || subject.length > LONGEST_COMMAND || subject.split("\n").length > MOST_LINES) return null;
+  if (!subject || !shortEnough(subject)) return null;
+  // A search in a folder of its own shows only what it looks for.
+  if (input.path && input.path !== subject) return null;
   // Only the narrowest yes. "Always allow" is a standing rule, and is given where its words can be read.
   const allow = ask.options?.find((option) => option.kind === "allow_once");
   const deny = ask.options?.find((option) => option.kind === "deny");
   if (!allow || !deny) return null;
   return [{ id: "deny", label: "Deny", answer: { option: deny.id } }, { id: "allow", label: "Allow", answer: { option: allow.id } }];
 }
+
+/**
+ * Cuts a long request to a few lines, but never one that is answered right beside it: whoever presses Allow has to see
+ * all of what they allow, however narrow the card is. `askChoices` keeps such a request short.
+ */
+export const askClamp = (ask: PendingAsk, clamp: string): string | null => (askChoices(ask) ? null : clamp);
 
 /** What opening the session is for, where the row cannot answer. */
 export function askOpens(ask: PendingAsk | null): string {
