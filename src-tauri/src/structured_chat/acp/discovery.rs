@@ -1,15 +1,15 @@
 //! On-demand, cached dynamic model & thinking-level discovery for ACP harnesses
 //! (Antigravity `agy acp`, OpenCode, Cursor, Grok, Gemini CLI, Copilot, etc.).
 //!
-//! Discovery runs only on explicit refresh or when the picker opens (never
-//! during cold app boot), opens a disposable temp folder, performs
+//! Discovery runs on explicit refresh, and for a signed-in Antigravity when
+//! the pickers read their list ([`read_for_pickers`]). It opens a disposable temp folder, performs
 //! `initialize -> [authenticate] -> session/new`, extracts `configOptions`
 //! (`model` + `thought_level`) via the harness's [`AcpDialect`], and retires
 //! the child process immediately.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -22,11 +22,18 @@ use crate::structured_chat::provider::{
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// How long the pickers' list waits for Antigravity. A read takes two to three
+/// seconds; one that takes longer must not hold back the other agents' models.
+const PICKER_WAIT: Duration = Duration::from_secs(5);
+/// How long a failed read is left alone before a picker asks again.
+const PICKER_RETRY: Duration = Duration::from_secs(60);
+
+type BinaryStamp = Option<(PathBuf, u64)>;
 
 struct CachedDiscovery {
     models: Vec<DiscoveredModel>,
     fetched_at: Instant,
-    binary_stamp: Option<(PathBuf, u64)>,
+    binary_stamp: BinaryStamp,
 }
 
 static DISCOVERY_CACHE: OnceLock<Mutex<HashMap<String, CachedDiscovery>>> = OnceLock::new();
@@ -35,7 +42,7 @@ fn cache() -> &'static Mutex<HashMap<String, CachedDiscovery>> {
     DISCOVERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn binary_stamp(provider: &ProviderKind) -> Option<(PathBuf, u64)> {
+fn binary_stamp(provider: &ProviderKind) -> BinaryStamp {
     let path = resolve_provider_binary(provider, None)?;
     let meta = std::fs::metadata(&path).ok()?;
     let mtime = meta
@@ -52,6 +59,99 @@ pub fn cached_models(provider: &ProviderKind) -> Vec<DiscoveredModel> {
     let key = provider.as_str();
     let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
     guard.get(key).map(|c| c.models.clone()).unwrap_or_default()
+}
+
+/// One read at a time for all pickers, none of which waits longer than it can
+/// afford: a slow read goes on in the background and the next list has it.
+#[derive(Default)]
+struct PickerRead {
+    state: Mutex<PickerReadState>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct PickerReadState {
+    asking: bool,
+    /// When a read last failed, and the CLI that failed it.
+    failed: Option<(Instant, BinaryStamp)>,
+}
+
+impl PickerRead {
+    /// Run `ask` unless one is running or the same CLI has just failed, and
+    /// wait up to `wait` for the answer. `ask` says whether it got one.
+    fn read(self: &Arc<Self>, stamp: BinaryStamp, wait: Duration, ask: impl FnOnce() -> bool + Send + 'static) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.asking {
+            if state.failed.as_ref().is_some_and(|(at, by)| *by == stamp && at.elapsed() < PICKER_RETRY) {
+                return;
+            }
+            state.asking = true;
+            let shared = Arc::clone(self);
+            let spawned = std::thread::Builder::new().name("tx-model-discovery".into()).spawn(move || {
+                // A panic counts as a failure: nothing may leave `asking` set.
+                let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or(false);
+                let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.asking = false;
+                state.failed = (!answered).then(|| (Instant::now(), stamp));
+                shared.done.notify_all();
+            });
+            if spawned.is_err() {
+                state.asking = false;
+                return;
+            }
+        }
+        let _ = self.done.wait_timeout_while(state, wait, |state| state.asking);
+    }
+}
+
+/// Bring [`cached_models`] up to date for Antigravity before the pickers' list
+/// is drawn. Without this the list showed the built-in models, and their
+/// built-in effort levels, until someone pressed Refresh in Settings.
+///
+/// Only a signed-in `agy` is asked: `authenticate` on a signed-out one would
+/// open a browser that nobody asked for.
+pub fn read_for_pickers() {
+    // Tests do not run the CLI installed on the machine.
+    if cfg!(test) {
+        return;
+    }
+    if !crate::harness::visible_with("antigravity", &crate::store::settings::load_arc().experimental) {
+        return;
+    }
+    let provider = ProviderKind::Antigravity;
+    let Some(stamp) = binary_stamp(&provider) else { return };
+    let stamp = Some(stamp);
+    if fresh_models(provider.as_str(), &stamp).is_some() {
+        return;
+    }
+    use crate::agent_accounts::antigravity_login::{has_saved_oauth_credentials, load_auth_config, AntigravityAuthMethod};
+    let auth = load_auth_config("local");
+    let signed_in = match auth.auth_method {
+        AntigravityAuthMethod::GeminiApiKey | AntigravityAuthMethod::AgentPlatform => auth.has_api_key,
+        AntigravityAuthMethod::OauthPersonal | AntigravityAuthMethod::OauthBusiness => has_saved_oauth_credentials("local"),
+    };
+    if !signed_in {
+        return;
+    }
+    static READ: OnceLock<Arc<PickerRead>> = OnceLock::new();
+    READ.get_or_init(Default::default).read(stamp, PICKER_WAIT, move || {
+        match discover_acp_models(&provider, Some("local"), Some(auth.auth_method.as_str()), None, false) {
+            Ok(models) => !models.is_empty(),
+            Err(e) => {
+                log::warn!("could not read the Antigravity model list ({e:#})");
+                false
+            }
+        }
+    });
+}
+
+/// The models `stamp`'s CLI gave less than [`CACHE_TTL`] ago.
+fn fresh_models(key: &str, stamp: &BinaryStamp) -> Option<Vec<DiscoveredModel>> {
+    let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get(key)
+        .filter(|entry| entry.fetched_at.elapsed() < CACHE_TTL && entry.binary_stamp == *stamp)
+        .map(|entry| entry.models.clone())
 }
 
 /// Invalidate cached discovery for a provider (called after sign-in/sign-out or
@@ -74,11 +174,8 @@ pub fn discover_acp_models(
     let key = provider.as_str().to_string();
 
     if !force_refresh {
-        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = guard.get(&key) {
-            if entry.fetched_at.elapsed() < CACHE_TTL && entry.binary_stamp == stamp {
-                return Ok(entry.models.clone());
-            }
+        if let Some(models) = fresh_models(&key, &stamp) {
+            return Ok(models);
         }
     }
 
@@ -229,4 +326,68 @@ pub fn run_acp_discovery_probe(
     };
     child.retire();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn stamp(written: u64) -> BinaryStamp {
+        Some((PathBuf::from("/bin/agy"), written))
+    }
+
+    #[test]
+    fn a_slow_model_read_does_not_hold_the_pickers_back_and_is_not_started_twice() {
+        let read = Arc::new(PickerRead::default());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (release, held) = mpsc::channel::<()>();
+        let count = Arc::clone(&asked);
+        read.read(stamp(1), Duration::from_millis(20), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            held.recv().is_ok()
+        });
+        // Back before the answer is in. A second picker waits for the same read.
+        let count = Arc::clone(&asked);
+        read.read(stamp(1), Duration::from_millis(20), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(read.state.lock().unwrap().asking);
+        release.send(()).unwrap();
+        let state = read.state.lock().unwrap();
+        let (state, waited) = read.done.wait_timeout_while(state, Duration::from_secs(5), |state| state.asking).unwrap();
+        assert!(!waited.timed_out() && state.failed.is_none());
+    }
+
+    /// Against the CLI installed and signed in here:
+    /// `cargo test asks_the_installed_antigravity -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "spawns the installed agy CLI"]
+    fn asks_the_installed_antigravity() {
+        let models = discover_acp_models(&ProviderKind::Antigravity, Some("local"), None, None, true).expect("agy answers");
+        for m in &models {
+            println!("{:32} {:24} {:?} default={:?} current={}", m.id, m.label, m.efforts, m.default_effort, m.is_default);
+        }
+        assert!(models.iter().any(|m| !m.efforts.is_empty()));
+    }
+
+    #[test]
+    fn a_failed_model_read_is_left_alone_until_the_cli_changes() {
+        let read = Arc::new(PickerRead::default());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let ask = |written: u64, answers: bool| {
+            let count = Arc::clone(&asked);
+            read.read(stamp(written), Duration::from_secs(5), move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                answers
+            });
+            asked.load(Ordering::SeqCst)
+        };
+        assert_eq!(ask(1, false), 1);
+        assert_eq!(ask(1, true), 1, "the same CLI is not asked again at once");
+        assert_eq!(ask(2, true), 2, "an updated CLI is");
+        assert_eq!(ask(2, true), 3, "a read that worked leaves nothing in the way");
+    }
 }

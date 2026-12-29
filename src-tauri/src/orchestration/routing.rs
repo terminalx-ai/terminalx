@@ -377,6 +377,14 @@ pub(crate) mod tests {
         models
     }
 
+    /// [`installed`] where Haiku is a release that takes no effort level, as 4.5 was.
+    pub(crate) fn installed_with_a_haiku_of_no_effort() -> Vec<Model> {
+        installed().into_iter().map(|model| match model.id.as_str() {
+            "haiku" => Model { efforts: Vec::new(), default_effort: None, ..model },
+            _ => model,
+        }).collect()
+    }
+
     /// The built-in table and every tier installed, for tests that check a plan.
     pub(crate) static TABLE: std::sync::LazyLock<Table> = std::sync::LazyLock::new(Table::default);
     pub(crate) static MODELS: std::sync::LazyLock<Installed> = std::sync::LazyLock::new(|| installed().into());
@@ -477,7 +485,8 @@ pub(crate) mod tests {
         assert_eq!(choose("search", "claude", "opus", Some("high"), &table, &models.clone().into(), &LEAD), Choice { model: "opus".into(), effort: Some("high".into()), tier: Some(Tier::Large), note: None, model_by_kind: false, effort_by_kind: false });
         // The model named: the kind's effort where that model offers it.
         assert_eq!(choose("code", "claude", "sonnet", None, &table, &models.clone().into(), &LEAD).effort.as_deref(), Some("medium"));
-        assert_eq!(choose("code", "claude", "haiku", None, &table, &models.clone().into(), &LEAD).effort, None);
+        assert_eq!(choose("code", "claude", "haiku", None, &table, &models.clone().into(), &LEAD).effort.as_deref(), Some("medium"));
+        assert_eq!(choose("code", "claude", "haiku", None, &table, &installed_with_a_haiku_of_no_effort().into(), &LEAD).effort, None);
         // The effort named: the kind's model.
         assert_eq!(choose("code", "claude", "", Some("low"), &table, &models.clone().into(), &LEAD), Choice { model: "opus".into(), effort: Some("low".into()), tier: Some(Tier::Large), note: None, model_by_kind: true, effort_by_kind: false });
         // The model named and the effort left to the kind says which is whose.
@@ -531,7 +540,7 @@ pub(crate) mod tests {
     #[test]
     fn a_claude_tier_with_no_alias_listed_resolves_to_a_listed_version_of_its_family() {
         let models = without_fable_alias();
-        assert_eq!(model_for("claude", Tier::Top, &models).map(|model| model.id.as_str()), Some("claude-fable-5-1"));
+        assert_eq!(model_for("claude", Tier::Top, &models).map(|model| model.id.as_str()), Some("claude-fable-5-2"));
         // The alias, when listed, still comes first: it follows the latest release.
         assert_eq!(model_for("claude", Tier::Top, &installed()).map(|model| model.id.as_str()), Some("fable"));
         let none: Vec<Model> = installed().into_iter().filter(|model| !model.id.contains("fable")).collect();
@@ -551,7 +560,7 @@ pub(crate) mod tests {
         let choice = choose("research", "claude", "", None, &Table::default(), &with, &lead);
         assert_eq!((choice.model.as_str(), choice.effort.as_deref(), choice.tier, choice.note), ("claude-fable-5-2", Some("medium"), Some(Tier::Top), None));
         // A model that is listed already, or of no known tier, or the agent's default, adds nothing.
-        for model in ["opus", "claude-opus-5-5", "", "my-proxy-model"] {
+        for model in ["opus", "claude-opus-5-6", "", "my-proxy-model"] {
             assert_eq!(Installed::from(installed()).with_lead("claude", model).len(), installed().len(), "{model}");
         }
     }

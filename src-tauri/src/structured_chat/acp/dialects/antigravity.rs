@@ -1,7 +1,7 @@
 //! First-party Google Antigravity (`agy acp`) dialect for TerminalX.
 //!
-//! Covers Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 3.8 Flash, and
-//! plan-included Claude/GPT models via dynamic ACP `configOptions` discovery.
+//! Covers the Gemini and plan-included Claude/GPT models the account may run,
+//! read from the ACP session's `configOptions` and `models`.
 //!
 //! Incorporates all production hardening discovered in T3 Code (`MIT`), Orca
 //! (`MIT`), and Paseo (`Apache-2.0`):
@@ -101,6 +101,30 @@ pub fn parse_level_model_id(model_id: &str) -> Option<(&str, char, &str)> {
         }
     }
     None
+}
+
+/// The levels `model` itself takes. `thought_level` lists those of the
+/// session's current model only, and models differ: `agy` 1.6.1 offers `xhigh`
+/// for Gemini 4 Neon and not for Gemini 4 Carbon. Its older
+/// `models.availableModels` names every pair (`gemini-4-carbon-high`), so a
+/// model's levels are read there. `None` when that list does not know the model.
+fn listed_levels(session_result: &Value, model: &str) -> Option<Vec<String>> {
+    let listed: Vec<&str> = session_result["models"]["availableModels"]
+        .as_array()?
+        .iter()
+        .filter_map(|entry| entry["modelId"].as_str())
+        .collect();
+    let levels: Vec<String> = ANTIGRAVITY_EFFORT_LEVELS
+        .iter()
+        .filter(|level| {
+            listed.iter().any(|id| {
+                parse_level_model_id(id).is_some_and(|(family, _, named)| family == model && named == **level)
+            })
+        })
+        .map(|level| (*level).to_string())
+        .collect();
+    // Listed under its bare name alone, a model has no levels to choose from.
+    (!levels.is_empty() || listed.contains(&model)).then_some(levels)
 }
 
 fn family_display_label(name: &str, sep: char, level: &str) -> String {
@@ -1000,12 +1024,18 @@ impl AcpDialect for AntigravityDialect {
 
             if !seen.contains_key(id) {
                 seen.insert(id.clone(), out.len());
+                let efforts = listed_levels(session_result, id).unwrap_or_else(|| thinking_levels.clone());
+                let default_effort = default_thinking
+                    .clone()
+                    .filter(|level| efforts.contains(level))
+                    .or_else(|| efforts.iter().find(|level| *level == "high").cloned())
+                    .or_else(|| efforts.first().cloned());
                 out.push(DiscoveredModel {
                     id: id.clone(),
                     label: name.clone(),
                     description: description.clone(),
-                    efforts: thinking_levels.clone(),
-                    default_effort: default_thinking.clone(),
+                    efforts,
+                    default_effort,
                     is_default: current_raw.as_deref() == Some(id.as_str())
                         || current_family == Some(id.as_str()),
                 });

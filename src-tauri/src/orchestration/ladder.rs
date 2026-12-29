@@ -257,10 +257,15 @@ mod tests {
     #[test]
     fn a_model_with_no_effort_levels_is_tried_again_as_it_is_then_moved_up() {
         // Haiku at its own default, as the table starts a `search` piece.
-        let second = again("claude", 1, "haiku", None, Some(Tier::Small));
+        let models: routing::Installed = routing::tests::installed_with_a_haiku_of_no_effort().into();
+        let again = |tries| match next("claude", tries, &Rules::default(), "haiku", None, Some(Tier::Small), &models) {
+            Verdict::Again(next) => next,
+            other => panic!("{other:?}"),
+        };
+        let second = again(1);
         assert_eq!(second, Next { step: Step::Retry, model: "haiku".into(), effort: None, tier: Some(Tier::Small) });
         // No effort was named, so none is named on the model above: its own default runs.
-        let third = again("claude", 2, "haiku", None, Some(Tier::Small));
+        let third = again(2);
         assert_eq!(third, Next { step: Step::Tier, model: "sonnet".into(), effort: None, tier: Some(Tier::Mid) });
     }
 
