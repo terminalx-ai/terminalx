@@ -719,28 +719,73 @@ fn own_settings(
     }
     let command = shell_command(tool, input)?;
     // A relative path is one from wherever the command has gone by then:
-    // `cd ~ && cat .ssh/id_rsa`. Each word is read from the folder the call
-    // runs in and from every folder the command changes to.
+    // `cd ~ && cat .ssh/id_rsa`, `git -C ~ show HEAD:.netrc`. Each word is read
+    // from the folder the call runs in and from every folder the command
+    // changes to or tells a program to work in.
     let trim = |word: &str| word.trim_matches(|c| matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')')).to_string();
     let raw: Vec<String> = command.split_whitespace().map(trim).collect();
     let mut places: Vec<Option<String>> = vec![cwd.map(str::to_owned)];
-    for pair in raw.windows(2) {
-        if matches!(pair[0].as_str(), "cd" | "pushd") && !pair[1].is_empty() && !pair[1].starts_with('-') {
-            let from = places.last().cloned().flatten();
-            places.push(Some(resolved(&expand_home(&pair[1], &guarded.root), from.as_deref()).to_string_lossy().into_owned()));
+    for (at, word) in raw.iter().enumerate() {
+        let target = if matches!(word.as_str(), "cd" | "pushd") {
+            // Past its options. With no folder named, it goes home; `-` goes back to one already read.
+            match raw[at + 1..].iter().find(|next| !(next.starts_with('-') && next.len() > 1)) {
+                Some(back) if back == "-" => None,
+                Some(dir) if !dir.is_empty() => Some(dir.clone()),
+                _ => Some("~".to_string()),
+            }
+        } else if matches!(word.as_str(), "-C" | "--directory" | "--chdir" | "--cwd") {
+            raw.get(at + 1).cloned()
+        } else {
+            ["--directory=", "--chdir=", "--cwd=", "-C"].iter().find_map(|option| word.strip_prefix(option)).filter(|dir| !dir.is_empty()).map(str::to_owned)
+        };
+        let Some(target) = target else { continue };
+        // Where a variable or a command's output leads cannot be read ahead of it.
+        let known = ["${HOME}", "$HOME", "${TERMINALX_HOME}", "$TERMINALX_HOME"].iter().fold(target.clone(), |dir, name| dir.replace(name, ""));
+        if known.contains('$') || known.contains('`') {
+            return Some("a folder the command changes to, which cannot be told before it runs");
         }
+        let from = places.last().cloned().flatten();
+        places.push(Some(resolved(&expand_home(&target, &guarded.root), from.as_deref()).to_string_lossy().into_owned()));
     }
     let named = |word: &str| places.iter().find_map(|place| guarded.word(word, place.as_deref()));
+    // Every word as it is written, also those a program takes before its
+    // subcommand, which the scan below may leave out.
+    if let Some(what) = raw.iter().find_map(|word| named(word)) {
+        return Some(what);
+    }
     // The scan below reads `{` and `}` as the ends of commands, so a brace
     // expansion (`~/{.ssh,.aws}/config`) reaches it in pieces that name nothing.
     // Each such word is read as the shell would write it out.
-    if let Some(what) = raw.iter().filter(|word| word.contains('{')).flat_map(|word| braces(word)).find_map(|word| named(&word)) {
-        return Some(what);
+    for word in raw.iter().filter(|word| word.contains('{')) {
+        let Some(written) = braces(word) else { return Some("a brace expansion too long to read") };
+        if let Some(what) = written.iter().find_map(|word| named(word)) {
+            return Some(what);
+        }
     }
+    // A program that goes down through folders by itself reads what is below
+    // where it starts, as a search tool does.
+    let walks = |program: &str, args: &[&str]| -> Option<&'static str> {
+        let name = Path::new(program).file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let flag = |short: &[char], long: &[&str]| args.iter().any(|arg| long.contains(arg) || (arg.starts_with('-') && !arg.starts_with("--") && arg.chars().any(|c| short.contains(&c))));
+        let plain: Vec<&str> = args.iter().copied().filter(|arg| !arg.starts_with('-')).collect();
+        // The folders it starts from; for a search with none named, where it runs.
+        let (starts, here): (&[&str], bool) = match name.as_str() {
+            "rg" | "ag" | "ack" => (plain.get(1..).unwrap_or_default(), plain.len() < 2),
+            "grep" | "egrep" | "fgrep" if flag(&['r', 'R'], &["--recursive", "--dereference-recursive"]) => (plain.get(1..).unwrap_or_default(), plain.len() < 2),
+            "find" | "fd" | "tree" | "du" => (&plain, plain.is_empty() || args.first().is_some_and(|arg| arg.starts_with('-'))),
+            "tar" | "bsdtar" | "gtar" | "rsync" | "ditto" | "zip" | "7z" => (&plain, false),
+            "cp" if flag(&['r', 'R', 'a'], &["--recursive", "--archive"]) => (&plain, false),
+            "scp" if flag(&['r'], &[]) => (&plain, false),
+            _ => return None,
+        };
+        places.iter().find_map(|place| starts.iter().find_map(|start| guarded.above(start, place.as_deref())))
+            .or_else(|| here.then(|| places.iter().flatten().find_map(|place| guarded.above(place, None))).flatten())
+    };
     match guard::scan_command(&command, &|program, args| {
         std::iter::once(program)
             .chain(args.iter().copied())
             .find_map(named)
+            .or_else(|| walks(program, args))
     }) {
         guard::CommandScan::Matched(what) => Some(what),
         guard::CommandScan::Opaque(why) => {
@@ -760,14 +805,16 @@ fn own_settings(
 
 /// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`),
 /// lists only, and no more than a shell command would sensibly hold. A word
-/// with no list in braces stands for nothing here: it is read as it is.
-fn braces(word: &str) -> Vec<String> {
+/// with no list in braces stands for nothing here: it is read as it is
+/// (a sequence, `{a..c}`, as a pattern: [`Guarded::pattern`]). `None` when
+/// there are more than can be read, which is refused.
+fn braces(word: &str) -> Option<Vec<String>> {
     const MOST: usize = 64;
     let mut done = Vec::new();
     let mut open = vec![word.to_string()];
     let mut expanded = false;
     while let Some(word) = open.pop() {
-        if done.len() + open.len() >= MOST { break; }
+        if done.len() + open.len() >= MOST { return None; }
         let list = word.char_indices().filter(|(_, c)| *c == '{').find_map(|(start, _)| {
             let mut depth = 0;
             let mut commas = Vec::new();
@@ -789,7 +836,7 @@ fn braces(word: &str) -> Vec<String> {
             from = to + 1;
         }
     }
-    if expanded { done } else { Vec::new() }
+    Some(if expanded { done } else { Vec::new() })
 }
 
 /// Non-code-executing commands that may receive a single literal single-quoted
@@ -1074,16 +1121,22 @@ impl Guarded {
     /// match no name that starts with a dot; a search tool's do (`hidden`).
     fn pattern(&self, word: &str, cwd: Option<&str>, hidden: bool) -> Option<&'static str> {
         let word = word.trim_matches(|c| matches!(c, '"' | '\''));
-        let at = word.find(['*', '?', '[', '{'])?;
+        // Braces are a pattern only as a list or a sequence: `{"a": 1}` is text.
+        let expands = |from: &str| from.find('}').is_some_and(|end| {
+            let inside = &from[1..end];
+            (inside.contains(',') || inside.contains("..")) && !inside.contains(['"', ':', ' '])
+        });
+        let at = word.char_indices().find(|(at, c)| matches!(c, '*' | '?' | '[') || (*c == '{' && expands(&word[*at..]))).map(|(at, _)| at)?;
         let meta = word[at..].chars().next()?;
-        let literal = &word[..at];
-        let expanded = expand_home(literal, &self.root);
-        let mut start = expanded.to_string_lossy().to_lowercase();
-        if expanded.is_relative() {
-            let cwd = cwd?;
-            let cwd = crate::paths::canonicalize(Path::new(cwd)).unwrap_or_else(|_| PathBuf::from(cwd));
-            start = format!("{}/{start}", cwd.to_string_lossy().to_lowercase().trim_end_matches('/'));
+        // What a wildcard matched cannot be followed back up from.
+        if word[at..].split('/').any(|part| part == "..") {
+            return Some("a pattern that goes back up (`..`) after a wildcard, which cannot be followed");
         }
+        // The folder written before it, as it really is (`..`, links), and the part of a name after that.
+        let (dir, partial) = word[..at].rfind('/').map_or(("", &word[..at]), |slash| (&word[..=slash], &word[slash + 1..at]));
+        let dir = if dir.is_empty() { resolved(Path::new(cwd?), None) } else { resolved(&expand_home(dir, &self.root), cwd) };
+        if dir.is_relative() { return None; }
+        let start = format!("{}/{}", dir.to_string_lossy().to_lowercase().trim_end_matches('/'), partial.to_lowercase());
         self.secret_files.iter().chain(&self.secret_dirs).find_map(|(path, what)| {
             let path = path.to_string_lossy().to_lowercase();
             // Inside a protected folder already, or on the way to one.
