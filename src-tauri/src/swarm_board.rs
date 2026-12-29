@@ -1062,6 +1062,23 @@ pub struct RemoteWorkerRecord {
     /// not posted again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_turn: Option<(String, u64)>,
+    /// The messages being sent to it, until its device says that it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_wake: Option<OpenRemoteWake>,
+}
+
+/// Board messages sent to a worker on another device, whose answer has not come. The device may
+/// have them all the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRemoteWake {
+    pub tab_id: String,
+    pub since: u64,
+    pub through: u64,
+    /// A turn of the worker ended after they were first sent. When its device then says that it
+    /// has them, that may have been their turn, and no other end would come.
+    #[serde(default)]
+    pub turn_ended: bool,
 }
 
 /// Reconstructed runtime state returned by [`restore_checkpoint`].
@@ -3878,6 +3895,18 @@ impl SwarmManager {
         })
     }
 
+    /// Remember that the messages after `since` up to `through` go to a remote worker now.
+    /// Returns how far to send: messages that got no answer go out again by themselves, since the
+    /// device knows them by their range and would take them with a newer one as another task.
+    pub fn begin_remote_wake(&self, swarm_id: &str, member_id: &str, tab_id: &str, since: u64, through: u64) -> Result<u64> {
+        let mut send_through = through;
+        self.change_remote_record(swarm_id, member_id, |record| match &record.open_wake {
+            Some(open) if open.tab_id == tab_id && open.since == since => send_through = open.through,
+            _ => record.open_wake = Some(OpenRemoteWake { tab_id: tab_id.to_string(), since, through, turn_ended: false }),
+        })?;
+        Ok(send_through)
+    }
+
     /// Whether the turn that ended at event `turn_seq` of `tab_id` was taken before. Another
     /// tab, as after a provider switch, counts its events from the start again.
     pub fn remote_turn_reported(&self, swarm_id: &str, member_id: &str, tab_id: &str, turn_seq: u64) -> bool {
@@ -4353,7 +4382,9 @@ impl SwarmManager {
     ///
     /// - Verifies exact `wake.lease` match against the active lease.
     /// - On `accepted == true`: advances `last_nudged_seq = max(last_nudged_seq, wake.through)`
-    ///   and transitions member into `SwarmWakeMode::Working`.
+    ///   and transitions member into `SwarmWakeMode::Working`. A remote worker whose turn ended
+    ///   since these messages were first sent stays parked (see [`OpenRemoteWake`]): should they
+    ///   have started another turn, its end is reported from there too.
     /// - On `accepted == false`: releases the lease and re-queues `wake.through` without
     ///   advancing cursors.
     pub fn ack_wake(&self, swarm_id: &str, wake: &SwarmWake, accepted: bool) -> Result<()> {
@@ -4382,8 +4413,17 @@ impl SwarmManager {
             inst.leased.remove(&handle);
 
             if accepted {
+                let member_id = inst.plan.members.iter().find(|m| m.name == handle).map(|m| m.id.clone()).unwrap_or_default();
+                let turn_ended = inst.remote_records.get_mut(&member_id).and_then(|record| record.open_wake.take()).is_some_and(|open| open.turn_ended);
                 if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
-                    if member.is_live() {
+                    if member.is_live() && turn_ended {
+                        member.last_nudged_seq = member.last_nudged_seq.max(wake.through);
+                        member.last_read_seq = member.last_read_seq.max(wake.through);
+                        member.wait_since = member.wait_since.max(wake.through);
+                        member.last_active_at = Some(now.clone());
+                        // What was posted since is still to be sent.
+                        inst.rescan_pending_for_member(&handle);
+                    } else if member.is_live() {
                         member.last_nudged_seq = member.last_nudged_seq.max(wake.through);
                         member.wake_mode = SwarmWakeMode::Working;
                         member.state = SwarmMemberState::Working;
@@ -4503,6 +4543,10 @@ impl SwarmManager {
             let mut state_changed = false;
             let mut stats_updated = false;
             let mut parked_quietly = false;
+            let member_id = inst.plan.members[member_idx].id.clone();
+            if let Some(open) = inst.remote_records.get_mut(&member_id).and_then(|record| record.open_wake.as_mut()) {
+                open.turn_ended = true;
+            }
             // The coordinator owns the user's tab. Killing it unbinds the tab, so the
             // next `manage_swarm` call would create a brand-new swarm. Park it instead,
             // unless the turns its wakes start keep failing.
