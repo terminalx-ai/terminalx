@@ -967,6 +967,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_phone_is_shown_the_pull_request_a_run_went_on_with_and_can_read_the_merged_one() {
+        let pipeline: crate::issue_pipeline::Pipeline = serde_json::from_value(json!({
+            "id": "p1", "projectPath": "/work/widgets", "branch": "due-dates", "author": { "sessionId": "s1", "tabId": "t1" },
+            "maxRounds": 3, "stage": "review", "state": "working", "created": "2026-12-29T10:00:00Z", "modified": "2026-12-29T11:00:00Z",
+            "pr": { "number": 8, "url": "https://github.com/acme/widgets/pull/8", "base": "main" },
+            "earlier": [{
+                "pr": { "number": 7, "url": "https://github.com/acme/widgets/pull/7", "base": "main" },
+                "merged": { "commit": "c1", "at": "2026-12-29T10:30:00Z", "by": "pipeline" }, "rounds": 2,
+            }],
+        })).unwrap();
+        let row = pipeline_summary(&pipeline, "/work/widgets");
+        assert_eq!((&row["pr"]["number"], &row["state"]), (&json!(8), &json!("working")));
+        let whole = sanitize_pipeline(&pipeline).unwrap();
+        assert_eq!((&whole["pr"]["number"], whole.get("merged")), (&json!(8), None));
+        assert_eq!((&whole["earlier"][0]["pr"]["number"], &whole["earlier"][0]["merged"]["commit"]), (&json!(7), &json!("c1")));
+        assert!(!whole.to_string().contains("/work/widgets"));
+    }
+
+    #[test]
     fn a_note_for_a_phone_names_no_folder_of_this_computer() {
         let said = |raw: &str| phone_text(raw, &["/Users/Jo Smith/code/api", "/Users/Jo Smith/code/api"], Some("/Users/Jo Smith"));
         // Home has a space in its name, which a path in a sentence cannot be told to end at.

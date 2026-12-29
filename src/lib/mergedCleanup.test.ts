@@ -254,7 +254,7 @@ describe("with the setting on for this computer", () => {
     await lib.bootMergedCleanup();
     await flush();
     expect(calls("merged_cleanup_sweep")).toHaveLength(1);
-    const heard = (state: string) => mocks.listeners.get("issue_pipeline")!({ payload: { id: "p1", state } });
+    const heard = (state: string, number = 7) => mocks.listeners.get("issue_pipeline")!({ payload: { id: "p1", state, pr: { number, url: `https://github.com/acme/widgets/pull/${number}`, base: "main" } } });
     heard("readyToMerge");
     await flush();
     expect(calls("merged_cleanup_sweep")).toHaveLength(1);
@@ -265,6 +265,10 @@ describe("with the setting on for this computer", () => {
     heard("merged");
     await flush();
     expect(calls("merged_cleanup_sweep")).toHaveLength(2);
+    // The same run merged another pull request of its branch.
+    heard("merged", 8);
+    await flush();
+    expect(calls("merged_cleanup_sweep")).toHaveLength(3);
   });
 
   it("only the main window runs passes; the floating window mirrors the setting", async () => {

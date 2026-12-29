@@ -226,7 +226,7 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
             await actOnPipeline(pipeline.id, on ? "resume" : "stop");
           });
         }}
-        unavailable={over ? "This branch's pull request was merged. Start new work in a new session." : null}
+        unavailable={over ? "This branch's pull request was merged. Autopilot goes on once another one is open from new commits here." : null}
         resolve={{ on: !!pipeline.resolveConflicts, onChange: (resolveConflicts) => run(() => setPipelineResolveConflicts(pipeline.id, resolveConflicts)) }}
         merge={{ on: pipeline.autoMerge, onChange: (autoMerge) => run(() => setPipelineAutoMerge(pipeline.id, autoMerge)), locked: mergeLocked }}
         note={pipeline.note}

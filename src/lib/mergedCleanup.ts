@@ -458,7 +458,7 @@ function drives(): boolean {
 }
 
 let booted: Promise<void> | null = null;
-/** The issue pipelines already seen merged: each asks for one pass, not one for every later word of it. */
+/** The pull requests of issue pipelines already seen merged: each asks for one pass, not one for every later word of it. A run whose branch goes on merges more than one. */
 const mergedPipelines = new Set<string>();
 
 /** Mirror the setting, and in the main window run the passes. */
@@ -477,9 +477,10 @@ export function bootMergedCleanup(): Promise<void> {
     }
     if (!drives()) return;
     // An issue's pipeline merges its own pull request (#433), or sees it merged elsewhere: its workspace is looked at now rather than at the next pass.
-    await listen<{ id: string; state: string }>("issue_pipeline", ({ payload }) => {
-      if (payload.state !== "merged" || mergedPipelines.has(payload.id)) return;
-      mergedPipelines.add(payload.id);
+    await listen<{ id: string; state: string; pr?: { url: string } | null }>("issue_pipeline", ({ payload }) => {
+      const merge = `${payload.id} ${payload.pr?.url ?? ""}`;
+      if (payload.state !== "merged" || mergedPipelines.has(merge)) return;
+      mergedPipelines.add(merge);
       void requestMergedSweep();
     }).catch(() => undefined);
     if (typeof window !== "undefined") {

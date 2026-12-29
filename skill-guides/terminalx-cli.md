@@ -1688,6 +1688,13 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
   after its last review. It respects the round limit. After requesting review from the author
   tab, finish the turn: a changed-head review waits for idle conversations and a clean,
   current checkout. Do not keep the author active polling for that review.
+- After a merge the pipeline is not over for its branch. Commit on the same branch, push it and
+  open another pull request from it: the pipeline goes on with that one, by itself soon after or
+  at once with `review`. It is the same pipeline id: `pr` is the new pull request, `earlier`
+  lists the merged ones, and the new one is reviewed from the start and passes every hold by
+  itself. With new commits and no open pull request, `advance` has TerminalX push and open one.
+  With nothing new on the branch, both answer that it is merged. A cloud ticket's pipeline ends
+  with its merge.
 - `refresh` looks at the pull request now instead of at the next pass.
 - `stop` halts the pipeline; `resume` picks it up at the stage it was in.
 - `auto-merge off` works for anyone. `auto-merge on` is refused with `forbidden` where it is off:

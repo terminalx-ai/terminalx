@@ -35,6 +35,8 @@ pub use ci_fix_steps::{fix_checks_now, pull_requests_being_fixed, set_fix_checks
 mod ticket_steps;
 #[path = "mend_steps.rs"]
 mod mend_steps;
+#[path = "next_pr_steps.rs"]
+mod next_pr_steps;
 pub use ticket_steps::{end_ticket, start_ticket, take_up, ticket_begun, ticket_woke, turn_unanswered};
 
 /// How long checks may stay unfinished before a person is asked to look.
@@ -548,7 +550,10 @@ fn ending_of(pipeline: &Pipeline) -> Option<Ending> {
 /// How a pipeline came out for the issue it carries: `Some(true)` merged,
 /// `Some(false)` its pull request closed without a merge, `None` while it may
 /// still merge. One a person stopped may be resumed, so it has not come out.
+/// One that went on with another pull request after its merge has landed its
+/// issue already, whatever becomes of that one.
 pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
+    if !pipeline.earlier.is_empty() { return Some(true); }
     match ending_of(pipeline) {
         Some(Ending::Merged) => Some(true),
         Some(Ending::Closed) => Some(false),
@@ -567,8 +572,9 @@ pub(crate) fn leaves_its_issue(pipeline: &Pipeline, cut_off: bool) -> bool {
 }
 
 /// The pull request a person took over by stopping the pipeline: [`poll`] looks at it no more.
+/// None once an earlier one [`landed`]: how the issue came out does not hang on this one.
 pub(crate) fn left_to_a_person(pipeline: &Pipeline) -> Option<&PrLink> {
-    pipeline.pr.as_ref().filter(|_| pipeline.stopped || pipeline.state == State::Stopped)
+    pipeline.pr.as_ref().filter(|_| pipeline.earlier.is_empty() && (pipeline.stopped || pipeline.state == State::Stopped))
 }
 
 /// Whether a pipeline still waits on its pull request: it has not merged
@@ -3633,6 +3639,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         merge_requested: None,
         merge_refused: None,
         merged: None,
+        earlier: Vec::new(),
         releasing: Vec::new(),
         events: Vec::new(),
         created: now.clone(),
@@ -3857,6 +3864,9 @@ pub fn turn_completed(host: &dyn Host, session_id: &str, tab_id: &str, final_mes
         }
     });
     match result {
+        // After a merge it may be the turn in which the author opened another
+        // pull request from the branch.
+        Ok(after) if role == Role::Author && after.state == State::Merged => next_pr_steps::look(host, &after.id),
         // A message sent while the turn ran was waiting for its end, and the
         // next turn has already started on it: that turn is the answer, and
         // nothing after this would say so.
@@ -4285,6 +4295,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
         };
         if let Some((asked, why)) = refused { return Err(refuse_and_note(host, &stored, asked, why, actor)); }
     }
+    if next_pr_steps::may_be_asked(&store::get(id)?, action) { return next_pr_steps::ask(host, id, action, actor); }
     // Refused here for the caller's sake, and again under the pipeline's lock:
     // a step that was running while this waited may have changed the answer,
     // and then the action is quietly dropped.
@@ -4383,7 +4394,8 @@ pub fn act_from_agent(host: &dyn Host, id: &str, action: Action, actor: &SwitchA
 /// next look settles it.
 pub fn note_merge(host: &dyn Host, id: &str, commit: &str) -> Result<Pipeline> {
     run(host, id, true, OnError::Report, |step| {
-        if step.p.state == State::Merged {
+        // Also told late: the run is on its next pull request by now.
+        if step.p.state == State::Merged || step.p.earlier.iter().any(|earlier| same_commit(&earlier.merged.commit, commit)) {
             return Ok(());
         }
         step.p.pr.as_ref().context("There is no pull request to merge.")?;
@@ -4462,6 +4474,7 @@ pub fn poll(host: &dyn Host) {
             }
         }
     }
+    next_pr_steps::poll(host, &pipelines);
     let pipelines: Vec<Pipeline> = pipelines.into_iter().filter(|pipeline| !pipeline.standby).collect();
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts)) {
         if host.startup_blocker(&pipeline, false).ok().flatten().is_some() { continue; }

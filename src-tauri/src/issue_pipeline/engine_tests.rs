@@ -101,6 +101,8 @@ struct World {
     diff: Diff,
     /// The pull request as GitHub has it.
     pr: Option<PrSnapshot>,
+    /// The ones from the same branch before it.
+    earlier_prs: Vec<PrSnapshot>,
     /// The checks a commit gets when it is pushed.
     checks: Vec<PrCheck>,
     sent: Vec<(String, String)>,
@@ -225,6 +227,7 @@ impl FakeHost {
             workspace: Workspace { head: C1.into(), branch: Some("raccoon/433-open-a-pull-request".into()), default_branch: Some("main".into()), dirty: Vec::new(), ahead_of_base: 2, merging: Vec::new() },
             diff: Diff { paths: vec!["src/lib/format.ts".into()], patch: "+++ b/src/lib/format.ts\n+export const pad = (n: number) => String(n).padStart(2);\n".into() },
             pr: None,
+            earlier_prs: Vec::new(),
             checks: vec![check("build", "success")],
             sent: Vec::new(),
             pushes: Vec::new(),
@@ -642,9 +645,12 @@ impl Host for FakeHost {
         let Some(head) = world.pushes.last().cloned() else {
             bail!("the branch was never pushed");
         };
+        let before = world.pr.take();
+        let number = before.as_ref().map_or(7, |before| before.number + 1);
+        world.earlier_prs.extend(before);
         world.pr = Some(PrSnapshot {
-            number: 7,
-            url: "https://github.com/acme/widgets/pull/7".into(),
+            number,
+            url: format!("https://github.com/acme/widgets/pull/{number}"),
             title: title.into(),
             body: body.into(),
             state: "OPEN".into(),
@@ -661,7 +667,7 @@ impl Host for FakeHost {
             checks_unread: false,
             validation: Some(vec![check("CI", "success")]),
         });
-        Ok(7)
+        Ok(number)
     }
 
     fn associate_pull_request(&self, session_id: &str, _cwd: &Path, pr: &PrSnapshot) -> Result<()> {
@@ -671,8 +677,9 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn pull_request(&self, _cwd: &Path, _number: u64) -> Result<PrSnapshot> {
+    fn pull_request(&self, _cwd: &Path, number: u64) -> Result<PrSnapshot> {
         let mut world = self.world();
+        if let Some(earlier) = world.earlier_prs.iter().find(|pr| pr.number == number) { return Ok(earlier.clone()); }
         let mut pr = world.pr.clone().ok_or_else(|| anyhow::anyhow!("no pull request"))?;
         // GitHub still showing the head from before the push.
         if world.stale_reads > 0 {
@@ -706,14 +713,16 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn comment(&self, _cwd: &Path, _number: u64, body: &str) -> Result<String> {
+    fn comment(&self, _cwd: &Path, number: u64, body: &str) -> Result<String> {
         let mut world = self.world();
+        assert!(world.earlier_prs.iter().all(|pr| pr.number != number), "a comment on a pull request that is over");
         if world.server.may_not_write { bail!("HTTP 403: Resource not accessible by integration"); }
         world.comments.push(body.to_string());
         Ok(format!("https://github.com/acme/widgets/pull/7#issuecomment-{}", world.comments.len()))
     }
 
-    fn merge(&self, _cwd: &Path, _number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
+    fn merge(&self, _cwd: &Path, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
+        assert!(self.world().earlier_prs.iter().all(|pr| pr.number != number), "a merge of a pull request that is over");
         let hold = self.world().merge_hold.take();
         if let Some((begun, release)) = hold {
             begun.send(()).unwrap();
@@ -6371,6 +6380,8 @@ mod waiting;
 #[path = "trial_tests.rs"]
 mod trial;
 
+#[path = "next_pr_tests.rs"]
+mod next_pr;
 #[path = "one_run_tests.rs"]
 mod one_run;
 
