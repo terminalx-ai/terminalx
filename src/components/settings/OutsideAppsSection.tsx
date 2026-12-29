@@ -4,19 +4,10 @@ import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Notice, Row, Rows, StateWord } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
-import { externalMcp, type AuthorizedClientView } from "@/lib/externalMcp";
+import { externalMcp } from "@/lib/externalMcp";
 import { setExternalMcpStatus, useExternalMcpStatus } from "@/lib/externalMcpStatus";
-import { accessOfScopes, accessWords, baseOf, destinationName, lostItsAddress, openConnectDialog, outsideAppInfo, outsideApps, useConnectDialog, type LocalAppView, type OutsideAppId } from "@/lib/outsideApps";
+import { accessOfScopes, accessWords, baseOf, destinationName, lostItsAddress, openConnectDialog, outsideAppInfo, outsideApps, useConnectDialog, webAppOf, type LocalAppView } from "@/lib/outsideApps";
 import { RegisteredSetting } from "./settingsRegistry";
-
-/** Which of the dialog's web apps a sign-in came from, for its logo and for connecting it again. */
-function webAppOf(client: AuthorizedClientView): OutsideAppId {
-  const place = client.goesTo && client.goesTo.kind !== "thisComputer" ? client.goesTo.name : "";
-  if (/(^|\.)(chatgpt|openai)\.com$/.test(place)) return "chatgptWeb";
-  if (/(^|\.)claude\.(ai|com)$/.test(place)) return "claudeWeb";
-  if (/(^|\.)(grok\.com|x\.ai)$|^grokbot$/.test(place)) return "grokBot";
-  return "other";
-}
 
 /** Settings → MCP servers: the apps that may use TerminalX, and the way to connect one more. */
 export function OutsideAppsSection() {
@@ -59,7 +50,7 @@ export function OutsideAppsSection() {
             );
           })}
           {clients.map((client) => {
-            const app = webAppOf(client);
+            const app = webAppOf(client.goesTo);
             const lost = lostItsAddress(client, base);
             const place = destinationName(client.goesTo);
             return (

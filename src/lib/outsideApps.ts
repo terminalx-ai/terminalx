@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { hostFamily } from "@/lib/platform";
 import type { PlatformFamily } from "@terminalx/portable/platformProfiles";
-import type { AuthorizedClientView, GoesTo, OutsideAccess } from "@/lib/externalMcp";
+import type { AuthorizedClientView, GoesTo, OutsideAccess, SignInRequest } from "@/lib/externalMcp";
 
 /** Apps on this computer. They start TerminalX's MCP server themselves, so they need no address and no sign-in. */
 export type LocalAppId = "chatgpt" | "claudeDesktop" | "claudeCode" | "cursor";
@@ -92,17 +92,31 @@ export function cloudflaredInstallCommand(family: PlatformFamily | null = hostFa
 export const CLOUDFLARED_INSTALL_URL = "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/";
 
 const KNOWN_WEBSITES = ["chatgpt.com", "openai.com", "claude.ai", "claude.com", "grok.com", "x.ai", "cursor.com"];
-/** A website of an app this dialog offers. Any other may be fine too, but the person should look twice. */
-export function knownDestination(goesTo: GoesTo): boolean {
-  if (goesTo.kind === "thisComputer") return true;
-  if (goesTo.kind === "app") return goesTo.name === "cursor" || goesTo.name === "grokbot";
-  return KNOWN_WEBSITES.some((site) => goesTo.name === site || goesTo.name.endsWith(`.${site}`));
+/** Whether the access goes to a place this dialog knows. It says nothing about whose account there is asking, so a
+ *  known place is no reason to trust a sign-in; an unknown one is a reason to look twice. */
+export function knownDestination({ goesTo, outside }: Pick<SignInRequest, "goesTo" | "outside">): boolean {
+  switch (goesTo.kind) {
+    case "thisComputer": return true;
+    case "anotherComputer": return false;
+    case "app": return !outside && (goesTo.name === "cursor" || goesTo.name === "grokbot");
+    case "website": return KNOWN_WEBSITES.some((site) => goesTo.name === site || goesTo.name.endsWith(`.${site}`));
+  }
+}
+
+/** Which of the dialog's web apps a place belongs to, for its logo and for connecting it again. */
+export function webAppOf(goesTo: GoesTo | null | undefined): WebAppId {
+  const place = goesTo?.kind === "website" || goesTo?.kind === "app" ? goesTo.name : "";
+  if (/(^|\.)(chatgpt|openai)\.com$/.test(place)) return "chatgptWeb";
+  if (/(^|\.)claude\.(ai|com)$/.test(place)) return "claudeWeb";
+  if (/(^|\.)(grok\.com|x\.ai)$|^grokbot$/.test(place)) return "grokBot";
+  return "other";
 }
 
 export function destinationName(goesTo: GoesTo | null | undefined): string {
   if (!goesTo) return "";
   if (goesTo.kind === "website") return goesTo.name;
-  return goesTo.kind === "thisComputer" ? "an app on this computer" : `the app that opens ${goesTo.name}: links`;
+  if (goesTo.kind === "thisComputer") return "an app on this computer";
+  return goesTo.kind === "anotherComputer" ? "an app on the computer that has the sign-in page open" : `the app that opens ${goesTo.name}: links`;
 }
 
 export const NO_ACCESS: OutsideAccess = { work: false, machines: false, cloud: false };
@@ -131,10 +145,12 @@ interface ConnectState {
   open: boolean;
   /** Chosen already, for “Reconnect”. */
   app: OutsideAppId | null;
-  /** What the person last chose here, which a sign-in that follows starts from. */
+  /** What the person last chose here. */
   access: OutsideAccess;
+  /** The app the person has just been sent to, whose sign-in is expected. */
+  expected: WebAppId | null;
 }
-const initial: ConnectState = { open: false, app: null, access: { ...NO_ACCESS, work: true } };
+const initial: ConnectState = { open: false, app: null, access: { ...NO_ACCESS, work: true }, expected: null };
 let state = initial;
 const listeners = new Set<() => void>();
 function set(next: Partial<ConnectState>) {
@@ -147,8 +163,13 @@ function subscribe(listener: () => void) {
 }
 export const useConnectDialog = (): ConnectState => useSyncExternalStore(subscribe, () => state, () => initial);
 export const openConnectDialog = (app: OutsideAppId | null = null) => set({ open: true, app });
-export const closeConnectDialog = () => set({ open: false, app: null });
+export const closeConnectDialog = () => set({ open: false, app: null, expected: null });
 export const chooseAccess = (access: OutsideAccess) => set({ access });
-export const chosenAccess = () => state.access;
+export const expectSignIn = (expected: WebAppId | null) => set({ expected });
+/** What a sign-in starts with: the access the person chose a moment ago for that very app, or else the least there is. */
+export function accessToStartWith(request: Pick<SignInRequest, "goesTo" | "outside">): OutsideAccess {
+  const expected = state.expected !== null && (state.expected === "other" ? knownDestination(request) : state.expected === webAppOf(request.goesTo));
+  return expected ? state.access : NO_ACCESS;
+}
 /** Tests only. */
 export const resetConnectDialogForTests = () => set(initial);

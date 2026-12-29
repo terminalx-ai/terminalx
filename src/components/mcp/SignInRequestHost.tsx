@@ -6,7 +6,7 @@ import { Kbd } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { externalMcp, type OutsideAccess, type SignInRequest } from "@/lib/externalMcp";
 import { refreshExternalMcpStatus, setExternalMcpStatus, useExternalMcpStatus } from "@/lib/externalMcpStatus";
-import { chosenAccess, destinationName, knownDestination, NO_ACCESS } from "@/lib/outsideApps";
+import { accessToStartWith, destinationName, knownDestination } from "@/lib/outsideApps";
 import { AccessChoice } from "./AccessChoice";
 
 /** A question that has just come up takes no press for this long, so a click meant for what was there before cannot answer it. */
@@ -24,9 +24,8 @@ export function SignInRequestHost() {
 }
 
 function SignInQuestion({ request, more, onFailed }: { request: SignInRequest; more: number; onFailed: (why: string) => void }) {
-  const known = knownDestination(request.goesTo);
-  // An app nobody here knows starts with the least; the person can still give it more.
-  const [access, setAccess] = useState<OutsideAccess>(() => (known ? chosenAccess() : NO_ACCESS));
+  const known = knownDestination(request);
+  const [access, setAccess] = useState<OutsideAccess>(() => accessToStartWith(request));
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const sent = useRef(false);
@@ -63,10 +62,10 @@ function SignInQuestion({ request, more, onFailed }: { request: SignInRequest; m
         onEscapeKeyDown={(event) => { event.preventDefault(); void answer(null); }}>
         <DialogTitle className="text-base font-semibold text-foreground">Let <span className="break-words">{request.clientName}</span> use TerminalX?</DialogTitle>
         <DialogDescription className="mt-1 text-sm text-muted-foreground">
-          It signs in from a page in your browser. The access goes to <span className="[overflow-wrap:anywhere] text-foreground">{destinationName(request.goesTo)}</span>.
+          Go on only if you started this sign-in yourself. The access goes to <span className="[overflow-wrap:anywhere] text-foreground">{destinationName(request.goesTo)}</span>.
         </DialogDescription>
         <div className="mt-4 flex flex-col gap-5">
-          {!known && <Notice tone="attention" title="TerminalX does not know this app">Go on only if you started this sign-in yourself.</Notice>}
+          {!known && <Notice tone="attention" title="TerminalX does not know this app">Look twice at where the access goes.</Notice>}
           <AccessChoice access={access} onChange={setAccess} disabled={busy} />
           <div>
             <p className="text-sm font-medium text-foreground">Which number does the page show?</p>

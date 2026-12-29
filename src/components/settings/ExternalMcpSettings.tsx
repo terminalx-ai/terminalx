@@ -24,6 +24,7 @@ import {
   type ExternalMcpStatusView,
 } from "@/lib/externalMcp";
 import { setExternalMcpStatus } from "@/lib/externalMcpStatus";
+import { accessWords } from "@/lib/outsideApps";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { StateWord } from "@/components/ui/page";
 import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
@@ -584,6 +585,10 @@ export function ExternalMcpSettings() {
               </Button>
             </div>
           </div>
+
+          {status?.tokenAccess && (
+            <p className="text-xs text-muted-foreground">The token keeps what it had before you let an app do more: {accessWords(status.tokenAccess).toLowerCase()}. It follows the switches above again once you change one.</p>
+          )}
 
           {/* Static Bearer Token & Client Config Snippets */}
           <div className="flex flex-wrap items-center gap-2">

@@ -162,14 +162,17 @@ pub fn validate_redirect_uri(raw: &str) -> Result<String, String> {
 pub enum GoesTo {
     Website(String),
     ThisComputer,
+    /// A loopback address in a sign-in that came in over the internet: that is the computer of whoever has the page
+    /// open, which need not be this one.
+    AnotherComputer,
     App(String),
 }
 
 impl GoesTo {
-    pub fn of(redirect_uri: &str) -> Self {
+    pub fn of(redirect_uri: &str, outside: bool) -> Self {
         let Ok(parsed) = url::Url::parse(redirect_uri) else { return GoesTo::App(String::new()) };
         match (parsed.scheme(), parsed.host()) {
-            ("http" | "https", Some(host)) if crate::mcp_policy::is_loopback_host(&host) => GoesTo::ThisComputer,
+            ("http" | "https", Some(host)) if crate::mcp_policy::is_loopback_host(&host) => if outside { GoesTo::AnotherComputer } else { GoesTo::ThisComputer },
             ("http" | "https", Some(host)) => GoesTo::Website(host.to_string().to_ascii_lowercase()),
             (scheme, _) => GoesTo::App(scheme.to_string()),
         }
@@ -179,6 +182,7 @@ impl GoesTo {
         match self {
             GoesTo::Website(host) => format!("The access goes to {host}."),
             GoesTo::ThisComputer => "The access goes to an app on this computer.".into(),
+            GoesTo::AnotherComputer => "The access goes to an app on the computer that has this page open.".into(),
             GoesTo::App(scheme) => format!("The access goes to the app that opens {scheme}: links."),
         }
     }
@@ -250,6 +254,10 @@ struct StoredGrant {
 struct PersistedOAuthStore {
     clients: HashMap<String, RegisteredClient>,
     grants: HashMap<String, StoredGrant>,
+    /// What the fixed token may do at most. Set when a person let one app do more than was allowed until then: that
+    /// was meant for the app, so the token keeps what it had. Absent, it follows the settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_access: Option<McpScopes>,
 }
 
 /// Public view of an authorized external OAuth client (for Desktop Settings UI).
@@ -277,6 +285,8 @@ pub struct SignInRequestView {
     /// The name the app gave itself, which proves nothing.
     pub client_name: String,
     pub goes_to: GoesTo,
+    /// Its page was opened through the public address.
+    pub outside: bool,
     pub numbers: Vec<u8>,
     pub expires_at: i64,
 }
@@ -334,6 +344,16 @@ struct ActivePin {
     failed_attempts: u32,
 }
 
+/// Who opened a sign-in page.
+#[derive(Debug, Clone)]
+pub struct OpenedBy {
+    /// What this browser's cookie holds. Only the browser that opened a sign-in sees its number and gets its answer:
+    /// otherwise a stranger could send a person the link to their own sign-in and collect the access themselves.
+    pub browser: String,
+    /// It came through the public address, not from this computer.
+    pub outside: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingAuthorization {
     pub csrf_nonce: String,
@@ -346,6 +366,14 @@ pub struct PendingAuthorization {
     pub expires_at: i64,
     /// Set while TerminalX asks about this sign-in; absent when the page asks for the one-time code.
     pub prompt: Option<SignInPrompt>,
+    browser_hash: String,
+    outside: bool,
+}
+
+impl PendingAuthorization {
+    fn goes_to(&self) -> GoesTo {
+        GoesTo::of(&self.redirect_uri, self.outside)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +384,7 @@ struct AuthCode {
     code_challenge: String,
     scopes: McpScopes,
     expires_at: i64,
+    goes_to: GoesTo,
 }
 
 #[derive(Debug, Clone)]
@@ -631,6 +660,7 @@ impl McpOAuthState {
         scope: Option<&str>,
         state: Option<String>,
         policy: ExternalMcpPolicy,
+        by: &OpenedBy,
     ) -> Result<PendingAuthorization, OAuthError> {
         if response_type != "code" {
             return Err(OAuthError::new("unsupported_response_type", "Only response_type=code is supported."));
@@ -649,16 +679,18 @@ impl McpOAuthState {
             return Err(OAuthError::new("invalid_request", "redirect_uri does not match registered URI."));
         }
         let now = now_epoch_secs();
+        let browser_hash = sha256_hex(&by.browser);
         guard.pending_auths.retain(|_, p| p.expires_at > now);
-        // The same page loaded again is the same sign-in: one question, and the same number.
+        // The same page loaded again in the same browser is the same sign-in: one question, and the same number. In
+        // another browser it is a sign-in of its own.
         if let Some(same) = guard.pending_auths.values().find(|p| {
-            p.client_id == client_id && p.redirect_uri == redirect_uri && p.code_challenge == code_challenge && p.state == state
+            p.browser_hash == browser_hash && p.client_id == client_id && p.redirect_uri == redirect_uri && p.code_challenge == code_challenge && p.state == state
                 && p.prompt.as_ref().is_some_and(|prompt| prompt.answer.is_none())
         }) {
             return Ok(same.clone());
         }
         // An app that starts over has given up its earlier sign-in, so that question goes.
-        guard.pending_auths.retain(|_, p| p.client_id != client_id || p.prompt.is_none());
+        guard.pending_auths.retain(|_, p| p.client_id != client_id || p.browser_hash != browser_hash || p.prompt.is_none());
         // Evict the oldest pending authorization when full so an attacker cannot
         // exhaust MAX_PENDING_AUTHS and lock out legitimate consent prompts.
         while guard.pending_auths.len() >= MAX_PENDING_AUTHS {
@@ -691,6 +723,8 @@ impl McpOAuthState {
             requested_scopes,
             expires_at: now + PENDING_AUTH_TTL_SECS,
             prompt,
+            browser_hash,
+            outside: by.outside,
         };
         guard.pending_auths.insert(csrf_nonce, pending.clone());
         drop(guard);
@@ -713,7 +747,8 @@ impl McpOAuthState {
                 Some(SignInRequestView {
                     id: prompt.id.clone(),
                     client_name: p.client_name.clone(),
-                    goes_to: GoesTo::of(&p.redirect_uri),
+                    goes_to: p.goes_to(),
+                    outside: p.outside,
                     numbers: prompt.shown(),
                     expires_at: p.expires_at,
                 })
@@ -788,6 +823,41 @@ impl McpOAuthState {
         let now = now_epoch_secs();
         guard.pending_auths.retain(|_, p| p.expires_at > now);
         guard.pending_auths.get(csrf_nonce).cloned()
+    }
+
+    /// The sign-in behind a page, for the browser that opened it and no other.
+    pub fn pending_in_browser(&self, csrf_nonce: &str, browser: &str) -> Option<PendingAuthorization> {
+        self.pending_authorization(csrf_nonce).filter(|pending| pending.browser_hash == sha256_hex(browser))
+    }
+
+    /// Everyone who is connected already keeps what `policy` allows them and gets no more, whatever is allowed from
+    /// now on. Called before a person lets one app do more than that.
+    pub fn keep_others_at(&self, policy: ExternalMcpPolicy) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for grant in guard.store.grants.values_mut() {
+            grant.scopes = grant.scopes.clamp_to_policy(policy);
+        }
+        let token = guard.store.token_access.unwrap_or(McpScopes::all()).clamp_to_policy(policy);
+        guard.store.token_access = Some(token);
+        self.persist_locked(&guard.store);
+    }
+
+    /// The person changed in Settings what connected apps may do, so the fixed token follows that again.
+    pub fn token_follows_settings(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.store.token_access.take().is_some() {
+            self.persist_locked(&guard.store);
+        }
+    }
+
+    /// What the fixed token may do at most.
+    pub fn token_access(&self) -> McpScopes {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).store.token_access.unwrap_or(McpScopes::all())
+    }
+
+    /// Whether a person decides here what each app gets. Then a sign-in may ask for everything.
+    pub fn asks_in_app(&self) -> bool {
+        self.listener.get().is_some()
     }
 
     /// Complete the interactive consent form submission: verifies CSRF nonce,
@@ -896,7 +966,7 @@ impl McpOAuthState {
             created_at: now,
             last_used_at: None,
             address: Some(address.to_string()),
-            goes_to: Some(GoesTo::of(&entry.redirect_uri)),
+            goes_to: Some(entry.goes_to),
         };
         // The same app connected again at a new address: its old connection leads nowhere, so it is not kept beside it.
         guard.store.grants.retain(|_, old| {
@@ -1111,6 +1181,7 @@ fn issue_code(inner: &mut OAuthInner, pending: PendingAuthorization, scopes: Mcp
         return Err(OAuthError::new("temporarily_unavailable", "Too many pending authorization codes."));
     }
     let raw_code = format!("txmcp_code_{}", crate::hooks::mint_token());
+    let goes_to = pending.goes_to();
     let redirect = build_redirect(&pending.redirect_uri, &[("code", &raw_code)], pending.state.as_deref());
     inner.auth_codes.insert(
         sha256_hex(&raw_code),
@@ -1121,6 +1192,7 @@ fn issue_code(inner: &mut OAuthInner, pending: PendingAuthorization, scopes: Mcp
             code_challenge: pending.code_challenge,
             scopes: scopes.clamp_to_policy(policy),
             expires_at: now + AUTH_CODE_TTL_SECS,
+            goes_to,
         },
     );
     Ok(redirect)
@@ -1217,7 +1289,7 @@ fn page(title: &str, refresh: Option<(u32, &str)>, body: &str) -> String {
 pub fn render_waiting_html(pending: &PendingAuthorization, number: u8, again: u32) -> String {
     let name = html_escape(&pending.client_name);
     let nonce = html_escape(&pending.csrf_nonce);
-    let goes_to = html_escape(&GoesTo::of(&pending.redirect_uri).sentence());
+    let goes_to = html_escape(&pending.goes_to().sentence());
     page(
         &format!("Let {} use TerminalX?", pending.client_name),
         Some((again, &format!("/oauth/authorize/wait?request={}", pending.csrf_nonce))),
@@ -1244,7 +1316,7 @@ pub fn render_back_to_app_html(client_name: &str, redirect: &str) -> String {
 
 /// The page of a sign-in that ran out, or that nobody knows.
 pub fn render_gone_html() -> String {
-    page("This sign-in has run out", None, "<h1>This sign-in has run out</h1><p>Go back to the app and connect it to TerminalX again.</p>")
+    page("This sign-in has run out", None, "<h1>This sign-in has run out</h1><p>Go back to the app and connect it to TerminalX again. The page has to stay in the browser it was opened in, with cookies allowed.</p>")
 }
 
 /// The page that asks for the one-time code, where TerminalX does not ask by itself.
@@ -1255,7 +1327,7 @@ pub fn render_consent_html(
 ) -> String {
     let name = html_escape(&pending.client_name);
     let nonce = html_escape(&pending.csrf_nonce);
-    let goes_to = html_escape(&GoesTo::of(&pending.redirect_uri).sentence());
+    let goes_to = html_escape(&pending.goes_to().sentence());
     let error_html = error_banner
         .map(|e| format!(r#"<p class="err" role="alert">{}</p>"#, html_escape(e)))
         .unwrap_or_default();
@@ -1305,6 +1377,10 @@ mod tests {
     const ADDRESS: &str = "https://quiet-river.trycloudflare.com";
     const VERIFIER: &str = "a-very-long-pkce-code-verifier-with-43-plus-characters-12345";
 
+    fn browser(name: &str) -> OpenedBy {
+        OpenedBy { browser: name.into(), outside: true }
+    }
+
     /// A server whose sign-ins ask in TerminalX, and how often it said there is something new to show.
     fn asking() -> (McpOAuthState, Arc<AtomicUsize>) {
         let oauth = McpOAuthState::in_memory();
@@ -1319,7 +1395,7 @@ mod tests {
     fn sign_in(oauth: &McpOAuthState, name: &str, redirect: &str, policy: ExternalMcpPolicy) -> PendingAuthorization {
         let client = oauth.register_client(Some(name), vec![redirect.into()]).unwrap();
         let challenge = pkce_s256_challenge(VERIFIER);
-        oauth.begin_authorize(&client.client_id, redirect, "code", &challenge, "S256", Some("mcp:read mcp:write"), Some("st".into()), policy).unwrap()
+        oauth.begin_authorize(&client.client_id, redirect, "code", &challenge, "S256", Some("mcp:read mcp:write"), Some("st".into()), policy, &browser("a")).unwrap()
     }
 
     fn query(address: &str, key: &str) -> Option<String> {
@@ -1381,7 +1457,7 @@ mod tests {
         let policy = ExternalMcpPolicy::safe_default();
         let first = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", policy);
         let challenge = pkce_s256_challenge(VERIFIER);
-        let again = oauth.begin_authorize(&first.client_id, "https://chatgpt.com/cb", "code", &challenge, "S256", None, Some("st".into()), policy).unwrap();
+        let again = oauth.begin_authorize(&first.client_id, "https://chatgpt.com/cb", "code", &challenge, "S256", None, Some("st".into()), policy, &browser("a")).unwrap();
         assert_eq!(again.csrf_nonce, first.csrf_nonce);
         assert_eq!(oauth.sign_in_requests().len(), 1);
 
@@ -1434,6 +1510,49 @@ mod tests {
     }
 
     #[test]
+    fn the_same_link_in_another_browser_is_another_sign_in() {
+        let (oauth, _) = asking();
+        let policy = ExternalMcpPolicy::safe_default();
+        let theirs = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", policy);
+        let challenge = pkce_s256_challenge(VERIFIER);
+        let mine = oauth.begin_authorize(&theirs.client_id, "https://chatgpt.com/cb", "code", &challenge, "S256", None, Some("st".into()), policy, &browser("b")).unwrap();
+        assert_ne!(mine.csrf_nonce, theirs.csrf_nonce);
+        assert_eq!(oauth.sign_in_requests().len(), 2, "the first one is still asked about, by itself");
+        assert!(oauth.pending_in_browser(&theirs.csrf_nonce, "a").is_some());
+        assert!(oauth.pending_in_browser(&theirs.csrf_nonce, "b").is_none());
+        // Letting mine in says nothing about theirs.
+        let request = oauth.sign_in_requests().into_iter().find(|request| request.numbers == mine.prompt.as_ref().unwrap().shown()).unwrap();
+        oauth.answer_sign_in(&request.id, Some(McpScopes::read_only())).unwrap();
+        assert_eq!(oauth.sign_in_progress(&theirs.csrf_nonce, policy).unwrap(), SignInProgress::Waiting);
+    }
+
+    #[test]
+    fn letting_one_app_do_more_changes_nothing_for_the_others() {
+        let (oauth, _) = asking();
+        let open = ExternalMcpPolicy::cli_full(false, true, true);
+        let pending = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", open);
+        oauth.answer_sign_in(&oauth.sign_in_requests()[0].id, Some(McpScopes::all())).unwrap();
+        let SignInProgress::Answered(back) = oauth.sign_in_progress(&pending.csrf_nonce, open).unwrap() else { panic!("not answered") };
+        let tokens = oauth.exchange_code(&query(&back, "code").unwrap(), &pending.client_id, "https://chatgpt.com/cb", VERIFIER, open, ADDRESS).unwrap();
+        assert_eq!(oauth.token_access(), McpScopes::all(), "the token follows the settings until then");
+
+        oauth.keep_others_at(ExternalMcpPolicy::safe_default());
+        assert_eq!(oauth.verify_access_token(&tokens.access_token).unwrap().scopes, McpScopes::read_only());
+        assert_eq!(oauth.token_access(), McpScopes::read_only());
+        oauth.keep_others_at(open);
+        assert_eq!(oauth.token_access(), McpScopes::read_only(), "a second app gives the token nothing either");
+        oauth.token_follows_settings();
+        assert_eq!(oauth.token_access(), McpScopes::all());
+    }
+
+    #[test]
+    fn a_loopback_sign_in_from_the_internet_is_not_this_computer() {
+        assert_eq!(GoesTo::of("http://127.0.0.1:5000/cb", false), GoesTo::ThisComputer);
+        assert_eq!(GoesTo::of("http://127.0.0.1:5000/cb", true), GoesTo::AnotherComputer);
+        assert_eq!(serde_json::to_value(GoesTo::AnotherComputer).unwrap(), json!({ "kind": "anotherComputer" }));
+    }
+
+    #[test]
     fn the_numbers_differ_and_have_two_digits() {
         for _ in 0..500 {
             let [a, b, c] = mint_match_numbers();
@@ -1478,6 +1597,7 @@ mod tests {
                 Some("mcp:read mcp:write mcp:machines"),
                 Some("st-1".into()),
                 policy,
+                &browser("a"),
             )
             .is_err());
 
@@ -1492,6 +1612,7 @@ mod tests {
                 Some("mcp:read mcp:write mcp:machines"),
                 Some("st-1".into()),
                 policy,
+                &browser("a"),
             )
             .unwrap();
         assert!(pending.requested_scopes.write);
@@ -1561,7 +1682,7 @@ mod tests {
             .unwrap();
         let challenge = pkce_s256_challenge("verifier-with-more-than-43-characters-abcdef123456");
         let pending = oauth
-            .begin_authorize(&client.client_id, &client.redirect_uris[0], "code", &challenge, "S256", None, None, policy)
+            .begin_authorize(&client.client_id, &client.redirect_uris[0], "code", &challenge, "S256", None, None, policy, &browser("a"))
             .unwrap();
         let pin = oauth.generate_consent_pin();
         let wrong = if pin.pin == "000000" { "111111" } else { "000000" };
@@ -1607,6 +1728,7 @@ mod tests {
                     None,
                     None,
                     policy,
+                    &browser("a"),
                 )
                 .unwrap();
             last_nonce = p.csrf_nonce;

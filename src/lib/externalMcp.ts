@@ -35,6 +35,8 @@ export interface AuthorizedClientView {
 export type GoesTo =
   | { kind: "website"; name: string }
   | { kind: "thisComputer" }
+  /** The page was opened over the internet, so “this computer” is that of whoever has it open. */
+  | { kind: "anotherComputer" }
   | { kind: "app"; name: string };
 
 /** An app that waits for this person's answer. Which number is right stays in Rust. */
@@ -42,6 +44,8 @@ export interface SignInRequest {
   id: string;
   clientName: string;
   goesTo: GoesTo;
+  /** Its page was opened through the public address. */
+  outside: boolean;
   numbers: number[];
   expiresAt: number;
 }
@@ -80,6 +84,8 @@ export interface ExternalMcpStatusView {
   lastError?: string | null;
   settings: ExternalMcpSettings;
   activePin?: ConsentPinView | null;
+  /** What the fixed token may do, where that is less than `settings` allow. */
+  tokenAccess?: OutsideAccess | null;
   signInRequests?: SignInRequest[];
   authorizedClients: AuthorizedClientView[];
   recentAudit: McpAuditEntry[];
@@ -133,7 +139,7 @@ export const externalMcp = {
   answerSignIn: (id: string, number: number | null, access: OutsideAccess) =>
     invoke<ExternalMcpStatusView>("external_mcp_answer_sign_in", { id, number, access }),
   /** On, with a public address that answers. Takes up to a few minutes for a new address. */
-  goOnline: (access: OutsideAccess) => invoke<ExternalMcpStatusView>("external_mcp_go_online", { access }),
+  goOnline: () => invoke<ExternalMcpStatusView>("external_mcp_go_online"),
   generateConsentPin: () => invoke<ExternalMcpStatusView>("external_mcp_generate_consent_pin"),
   rotateToken: () => invoke<ExternalMcpStatusView>("external_mcp_rotate_token"),
   revokeClient: (clientId: string) =>

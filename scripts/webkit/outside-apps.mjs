@@ -37,7 +37,7 @@ const extra = `(() => {
     return status;
   };
   window.__SIGN_IN__ = (goesTo) => {
-    status = { ...status, signInRequests: [{ id: "r1", clientName: "Claude", goesTo, numbers: [17, 42, 88], expiresAt: now() + 300 }] };
+    status = { ...status, signInRequests: [{ id: "r1", clientName: "Claude", goesTo, outside: true, numbers: [17, 42, 88], expiresAt: now() + 300 }] };
     window.__PW_STUB__.emit("external_mcp_changed", null);
   };
 })();`;

@@ -2,14 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExternalMcpStatusView, SignInRequest } from "@/lib/externalMcp";
 import { setExternalMcpStatus } from "@/lib/externalMcpStatus";
-import { resetConnectDialogForTests } from "@/lib/outsideApps";
+import { expectSignIn, resetConnectDialogForTests } from "@/lib/outsideApps";
 import { SignInRequestHost } from "./SignInRequestHost";
 
 const { invoke, heard } = vi.hoisted(() => ({ invoke: vi.fn(), heard: { tell: null as null | (() => void) } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (_event: string, told: () => void) => { heard.tell = told; return () => {}; }) }));
 
-const request = (over: Partial<SignInRequest> = {}): SignInRequest => ({ id: "r1", clientName: "ChatGPT", goesTo: { kind: "website", name: "chatgpt.com" }, numbers: [17, 42, 88], expiresAt: Math.floor(Date.now() / 1000) + 300, ...over });
+const request = (over: Partial<SignInRequest> = {}): SignInRequest => ({ id: "r1", clientName: "ChatGPT", goesTo: { kind: "website", name: "chatgpt.com" }, outside: true, numbers: [17, 42, 88], expiresAt: Math.floor(Date.now() / 1000) + 300, ...over });
 let status: ExternalMcpStatusView;
 beforeEach(() => {
   status = { running: true, tunnelRunning: true, cloudflaredAvailable: true, authorizedClients: [], recentAudit: [], signInRequests: [], settings: { enabled: true, port: 7742, readOnly: true, allowPairedMachines: false, allowCloud: false } };
@@ -41,10 +41,11 @@ it("asks as soon as an app signs in, and lets it in with the number pressed", as
   // A click meant for what was there before does not answer.
   expect((screen.getByRole("button", { name: "42" }) as HTMLButtonElement).disabled).toBe(true);
   await ready("42");
-  fireEvent.click(screen.getByRole("radio", { name: "Only look" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Start and steer work" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Also on my cloud VMs" }));
   fireEvent.click(screen.getByRole("button", { name: "42" }));
   await waitFor(() => expect(screen.queryByTestId("sign-in-request")).toBeNull());
-  expect(invoke).toHaveBeenCalledWith("external_mcp_answer_sign_in", { id: "r1", number: 42, access: { work: false, machines: false, cloud: false } });
+  expect(invoke).toHaveBeenCalledWith("external_mcp_answer_sign_in", { id: "r1", number: 42, access: { work: true, machines: false, cloud: true } });
 });
 
 it("says that the app was not let in after another number", async () => {
@@ -69,4 +70,29 @@ it("warns about an app it does not know, whatever name it gives itself", async (
   await ask({ goesTo: { kind: "website", name: "chatgpt.com.example.net" } });
   expect(screen.getByText("TerminalX does not know this app")).toBeTruthy();
   expect(screen.getByRole("radio", { name: "Only look" }).getAttribute("aria-checked")).toBe("true");
+});
+
+const chosen = (name: string) => screen.getByRole("radio", { name }).getAttribute("aria-checked");
+
+it("starts with the least access, unless the person has just been sent to that very app", async () => {
+  await ask();
+  expect(chosen("Only look")).toBe("true");
+  cleanup();
+  setExternalMcpStatus(null);
+  status = { ...status, signInRequests: [] };
+  expectSignIn("claudeWeb");
+  await ask();
+  expect(chosen("Only look")).toBe("true");
+  cleanup();
+  setExternalMcpStatus(null);
+  status = { ...status, signInRequests: [] };
+  expectSignIn("chatgptWeb");
+  await ask();
+  expect(chosen("Start and steer work")).toBe("true");
+});
+
+it("does not call an app that signs in over the internet one on this computer", async () => {
+  await ask({ goesTo: { kind: "anotherComputer" } });
+  expect(screen.getByText("an app on the computer that has the sign-in page open")).toBeTruthy();
+  expect(screen.getByText("TerminalX does not know this app")).toBeTruthy();
 });

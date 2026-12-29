@@ -146,24 +146,36 @@ impl ExternalMcpManager {
             audit(false, Some("Another number was pressed than its page shows"));
             bail!("{}", error.description);
         }
-        let cfg = allow_at_least(access, |_| {})?;
-        self.sync_from_settings(&cfg).await?;
+        let before = settings::load_arc().external_mcp.clone();
+        let raised = allowing(&before, access);
+        if raised.policy() != before.policy() {
+            // Only this app was let do more. The token and the apps that are connected already stay where they are.
+            self.oauth.keep_others_at(before.policy());
+            save(&raised)?;
+            self.sync_from_settings(&raised).await?;
+        }
         let scopes = McpScopes { read: true, write: access.work, machines: access.machines, cloud: access.cloud };
-        self.oauth.answer_sign_in(id, Some(scopes)).map_err(|error| anyhow::anyhow!(error.description))?;
+        if let Err(error) = self.oauth.answer_sign_in(id, Some(scopes)) {
+            // It ran out in the meantime, so nobody was let in and nothing more is allowed than before.
+            save(&before)?;
+            self.sync_from_settings(&before).await?;
+            bail!("{}", error.description);
+        }
         audit(true, None);
         Ok(())
     }
 
     /// Everything an app on the web needs to reach TerminalX: the server on, an `https` address, and that address
-    /// answering. Returns once it does, which can take a minute or two for a new one.
-    pub async fn go_online(self: Arc<Self>, access: Access) -> Result<ExternalMcpSettings> {
+    /// answering. Returns once it does, which can take a minute or two for a new one. Nobody may do more because of
+    /// it: what an app gets is decided when it signs in.
+    pub async fn go_online(self: Arc<Self>) -> Result<ExternalMcpSettings> {
         let running = self.inner.lock().unwrap_or_else(|e| e.into_inner()).running.is_some();
-        let cfg = allow_at_least(access, |cfg| {
-            cfg.enabled = true;
-            if !running {
-                cfg.port = free_port(cfg.port);
-            }
-        })?;
+        let mut cfg = settings::load_arc().external_mcp.clone();
+        cfg.enabled = true;
+        if !running {
+            cfg.port = free_port(cfg.port);
+        }
+        save(&cfg)?;
         self.sync_from_settings(&cfg).await?;
         self.oauth.changed();
         let base = match cfg.public_url.clone() {
@@ -225,6 +237,7 @@ impl ExternalMcpManager {
             };
             if let Some(running) = guard.running.as_ref() {
                 if running.port == cfg.port {
+                    running.handle.state.set_token_access(self.oauth.token_access());
                     running.handle.state.set_policy(cfg.policy());
                     let effective_public = active_tunnel_url.or_else(|| cfg.public_url.clone());
                     running.handle.state.set_public_url(effective_public);
@@ -257,6 +270,7 @@ impl ExternalMcpManager {
         .await
         {
             Ok(handle) => {
+                handle.state.set_token_access(self.oauth.token_access());
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.running = Some(RunningServer {
                     port: cfg.port,
@@ -551,6 +565,7 @@ impl ExternalMcpManager {
             tunnel_url,
             address_answers,
             cloudflared_available: crate::binpath::resolve("cloudflared").is_some(),
+            token_access: narrower_token(&cfg, self.oauth.token_access()),
             token_file_path,
             last_error,
             settings: cfg,
@@ -638,21 +653,30 @@ impl ExternalMcpManager {
     }
 }
 
-/// The settings with at least `access` allowed, and `change` made to them, saved. It never takes away what is allowed
-/// already: each app keeps to what the person chose for it, and other apps go on as they were.
-fn allow_at_least(access: Access, change: impl FnOnce(&mut ExternalMcpSettings)) -> Result<ExternalMcpSettings> {
-    let mut all = settings::load();
-    let before = all.external_mcp.clone();
-    let cfg = &mut all.external_mcp;
-    cfg.read_only &= !access.work;
-    cfg.allow_paired_machines |= access.machines;
-    cfg.allow_cloud |= access.cloud;
-    change(cfg);
+/// `cfg` with at least `access` allowed. It never takes away what is allowed already.
+fn allowing(cfg: &ExternalMcpSettings, access: Access) -> ExternalMcpSettings {
+    ExternalMcpSettings {
+        read_only: cfg.read_only && !access.work,
+        allow_paired_machines: cfg.allow_paired_machines || access.machines,
+        allow_cloud: cfg.allow_cloud || access.cloud,
+        ..cfg.clone()
+    }
+}
+
+fn save(cfg: &ExternalMcpSettings) -> Result<()> {
     validate_settings(cfg)?;
-    if *cfg != before {
+    let mut all = settings::load();
+    if all.external_mcp != *cfg {
+        all.external_mcp = cfg.clone();
         settings::save(&all)?;
     }
-    Ok(all.external_mcp)
+    Ok(())
+}
+
+/// What the token may do, when a person let an app do more and the token kept what it had.
+fn narrower_token(cfg: &ExternalMcpSettings, token: McpScopes) -> Option<Access> {
+    let effective = cfg.policy().intersect_with_scopes(token);
+    (effective != cfg.policy()).then_some(Access { work: !effective.read_only, machines: effective.allow_paired_machines, cloud: effective.allow_cloud })
 }
 
 /// `wanted` if nothing else listens there, or else the next free port after it.
@@ -744,6 +768,9 @@ pub struct ExternalMcpStatusView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     pub settings: ExternalMcpSettings,
+    /// What the fixed token may do, where that is less than `settings` allow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_access: Option<Access>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_pin: Option<ConsentPinView>,
     /// Apps that wait for this person's answer to a sign-in.
@@ -784,9 +811,10 @@ pub async fn external_mcp_update_settings(
         .map(|s| s.trim_end_matches('/').to_string());
     validate_settings(&normalized).map_err(|e| format!("{e:#}"))?;
 
-    let mut all = settings::load();
-    all.external_mcp = normalized.clone();
-    settings::save(&all).map_err(|e| format!("{e:#}"))?;
+    if normalized.policy() != settings::load_arc().external_mcp.policy() {
+        state.external_mcp.oauth.token_follows_settings();
+    }
+    save(&normalized).map_err(|e| format!("{e:#}"))?;
 
     state
         .external_mcp
@@ -809,11 +837,8 @@ pub async fn external_mcp_answer_sign_in(
 }
 
 #[tauri::command]
-pub async fn external_mcp_go_online(
-    state: State<'_, AppState>,
-    access: Access,
-) -> Result<ExternalMcpStatusView, String> {
-    let cfg = Arc::clone(&state.external_mcp).go_online(access).await.map_err(|e| format!("{e:#}"))?;
+pub async fn external_mcp_go_online(state: State<'_, AppState>) -> Result<ExternalMcpStatusView, String> {
+    let cfg = Arc::clone(&state.external_mcp).go_online().await.map_err(|e| format!("{e:#}"))?;
     Ok(state.external_mcp.status(cfg))
 }
 
@@ -956,14 +981,13 @@ mod tests {
 
     #[test]
     fn choosing_access_for_one_app_never_takes_it_from_another() {
-        let _home = crate::store::temp_home();
         let none = Access::default();
-        assert!(allow_at_least(none, |_| {}).unwrap().read_only);
-        let cfg = allow_at_least(Access { work: true, ..none }, |cfg| cfg.enabled = true).unwrap();
-        assert!(!cfg.read_only && cfg.enabled && !cfg.allow_cloud);
-        let cfg = allow_at_least(Access { machines: true, ..none }, |_| {}).unwrap();
-        assert!(!cfg.read_only && cfg.allow_paired_machines && cfg.enabled);
-        assert_eq!(settings::load().external_mcp, cfg);
+        let start = ExternalMcpSettings::default();
+        assert_eq!(allowing(&start, none), start);
+        let work = allowing(&start, Access { work: true, ..none });
+        assert!(!work.read_only && !work.allow_cloud);
+        let both = allowing(&work, Access { machines: true, ..none });
+        assert!(!both.read_only && both.allow_paired_machines && !both.allow_cloud);
     }
 
     #[test]

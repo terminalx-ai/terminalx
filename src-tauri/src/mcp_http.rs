@@ -36,7 +36,7 @@ use zeroize::Zeroizing;
 
 use crate::mcp_oauth::{
     consent_csp_for_redirect, render_back_to_app_html, render_consent_html, render_gone_html, render_waiting_html, with_issuer, McpOAuthState,
-    OAuthError, PendingAuthorization, SignInProgress,
+    OAuthError, OpenedBy, PendingAuthorization, SignInProgress,
 };
 use crate::mcp_policy::{ExternalMcpPolicy, McpAuditLog, McpScopes};
 use crate::mcp_server::{handle_json_value_with_mode, McpExposureMode, ToolExecutor};
@@ -171,6 +171,8 @@ pub struct ExternalMcpServerState {
     executor: Arc<dyn ToolExecutor>,
     policy: RwLock<ExternalMcpPolicy>,
     token: RwLock<Zeroizing<String>>,
+    /// What the fixed token may do at most, where that is less than the policy.
+    token_access: RwLock<McpScopes>,
     public_url: RwLock<Option<String>>,
     bind_url: RwLock<String>,
     allow_remote: bool,
@@ -195,6 +197,7 @@ impl ExternalMcpServerState {
             executor,
             policy: RwLock::new(config.policy),
             token: RwLock::new(config.token.clone()),
+            token_access: RwLock::new(McpScopes::all()),
             public_url: RwLock::new(
                 config
                     .public_url
@@ -222,6 +225,15 @@ impl ExternalMcpServerState {
 
     pub fn set_token(&self, token: Zeroizing<String>) {
         *self.token.write().unwrap_or_else(|e| e.into_inner()) = token;
+    }
+
+    pub fn set_token_access(&self, access: McpScopes) {
+        *self.token_access.write().unwrap_or_else(|e| e.into_inner()) = access;
+    }
+
+    /// What a sign-in can ask for. Where a person decides in TerminalX what each app gets, that is everything.
+    fn offered(&self) -> ExternalMcpPolicy {
+        if self.oauth.asks_in_app() { ExternalMcpPolicy::cli_full(false, true, true) } else { self.policy() }
     }
 
     pub fn set_public_url(&self, url: Option<String>) {
@@ -409,7 +421,7 @@ fn authenticate_mcp(
         return Ok(CallerIdentity {
             client_label: "Bearer token".into(),
             auth_kind: "bearer",
-            effective_policy: server_policy,
+            effective_policy: server_policy.intersect_with_scopes(*state.token_access.read().unwrap_or_else(|e| e.into_inner())),
         });
     }
 
@@ -476,7 +488,7 @@ async fn handle_protected_resource_metadata(
     let base = state.effective_base_url();
     json_response(
         StatusCode::OK,
-        McpOAuthState::protected_resource_metadata(&base, state.policy()),
+        McpOAuthState::protected_resource_metadata(&base, state.offered()),
         None,
     )
 }
@@ -487,7 +499,7 @@ async fn handle_authorization_server_metadata(
     let base = state.effective_base_url();
     json_response(
         StatusCode::OK,
-        McpOAuthState::authorization_server_metadata(&base, state.policy()),
+        McpOAuthState::authorization_server_metadata(&base, state.offered()),
         None,
     )
 }
@@ -585,6 +597,36 @@ fn html_consent_response(status: StatusCode, redirect_uri: &str, html: String) -
     resp
 }
 
+/// Whether a request came in over the internet: through the public address, or anything else that passed it on.
+fn from_outside(headers: &HeaderMap) -> bool {
+    const PASSED_ON: [&str; 5] = ["cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "forwarded"];
+    let host = headers.get(header::HOST).and_then(|value| value.to_str().ok()).and_then(|host| url::Url::parse(&format!("http://{host}")).ok());
+    PASSED_ON.iter().any(|name| headers.contains_key(*name)) || !host.as_ref().and_then(|url| url.host()).is_some_and(|host| crate::mcp_policy::is_loopback_host(&host))
+}
+
+/// The cookie that ties a sign-in to the browser that opened it. Over `https` its name keeps any other site under the
+/// same domain from setting it.
+fn sign_in_cookie_name(outside: bool) -> &'static str {
+    if outside { "__Host-terminalx_sign_in" } else { "terminalx_sign_in" }
+}
+
+fn sign_in_cookie(headers: &HeaderMap) -> Option<String> {
+    let name = sign_in_cookie_name(from_outside(headers));
+    headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';')).find_map(|pair| {
+        let (key, value) = pair.trim().split_once('=')?;
+        (key == name && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then(|| value.to_string())
+    })
+}
+
+/// The sign-in `nonce` stands for, if this browser opened it.
+fn own_sign_in(state: &ExternalMcpServerState, headers: &HeaderMap, nonce: &str) -> Option<PendingAuthorization> {
+    state.oauth.pending_in_browser(nonce, &sign_in_cookie(headers)?)
+}
+
+fn sign_in_gone() -> Response {
+    html_consent_response(StatusCode::GONE, "", render_gone_html())
+}
+
 /// The page a sign-in begins with: the number to press in TerminalX, or the form for the one-time code.
 fn sign_in_page(pending: &PendingAuthorization, policy: ExternalMcpPolicy, again: u32) -> Response {
     let html = match &pending.prompt {
@@ -610,11 +652,10 @@ fn redirect_back(redirect: &str, issuer: &str, client_name: &str) -> Response {
 
 /// The waiting page asks here by itself. The answer is held until the person has answered in TerminalX, so the page
 /// they look at stays still and goes on the moment they press the number.
-async fn handle_oauth_wait(State(state): State<Arc<ExternalMcpServerState>>, uri: Uri) -> Response {
+async fn handle_oauth_wait(State(state): State<Arc<ExternalMcpServerState>>, headers: HeaderMap, uri: Uri) -> Response {
     let q = parse_query_map(uri.query().unwrap_or_default());
     let nonce = q.get("request").map(String::as_str).unwrap_or_default();
-    let gone = || html_consent_response(StatusCode::GONE, "", render_gone_html());
-    let Some(pending) = state.oauth.pending_authorization(nonce) else { return gone() };
+    let Some(pending) = own_sign_in(&state, &headers, nonce) else { return sign_in_gone() };
     let Ok(_held) = state.held_sign_ins.clone().try_acquire_owned() else { return sign_in_page(&pending, state.policy(), 5) };
     let until = tokio::time::Instant::now() + SIGN_IN_HOLD;
     loop {
@@ -625,7 +666,7 @@ async fn handle_oauth_wait(State(state): State<Arc<ExternalMcpServerState>>, uri
                 // The person asked for the one-time code in another tab, so this one shows that form too.
                 return match state.oauth.pending_authorization(nonce) {
                     Some(pending) => sign_in_page(&pending, state.policy(), 1),
-                    None => gone(),
+                    None => sign_in_gone(),
                 };
             }
             Err(err) => return oauth_err_response(StatusCode::SERVICE_UNAVAILABLE, err),
@@ -638,11 +679,12 @@ async fn handle_oauth_wait(State(state): State<Arc<ExternalMcpServerState>>, uri
 }
 
 /// “Use a one-time code instead”, for a person who cannot get to the TerminalX window now.
-async fn handle_oauth_use_code(State(state): State<Arc<ExternalMcpServerState>>, uri: Uri) -> Response {
+async fn handle_oauth_use_code(State(state): State<Arc<ExternalMcpServerState>>, headers: HeaderMap, uri: Uri) -> Response {
     let q = parse_query_map(uri.query().unwrap_or_default());
-    match state.oauth.use_code_instead(q.get("request").map(String::as_str).unwrap_or_default()) {
+    let nonce = q.get("request").map(String::as_str).unwrap_or_default();
+    match own_sign_in(&state, &headers, nonce).and_then(|_| state.oauth.use_code_instead(nonce)) {
         Some(pending) => sign_in_page(&pending, state.policy(), 1),
-        None => html_consent_response(StatusCode::GONE, "", render_gone_html()),
+        None => sign_in_gone(),
     }
 }
 
@@ -672,6 +714,8 @@ async fn handle_oauth_authorize_get(
     let oauth_state = q.get("state").cloned();
 
     let policy = state.policy();
+    let known = sign_in_cookie(&headers);
+    let by = OpenedBy { browser: known.clone().unwrap_or_else(crate::hooks::mint_token), outside: from_outside(&headers) };
     match state.oauth.begin_authorize(
         client_id,
         redirect_uri,
@@ -681,8 +725,19 @@ async fn handle_oauth_authorize_get(
         scope,
         oauth_state,
         policy,
+        &by,
     ) {
-        Ok(pending) => sign_in_page(&pending, policy, 1),
+        Ok(pending) => {
+            let mut page = sign_in_page(&pending, policy, 1);
+            if known.is_none() {
+                let secure = if by.outside { "; Secure" } else { "" };
+                let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600{secure}", sign_in_cookie_name(by.outside), by.browser);
+                if let Ok(value) = HeaderValue::from_str(&cookie) {
+                    page.headers_mut().insert(header::SET_COOKIE, value);
+                }
+            }
+            page
+        }
         Err(err) => {
             state.oauth.record_failure(ip);
             oauth_err_response(StatusCode::BAD_REQUEST, err)
@@ -717,7 +772,11 @@ async fn handle_oauth_authorize_post(
         cloud: form.get("scope_cloud").map(String::as_str) == Some("1"),
     };
     let policy = state.policy();
-    let client_name = state.oauth.pending_authorization(csrf_nonce).map(|pending| pending.client_name).unwrap_or_default();
+    let Some(pending) = own_sign_in(&state, &headers, csrf_nonce) else {
+        state.oauth.record_failure(ip);
+        return sign_in_gone();
+    };
+    let client_name = pending.client_name;
     match state
         .oauth
         .complete_authorize(csrf_nonce, pin, approved, chosen_scopes, policy)
@@ -1338,22 +1397,29 @@ mod tests {
         assert!(validate_public_url("https://mcp.example.com/").is_ok());
     }
 
-    /// A sign-in as an app starts it, up to the page a person sees: the page, and the path it asks at.
-    async fn begin_sign_in(addr: SocketAddr, redirect: &str) -> (String, String) {
+    /// The cookie an answer sets, as a browser sends it back.
+    fn cookie_of(head: &str) -> String {
+        let line = head.lines().find_map(|line| line.strip_prefix("set-cookie: ")).expect("the page sets its cookie");
+        assert!(line.contains("HttpOnly") && line.contains("SameSite=Lax"), "{line}");
+        line.split(';').next().unwrap().to_string()
+    }
+
+    /// A sign-in as an app starts it, up to the page a person sees: the page, the path it asks at, and the browser's cookie.
+    async fn begin_sign_in(addr: SocketAddr, redirect: &str) -> (String, String, String) {
         let reg = json!({ "client_name": "ChatGPT", "redirect_uris": [redirect] }).to_string();
         let (_, _, body) = raw_http(addr, &post_req("/oauth/register", None, &[], &reg)).await;
         let client = serde_json::from_str::<Value>(&body).unwrap()["client_id"].as_str().unwrap().to_string();
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.extend_pairs([("client_id", client.as_str()), ("redirect_uri", redirect), ("response_type", "code"), ("code_challenge", &"c".repeat(43)), ("code_challenge_method", "S256"), ("state", "xyz")]);
-        let (status, _, html) = raw_http(addr, &get_req(&format!("/oauth/authorize?{}", query.finish()))).await;
+        let (status, head, html) = raw_http(addr, &get_req(&format!("/oauth/authorize?{}", query.finish()), "")).await;
         assert_eq!(status, 200);
         let at = html.find("/oauth/authorize/wait?request=").expect("the page asks by itself");
         let wait = html[at..].split('"').next().unwrap().to_string();
-        (html, wait)
+        (html, wait, cookie_of(&head))
     }
 
-    fn get_req(path: &str) -> String {
-        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    fn get_req(path: &str, cookie: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n")
     }
 
     async fn asking_server() -> (ExternalMcpRuntimeHandle, Arc<McpOAuthState>) {
@@ -1374,20 +1440,19 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_sign_in_page_shows_a_number_and_goes_on_when_the_person_answers_in_terminalx() {
-        use crate::mcp_policy::McpScopes;
         let (handle, oauth) = asking_server().await;
         let addr = handle.bound_addr;
         let base = format!("http://{addr}");
 
-        let (html, wait) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        let (html, wait, cookie) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
         let request = oauth.sign_in_requests().remove(0);
         let shown = html.split("data-number=\"").nth(1).unwrap().split('"').next().unwrap().parse::<u8>().unwrap();
         assert!(request.numbers.contains(&shown));
         assert!(!html.contains(&request.id), "the page is not told how the window names this sign-in");
 
         // The page is held until there is an answer, and then goes on at once.
-        let path = wait.clone();
-        let waiting = tokio::spawn(async move { raw_http(addr, &get_req(&path)).await });
+        let asks = get_req(&wait, &cookie);
+        let waiting = tokio::spawn(async move { raw_http(addr, &asks).await });
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!waiting.is_finished());
         oauth.check_sign_in_number(&request.id, shown).unwrap();
@@ -1400,18 +1465,18 @@ mod tests {
         assert!(has("code").is_some() && has("state").as_deref() == Some("xyz"));
         assert_eq!(has("iss"), Some(base), "the answer says which server gave it");
         // The same page again gets nothing more.
-        assert_eq!(raw_http(addr, &get_req(&wait)).await.0, 410);
+        assert_eq!(raw_http(addr, &get_req(&wait, &cookie)).await.0, 410);
 
         // Refused: the app is told so, with no code.
-        let (_, wait) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        let (_, wait, cookie) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
         oauth.answer_sign_in(&oauth.sign_in_requests()[0].id, None).unwrap();
-        let (status, head, _) = raw_http(addr, &get_req(&wait)).await;
+        let (status, head, _) = raw_http(addr, &get_req(&wait, &cookie)).await;
         assert!(status == 302 && head.contains("error=access_denied") && !head.contains("code="), "{head}");
 
         // An app with a link scheme of its own gets a page with a button: a browser may not follow such a link by itself.
-        let (_, wait) = begin_sign_in(addr, "cursor://anysphere.cursor-mcp/oauth/callback").await;
+        let (_, wait, cookie) = begin_sign_in(addr, "cursor://anysphere.cursor-mcp/oauth/callback").await;
         oauth.answer_sign_in(&oauth.sign_in_requests()[0].id, Some(McpScopes::read_only())).unwrap();
-        let (status, _, html) = raw_http(addr, &get_req(&wait)).await;
+        let (status, _, html) = raw_http(addr, &get_req(&wait, &cookie)).await;
         assert!(status == 200 && html.contains("href=\"cursor://anysphere.cursor-mcp/oauth/callback?code="), "{html}");
         handle.stop();
     }
@@ -1420,12 +1485,59 @@ mod tests {
     async fn the_code_is_still_there_for_a_person_who_cannot_reach_the_window() {
         let (handle, oauth) = asking_server().await;
         let addr = handle.bound_addr;
-        let (html, wait) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        let (html, wait, cookie) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
         assert!(html.contains("/oauth/authorize/code?request="));
-        let (status, _, form) = raw_http(addr, &get_req(&wait.replace("/wait?", "/code?"))).await;
+        let (status, _, form) = raw_http(addr, &get_req(&wait.replace("/wait?", "/code?"), &cookie)).await;
         assert!(status == 200 && form.contains("name=\"pin\"") && !form.contains("http-equiv=\"refresh\""));
         assert!(oauth.sign_in_requests().is_empty(), "the window no longer asks");
-        assert_eq!(raw_http(addr, &get_req("/oauth/authorize/wait?request=unknown")).await.0, 410);
+        assert_eq!(raw_http(addr, &get_req("/oauth/authorize/wait?request=unknown", &cookie)).await.0, 410);
+        handle.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_the_browser_that_opened_a_sign_in_gets_its_answer() {
+        let (handle, oauth) = asking_server().await;
+        let addr = handle.bound_addr;
+        let (_, wait, cookie) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        let request = oauth.sign_in_requests().remove(0);
+        oauth.answer_sign_in(&request.id, Some(McpScopes::read_only())).unwrap();
+        // Whoever else has the address of the waiting page learns nothing there, and does not use up the answer.
+        let other = format!("terminalx_sign_in={}", "0".repeat(64));
+        for stranger in ["", other.as_str()] {
+            for path in [wait.clone(), wait.replace("/wait?", "/code?")] {
+                let (status, head, _) = raw_http(addr, &get_req(&path, stranger)).await;
+                assert!(status == 410 && !head.contains("code="), "{head}");
+            }
+        }
+        let (status, head, _) = raw_http(addr, &get_req(&wait, &cookie)).await;
+        assert!(status == 302 && head.contains("code="), "{head}");
+        handle.stop();
+    }
+
+    #[test]
+    fn a_request_that_was_passed_on_is_not_from_this_computer() {
+        let headers = |pairs: &[(&'static str, &'static str)]| pairs.iter().map(|(name, value)| (header::HeaderName::from_static(name), HeaderValue::from_static(value))).collect::<HeaderMap>();
+        assert!(!from_outside(&headers(&[("host", "127.0.0.1:7742")])));
+        assert!(!from_outside(&headers(&[("host", "localhost:7742")])));
+        assert!(from_outside(&headers(&[("host", "quiet-river.trycloudflare.com")])));
+        assert!(from_outside(&headers(&[("host", "127.0.0.1:7742"), ("cf-connecting-ip", "203.0.113.9")])));
+        assert!(from_outside(&headers(&[])));
+        // Each of the two ways has a cookie of its own.
+        let token = "a".repeat(64);
+        let cookie: &'static str = Box::leak(format!("other=1; terminalx_sign_in={token}").into_boxed_str());
+        assert_eq!(sign_in_cookie(&headers(&[("host", "127.0.0.1:7742"), ("cookie", cookie)])), Some(token));
+        assert_eq!(sign_in_cookie(&headers(&[("host", "quiet-river.trycloudflare.com"), ("cookie", cookie)])), None);
+    }
+
+    #[tokio::test]
+    async fn the_token_keeps_its_own_limit_when_apps_may_do_more() {
+        let (handle, _) = asking_server().await;
+        let state = &handle.state;
+        let bearer: HeaderMap = [(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {}", state.token.read().unwrap().as_str())).unwrap()), (header::HOST, HeaderValue::from_static("127.0.0.1"))].into_iter().collect();
+        let ip = "127.0.0.1".parse().unwrap();
+        assert!(!authenticate_mcp(&bearer, state, ip).ok().unwrap().effective_policy.read_only);
+        state.set_token_access(McpScopes::read_only());
+        assert!(authenticate_mcp(&bearer, state, ip).ok().unwrap().effective_policy.read_only);
         handle.stop();
     }
 
@@ -1533,6 +1645,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
+        let cookie = cookie_of(&head);
         let lower_head = head.to_ascii_lowercase();
         assert!(lower_head.contains("content-security-policy:"));
         assert!(lower_head.contains("form-action 'self' https://chatgpt.com"));
@@ -1553,7 +1666,7 @@ mod tests {
             &post_req(
                 "/oauth/authorize",
                 None,
-                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &[("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", cookie.as_str())],
                 &bad_form,
             ),
         )
@@ -1569,7 +1682,7 @@ mod tests {
             &post_req(
                 "/oauth/authorize",
                 None,
-                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &[("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", cookie.as_str())],
                 &form,
             ),
         )

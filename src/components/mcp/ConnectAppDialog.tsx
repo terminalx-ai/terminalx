@@ -14,7 +14,7 @@ import { refreshExternalMcpStatus, setExternalMcpStatus, useExternalMcpStatus } 
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { hostFamily } from "@/lib/platform";
 import {
-  accessWords, chooseAccess, closeConnectDialog, CLOUDFLARED_INSTALL_URL, cloudflaredInstallCommand, FIRST_REQUEST, isLocalApp, LOCAL_APPS, outsideAppInfo, outsideApps,
+  accessWords, chooseAccess, closeConnectDialog, expectSignIn, CLOUDFLARED_INSTALL_URL, cloudflaredInstallCommand, FIRST_REQUEST, isLocalApp, LOCAL_APPS, outsideAppInfo, outsideApps,
   useConnectDialog, WEB_APPS, webAppStep, type LocalAppId, type LocalAppView, type OutsideAppId, type OutsideAppInfo, type WebAppId,
 } from "@/lib/outsideApps";
 import { AccessChoice } from "./AccessChoice";
@@ -176,7 +176,6 @@ function TryThis() {
 }
 
 function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number; status: ExternalMcpStatusView | null; onBack: () => void }) {
-  const { access } = useConnectDialog();
   const [address, setAddress] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -188,7 +187,7 @@ function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number
     setWorking(true);
     setError(null);
     try {
-      const next = await externalMcp.goOnline(access);
+      const next = await externalMcp.goOnline();
       setExternalMcpStatus(next);
       setAddress(next.effectiveUrl ?? null);
     } catch (e) {
@@ -197,7 +196,7 @@ function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number
     } finally {
       setWorking(false);
     }
-  }, [access]);
+  }, []);
   useEffect(() => {
     if (status === null || missing || asked.current) return;
     asked.current = true;
@@ -207,8 +206,11 @@ function WebSteps({ app, since, status, onBack }: { app: WebAppId; since: number
   const connected = status?.authorizedClients.find((client) => client.createdAt >= since) ?? null;
   const name = outsideAppInfo(app).name;
   const step = webAppStep(app, address ?? "");
+  // Leaving these steps ends the wait: a sign-in that comes later starts with the least access.
+  useEffect(() => () => expectSignIn(null), []);
   const go = async () => {
     setError(null);
+    expectSignIn(app);
     try {
       if (step.copies) await copyText(step.copies.text);
       if (step.link) await (step.link.startsWith("https://") ? openExternalWebUrl(step.link) : openUrl(step.link));
