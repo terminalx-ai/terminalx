@@ -589,7 +589,7 @@ fn run_rename(
         bail!("guard blocked rename: {reason:?}");
     }
     if let Err(error) = crate::issue_pipeline::store::rename_branch(session_id, old_branch, &candidate) {
-        log::warn!("update pipeline branch for {session_id} after rename: {error:#}");
+        log::warn!("update pipeline branch after rename: {error:#}");
     }
 
     let updated = store::index::update(|sessions| {
