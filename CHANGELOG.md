@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.89
+
+- Unified desktop & mobile redesign: redesigned every desktop and phone screen around one page system, restoring keyboard and mobile accessibility, empty-org automation refresh, copy toasts, Escape dismissal, frozen merge confirmations, narrow sidebar footers, and consistent corner notices (#2190, #2194, #2195, #2198, #2199, #2202, #2207).
+- Agent updates & model picker: added an agent CLI update card that updates each agent using the installer that manages it (#2205); read model lists and efforts from the active agent, scoped Antigravity model reads to the requested sign-in, and opened the composer model menu consistently (#2203).
+- Autopilot & bot guards: enabled Autopilot to auto-fix code-caused CI failures by default while stopping on external failures (#2206), hardened bot credential and unsigned-post guards (#2209), and allowed merged pipeline runs to continue onto follow-up pull requests on the same branch under current permissions (#2210).
+- Mobile media streaming & chat attachments: hardened bare and nested media path resolution and preview caching (#2208), streamed mobile videos through a native range cache with direct PDF and document opening (#2211), kept mobile previews alive under cache pressure and stopped cancelled downloads (#2212), and fixed mobile audio preview palette crashes and playback error visibility (#2213).
+- Mobile release: bumped mobile to `0.1.23` (build `27`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.88
 
 - Autonomous full-access bots & session branch/title parity: enabled unpaused full-access bots to operate across sessions, worktrees, projects, and allowlisted browser/simulator/VM/SSH/cloud tools with strict default-deny RPC gating, org isolation, protected store files, and server-verified MCP session tool tokens; upgraded unpushed auto-generated session branches from AI titles across desktop and headless runtimes, defaulted `preferences.nameBranchesFromFirstMessage` to true, and aligned desktop and mobile session titles (#2200).
