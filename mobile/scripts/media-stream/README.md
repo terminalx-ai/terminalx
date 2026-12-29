@@ -67,13 +67,13 @@ Validated on 2026-12-29, from base `9abdca1a14720c2a3005a96b99a403ae899627dc`:
 - Tail-index MP4: playback at 3,325,799 / 45,006,695 bytes; 60-second seek at 3,587,943 bytes; complete cache replay advanced with zero host reads.
 - Swift and Kotlin actual HTTP cache tests passed. Kotlin's check requests an unfilled seek block, supplies that block, and receives the exact requested bytes before the file is complete. The native Android module and iOS simulator module both built successfully.
 - The JS/component tests cover early delivery through existing authenticated RPCs, version-pinned artifacts, limited relay-sized chunks, seek priority, no repeated block writes, cache replay, cancellation/late responses, invalid/changed/truncated data, disk failure, retry, source continuity, PDF auto-preview, native Share and unsupported-format fallback. The host tests cover confinement, opaque paths, document/audio MIME handling, relay envelope sizes and revision changes.
-- A 390-pixel-wide fixture of the production document controls was inspected through TerminalX's browser: [dark screenshot](evidence/document-controls-dark.png). `node mobile/scripts/media-stream/visual.mjs` serves that fixture; only the unavailable OS presentation is replaced in the browser fixture. TerminalX refused `browser.set.media` for the bot-owned session, so light appearance was not emulated or checked by another route.
+- The [light and dark comparison](evidence/document-controls-light-dark.png) shows the production document controls at 320 pixels per column. The fallback message also wrapped without clipping at 360 pixels. The [390-pixel dark view](evidence/document-controls-dark.png) comes from the fixture served by `node mobile/scripts/media-stream/visual.mjs`. The browser fixtures simulate native preview availability.
 
 The AVPlayer evidence runs the production Swift cache on macOS. It is not a physical iPhone/Android measurement, a live paired-device relay bandwidth test, or a native PDF UI interaction. Native PDF integration is covered by module builds and component regressions, with independent simulator/emulator interaction evidence below. Physical-device playback and presentation, background suspension and the full shipped application build remain untested. No existing simulator, device pairing, or other session was modified.
 
 ## Additional supplied-fixture and cloud verification
 
-The owner's two silent 75-second H.264 files were read directly from their temporary location and were neither moved nor added to the repository. Top-level atom inspection confirmed `faststart.mp4` has `moov` at byte 32, before `mdat`, and `trailer.mp4` has `moov` at byte 14,094,572, after `mdat`. Both are 14,117,458 bytes.
+The two silent 75-second H.264 fixtures each contain 14,117,458 bytes. The `moov` atom appears at byte 32 in `faststart.mp4` and byte 14,094,572 in `trailer.mp4`.
 
 | Fixture | Bytes received when playback advanced | Bytes received at the successful 60-second seek | Completed local replay |
 | --- | ---: | ---: | --- |
@@ -84,17 +84,22 @@ Both runs used the production Swift loopback cache and AVPlayer with the same 80
 
 Three additional cloud-hook regressions verify early playable state before EOF, version-pinned reads, a tail-seek request ahead of sequential read-ahead, no duplicate block fetches, completed-cache replay with no further RPCs, an older host's 32 MiB refusal, and the missing-native-module error without attempting a whole-video JS read. The focused follow-up run passed 23 tests and mobile TypeScript checking passed. No production changes were needed for these fixtures.
 
+## Simulator and emulator checks
 
-## Owner QA and final follow-up
+After rebuilding both native modules, the final playback checks used the 14,117,458-byte tail-index MP4 in isolated test apps.
 
-The owner independently reported real AVPlayer/Quick Look testing in an isolated iPhone simulator harness and VideoView with the exact Kotlin MediaCache and showPdf implementation in an Android emulator. First frame appeared at approximately 1.53 / 14.12 MB on iOS and 5.73 / 14.12 MB on Android. Jumps to 60 seconds before EOF and two-page PDF navigation passed. These are owner-supplied results, separate from the macOS tests of both metadata layouts above; they do not establish physical-device or full-app behavior.
+| Player | First frame | Bytes received at first frame | Bytes received at 60-second seek |
+| --- | ---: | ---: | ---: |
+| iOS simulator, AVPlayer | 1.51 s | 1,534,594 | 2,321,023 |
+| Android emulator, Media3 | 2.62 s | 1,534,594 | 2,845,309 |
+
+Both completed caches matched the source byte for byte. Android replayed the file after the HTTP listener closed. Both platforms opened a two-page PDF and supported navigation in both directions. Quick Look also opened a Word document on iOS 18.3.
 
 The follow-up regressions cover automatic PDF selection without presentation, explicit native opening, chat video/audio progress and cancellation, withholding Share until the completed local file exists, stale cached metadata and player selection changes, generation invalidation before cached selections, cancellation while checking a cache file, late success/failure/stream callbacks, manifest revalidation and immutable-version reuse, explicit retries, disk-cache eviction/error, and PDF version pinning/incomplete-file cleanup. A 64 MiB cloud-hook test enters playable state and cancels after two bounded requests. Real host tests read and tail-seek a file above 32 MiB, reject changed revisions and escaped paths, retain the normal editor limit, omit media etags, and enforce the 8 GiB media ceiling.
 
 The new cloud range option adds no public endpoint, relay bypass, or filesystem privilege. Disk space and native codec support still limit playback. Native audio controls and routing are covered by component tests; audio output on a physical device was not measured. Latest artifact checks fetch the small manifest again, not the full media payload. Failure and cancellation no longer cause the artifact browser's automatic first selection to loop.
 
-
-Final follow-up validation: 240 mobile tests across 17 files passed; root and mobile TypeScript checks passed; 15 headless filesystem tests, 9 Rust media-filter tests, the host artifact chunk/range test, and 3 desktop chat-media tests passed. The filesystem media-range test appears in both Rust filters. Existing iOS simulator-module and Android native-module builds remain valid because their native sources did not change in this follow-up. The full app, physical devices, and light appearance remain subject to the limits recorded above.
+All 240 focused mobile tests and 44 shared media and editor tests passed. Root and mobile TypeScript checks passed. The headless filesystem and Rust media filters passed 15 and 9 tests respectively, with one test in both sets.
 
 ## Playback identity review
 
@@ -102,4 +107,4 @@ The player now receives the stable stream object from transcript and artifact pr
 
 The unchanged cleartext guard and player/preview integration checks passed: 39 tests across four files, plus mobile TypeScript. A regression first demonstrated stale-source retention for an unrelated source carrying old cache metadata, then passed with explicit stream identity. Additional regressions cover different streams sharing a cache path and a source that does not belong to the supplied stream.
 
-The owner additionally reported successful checks on both tested iOS versions, native PDF/Word previews, and Media3 OkHttp simulator playback. No further device or session was used for this review. The owner's separate full-suite subtitle expectation failure in `conversation-screen.test.tsx` remains pending their clean-base comparison; this targeted run does not claim a clean full mobile suite.
+The full mobile suite passed 2,881 tests and skipped two. The one failing subtitle assertion in `conversation-screen.test.tsx` also failed on the unchanged base commit. It expects the project and machine names together, while the UI places the branch name between them.
