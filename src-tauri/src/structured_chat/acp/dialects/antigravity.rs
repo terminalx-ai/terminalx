@@ -103,6 +103,31 @@ pub fn parse_level_model_id(model_id: &str) -> Option<(&str, char, &str)> {
     None
 }
 
+/// A profile's settings.json: auth.type and the optional gcp project and location, never secrets.
+fn profile_settings(auth_method: &str, config: &StructuredSessionConfig) -> String {
+    let mut settings = json!({ "auth": { "type": auth_method } });
+    let mut gcp = serde_json::Map::new();
+    if let Some(proj) = config.gcp_project.as_deref().filter(|s| !s.trim().is_empty()) {
+        gcp.insert("project".into(), json!(proj.trim()));
+    }
+    if let Some(loc) = config.gcp_location.as_deref().filter(|s| !s.trim().is_empty()) {
+        gcp.insert("location".into(), json!(loc.trim()));
+    }
+    if !gcp.is_empty() {
+        settings["gcp"] = Value::Object(gcp);
+    }
+    format!("{settings}\n")
+}
+
+/// Leaves a file that already says `text` alone: another `agy` may be
+/// starting on the same profile, and would read a file cut short.
+fn write_if_changed(path: &std::path::Path, text: &str) {
+    if std::fs::read_to_string(path).is_ok_and(|there| there == text) {
+        return;
+    }
+    let _ = std::fs::write(path, text);
+}
+
 /// The levels `model` itself takes. `thought_level` lists those of the
 /// session's current model only, and models differ: `agy` 1.6.1 offers `xhigh`
 /// for Gemini 4 Neon and not for Gemini 4 Carbon. Its older
@@ -561,22 +586,7 @@ impl AcpDialect for AntigravityDialect {
         if use_isolated_home {
             let profile_dir = default_antigravity_profile_dir(&config.account_key);
             let _ = std::fs::create_dir_all(&profile_dir);
-            // Write profile settings.json (auth.type + optional gcp project/location; never secrets).
-            let mut settings = json!({ "auth": { "type": auth_method } });
-            let mut gcp = serde_json::Map::new();
-            if let Some(proj) = config.gcp_project.as_deref().filter(|s| !s.trim().is_empty()) {
-                gcp.insert("project".into(), json!(proj.trim()));
-            }
-            if let Some(loc) = config.gcp_location.as_deref().filter(|s| !s.trim().is_empty()) {
-                gcp.insert("location".into(), json!(loc.trim()));
-            }
-            if !gcp.is_empty() {
-                settings["gcp"] = Value::Object(gcp);
-            }
-            let _ = std::fs::write(
-                profile_dir.join("settings.json"),
-                format!("{settings}\n"),
-            );
+            write_if_changed(&profile_dir.join("settings.json"), &profile_settings(auth_method, config));
             cmd.env("GEMINI_HOME", &profile_dir);
             cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");
             if auth_method == "oauth-personal" {
@@ -1253,5 +1263,32 @@ mod tests {
             ),
             SessionLossDisposition::None
         );
+    }
+
+    #[test]
+    fn a_profile_keeps_its_project_and_is_not_rewritten_with_what_it_says() {
+        let auth = crate::agent_accounts::antigravity_login::AntigravityAuthConfig {
+            auth_method: crate::agent_accounts::antigravity_login::AntigravityAuthMethod::AgentPlatform,
+            gcp_project: Some(" example-project ".into()),
+            gcp_location: Some("europe-west1".into()),
+            ..Default::default()
+        };
+        let config = crate::structured_chat::acp::discovery::discovery_config(&ProviderKind::Antigravity, "local", "/bin/agy".into(), "/tmp".into(), Some(auth));
+        let text = profile_settings("agent-platform", &config);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({
+            "auth": { "type": "agent-platform" }, "gcp": { "project": "example-project", "location": "europe-west1" }
+        }));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        write_if_changed(&file, &text);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // The same text leaves the file alone, as its date shows.
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
+        write_if_changed(&file, &text);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), long_ago);
+        write_if_changed(&file, "{}\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}\n");
     }
 }

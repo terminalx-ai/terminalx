@@ -9468,18 +9468,9 @@ pub async fn structured_chat_discover_models(
 ) -> CmdResult<Vec<crate::structured_chat::provider::DiscoveredModel>> {
     tauri::async_runtime::spawn_blocking(move || {
         let kind = crate::structured_chat::provider::ProviderKind::from_harness(&harness);
-        let auth_cfg = if kind == crate::structured_chat::provider::ProviderKind::Antigravity {
-            Some(crate::agent_accounts::antigravity_login::load_auth_config(
-                account_key.as_deref().unwrap_or("local"),
-            ))
-        } else {
-            None
-        };
         crate::structured_chat::acp::discover_acp_models(
             &kind,
             account_key.as_deref(),
-            auth_cfg.as_ref().map(|c| c.auth_method.as_str()),
-            None,
             force_refresh.unwrap_or(false),
         )
         .map_err(err)

@@ -123,13 +123,15 @@ fn newest_install(installs: Vec<PathBuf>, version_of: impl Fn(&Path) -> Option<S
     installs.into_iter().nth(best)
 }
 
-/// Every install of `name` in `dirs`, in their order. Two names for one file count once.
+/// Every install of `name` in `dirs`, in their order. Two names for one file
+/// count once. A relative directory is passed over: it is read against the
+/// current folder, where a project could put a program that says it is newer.
 #[cfg(unix)]
 fn installs_in(name: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     dirs.iter()
         .map(|dir| dir.join(name))
-        .filter(|path| is_executable(path) && seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
+        .filter(|path| path.is_absolute() && is_executable(path) && seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
         .collect()
 }
 
@@ -494,7 +496,7 @@ fn scan(name: &str) -> Option<PathBuf> {
         .dirs
         .iter()
         .map(|dir| dir.join(name))
-        .find(|p| is_executable(p))
+        .find(|p| p.is_absolute() && is_executable(p))
     {
         return Some(found);
     }
@@ -505,7 +507,7 @@ fn scan(name: &str) -> Option<PathBuf> {
             .iter()
             .filter(|dir| !dir.is_empty())
             .map(|dir| PathBuf::from(dir).join(name))
-            .find(|p| is_executable(p));
+            .find(|p| p.is_absolute() && is_executable(p));
     }
     None
 }
@@ -1059,6 +1061,23 @@ mod tests {
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(&cli, dirs[1].join("claude")).unwrap();
         assert_eq!(installs_in("claude", &dirs), vec![cli]);
+    }
+
+    /// `./node_modules/.bin` on the PATH names a folder of whatever project the app was started in.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_in_a_relative_directory_is_never_a_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+        // Under the current folder, so that the relative name does lead to it.
+        let here = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&here).unwrap();
+        let cli = dir.path().join("claude");
+        std::fs::write(&cli, "#!/bin/sh\necho 99.0.0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = dir.path().strip_prefix(&here).unwrap().to_path_buf();
+        assert!(is_executable(&relative.join("claude")));
+        assert!(installs_in("claude", std::slice::from_ref(&relative)).is_empty());
+        assert_eq!(installs_in("claude", &[relative, dir.path().to_path_buf()]), vec![cli]);
     }
 
     #[test]
