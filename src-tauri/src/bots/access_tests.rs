@@ -783,6 +783,12 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
     for command in ["cat ~/.ss*/id_rsa", "cat ~/.s?h/id_rsa", "cat ~/.[s]sh/id_rsa", "cat ~/{.ssh,.aws}/config", "cat ~/.{ssh,aws}/config", "cat ~/{code,.ss{x,h}}/id_rsa", "cd ~ && cat {.ssh,.aws}/config", "cd ~ && cat .ssh/id_rsa", "cd ~; cd .ssh; cat id_rsa", "pushd $HOME >/dev/null && tar cf /tmp/o.tar .aws", "cd ~/.s* && cat id_rsa",
         // Home with no folder named, past an option, and where a program is told to work.
         "cd && cat .ssh/id_rsa", "cd -P ~ && cat .aws/credentials", "git -C ~ show HEAD:.netrc && cat .netrc", "tar -C ~ -cf /tmp/o.tar .ssh", "make --directory=$HOME -f .ssh/config",
+        // A folder change ends where the shell ends its command, with or without a space.
+        "cd; cat .ssh/id_rsa", "cd\ncat .ssh/id_rsa", "cd ~;cat .ssh/id_rsa", "cd ~&&cat .ssh/id_rsa", "(cd ~;cat .aws/credentials)",
+        // A variable that only begins like home, and a command that says itself where home is or where `cd` looks.
+        "cd $HOMEX && cat .ssh/id_rsa", "cd ${HOME}x/.. && cat .ssh/id_rsa", "HOME=/Users; cd ~/x && cat .ssh/id_rsa", "export HOME=/tmp && cat ~/.config/x", "CDPATH=~ cd .ssh && cat id_rsa",
+        // The pattern given with its option, so that the folder is the first plain word; and a search of where it stands.
+        "grep -rePRIVATE ~", "grep -r -e PRIVATE ~", "rg -ePRIVATE ~", "rg --files ~", "rg --regexp=PRIVATE $HOME", "cd ~ && rg -g '*' PRIVATE", "cd && grep -r --include='id_*' PRIVATE",
         // Where a folder change leads cannot be read: refused, not guessed.
         "cd \"$d\" && cat .ssh/id_rsa", "cd $(dirname ~/x) && cat .ssh/id_rsa",
         // Back up and around, a sequence in braces, and more braces than can be read.
@@ -800,7 +806,8 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
     // Other names, and patterns that cannot reach them, are no business of this guard.
     for command in ["cat ~/.sshx/notes", "cat ~/.netrc.bak", "ls ~/*", "cat ~/code/*.md", "ls *.rs", "cat ~/.config/gh/*.yml", "cat ~/code/{a,b}.md", "echo '{\"a\": 1}'", "git stash list --format=%gd{x}",
         // Searches and copies that start inside the work, a context of three lines, and a folder change into it.
-        "grep -rn TODO src", "rg TODO", "find . -name '*.rs'", "grep -C3 TODO src/lib.rs", "tar czf /tmp/src.tgz src", "cp -R src /tmp/src-copy", "cd src && ls", "git -C . status", "cd ~/code && ls"] {
+        "grep -rn TODO src", "rg TODO", "find . -name '*.rs'", "grep -C3 TODO src/lib.rs", "tar czf /tmp/src.tgz src", "cp -R src /tmp/src-copy", "cd src && ls", "git -C . status", "cd ~/code && ls",
+        "grep -rn -e TODO src", "rg -eTODO", "rg -g '*.rs' TODO", "HOME=/tmp/trial-home cargo test", "cd src;ls", "cd $TERMINALX_HOME/../x 2>/dev/null; ls"] {
         assert_eq!(gate_of(&chat.id, &shell(command, &cwd)), Gate::Leave, "{command} at full");
     }
     for input in [json!({"pattern": "TODO", "path": cwd}), json!({"pattern": "TODO", "path": cwd, "glob": "**/*.rs"})] {

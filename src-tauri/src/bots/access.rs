@@ -725,27 +725,47 @@ fn own_settings(
     let trim = |word: &str| word.trim_matches(|c| matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')')).to_string();
     let raw: Vec<String> = command.split_whitespace().map(trim).collect();
     let mut places: Vec<Option<String>> = vec![cwd.map(str::to_owned)];
-    for (at, word) in raw.iter().enumerate() {
-        let target = if matches!(word.as_str(), "cd" | "pushd") {
-            // Past its options. With no folder named, it goes home; `-` goes back to one already read.
-            match raw[at + 1..].iter().find(|next| !(next.starts_with('-') && next.len() > 1)) {
-                Some(back) if back == "-" => None,
-                Some(dir) if !dir.is_empty() => Some(dir.clone()),
-                _ => Some("~".to_string()),
+    // One command at a time, as the shell ends them (`cd;cat x`, `cd ~&&cat x`,
+    // a new line), so a folder change takes its folder from its own words only.
+    let mut changes = false;
+    for part in command.split([';', '&', '|', '\n', '(', ')', '{', '}']) {
+        let words: Vec<&str> = part.split_whitespace().map(|word| word.trim_matches(['"', '\''])).collect();
+        let mut targets: Vec<&str> = Vec::new();
+        for (at, word) in words.iter().enumerate() {
+            if matches!(*word, "cd" | "pushd") {
+                // Past its options. With no folder named it goes home; `-` goes back to one already read.
+                match words[at + 1..].iter().find(|next| !(next.starts_with('-') && next.len() > 1)) {
+                    Some(&"-") => {}
+                    Some(dir) if !dir.is_empty() => targets.push(dir),
+                    _ => targets.push("~"),
+                }
+                changes = true;
+            } else if matches!(*word, "-C" | "--directory" | "--chdir" | "--cwd") {
+                targets.extend(words.get(at + 1));
+                changes = true;
+            } else if let Some(dir) = ["--directory=", "--chdir=", "--cwd=", "-C"].iter().find_map(|option| word.strip_prefix(option)).filter(|dir| !dir.is_empty()) {
+                targets.push(dir.trim_matches(['"', '\'']));
+                changes = true;
             }
-        } else if matches!(word.as_str(), "-C" | "--directory" | "--chdir" | "--cwd") {
-            raw.get(at + 1).cloned()
-        } else {
-            ["--directory=", "--chdir=", "--cwd=", "-C"].iter().find_map(|option| word.strip_prefix(option)).filter(|dir| !dir.is_empty()).map(str::to_owned)
-        };
-        let Some(target) = target else { continue };
-        // Where a variable or a command's output leads cannot be read ahead of it.
-        let known = ["${HOME}", "$HOME", "${TERMINALX_HOME}", "$TERMINALX_HOME"].iter().fold(target.clone(), |dir, name| dir.replace(name, ""));
-        if known.contains('$') || known.contains('`') {
-            return Some("a folder the command changes to, which cannot be told before it runs");
         }
-        let from = places.last().cloned().flatten();
-        places.push(Some(resolved(&expand_home(&target, &guarded.root), from.as_deref()).to_string_lossy().into_owned()));
+        for target in targets {
+            // Written out first; what is still a variable or a command's output
+            // then leads somewhere that cannot be read ahead of it.
+            let expanded = expand_home(target, &guarded.root);
+            let written = expanded.to_string_lossy();
+            if written.contains('$') || written.contains('`') {
+                return Some("a folder the command changes to, which cannot be told before it runs");
+            }
+            let from = places.last().cloned().flatten();
+            places.push(Some(resolved(&expanded, from.as_deref()).to_string_lossy().into_owned()));
+        }
+    }
+    // A command that says itself where home is, or where `cd` looks, and then
+    // goes by it: every folder read above would be another one.
+    let sets = |word: &String| ["HOME=", "TERMINALX_HOME=", "RACCOON_HOME=", "CDPATH="].iter().any(|name| word.starts_with(name));
+    let uses_home = |word: &String| word.starts_with('~') || ["$HOME", "${HOME}", "$TERMINALX_HOME", "${TERMINALX_HOME}", "$RACCOON_HOME", "${RACCOON_HOME}"].iter().any(|name| word.contains(name));
+    if raw.iter().any(sets) && (changes || raw.iter().any(|word| !sets(word) && uses_home(word)) || raw.iter().filter(|word| sets(word)).any(|word| word.split_once('=').is_some_and(|(_, value)| uses_home(&value.to_string())))) {
+        return Some("a command that sets its own home folder and then goes by it, which cannot be followed");
     }
     let named = |word: &str| places.iter().find_map(|place| guarded.word(word, place.as_deref()));
     // Every word as it is written, also those a program takes before its
@@ -770,9 +790,11 @@ fn own_settings(
         let plain: Vec<&str> = args.iter().copied().filter(|arg| !arg.starts_with('-')).collect();
         // The folders it starts from; for a search with none named, where it runs.
         let (starts, here): (&[&str], bool) = match name.as_str() {
-            "rg" | "ag" | "ack" => (plain.get(1..).unwrap_or_default(), plain.len() < 2),
-            "grep" | "egrep" | "fgrep" if flag(&['r', 'R'], &["--recursive", "--dereference-recursive"]) => (plain.get(1..).unwrap_or_default(), plain.len() < 2),
-            "find" | "fd" | "tree" | "du" => (&plain, plain.is_empty() || args.first().is_some_and(|arg| arg.starts_with('-'))),
+            // Which word is the pattern and which a folder depends on options
+            // (`-eKEY ~`, `-g '*' KEY`): every word is read as a folder, and
+            // where it runs counts too.
+            "rg" | "ag" | "ack" | "find" | "fd" | "tree" | "du" => (&plain, true),
+            "grep" | "egrep" | "fgrep" if flag(&['r', 'R'], &["--recursive", "--dereference-recursive"]) => (&plain, true),
             "tar" | "bsdtar" | "gtar" | "rsync" | "ditto" | "zip" | "7z" => (&plain, false),
             "cp" if flag(&['r', 'R', 'a'], &["--recursive", "--archive"]) => (&plain, false),
             "scp" if flag(&['r'], &[]) => (&plain, false),
@@ -1231,6 +1253,9 @@ fn expand_home(path: &str, tx_root: &Path) -> PathBuf {
         .or_else(|| path.strip_prefix("${TERMINALX_HOME}/"))
     {
         return tx_root.join(rest);
+    }
+    if matches!(path, "$TERMINALX_HOME" | "${TERMINALX_HOME}") {
+        return tx_root.to_path_buf();
     }
     // The home folder itself, as a search may be told to start there.
     if matches!(path, "~" | "$HOME" | "${HOME}") {
