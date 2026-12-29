@@ -76,7 +76,7 @@ function isMarkdownDocument(mediaType: string, ext: string): boolean {
 function documentKindStyle(ext: string, mediaType: string) {
   const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (mime.startsWith("audio/") || (!mime && audioMediaTypeForExtension(ext))) {
-    return { label: ext ? ext.toUpperCase().slice(0, 5) : "AUDIO", color: palette.accent, icon: Play, description: "Audio", audio: true };
+    return { label: ext ? ext.toUpperCase().slice(0, 5) : "AUDIO", icon: Play, description: "Audio", audio: true };
   }
   if (mime === "application/pdf" || ext === "pdf") {
     return { label: "PDF", icon: FileText, description: "PDF document" };
