@@ -573,6 +573,15 @@ export function useAutoPin(sessions: readonly SessionEntry[], enabled: boolean) 
 }
 
 export const PROJECT_VISIBLE_LIMIT = 6;
+
+/**
+ * A project's rows the sidebar draws: the first few, and of the older ones only that of the open session. Opening an
+ * older session neither leaves its row out nor unfolds the whole list, to fold it again at the next one.
+ */
+export function visibleProjectRows<Row>(rows: Row[], all: boolean, isOpen: (row: Row) => boolean): Row[] {
+  if (all || rows.length <= PROJECT_VISIBLE_LIMIT) return rows;
+  return rows.filter((row, index) => index < PROJECT_VISIBLE_LIMIT || isOpen(row));
+}
 const NO_WORKSPACES: Workspace[] = [];
 
 /** Persisted scroll offset and expanded "Show N More" projects across sidebar collapse/expand toggles. */
@@ -881,13 +890,12 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       };
       const branchRows = projectBranchRows(group, nested.top, workspaces);
       const live = branchRows.filter((entry) => !entry.key.startsWith("removed:"));
-      const selectedInOverflow = live
-        .slice(PROJECT_VISIBLE_LIMIT)
-        .some((entry) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId)));
-      const collapsedOverflow = !projectFiltered && !expandedProjectRows.has(projectKey) && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
-      for (const [index, { key, branch, sessions }] of live.entries()) {
+      const holdsOpen = (entry: (typeof live)[number]) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
+      const visible = new Set(visibleProjectRows(live, projectFiltered || expandedProjectRows.has(projectKey), holdsOpen));
+      for (const entry of live) {
+        const { key, branch, sessions } = entry;
         place(sessions);
-        if (!groupOpen || (collapsedOverflow && index >= PROJECT_VISIBLE_LIMIT)) continue;
+        if (!groupOpen || !visible.has(entry)) continue;
         if (key.startsWith("quick:")) {
           push(sessions[0].id);
         } else if (sessions.length === 1 || asTabs) {
@@ -1819,15 +1827,7 @@ const ProjectGroup = memo(function ProjectGroup({
     markProjectRowsExpanded(projectKey);
     setShowAllRows(true);
   };
-  const selectedInOverflow = useMemo(
-    () =>
-      live
-        .slice(PROJECT_VISIBLE_LIMIT)
-        .some((entry) => entry.sessions.some((s) => s.id === selectedId || familyHolds(nested.workersOf, s.id, selectedId))),
-    [live, selectedId, nested.workersOf],
-  );
-  const collapsedOverflow = !filtered && !showAllRows && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
-  const shown = collapsedOverflow ? live.slice(0, PROJECT_VISIBLE_LIMIT) : live;
+  const shown = visibleProjectRows(live, filtered || showAllRows, (entry) => entry.sessions.some((s) => s.id === selectedId || familyHolds(nested.workersOf, s.id, selectedId)));
   const hiddenRowCount = live.length - shown.length;
   const sortBranch = ({ key, branch, sessions }: { key: string; branch: string; sessions: SessionEntry[] }) => {
     if (key.startsWith("quick:")) return { id: `branch:${key}`, name: conversationTitle(sessions[0]), members: [sessions[0].id] };

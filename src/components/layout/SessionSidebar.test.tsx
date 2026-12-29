@@ -2083,6 +2083,33 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
   });
 
+  it("keeps a project's list folded when an older session is opened, and shows only that one below the first six", async () => {
+    // A project of its own: another test unfolds "web", and that is remembered.
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === "list_projects" ? { projects: [{ path: "/repos/long", name: "long", kind: "git" }], lastSelected: null } : base(command, args));
+    const now = Date.now();
+    await boot(Array.from({ length: 12 }, (_, i) => session(`s${i + 1}`, "/repos/long", new Date(now - (i + 1) * 60_000).toISOString(), { branch: `feat/branch-${i + 1}` })));
+    act(() => store.selectSession(null));
+    mount();
+    const group = screen.getByRole("group", { name: "long" });
+    const rows = () => [...group.querySelectorAll("[data-row-sessions]")].map((row) => row.getAttribute("data-row-sessions"));
+    expect(rows()).toEqual(["s1", "s2", "s3", "s4", "s5", "s6"]);
+    act(() => store.selectSession("s10"));
+    expect(rows()).toEqual(["s1", "s2", "s3", "s4", "s5", "s6", "s10"]);
+    expect(within(group).getByTestId("project-show-more").textContent).toBe("Show 5 more");
+    // The shortcuts count the rows on screen: the seventh is the open session's.
+    const { isMac } = await import("@/lib/platform");
+    act(() => store.selectSession("s2"));
+    act(() => store.selectSession("s10"));
+    act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(within(group).getAllByTestId("quick-jump-badge")).toHaveLength(7);
+    act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
+    // Back at one of the first six, the older row is folded away again.
+    act(() => store.selectSession("s2"));
+    expect(rows()).toHaveLength(6);
+  });
+
   it("re-sorts merged Repo groups by last response descending and reassigns shortcuts when grouping changes", async () => {
     const base = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
