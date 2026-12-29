@@ -58,6 +58,21 @@ export function reviewLines(anchor: Pick<ReviewAnchor, "startLine" | "endLine" |
   return anchor.side === "before" ? `${lines} (before)` : lines;
 }
 
+/**
+ * Comments the agent already has, though marking them as sent failed: by workspace, then comment, the revision that was
+ * sent. Outside the component, so that closing the panel does not offer them again.
+ */
+const sentUnmarked = new Map<string, Map<string, number>>();
+/** Mark what is owed. It throws while that still fails; then the comments stay out of what is offered to send. */
+async function markSent(workspace: string): Promise<boolean> {
+  const owed = sentUnmarked.get(workspace);
+  if (!owed?.size) return false;
+  const batch = [...owed];
+  await reviewComments(workspace, { type: "sent", comments: batch.map(([id, revision]) => ({ id, revision })) });
+  for (const [id, revision] of batch) if (owed.get(id) === revision) owed.delete(id);
+  return true;
+}
+
 export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, sendRemote, chrome = true, children }: {
   source: GitSource; tabId?: string | null; active?: boolean; onAdd?: () => void;
   /** How a cloud or machine session's agent is reached; without it those notes go through the composer. */
@@ -75,7 +90,9 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
       if (d?.owner === owner) { drafts.set(source.key, { ...d, owner: "" }); draftChanged(); }
     };
   }, [owner, source.key]);
-  const [comments, setComments] = useState<ReviewComment[]>([]);
+  const [stored, setComments] = useState<ReviewComment[]>([]);
+  // Written again since it was sent, a comment is a new one to send.
+  const comments = stored.map((comment) => !comment.sent && sentUnmarked.get(source.key)?.get(comment.id) === comment.revision ? { ...comment, sent: true } : comment);
   const draft = useSyncExternalStore(subscribeDraft, () => drafts.get(source.key) ?? null);
   useEffect(() => {
     const held = drafts.get(source.key);
@@ -113,6 +130,9 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   const load = async () => {
     const request = ++generation.current;
     try {
+      // Sent before, and not marked then: that is owed first. The list below is right without it.
+      if (await markSent(source.key).catch(() => false) && mounted.current) setError(null);
+      if (!mounted.current || request !== generation.current) return;
       const next = await reviewComments(source.key, { type: "list" });
       if (!mounted.current || request !== generation.current) return;
       setComments(orderedComments(next)); setReady(true);
@@ -210,7 +230,12 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
         if (!result.queued) patchTab(session!.id, tabId, { status: "in_progress" });
         queued = result.queued;
       }
-      await reviewComments(source.key, { type: "sent", comments: unsent.map(({ id, revision }) => ({ id, revision })) });
+      // From here on they are the agent's, whatever becomes of the mark.
+      const owed = sentUnmarked.get(source.key) ?? new Map<string, number>();
+      for (const { id, revision } of unsent) owed.set(id, revision);
+      sentUnmarked.set(source.key, owed);
+      try { await markSent(source.key); }
+      catch (e) { throw new Error(`The agent has them, but they could not be marked as sent: ${errorMessage(e)}. They are not sent again.`); }
       if (mounted.current) setNotice(queued ? "Queued. The agent gets them after this turn." : "Sent to the agent.");
     } catch (e) { if (mounted.current) setError(errorMessage(e)); }
     finally { writing.current = false; if (mounted.current) { setSending(false); void latestLoad.current(); } }

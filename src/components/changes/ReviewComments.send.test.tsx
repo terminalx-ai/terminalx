@@ -81,3 +81,47 @@ it("keeps them waiting when that agent could not be reached", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("until studio is back");
   expect(comments.every((comment) => !comment.sent)).toBe(true);
 });
+
+it("never sends comments twice when they could not be marked as sent", async () => {
+  const answer = invoke.getMockImplementation()!;
+  let marks = false;
+  invoke.mockImplementation(async (command, args) => {
+    if (args.action.type === "sent" && !marks) throw new Error("The disk is full");
+    return answer(command, args);
+  });
+  const view = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Send all to the agent" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("The agent has them");
+  expect(alert.textContent).toContain("The disk is full");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Send all to the agent" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Add all to chat" })).toBeNull();
+
+  // Nor after the panel was closed and opened again.
+  view.unmount();
+  show();
+  await screen.findByText("all sent");
+  expect(screen.queryByRole("button", { name: "Send all to the agent" })).toBeNull();
+
+  marks = true;
+  fireEvent(window, new Event("focus"));
+  await waitFor(() => expect(comments.every((comment) => comment.sent)).toBe(true));
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("offers a comment again once it was changed after it was sent", async () => {
+  const answer = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command, args) => {
+    if (args.action.type === "sent") throw new Error("The disk is full");
+    return answer(command, args);
+  });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Send all to the agent" }));
+  await screen.findByRole("alert");
+  comments = [{ ...comments[0]!, revision: 2, note: "Rename this, please" }, comments[1]!];
+  fireEvent(window, new Event("focus"));
+  fireEvent.click(await screen.findByRole("button", { name: "Send all to the agent" }));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1]![2]).toContain("Rename this, please");
+  expect(send.mock.calls[1]![2]).not.toContain("Add a test");
+});
