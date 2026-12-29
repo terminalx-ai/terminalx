@@ -86,3 +86,26 @@ it("keeps the active stream on cache completion and changes source when a differ
   expect(container.querySelector("video")?.getAttribute("src")).toBe("file:///cache/other.mp4");
   await act(async () => root.unmount());
 });
+
+it("identifies an active download by its cache file across transport changes", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const first = "file:///cache/first.mp4";
+  const second = "file:///cache/second.mp4";
+  const open = (uri: string, cacheUri: string) => act(async () => {
+    root.render(<VideoPreview uri={uri} mediaType="video/mp4" cacheUri={cacheUri} />);
+  });
+  try {
+    await open("content://player/first", first);
+    const currentVideo = container.querySelector("video");
+    await open(first, first);
+    expect(container.querySelector("video")).toBe(currentVideo);
+    expect(currentVideo?.getAttribute("src")).toBe("content://player/first");
+    await open(second, second);
+    expect(container.querySelector("video")?.getAttribute("src")).toBe(second);
+    await open(first, first);
+    expect(container.querySelector("video")?.getAttribute("src")).toBe(first);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

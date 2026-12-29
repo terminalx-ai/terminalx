@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
 import { useEvent } from "expo";
 import { randomUUID } from "expo-crypto";
@@ -7,19 +7,22 @@ import { useVideoPlayer, VideoView } from "expo-video";
 
 /** Native players read the loopback range cache while the paired connection fills it. */
 export default function VideoPreview({ uri, mediaType, cacheUri }: { uri: string; mediaType: string; cacheUri?: string }) {
-  // Completing the cache must not restart a player that is already viewing the same download.
-  const playing = useRef({ uri, cacheUri });
-  if (!(cacheUri && playing.current.cacheUri === cacheUri && playing.current.uri.startsWith("http://127.0.0.1:") && uri === cacheUri)) playing.current = { uri, cacheUri };
-  uri = playing.current.uri;
-  const isDataUri = uri.startsWith("data:");
-  const [source, setSource] = useState<string | null>(() => (isDataUri ? null : uri));
+  if (cacheUri) return <StreamPlayer key={cacheUri} initialUri={uri} />;
+  if (uri.startsWith("data:")) return <InlineVideo uri={uri} mediaType={mediaType} />;
+  return <Player source={uri} />;
+}
+
+// Each download has one cache file. Keep its first URL until the viewer closes or selects another file.
+function StreamPlayer({ initialUri }: { initialUri: string }) {
+  const [source] = useState(initialUri);
+  return <Player source={source} />;
+}
+
+function InlineVideo({ uri, mediaType }: { uri: string; mediaType: string }) {
+  const [source, setSource] = useState<string | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     setError(false);
-    if (!isDataUri) {
-      setSource(uri);
-      return;
-    }
     setSource(null);
     const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
     const ext = mime === "video/quicktime" ? "mov" : mime === "video/webm" ? "webm" : "mp4";
@@ -32,7 +35,7 @@ export default function VideoPreview({ uri, mediaType, cacheUri }: { uri: string
       const remove = () => { if (file.exists) file.delete(); };
       void write.then(remove, remove).catch(() => { /* The OS also purges cache files. */ });
     };
-  }, [uri, mediaType, isDataUri]);
+  }, [uri, mediaType]);
   if (error) return <Text style={styles.message}>Could not save this video for playback.</Text>;
   return source ? <Player source={source} /> : <ActivityIndicator color="white" />;
 }
