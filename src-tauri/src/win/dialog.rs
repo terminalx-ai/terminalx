@@ -164,7 +164,7 @@ impl TemplateBuilder {
     }
 
     fn align_dword(&mut self) {
-        if self.words.len() % 2 != 0 {
+        if !self.words.len().is_multiple_of(2) {
             self.words.push(0);
         }
     }

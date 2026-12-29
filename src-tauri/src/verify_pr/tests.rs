@@ -10,11 +10,12 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use tempfile::TempDir;
 
+#[cfg(unix)]
+use super::plan::VerifyRuntimeAvailability;
 use super::plan::{
     suggest_verification_plan, validate_and_resolve_plan, validate_vm_id, BrowserFlowAction,
     BrowserFlowSpec, HttpHealthCheckSpec, ShellCommandSpec, VerifyPrRequest,
-    VerifyRuntimeAvailability, VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime,
-    VisualAssertSpec,
+    VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime, VisualAssertSpec,
 };
 use super::recorder::{
     minimal_valid_png_bytes, prune_old_runs, prune_old_runs_preserving, FrameFormat,
@@ -24,14 +25,17 @@ use super::report::{
     publish_idempotent_pr_comment_with, render_pr_verification_markdown, PrCommentPublication,
     PublishCommentRequest, PR_COMMENT_MARKER,
 };
+#[cfg(unix)]
 use super::runner::{
-    bounded_redacted_tail, build_env_command_args, build_guest_wrapper_invocation,
-    find_managed_cloud_ssh_configs, parse_guest_exit_sentinel, posix_shell_quote, redact_secrets,
-    CapturedFramePayload, CheckoutOutcome, GuestCommandOutput, GuestCommandTransport,
-    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, PinnedSshConfig,
+    build_env_command_args, build_guest_wrapper_invocation, parse_guest_exit_sentinel,
+    GuestCommandOutput, GuestExecRequest, LocalAndVmVerifyBackend,
+    GUEST_KILL_PGID_SCRIPT,
+};
+use super::runner::{
+    bounded_redacted_tail, find_managed_cloud_ssh_configs, posix_shell_quote, redact_secrets,
+    CapturedFramePayload, CheckoutOutcome, GuestCommandTransport, GuestVmSession, PinnedSshConfig,
     RuntimeProvisionHandle, StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext,
     VerifyExecutionBackend, VerifyPrCoordinator, VerifyPrRunState, VerifyStepStatus,
-    GUEST_KILL_PGID_SCRIPT,
 };
 
 fn sample_request(workspace_dir: &Path) -> VerifyPrRequest {
@@ -992,6 +996,7 @@ fn local_host_production_backend_executes_in_isolated_detached_worktree_and_fail
     assert!(md.contains("Local Host"));
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 struct RecordingGuestTransport {
     fail_connect: bool,
@@ -1012,6 +1017,7 @@ struct RecordingGuestTransport {
     availability: Mutex<VerifyRuntimeAvailability>,
 }
 
+#[cfg(unix)]
 impl RecordingGuestTransport {
     fn with_head(sha: &str) -> Self {
         Self {
@@ -1023,6 +1029,7 @@ impl RecordingGuestTransport {
     }
 }
 
+#[cfg(unix)]
 impl GuestCommandTransport for RecordingGuestTransport {
     fn verify_and_connect(
         &self,

@@ -248,6 +248,7 @@ pub(crate) fn open(data: &Path, own: &Version) -> Result<()> {
 /// Before `from` takes `data` over from `to`: should it not stay up, `to` may
 /// start again. Written beforehand, since nobody may be left to write it
 /// afterwards: whoever hands over can end with the service, or the machine.
+#[cfg(any(unix, test))]
 pub(crate) fn ask_to_go_back(data: &Path, from: &Version, to: &Version) -> Result<()> {
     let asked = data.join(GO_BACK);
     let back = GoBack { from: from.clone(), to: to.clone() };
@@ -260,6 +261,7 @@ pub(crate) fn no_going_back(data: &Path) -> Result<()> {
 }
 
 /// Where the copies are, for a person who needs one.
+#[cfg(unix)]
 pub(crate) fn copies(data: &Path) -> PathBuf {
     data.join(COPIES)
 }

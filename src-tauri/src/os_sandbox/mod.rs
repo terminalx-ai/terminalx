@@ -521,6 +521,7 @@ fn prepare_wrap_argv(
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
+        let _ = ctx;
         let platform = std::env::consts::OS.to_owned();
         if profile.enforcement == SandboxEnforcement::Enforce {
             return Err(SandboxError::UnsupportedPlatform { platform });

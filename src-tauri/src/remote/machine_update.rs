@@ -1027,26 +1027,27 @@ mod tests {
     }
 
     /// A server at `versions/<own>`, with a newer version signed (or not).
+    #[cfg(unix)]
     fn server(auto: fn() -> Option<bool>, blockers: fn() -> Vec<Blocker>, at_work: fn() -> Vec<Blocker>, check: fn(&semver::Version) -> Result<Option<semver::Version>>) -> (tempfile::TempDir, MachineUpdates) {
         let dir = tempfile::tempdir().unwrap();
         let (root, data) = (dir.path().join("root"), dir.path().join("data"));
         std::fs::create_dir_all(root.join("versions").join(own_version())).unwrap();
         std::fs::create_dir_all(data.join("run")).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(Path::new("versions").join(own_version()), root.join("current")).unwrap();
         // Stands for the helper: it says what it was asked for.
         let helper = dir.path().join("helper");
         std::fs::write(&helper, format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n", dir.path().join("asked").display())).unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let env = Environment { data_dir: data, install_root: Some(root), has_window: false, helper: Some(helper), blockers, at_work, auto, set_auto: |_| Ok(()), check };
         (dir, MachineUpdates::new(env, Arc::new(crate::sink::BroadcastSink::new(4))))
     }
 
+    #[cfg(unix)]
     fn newer(_: &semver::Version) -> Result<Option<semver::Version>> {
         Ok(Some(semver::Version::new(9, 9, 9)))
     }
 
+    #[cfg(unix)]
     fn a_turn() -> Vec<Blocker> {
         vec![Blocker::of(&json!({ "kind": "turn", "sessionId": "s", "tabId": "t", "harness": "claude" }))]
     }

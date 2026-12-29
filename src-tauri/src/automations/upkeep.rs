@@ -278,7 +278,7 @@ thread_local! {
     static KNOWN_FOR_TESTS: std::cell::RefCell<Option<Vec<Issue>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn with_known<T>(known: Vec<Issue>, test: impl FnOnce() -> T) -> T {
     KNOWN_FOR_TESTS.set(Some(known));
     let result = test();
