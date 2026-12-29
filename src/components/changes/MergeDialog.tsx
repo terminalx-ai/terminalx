@@ -103,7 +103,7 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
   /** The method the Merge pull request shortcut uses (the project's pipeline setting), when known. */
   shortcutMethod?: MergeMethod | null;
   /** The open pull requests of a stack, bottom first, when this one is part of it (PRO-257). */
-  stack?: (MergeStackOffer & { onMergeStack: (method: MergeMethod, stack: MergeStackOffer) => void }) | null;
+  stack?: (MergeStackOffer & { onMergeStack: (method: MergeMethod, choices: MergeChoices, stack: MergeStackOffer) => void }) | null;
   /** Told when the question opens and closes, so that the panel keeps it on screen meanwhile. */
   onAsking?: (asking: boolean) => void;
   onMerge: (method: MergeMethod, choices: MergeChoices, asked: { number: number; headSha: string | undefined }) => void;
@@ -214,6 +214,7 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
             <div className="mt-4 flex flex-col gap-2 border-t border-hairline pt-4 text-sm">
               {archive !== null && <Checkbox label="Archive this session after merge" checked={archiving} onChange={setArchive}>Archive this session after merge</Checkbox>}
               {canDeleteBranch && <Checkbox label="Delete the branch after merge" checked={deleteBranch} onChange={setDeleteBranch}>Delete the branch after merge</Checkbox>}
+              {stacked && <p className="text-xs text-muted-foreground" data-testid="merge-stack-choices">With the whole stack, this waits until all of it is merged{canDeleteBranch ? `, and only the branch of #${asked.number} is deleted` : ""}.</p>}
             </div>
           )}
           {asked.headSha && <p className="mt-3 text-xs text-muted-foreground" data-testid="merge-head-pin">Merges the branch as of <span className="font-mono">{short(asked.headSha)}</span>. If someone pushes first, nothing is merged.</p>}
@@ -221,7 +222,7 @@ export function MergeButton({ number, url, base, headSha, methods, commits, disa
           <p role="status" className="mt-1 min-h-4 text-xs text-muted-foreground">{waiting}</p>
           <DialogFooter>
             {stacked && <Button variant="ghost" className={cn("me-auto", heldLook)} data-testid="merge-stack-item" title={`${stacked.entries.map((entry) => `#${entry.number}`).join(", then ")}. Stops at the first failure.`}
-              {...held} onClick={() => answer(() => stack?.onMergeStack(method, stacked))}>Merge all {stacked.entries.length} in the stack</Button>}
+              {...held} onClick={() => answer(() => stack?.onMergeStack(method, { archive: archiving, deleteBranch }, stacked))}>Merge all {stacked.entries.length} in the stack</Button>}
             <Button variant="ghost" onClick={cancel}>Cancel</Button>
             <Button autoFocus className={heldLook} {...held} onClick={() => answer(() => onMerge(method, { archive: archiving, deleteBranch }, { number: asked.number, headSha: asked.headSha ?? undefined }))}>{method === "merge" ? "Merge" : mergeMethodLabel(method)}</Button>
           </DialogFooter>

@@ -1303,4 +1303,37 @@ describe("a merge that is being confirmed while the panel reads GitHub again", (
     fireEvent.click(dialog().getByTestId("merge-stack-item"));
     await waitFor(() => expect(merges()).toEqual([["pr_merge_stack", { cwd, rootBase: "main", method: "squash", entries: [{ number: followup.number, headSha: shas.old }, { number: upper, headSha: shas.new }] }]]));
   });
+
+  it.each([
+    ["does what was ticked once the whole stack is merged", null],
+    ["leaves the session and the branch when the stack stopped half way", { number: followup.number + 1, reason: "Checks failed" }],
+  ])("%s", async (_name, failed) => {
+    const upper = followup.number + 1;
+    const item = (number: number, position: number) => ({ number, title: `#${number}`, url: `https://example.test/pull/${number}`, state: "OPEN", isDraft: false, base: "main", head: `b${number}`, headSha: shas.old, isCurrent: number === followup.number, needsRebase: false, position });
+    github({ ...openPr, headSha: shas.old }, () => ({ rootBase: "main", items: [item(followup.number, 0), item(upper, 1)], openCount: 2, currentNumber: followup.number, source: "github" }));
+    const answer = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === "pr_merge_stack") return { merged: failed ? [followup.number] : [followup.number, upper], retargeted: [], failed };
+      if (command === "pr_delete_branch" || command.startsWith("merged_cleanup")) return;
+      if (command === "workspace_disposition") return cleanMerged;
+      return answer(command, ...args);
+    });
+    const onDelete = vi.fn();
+    render(<PrPanel cwd={cwd} branch={followup.head} active busy={false} workspace={{ projectPath, onDelete }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    await dialog().findByTestId("merge-stack-item");
+    fireEvent.click(dialog().getByRole("checkbox", { name: "Archive this session after merge" }));
+    fireEvent.click(dialog().getByRole("checkbox", { name: "Delete the branch after merge" }));
+    fireEvent.click(dialog().getByTestId("merge-stack-item"));
+    const deleted = () => mocks.invoke.mock.calls.filter(([command]) => command === "pr_delete_branch");
+    if (failed) {
+      await screen.findByText("Could not complete Git operation");
+      expect(deleted()).toEqual([]);
+      expect(onDelete).not.toHaveBeenCalled();
+    } else {
+      // Only this pull request's own branch: that is the one the box is about.
+      await waitFor(() => expect(deleted()).toEqual([["pr_delete_branch", { cwd, number: followup.number }]]));
+      await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(1));
+    }
+  });
 });

@@ -137,6 +137,16 @@ it("sends the stack that was shown, in its order, and not while the panel is bus
   expect(onMergeStack.mock.calls[0]!.at(-1)).toEqual({ rootBase: "main", entries: two });
 });
 
+it("takes what was ticked along when the whole stack is merged, and says what that means there", () => {
+  const onMergeStack = vi.fn();
+  const t = opened({ archive: false, canDeleteBranch: true, stack: { rootBase: "main", entries: two, onMergeStack } });
+  expect(screen.getByTestId("merge-stack-choices").textContent).toContain("only the branch of #3");
+  fireEvent.click(t.dialog().getByRole("checkbox", { name: "Archive this session after merge" }));
+  fireEvent.click(t.dialog().getByRole("checkbox", { name: "Delete the branch after merge" }));
+  fireEvent.click(screen.getByTestId("merge-stack-item"));
+  expect(onMergeStack).toHaveBeenCalledWith("squash", { archive: true, deleteBranch: true }, { rootBase: "main", entries: two });
+});
+
 it("merges once when the button is pressed twice, and not at all after Cancel", () => {
   const t = opened();
   const confirm = t.confirm();

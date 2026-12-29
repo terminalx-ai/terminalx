@@ -594,25 +594,32 @@ export function PrPanel({
       await (row.association && source.prAccess ? source.prAccess(row.association).merge(method, head) : source.mergePr(asked?.number ?? row.pr!.number, method, head));
       if (method === "queue") return;
       noteMerge(row.pr!.url, method);
-      if (choices?.deleteBranch && source.deleteMergedBranch) {
-        try { await source.deleteMergedBranch(row.pr!.number, row.association?.url); }
-        catch (e) { return `Merged. Its branch on ${site} was kept: ${source.errorMessage(e)}.`; }
-      }
+      const kept = await deleteBranchOf(row, choices);
+      if (kept) return `Merged. ${kept}`;
     }).then(async (done) => {
       if (!done) return;
-      await requestMergedSweep();
       // Keep the session when merging a lower stack PR while upper PRs still build on it (PRO-257, design 05.18).
-      const hasUpperOpenInStack = !!prStack && prStack.items.some((item) => item.state === "OPEN" && item.number !== row.pr!.number);
-      if (!workspace || !cwd) return;
-      if (row.current && hasUpperOpenInStack) {
-        await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
-        return;
-      }
-      const next = afterMerge(row.current, choices, mergedCleanupOn(getMergedCleanup().settings, workspace.projectPath));
-      if (next === "hold") await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
-      else if (next === "archive") workspace.onDelete();
+      await settleWorkspace(row, choices, !!prStack && prStack.items.some((item) => item.state === "OPEN" && item.number !== row.pr!.number));
     });
-  const mergeStack = (method: "merge" | "squash" | "rebase", asked: MergeStackOffer) =>
+  /** "Delete the branch after merge", for this pull request's own branch. Says why when it stays. */
+  const deleteBranchOf = async (row: SessionPr, choices: MergeChoices | undefined): Promise<string | null> => {
+    if (!choices?.deleteBranch || !source.deleteMergedBranch) return null;
+    try { await source.deleteMergedBranch(row.pr!.number, row.association?.url); return null; }
+    catch (e) { return `Its branch on ${site} was kept: ${source.errorMessage(e)}.`; }
+  };
+  /** What the merge leaves of this session's workspace, as it was ticked. `builtOn` is while open pull requests still build on it. */
+  const settleWorkspace = async (row: SessionPr, choices: MergeChoices | undefined, builtOn: boolean) => {
+    await requestMergedSweep();
+    if (!workspace || !cwd) return;
+    if (row.current && builtOn) {
+      await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
+      return;
+    }
+    const next = afterMerge(row.current, choices, mergedCleanupOn(getMergedCleanup().settings, workspace.projectPath));
+    if (next === "hold") await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
+    else if (next === "archive") workspace.onDelete();
+  };
+  const mergeStack = (row: SessionPr, method: "merge" | "squash" | "rebase", choices: MergeChoices, asked: MergeStackOffer) =>
     void act("merge", async () => {
       if (!source.mergeStack) throw new Error("Merge stack is unavailable here.");
       const result = await source.mergeStack(asked.entries, asked.rootBase, method);
@@ -620,8 +627,10 @@ export function PrPanel({
         const mergedNote = result.merged.length > 0 ? `Merged ${result.merged.map((n) => `#${n}`).join(", ")}. ` : "";
         throw new Error(`${mergedNote}Stopped at #${result.failed.number}: ${result.failed.reason}`);
       }
-      return `Merged stack (${result.merged.map((n) => `#${n}`).join(", ")}).`;
-    });
+      // Only now: until the last one is merged, those above still build on this branch and this session.
+      const kept = await deleteBranchOf(row, choices);
+      return `Merged stack (${result.merged.map((n) => `#${n}`).join(", ")}).${kept ? ` #${row.pr!.number}: ${kept}` : ""}`;
+    }).then(async (done) => { if (done) await settleWorkspace(row, choices, false); });
   const toggleAutomerge = (row: SessionPr) =>
     void act("automerge", async () => {
       if (!source.setAutoMerge || !row.pr) throw new Error("Automerge is unavailable here.");
@@ -638,7 +647,7 @@ export function PrPanel({
     const openInStack = prStack && source.mergeStack && prStack.items.some((item) => item.number === pr.number)
       ? prStack.items.filter((item) => item.state === "OPEN")
       : [];
-    const stackProp = prStack && openInStack.length >= 2 ? { rootBase: prStack.rootBase, entries: openInStack, onMergeStack: mergeStack } : null;
+    const stackProp = prStack && openInStack.length >= 2 ? { rootBase: prStack.rootBase, entries: openInStack, onMergeStack: (method: Parameters<typeof mergeStack>[1], choices: MergeChoices, asked: MergeStackOffer) => mergeStack(row, method, choices, asked) } : null;
     return <MergeButton number={pr.number} url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size}
       disabled={!!working || loading || !fresh || !ready.ok} blocked={!ready.ok ? ready.label : offered ? null : "it goes through a merge queue"} working={working === "merge"} offered={offered}
       onAsking={(asking) => setMergeAsked((was) => asking ? row.identity : was === row.identity ? null : was)}
