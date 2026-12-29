@@ -26,9 +26,10 @@ export default function PdfSurface({ data, name }: { data: string; name: string 
   const [rendering, setRendering] = useState(true);
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const renderedScale = useRef(1);
+  /** The scale the page is drawn at, which "Fit width" works out; null until the first page is drawn. */
+  const [scale, setScale] = useState<number | null>(null);
   useEffect(() => {
-    setDocument(null); setError(null); setPage(1); setZoom(null);
+    setDocument(null); setError(null); setPage(1); setZoom(null); setScale(null);
     let disposed = false;
     let task: ReturnType<typeof getDocument> | undefined;
     try {
@@ -60,9 +61,9 @@ export default function PdfSurface({ data, name }: { data: string; name: string 
     void document.getPage(page).then(async (pdfPage) => {
       if (cancelled || !canvas.current) return;
       const natural = pdfPage.getViewport({ scale: 1 });
-      const scale = zoom ?? Math.max(0.05, Math.min(4, (width - 32) / natural.width));
-      renderedScale.current = scale;
-      const viewport = pdfPage.getViewport({ scale });
+      const drawn = zoom ?? Math.max(0.05, Math.min(4, (width - 32) / natural.width));
+      setScale(drawn);
+      const viewport = pdfPage.getViewport({ scale: drawn });
       // Bound raster memory even for enormous page dimensions and high zoom.
       const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(8_000_000 / (viewport.width * viewport.height)), 8192 / Math.max(viewport.width, viewport.height));
       const element = canvas.current;
@@ -90,11 +91,12 @@ export default function PdfSurface({ data, name }: { data: string; name: string 
         <span className="tabular-nums">Page {page} of {pages}</span>
         {step("Next page", page >= pages, () => setPage((p) => p + 1), <ChevronRight />)}
       </>}
-      <div className="ml-auto flex items-center gap-1">
-        {step("Zoom out", !document, () => setZoom((z) => Math.max(0.05, (z ?? renderedScale.current) / 1.25)), <ZoomOut />)}
-        {step("Zoom in", !document, () => setZoom((z) => Math.min(4, (z ?? renderedScale.current) * 1.25)), <ZoomIn />)}
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+        {scale !== null && <output aria-label="Zoom level" className="px-1 tabular-nums">{Math.round(scale * 100)}%</output>}
+        {step("Zoom out", !document, () => setZoom((z) => Math.max(0.05, (z ?? scale ?? 1) / 1.25)), <ZoomOut />)}
+        {step("Zoom in", !document, () => setZoom((z) => Math.min(4, (z ?? scale ?? 1) * 1.25)), <ZoomIn />)}
         <Button size="xs" variant={zoom === null ? "secondary" : "ghost"} aria-pressed={zoom === null} disabled={!document} onClick={() => setZoom(null)}>Fit width</Button>
-        <Button size="xs" variant={zoom === null ? "ghost" : "secondary"} aria-pressed={zoom === 1} disabled={!document} title="Actual size" onClick={() => setZoom(1)}>{zoom === null ? "100%" : `${Math.round(zoom * 100)}%`}</Button>
+        <Button size="xs" variant={zoom === 1 ? "secondary" : "ghost"} aria-pressed={zoom === 1} disabled={!document} onClick={() => setZoom(1)}>Actual size</Button>
       </div>
     </div>
     <div ref={host} className="min-h-0 flex-1 overflow-auto p-4" aria-busy={rendering}>

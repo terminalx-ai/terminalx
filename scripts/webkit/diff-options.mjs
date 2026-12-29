@@ -116,10 +116,17 @@ try {
   const pixel = (canvas) => [...canvas.getContext('2d').getImageData(10, 10, 1, 1).data];
   assert.deepEqual(await before.locator("canvas").evaluate(pixel), [255, 0, 0, 255]);
   assert.deepEqual(await after.locator("canvas").evaluate(pixel), [0, 0, 255, 255]);
-  // On a PDF this button reads "100%"; what it does is its title.
-  await before.getByTitle("Actual size", { exact: true }).click();
+  const zoomLevel = before.getByLabel("Zoom level");
+  const fitWidth = await before.locator("canvas").evaluate(canvas => Number.parseFloat(canvas.style.width));
+  assert.equal(await zoomLevel.innerText(), `${Math.round(fitWidth / 240 * 100)}%`);
+  await before.getByRole("button", { name: "Actual size" }).click();
   await before.getByRole("button", { name: "Zoom in", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('canvas').style.width === '300px');
+  assert.equal(await zoomLevel.innerText(), "125%");
+  // The button keeps its name and what it does, whatever the zoom is.
+  await before.getByRole("button", { name: "Actual size" }).click();
+  await page.waitForFunction(() => document.querySelector('canvas').style.width === '240px');
+  assert.equal(await zoomLevel.innerText(), "100%");
   await after.getByRole("button", { name: "Next page" }).click();
   await after.getByRole("img", { name: /page 2/ }).waitFor();
   console.log("ok PDF revisions render distinct pixels, zoom and page navigation");
