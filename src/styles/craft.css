@@ -28,19 +28,28 @@
   cursor: progress;
 }
 
-/* The filled, quiet material of a normal button and of a picked choice. */
-.tx-control {
-  background: var(--control);
-  box-shadow: var(--control-edge);
+/*
+ * The filled, quiet material of a normal button and of a picked choice. In a layer, unlike the rest of this file: the
+ * focus ring is a shadow too, and it and a `bg-*` on the element must win over the material.
+ */
+@layer components {
+  .tx-control {
+    background: var(--control);
+    box-shadow: var(--control-edge);
+  }
+  .tx-control:hover:not(:disabled) {
+    background: var(--control-hover);
+  }
+  .tx-control:active:not(:disabled) {
+    background: var(--control-press);
+  }
+  .tx-control-solid {
+    box-shadow: var(--control-solid-edge);
+  }
 }
-.tx-control:hover:not(:disabled) {
+/* A ghost button that wears the material (New session in the sidebar): its own hover is the fill the material rests on. */
+.tx-control.hover\:bg-\(--control\):hover:not(:disabled, :active) {
   background: var(--control-hover);
-}
-.tx-control:active:not(:disabled) {
-  background: var(--control-press);
-}
-.tx-control-solid {
-  box-shadow: var(--control-solid-edge);
 }
 
 /* One label or icon giving way to another in the same box: the old blurs out as the new comes in, so neither jumps. */
