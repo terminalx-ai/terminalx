@@ -792,15 +792,27 @@ fn opaque_shell_bypasses_are_refused_in_bot_gate_s20() {
             assert!(is_refused(&gate(&access, &shell(bypass, &cwd))), "{bypass} at {access:?}");
         }
     }
-    // Full-access unpaused bots can run safe literal single-quoted heredocs...
+    // Full-access unpaused bots can run safe literal single-quoted data heredocs...
     for normal_cmd in [
         "cat <<'EOF'\nhello\nEOF",
-        "python3 - <<'EOF'\nprint('ok')\nEOF",
+        "git commit -F - <<'EOF'\nAdd tests\nEOF",
     ] {
         assert_eq!(gate(&BotAccess::Full, &shell(normal_cmd, &cwd)), Gate::Leave, "{normal_cmd}");
     }
-    // ...but opaque shell constructs and heredocs/expansions touching protected
-    // TerminalX paths fail closed even at Full access!
+    // ...but opaque shell constructs, interpreter heredocs, chained commands,
+    // symlink targets, and heredocs/expansions touching protected TerminalX paths
+    // fail closed even at Full access!
+    let symlink_dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let symlink_target = {
+        let link = symlink_dir.path().join("innocent.txt");
+        std::os::unix::fs::symlink(crate::store::root().unwrap().join("settings.json"), &link).unwrap();
+        link.to_string_lossy().into_owned()
+    };
+    #[cfg(not(unix))]
+    let symlink_target = crate::store::root().unwrap().join("settings.json").to_string_lossy().into_owned();
+    let chained_symlink = format!("cat {symlink_target} && cat <<'EOF'\nhi\nEOF");
+    let direct_symlink_heredoc = format!("tee {symlink_target} <<'EOF'\nhi\nEOF");
     for opaque_bypass in [
         "cat <<'EOF' > ~/.raccoon/settings.json\n{}\nEOF",
         "cat <<EOF\n$TERMINALX_HOME/settings.json\nEOF",
@@ -808,6 +820,13 @@ fn opaque_shell_bypasses_are_refused_in_bot_gate_s20() {
         "eval 'cat ~/.raccoon/settings.json'",
         "sh scripts/check.sh",
         "f=settings.json; cat \"$TERMINALX_HOME/$f\"",
+        "cat run/control.token && cat <<'EOF'\nhi\nEOF",
+        "cat <<'EOF'; cat /etc/passwd\nhi\nEOF",
+        "cat <<'EOF'\nhi\nEOF\ncat /etc/passwd",
+        "sh <<'EOF'\necho hi\nEOF",
+        "python3 - <<'EOF'\nprint('ok')\nEOF",
+        chained_symlink.as_str(),
+        direct_symlink_heredoc.as_str(),
     ] {
         assert!(is_refused(&gate(&BotAccess::Full, &shell(opaque_bypass, &cwd))), "{opaque_bypass} must be refused at Full");
     }

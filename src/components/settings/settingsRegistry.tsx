@@ -219,7 +219,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "git.nameBranchesFromFirstMessage", section: "git", title: "Name branches from the first message",
-    description: "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+    description: "After the first message, automatically rename unpushed auto-generated branches from the session title (or custom branch-naming instructions when configured). On by default.",
     searchTerms: ["git", "branch", "rename", "first message", "placeholder", "naming"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.nameBranchesFromFirstMessage" },
   }),

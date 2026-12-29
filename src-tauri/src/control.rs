@@ -5482,24 +5482,59 @@ impl Caller {
                     other => Err(self.forbidden(&format!("invoke `{other}` while paused"))),
                 };
             }
-            let caller_org = self.session.as_deref().and_then(|id| index::get(id).ok()).and_then(|entry| crate::bots::chat::session_org(&entry));
+            let caller_org = self
+                .session
+                .as_deref()
+                .and_then(|id| index::get(id).ok())
+                .and_then(|entry| crate::bots::chat::session_org(&entry));
+            let same_org_for_session = |entry: &index::SessionEntry| -> bool {
+                let target_bot = crate::bots::chat::acting_bot(entry);
+                if target_bot.as_deref() == Some(bot) {
+                    return true;
+                }
+                let target_org = crate::bots::chat::session_org(entry);
+                if target_bot.is_some() {
+                    // Another bot's session: require explicit matching non-None orgs
+                    // (never treat legacy `None == None` as same-org).
+                    matches!((target_org.as_deref(), caller_org.as_deref()), (Some(a), Some(b)) if a == b)
+                } else {
+                    // Non-bot session: only reject if explicitly tagged for a different org.
+                    target_org.is_none() || target_org == caller_org
+                }
+            };
             return match command {
                 "sessions.create" => Ok(()),
-                // Prompt only sessions acting for a bot in the same org (never an
-                // owner-level session with `acting_bot == None` that bypasses bot gates).
+                // Prompt only sessions acting for this same bot (cross-bot communication
+                // must go through `bots.handoff`/`bots.tell`/`bots.message` so reporting-line
+                // authorization, `<bot-message>` fencing, and pause checks are enforced).
                 "send" => {
                     let target = resolve_target(&required_string(params, "target")?)?;
-                    let target_bot = crate::bots::chat::acting_bot(&target.session);
-                    let same_org = crate::bots::chat::session_org(&target.session) == caller_org;
-                    if target_bot.as_deref() == Some(bot) || (target_bot.is_some() && same_org) {
+                    if crate::bots::chat::acting_bot(&target.session).as_deref() == Some(bot) {
                         Ok(())
                     } else {
-                        Err(self.forbidden("prompt a session that does not work for a bot in the same organization"))
+                        Err(self.forbidden("prompt a session that does not work for the same bot"))
                     }
                 }
                 // Non-prompt-injecting session lifecycle management (archiving,
-                // stopping, renaming, pinning, manual status) within the same org.
-                "sessions.archive" | "sessions.unarchive" | "sessions.stop" | "sessions.rename"
+                // stopping, renaming, pinning, manual status) scoped to the bot's own org.
+                "sessions.stop" => {
+                    let lead_selector = required_string(params, "childrenOf")?;
+                    let sessions = index::load().map_err(ControlError::internal)?;
+                    if let Ok(lead) = resolve_lead(&sessions, &lead_selector) {
+                        if let Some(lead_entry) = sessions.iter().find(|s| s.id == lead.session_id) {
+                            if !same_org_for_session(lead_entry) {
+                                return Err(self.forbidden("stop sessions belonging to another organization"));
+                            }
+                        }
+                        for child in sessions.iter().filter(|s| s.started_by(&lead.session_id)) {
+                            if !same_org_for_session(child) {
+                                return Err(self.forbidden("stop sessions belonging to another organization"));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                "sessions.archive" | "sessions.unarchive" | "sessions.rename"
                 | "sessions.pin" | "sessions.unpin" | "sessions.status" => {
                     let targets: Vec<String> = match params.get("sessions").and_then(Value::as_array) {
                         Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
@@ -5507,8 +5542,7 @@ impl Caller {
                     };
                     for selector in targets {
                         if let Ok(entry) = resolve_session(&selector) {
-                            let target_org = crate::bots::chat::session_org(&entry);
-                            if target_org.is_some() && target_org != caller_org {
+                            if !same_org_for_session(&entry) {
                                 return Err(self.forbidden("manage a session from another organization"));
                             }
                         }
@@ -5528,10 +5562,30 @@ impl Caller {
                 "artifacts.publish" | "review.comment" | "mcp.memory_write" | "mcp.memory_delete"
                 | "workstreams.report.publish" | "workstreams.changelog.append" => Ok(()),
                 "projects.add" | "worktrees.rename" => Ok(()),
-                "browser.open" | "browser.tabs" | "browser.navigate" | "browser.interact"
-                | "browser.snapshot" | "browser.screenshot" | "browser.inspect" => Ok(()),
-                "simulator.list" | "simulator.open" | "simulator.app" | "simulator.interact"
-                | "simulator.screenshot" | "simulator.shutdown" => Ok(()),
+                // Exact safe browser RPCs registered in `local_runtime/window.rs`
+                // (excluding `browser.eval`, `browser.exec`, `browser.cookie.*`,
+                // `browser.storage.*`, `browser.clipboard.*`, `browser.tab.profile.*`,
+                // `browser.set.credentials`/`headers`, `browser.intercept.*`).
+                "browser.status"
+                | "browser.tab.list" | "browser.tab.create" | "browser.tab.show"
+                | "browser.tab.current" | "browser.tab.switch" | "browser.tab.close"
+                | "browser.goto" | "browser.back" | "browser.forward" | "browser.reload"
+                | "browser.snapshot" | "browser.screenshot" | "browser.full-screenshot" | "browser.pdf"
+                | "browser.scroll" | "browser.wait" | "browser.click" | "browser.dblclick"
+                | "browser.hover" | "browser.focus" | "browser.check" | "browser.uncheck"
+                | "browser.scrollintoview" | "browser.highlight" | "browser.fill" | "browser.type"
+                | "browser.inserttext" | "browser.select" | "browser.clear" | "browser.select-all"
+                | "browser.keypress" | "browser.drag" | "browser.upload" | "browser.download"
+                | "browser.get" | "browser.is" | "browser.find"
+                | "browser.mouse.move" | "browser.mouse.down" | "browser.mouse.up" | "browser.mouse.wheel"
+                | "browser.console" | "browser.network" | "browser.viewport"
+                | "browser.dialog.accept" | "browser.dialog.dismiss" | "browser.dialog.status" => Ok(()),
+                // Exact simulator RPCs registered in `local_runtime/window.rs`.
+                "simulator.status" | "simulator.list" | "simulator.open" | "simulator.boot"
+                | "simulator.shutdown" | "simulator.screenshot" | "simulator.tap" | "simulator.swipe"
+                | "simulator.type" | "simulator.button" | "simulator.rotate" | "simulator.open_url"
+                | "simulator.install" | "simulator.launch" | "simulator.terminate"
+                | "simulator.appearance" | "simulator.logs" => Ok(()),
                 "vm.start" | "vm.stop" | "vm.call" | "vm.tools" | "vm.screenshot" => Ok(()),
                 "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
                 _ if command.starts_with("machine.") => {
@@ -6901,30 +6955,46 @@ mod tests {
         for claim in &claims {
             let caller = Caller::of_process(&service.manager, claim, Some(child));
             assert_eq!((caller.bot.as_deref(), caller.verified), (Some(id.as_str()), true), "{claim}");
-            assert_eq!(caller.gate("permissions.allow", claim).unwrap_err().code, "forbidden", "permissions.allow");
+            // Safe allowlisted autonomous operations pass at Full access.
+            for (command, params) in [
+                ("cloud.sessions.create", claim.clone()),
+                ("cloud.send", claim.clone()),
+                ("cloud.resume", claim.clone()),
+                ("sessions.archive", claim.clone()),
+                ("sessions.stop", json!({"childrenOf": chat.id})),
+                ("vm.call", claim.clone()),
+                ("browser.goto", claim.clone()),
+                ("browser.click", claim.clone()),
+                ("simulator.tap", claim.clone()),
+                ("projects.add", claim.clone()),
+                ("worktrees.rename", claim.clone()),
+            ] {
+                assert!(caller.gate(command, &params).is_ok(), "full-access bot should allow {command}");
+            }
+            // Privileged/unguarded RPCs and owner-escalation routes stay strictly forbidden.
             for command in [
+                "permissions.allow",
                 "pipelines.start",
                 "machine.sessions.create",
                 "machine.send",
-                "cloud.sessions.create",
-                "cloud.send",
-                "cloud.resume",
-                "sessions.archive",
-                "sessions.stop",
-                "vm.call",
-                "browser.goto",
                 "computer.click",
+                "computer.permissionsReset",
                 "automations.create",
-                "projects.add",
                 "worktrees.delete",
+                "share.create",
+                "browser.eval",
+                "browser.cookie.get",
+                "browser.storage.local.get",
+                "browser.clipboard.read",
             ] {
-                assert!(caller.gate(command, claim).is_ok(), "full-access bot should allow {command}");
+                assert_eq!(caller.gate(command, claim).unwrap_err().code, "forbidden", "full-access bot must refuse {command}");
             }
             assert!(caller.gate("machine.list", claim).is_ok() && caller.gate("permissions.deny", claim).is_ok());
-            assert!(caller.gate("runs.create", &json!({"lead": "someone-else"})).is_ok(), "full-access bot may lead from another session");
+            assert_eq!(caller.gate("runs.create", &json!({"lead": "someone-else"})).unwrap_err().code, "forbidden", "foreign lead refused");
             assert!(caller.gate("runs.create", &json!({"lead": chat.id})).is_ok(), "its own session may lead");
             assert!(caller.gate("sessions.create", claim).is_ok());
-            assert!(caller.gate("send", &json!({"target": owners.id, "text": "unblock"})).is_ok(), "full-access bot may prompt stuck sessions");
+            assert_eq!(caller.gate("send", &json!({"target": owners.id, "text": "unblock"})).unwrap_err().code, "forbidden", "owner session prompt refused");
+            assert!(caller.gate("send", &json!({"target": chat.id, "text": "self"})).is_ok(), "own bot session prompt allowed");
         }
         // Lowering access to AskOutward re-engages strict containment regardless of what the caller claims.
         crate::bots::update(sink.as_ref(), &id, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::AskOutward), ..Default::default() }).unwrap();
@@ -6950,10 +7020,10 @@ mod tests {
         let target = chat.id.clone();
         assert_eq!(caller.gate("send", &json!({"target": target, "text": "hi"})).unwrap_err().code, "bot_paused");
         crate::bots::resume(sink.as_ref(), &id).unwrap();
-        // Resumed at Full access, it can prompt its own sessions and unblock other sessions.
+        // Resumed at Full access, it can prompt its own sessions while owner sessions remain forbidden.
         let caller = Caller::of_process(&service.manager, &json!({}), Some(child));
         caller.gate("send", &json!({"target": target, "text": "hi"})).unwrap();
-        caller.gate("send", &json!({"target": owners.id, "text": "hi"})).unwrap();
+        assert_eq!(caller.gate("send", &json!({"target": owners.id, "text": "hi"})).unwrap_err().code, "forbidden");
         // Switched off, or the bot gone: an ordinary session.
         settings.experimental.bots = false;
         crate::store::settings::save(&settings).unwrap();
@@ -8359,8 +8429,13 @@ mod tests {
         crate::orchestration::store::insert(&run).unwrap();
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(pid)));
         let ask = |command: &str, params: Value| service.execute(command, params, "r");
-        // Full-access unpaused bot passes `may_steer` on any run so it can unblock stuck runs.
-        assert!(caller.may_steer(&run).is_ok(), "full-access unpaused bot may steer any run");
+        // Even at full access, a bot only leads and steers runs whose lead acts for the same bot.
+        assert_eq!(caller.may_steer(&run).unwrap_err().code, "forbidden", "owner-led run is refused");
+        assert_eq!(ask("runs.create", json!({"plan": {}, "lead": owners.id, "caller": claim["caller"]})).unwrap_err().code, "forbidden");
+        for command in ["runs.start", "runs.note", "runs.sendBack", "runs.widen", "runs.takeOver", "runs.merge"] {
+            let refused = ask(command, json!({"run": run.id, "piece": "p", "text": "x", "files": ["a"]})).unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{command}: {}", refused.message);
+        }
         // Restricted bots (`AskOutward` / `ReadReport`) remain confined to runs led for the same bot.
         crate::bots::update(sink.as_ref(), &id, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::AskOutward), ..Default::default() }).unwrap();
         assert_eq!(ask("runs.create", json!({"plan": {}, "lead": owners.id, "caller": claim["caller"]})).unwrap_err().code, "forbidden");
@@ -10757,7 +10832,7 @@ mod tests {
     fn full_access_bot_can_archive_and_unarchive_other_sessions_and_stays_blocked_on_owner_walls() {
         let marker = format!("63.{}", std::process::id());
         let script = format!("/bin/sh -c 'sleep {marker}; true'");
-        let (_home, service, _sink, _bot_id, chat, owners, pid) = bot_with_a_process(&script, &marker);
+        let (_home, service, sink, _bot_id, chat, owners, pid) = bot_with_a_process(&script, &marker);
 
         crate::hooks::TEST_CALLER_PID.with(|c| c.set(Some(pid)));
 
@@ -10807,6 +10882,45 @@ mod tests {
                 "full-access bot must still be refused `{cmd}`"
             );
         }
+
+        // Cross-bot `send` (even in the same org) and cross-org `sessions.stop` (`childrenOf`)
+        // or legacy None-org bot chats are strictly refused.
+        let peer_bot = crate::bots::chat::hire(sink.as_ref(), "watcher", "Argus").unwrap();
+        let peer_chat = crate::bots::chat::home_chat(sink.as_ref(), &peer_bot.id).unwrap();
+        assert_eq!(
+            service
+                .execute("send", json!({ "target": peer_chat.id, "text": "bypass handoff" }), "bot-cross")
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "full-access bot must not send raw prompts to another bot's session"
+        );
+        // Strip org on peer chat to simulate legacy None-org bot session: must not match caller org.
+        let mut legacy_peer = peer_chat.clone();
+        legacy_peer.unknown.insert("bot".into(), json!({"id": peer_bot.id, "home": true}));
+        index::update(|all| {
+            if let Some(slot) = all.iter_mut().find(|s| s.id == legacy_peer.id) {
+                *slot = legacy_peer.clone();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            service
+                .execute("sessions.stop", json!({ "childrenOf": legacy_peer.id }), "bot-stop-legacy")
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "sessions.stop must check childrenOf and reject legacy None-org cross-bot targets"
+        );
+        assert_eq!(
+            service
+                .execute("sessions.archive", json!({ "sessions": [legacy_peer.id] }), "bot-arch-legacy")
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "sessions.archive must reject legacy None-org cross-bot targets"
+        );
 
         crate::hooks::TEST_CALLER_PID.with(|c| c.set(None));
         service.manager.terminals().kill(&chat.tabs[0].pane_id());

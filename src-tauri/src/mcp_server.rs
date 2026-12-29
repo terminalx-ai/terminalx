@@ -1582,10 +1582,16 @@ fn call_control_chunked_wait(
     }
 }
 
+impl ControlExecutor {
+    fn tab_token_eligible_for_live_bot_session_tools(token: Option<&str>) -> bool {
+        token.is_some_and(crate::hooks::is_tab_token) && crate::bots::enabled()
+    }
+}
+
 impl ToolExecutor for ControlExecutor {
     fn bot_session_tools_authorized(&self) -> bool {
-        let token = std::env::var("RACCOON_HOOK_TOKEN").ok();
-        if !token.as_deref().is_some_and(crate::hooks::is_tab_token) || !crate::bots::enabled() {
+        let token = std::env::var(crate::hooks::CONTROL_TOKEN_ENV).ok();
+        if !Self::tab_token_eligible_for_live_bot_session_tools(token.as_deref()) {
             return false;
         }
         crate::control::call("status", json!({}), DEFAULT_CALL_TIMEOUT)
@@ -2970,5 +2976,26 @@ mod tests {
         assert!(!names_after.contains(&"sessions_create"));
         let called_after = handle_message_with_mode(&exec, &call_req, mode).unwrap();
         assert!(called_after.get("error").is_some(), "revoked bot must not invoke sessions_create");
+
+        // Verify ControlExecutor checks CONTROL_TOKEN_ENV (`TERMINALX_NEXT_TOKEN`),
+        // not the hex hook token (`RACCOON_HOOK_TOKEN`).
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.bots = true;
+        crate::store::settings::save(&settings).unwrap();
+        let cap = crate::hooks::TabCapability {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            launch_id: "l1".into(),
+            permission_mode: "bypassPermissions".into(),
+            bot_id: Some("b1".into()),
+            bot_access: Some("full".into()),
+            orchestration_role: "standard".into(),
+        };
+        let tab_token = crate::hooks::mint_tab_token("master-secret", &cap);
+        assert!(ControlExecutor::tab_token_eligible_for_live_bot_session_tools(Some(&tab_token)));
+        assert!(!ControlExecutor::tab_token_eligible_for_live_bot_session_tools(Some("0123456789abcdef")));
+        assert!(!ControlExecutor::tab_token_eligible_for_live_bot_session_tools(None));
+        assert_eq!(crate::hooks::CONTROL_TOKEN_ENV, "TERMINALX_NEXT_TOKEN");
     }
 }

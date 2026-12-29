@@ -682,7 +682,7 @@ fn own_settings(
                 // Restricted bots proceed to S-20 which fails closed on opaque shell.
                 return None;
             }
-            if is_safe_literal_heredoc(&command, why, &guarded.root) {
+            if is_safe_literal_heredoc(&command, why, &guarded, cwd) {
                 None
             } else {
                 Some("an opaque shell construct that cannot be verified against TerminalX's protected files")
@@ -692,21 +692,28 @@ fn own_settings(
     }
 }
 
-/// Whether an opaque shell command is strictly a literal single-quoted heredoc
-/// (`<<'...'` or `<<-'...'`) with no dynamic shell expansion and no mention of
-/// TerminalX's protected internal store/runtime paths.
-fn is_safe_literal_heredoc(command: &str, why: &str, root: &Path) -> bool {
+/// Non-code-executing commands that may receive a single literal single-quoted
+/// data heredoc at `BotAccess::Full`. Shells and script interpreters (`sh`,
+/// `bash`, `python3`, `node`, etc.) are intentionally excluded because inline
+/// code can construct protected paths dynamically without `$` or backticks.
+const SAFE_HEREDOC_DATA_COMMANDS: &[&str] = &[
+    "cat", "git", "gh", "tee", "jq", "rg", "grep", "diff", "head", "tail",
+    "wc", "sort", "uniq", "tr", "cut", "base64", "printf", "terminalx", "tnx",
+];
+
+/// Whether an opaque shell command is strictly a single non-code-executing
+/// command with one literal single-quoted heredoc (`<<'TAG'` or `<<-'TAG'`),
+/// no chained commands before/after the heredoc, no expansion syntax, no
+/// protected TerminalX markers, and every command argument vetted by `guarded`.
+fn is_safe_literal_heredoc(command: &str, why: &str, guarded: &Guarded, cwd: Option<&str>) -> bool {
     if !why.contains("heredoc") || command.contains("<<<") {
         return false;
     }
-    // Require a single-quoted heredoc delimiter (`<<'TAG'` or `<<-'TAG'`) and
-    // reject any shell expansion (`$` or backtick) or subshell/eval/exec tokens.
-    let has_quoted_delim = command.contains("<<'") || command.contains("<<-'");
-    if !has_quoted_delim || command.contains('$') || command.contains('`') {
+    if command.contains('$') || command.contains('`') {
         return false;
     }
     let lower = command.to_lowercase();
-    let root_lower = root.to_string_lossy().to_lowercase();
+    let root_lower = guarded.root.to_string_lossy().to_lowercase();
     if !root_lower.is_empty() && lower.contains(&root_lower) {
         return false;
     }
@@ -719,17 +726,92 @@ fn is_safe_literal_heredoc(command: &str, why: &str, root: &Path) -> bool {
         "terminalx_home",
         "raccoon_home",
         ".raccoon",
+        "account",
+        "runtime",
+        "run/",
+        "/run",
     ];
     if PROTECTED_MARKERS.iter().any(|marker| lower.contains(marker)) {
         return false;
     }
-    // Check the command prefix before the heredoc body with `scan_command` so
-    // chained commands (`cat <<'EOF'; eval ...`) cannot piggyback on a heredoc.
-    let first_line = command.lines().next().unwrap_or(command);
-    let prefix = first_line.split("<<").next().unwrap_or(first_line);
-    !matches!(
-        guard::scan_command(prefix, &|_, _| Option::<()>::None),
-        guard::CommandScan::Opaque(_)
+
+    let mut lines = command.lines();
+    let Some(first_line) = lines.next() else {
+        return false;
+    };
+    // Require exactly one `<<` on line 1 with a single-quoted delimiter (`<<'TAG'` or `<<-'TAG'`).
+    let Some((before_op, after_op)) = first_line.split_once("<<") else {
+        return false;
+    };
+    if after_op.contains("<<") {
+        return false;
+    }
+    let (strip_tabs, after_dash) = match after_op.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, after_op),
+    };
+    let Some(after_open_quote) = after_dash.trim_start().strip_prefix('\'') else {
+        return false;
+    };
+    let Some((delim, rest_of_first_line)) = after_open_quote.split_once('\'') else {
+        return false;
+    };
+    if delim.is_empty() || !delim.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return false;
+    }
+
+    // Reconstruct the command line without the `<<'TAG'` operator and forbid any
+    // command chaining (`;`, `&`, `|`, subshells) on line 1.
+    let cmd_line = format!("{} {}", before_op.trim(), rest_of_first_line.trim()).trim().to_string();
+    if cmd_line.is_empty() || cmd_line.chars().any(|c| matches!(c, ';' | '&' | '|' | '(' | ')')) {
+        return false;
+    }
+
+    // Find the closing delimiter line and require nothing (except blank lines) after it.
+    let mut found_closing = false;
+    for line in lines {
+        if found_closing {
+            if !line.trim().is_empty() {
+                return false;
+            }
+            continue;
+        }
+        let candidate = if strip_tabs { line.trim_start_matches('\t') } else { line };
+        if candidate == delim {
+            found_closing = true;
+        }
+    }
+    if !found_closing {
+        return false;
+    }
+
+    // Verify the single command's executable is in SAFE_HEREDOC_DATA_COMMANDS and
+    // run `guard::scan_command` with `guarded.word` so symlinks and paths are checked.
+    let mut cmd_words = cmd_line.split_whitespace();
+    let Some(mut first_word) = cmd_words.next() else {
+        return false;
+    };
+    while first_word.contains('=') && !first_word.starts_with('-') && !first_word.starts_with('/') {
+        let Some(next) = cmd_words.next() else {
+            return false;
+        };
+        first_word = next;
+    }
+    let prog_base = Path::new(first_word)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(first_word);
+    if !SAFE_HEREDOC_DATA_COMMANDS.contains(&prog_base) {
+        return false;
+    }
+
+    matches!(
+        guard::scan_command(&cmd_line, &|program, args| {
+            std::iter::once(program)
+                .chain(args.iter().copied())
+                .find_map(|word| guarded.word(word, cwd))
+        }),
+        guard::CommandScan::Clear
     )
 }
 
@@ -934,31 +1016,43 @@ fn expand_home(path: &str, tx_root: &Path) -> PathBuf {
     }
 }
 
-/// `path` against `cwd`, with `.` and `..` taken out and the folders it
-/// passes through followed where they are links.
+/// `path` against `cwd`, with `.` and `..` taken out and symlinks (including
+/// dangling symlinks to not-yet-created files) followed up to a bounded depth.
 fn resolved(path: &Path, cwd: Option<&str>) -> PathBuf {
-    let joined = match cwd {
+    let mut current = match cwd {
         Some(cwd) if path.is_relative() => Path::new(cwd).join(path),
         _ => path.to_path_buf(),
     };
-    if let Ok(real) = crate::paths::canonicalize(&joined) {
-        return real;
-    }
-    let mut out = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            Component::ParentDir => {
-                out = crate::paths::canonicalize(&out).unwrap_or(out);
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
+    for _ in 0..8 {
+        if let Ok(real) = crate::paths::canonicalize(&current) {
+            return real;
         }
+        let mut out = PathBuf::new();
+        for part in current.components() {
+            match part {
+                Component::ParentDir => {
+                    out = crate::paths::canonicalize(&out).unwrap_or(out);
+                    out.pop();
+                }
+                Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        let normalized = match (out.parent().and_then(|parent| crate::paths::canonicalize(parent).ok()), out.file_name()) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => out,
+        };
+        if let Ok(target) = std::fs::read_link(&normalized) {
+            current = if target.is_relative() {
+                normalized.parent().map_or(target.clone(), |parent| parent.join(&target))
+            } else {
+                target
+            };
+            continue;
+        }
+        return normalized;
     }
-    match (out.parent().and_then(|parent| crate::paths::canonicalize(parent).ok()), out.file_name()) {
-        (Some(parent), Some(name)) => parent.join(name),
-        _ => out,
-    }
+    current
 }
 
 /// What a refused ask tells the agent: no answer, a lapsed card, or the owner's no.
