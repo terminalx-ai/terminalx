@@ -6,7 +6,7 @@ import { launch, open, openAgentTab, openConversation, serve } from "./harness.m
 
 const command = `printf 'keep  two spaces\\n'\n# ${"long-command-argument".repeat(35)}\npnpm vitest run src/components/session/RecoveryBanner.test.tsx`;
 // #775: why the card is up (the app's words) and what the agent says of the command, apart and both in view.
-const reason = "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify.";
+const reason = "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify.";
 const note = `Split the output into lines, ${"then count them ".repeat(12)}and print the total`;
 const server = await serve();
 const screenshots = process.env.WEBKIT_LAYOUT_SCREENSHOTS;

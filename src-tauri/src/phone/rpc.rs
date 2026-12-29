@@ -3415,7 +3415,7 @@ fn new_session_options(
     // As the desktop labels them (`PERMISSION_MODES`).
     let modes = json!([
         {"id": "plan", "label": "Plan"}, {"id": "manual", "label": "Ask every time"}, {"id": "auto", "label": "Auto"},
-        {"id": "acceptEdits", "label": "Accept edits"}, {"id": "bypassPermissions", "label": "Bypass permissions"},
+        {"id": "acceptEdits", "label": "Accept edits"}, {"id": "bypassPermissions", "label": "Full access"},
     ]);
     // The phone cannot see the mode the reader last picked on the Mac (it is
     // the webview's to keep), so its form opens where a fresh profile's New

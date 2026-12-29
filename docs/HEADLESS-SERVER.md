@@ -285,7 +285,7 @@ What to know about it:
 - **It starts on every issue that matches, whoever opened it.** Match on a
   label only people you trust can add.
 - **Root:** Claude Code refuses to run as root without asking for permissions
-  ("Bypass permissions"). Choose the *Auto* mode, or run TerminalX as another
+  ("Full access"). Choose the *Auto* mode, or run TerminalX as another
   user.
 - **A restart of the server** does not leave a ticket behind: the work is taken
   up again where it was, up to three times in a row. If another computer took
