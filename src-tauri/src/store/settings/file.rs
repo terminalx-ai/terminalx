@@ -1018,8 +1018,8 @@ pub fn settings_file_status() -> Result<Status, String> {
     status().map_err(|e| e.to_string())
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
+#[cfg(any(feature = "desktop", test))]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn update_user_preferences(patch: BTreeMap<String, Value>, migrate: bool) -> Result<Status, String> {
     (|| change_preferences(&super::file_path()?, patch, migrate, false))().map_err(|e| e.to_string())
 }

@@ -15,6 +15,7 @@ import { Notice } from "./Notice";
 import { OperationStages } from "./OperationStages";
 import { Button } from "./primitives";
 import { HeaderLine, ScreenHeader } from "./SessionChrome";
+import { useTabBarInset } from "./tab-bar-inset";
 import { useTheme } from "./theme";
 
 /** How often the operation is read while it is under way. */
@@ -65,6 +66,7 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
 }) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const api = catalog.api;
   // The operation as last read, with where it stands: a cancel's cleanup is drawn at the stage the launch had reached.
   const [seen, setSeen] = useState<Seen | null>(null);
@@ -225,7 +227,7 @@ export function LaunchProgress({ catalog, orgId, operationId, title, onOpen, onD
       {recovery === "delete" ? <Notice testID="launch-left" tone="warning" text={`Delete it and launch a new one. Check ${provider}’s dashboard if a machine is still listed there.`} /> : null}
       {problem ? <Notice testID="launch-problem" tone="danger" text={problem} /> : null}
     </ScrollView>
-    <View style={[styles.foot, { paddingBottom: insets.bottom + 12 }]}>
+    <View style={[styles.foot, { paddingBottom: Math.max(insets.bottom, tabBarInset) + 12 }]}>
       {phase === "launching" || phase === "canceling"
         ? <Button testID="cancel-launch" label="Cancel launch" kind="secondary" disabled={!progress?.cancelable || offline || asking !== null} accessibilityState={{ disabled: !progress?.cancelable || offline || asking !== null, busy: asking === "cancel" || phase === "canceling" }} onPress={cancel} />
         // The workspace runs while its agent starts: it can be opened already.

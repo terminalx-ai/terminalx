@@ -1479,7 +1479,7 @@
           "type": "string"
         },
         "nameBranchesFromFirstMessage": {
-          "description": "A small model names the branch after what you asked for, before it is pushed. Uses a little of your quota.",
+          "description": "After the first message, a branch with a made-up name is named after the session’s title, or by your own instructions for branch names. Never once it is pushed.",
           "type": "boolean"
         },
         "onboardingStatus": {

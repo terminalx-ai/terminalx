@@ -236,6 +236,14 @@ export function formatAgentLabel(agentId: string | null | undefined): string {
       return "Claude Code";
     case "codex":
       return "Codex";
+    case "cursor":
+      return "Cursor";
+    case "gemini":
+      return "Gemini";
+    case "antigravity":
+      return "Antigravity";
+    case "opencode":
+      return "OpenCode";
     default:
       return agentId;
   }
@@ -255,9 +263,11 @@ export function formatEffortLabel(effort: string | null | undefined): string {
     case "high":
       return "High";
     case "xhigh":
-      return "XHigh";
+      return "Extra high";
     case "max":
       return "Max";
+    case "ultra":
+      return "Ultra";
     default:
       return effort;
   }

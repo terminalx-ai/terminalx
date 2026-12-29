@@ -36,6 +36,7 @@ import {
 import { useApp } from "@mobile/state/AppProvider";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
+import { keyboardDismissMode } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { MenuSheet, type MenuGroup } from "@mobile/ui/page";
 import { Button, Card, EmptyState, SectionTitle } from "@mobile/ui/primitives";
@@ -420,6 +421,8 @@ function AutomationsListScreen() {
 
       <ScrollView
         style={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={keyboardDismissMode()}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]}
         refreshControl={
           <RefreshControl

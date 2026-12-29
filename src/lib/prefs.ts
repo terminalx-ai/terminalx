@@ -412,7 +412,7 @@ const DEFAULTS: Prefs = {
   createPrInstructions: "",
   treatOptionalChecksAsBlocking: false,
   openPrIn: "github",
-  nameBranchesFromFirstMessage: false,
+  nameBranchesFromFirstMessage: true,
   renameSessionWithBranch: false,
   showAutomergeButton: false,
   allowSessionsToMergePrs: true,

@@ -300,7 +300,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "git.nameBranchesFromFirstMessage", section: "git", title: "Name branches from the first message",
-    description: "A small model names the branch after what you asked for, before it is pushed. Uses a little of your quota.",
+    description: "After the first message, a branch with a made-up name is named after the session’s title, or by your own instructions for branch names. Never once it is pushed.",
     searchTerms: ["git", "branch", "rename", "first message", "placeholder", "naming"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.nameBranchesFromFirstMessage" },
   }),

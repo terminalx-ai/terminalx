@@ -44,12 +44,15 @@ import { Notice } from "@mobile/ui/Notice";
 import { Button, Card } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
+import { modeLabel } from "@terminalx/portable/agentSettings";
 import {
+  formatAutomationEventLabel,
   orgRoleCanManage,
   parseCommaList,
   presetToCronPreview,
   toneColors,
 } from "@mobile/components/automations/automation-format";
+import { formatAgentLabel } from "@mobile/components/host-admin/format";
 import { switchColors } from "@mobile/ui/switch-colors";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -123,48 +126,6 @@ const ORG_PR_EVENTS = ORG_SCHEDULE_GITHUB_EVENTS;
 const DEFAULT_AGENTS = ["claude", "codex", "cursor"] as const;
 const TIMEOUT_PRESETS: readonly (number | null)[] = [10, 20, 30, 60, null];
 const GRACE_PRESETS: readonly number[] = [0, 15, 30, 60];
-
-const ORG_MODE_LABELS: Record<CloudOrgScheduleMode, string> = {
-  plan: "Plan",
-  manual: "Manual",
-  auto: "Auto",
-  acceptEdits: "Accept edits",
-  bypassPermissions: "Full access",
-};
-
-const PR_EVENT_LABELS: Record<string, string> = {
-  opened: "Opened",
-  pushed: "Pushed",
-  merged: "Merged",
-  updated: "Updated",
-  closed: "Closed",
-  reviewRequested: "Review requested",
-  checkFailed: "Check failed",
-  issueOpened: "Issue opened",
-  issueEdited: "Issue edited",
-  issueDeleted: "Issue deleted",
-  issueClosed: "Issue closed",
-};
-
-const ISSUE_EVENT_LABELS: Record<IssueEvent, string> = {
-  created: "Created",
-  updated: "Updated",
-  deleted: "Deleted",
-};
-
-function formatAutomationAgentLabel(id: string): string {
-  switch (id.toLowerCase()) {
-    case "claude":
-    case "claude-code":
-      return "Claude Code";
-    case "codex":
-      return "Codex";
-    case "cursor":
-      return "Cursor";
-    default:
-      return id.length > 0 ? id[0]!.toUpperCase() + id.slice(1) : id;
-  }
-}
 
 function AutomationEditScreen() {
   const router = useRouter();
@@ -870,7 +831,7 @@ function AutomationEditScreen() {
               ]}
             >
               <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                {ISSUE_EVENT_LABELS[evt] ?? evt}
+                {formatAutomationEventLabel(evt)}
               </Text>
             </Pressable>
           );
@@ -1194,7 +1155,7 @@ function AutomationEditScreen() {
                           ]}
                         >
                           <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                            {ORG_MODE_LABELS[m] ?? m}
+                            {modeLabel(m)}
                           </Text>
                         </Pressable>
                       );
@@ -1210,6 +1171,8 @@ function AutomationEditScreen() {
               <View style={styles.chips}>
                 {agentOptions.map((item) => {
                   const active = agent === item;
+                  const agentDisplayName =
+                    sessionOptions?.agents.find((a) => a.id === item)?.name ?? formatAgentLabel(item);
                   return (
                     <Pressable hitSlop={5}
                       key={item}
@@ -1225,7 +1188,7 @@ function AutomationEditScreen() {
                       ]}
                     >
                       <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                        {formatAutomationAgentLabel(item)}
+                        {agentDisplayName}
                       </Text>
                     </Pressable>
                   );
@@ -1527,7 +1490,7 @@ function AutomationEditScreen() {
                               ]}
                             >
                               <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                                {PR_EVENT_LABELS[evt] ?? evt}
+                                {formatAutomationEventLabel(evt)}
                               </Text>
                             </Pressable>
                           );
@@ -1548,7 +1511,7 @@ function AutomationEditScreen() {
                               ]}
                             >
                               <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
-                                {PR_EVENT_LABELS[evt] ?? evt}
+                                {formatAutomationEventLabel(evt)}
                               </Text>
                             </Pressable>
                           );
@@ -2134,16 +2097,19 @@ const styles = StyleSheet.create({
   },
   presetGrid: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 6,
   },
   presetBtn: {
-    flex: 1,
-    minHeight: 32,
+    flexGrow: 1,
+    flexBasis: "22%",
+    minWidth: 74,
+    minHeight: 34,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 4,
+    paddingHorizontal: 8,
   },
   presetText: {
     fontSize: 12,
@@ -2151,14 +2117,18 @@ const styles = StyleSheet.create({
   },
   timeRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "flex-end",
     gap: 8,
   },
   timeField: {
     flex: 1,
+    minWidth: 84,
     gap: 4,
   },
   timeFieldWide: {
     flex: 1.5,
+    minWidth: 120,
     gap: 4,
   },
   smallInput: {

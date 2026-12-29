@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, KeyboardAvoidingView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as WebBrowser from "expo-web-browser";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { GrokBuildStatusWord } from "@mobile/ui/GrokBuildStatusWord";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
 import { TextField } from "@mobile/ui/TextField";
@@ -40,6 +42,7 @@ export default function GrokBuildAgentDetailScreen() {
 
 function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: string; agentId: string }) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const [agent, setAgent] = useState<GrokBuildAgent | null>(null);
   const [latestRun, setLatestRun] = useState<GrokBuildRun | null>(null);
   const [artifacts, setArtifacts] = useState<GrokBuildArtifact[]>([]);
@@ -169,7 +172,12 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
   };
 
   return (
-    <Screen testID="grok-build-detail-screen">
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.page }]}
+      behavior={keyboardAvoidingBehavior()}
+      keyboardVerticalOffset={insets.top + 44}
+    >
+      <Screen testID="grok-build-detail-screen">
       {error ? <Notice tone="danger" text={error} /> : null}
 
       <Card>
@@ -215,7 +223,7 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
               style={[styles.artifactRow, index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null]}
             >
               <View style={styles.artifactMeta}>
-                <Text style={[styles.artifactPath, { color: palette.ink }]}>{artifact.path}</Text>
+                <Text numberOfLines={2} ellipsizeMode="middle" style={[styles.artifactPath, { color: palette.ink }]}>{artifact.path}</Text>
                 <Text style={[styles.meta, { color: palette.muted }]}>{formatArtifactBytes(artifact.sizeBytes)}</Text>
               </View>
               <Button
@@ -255,11 +263,13 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
           <Button label="Archive…" kind="danger" busy={busy === "archive"} disabled={busy !== null} onPress={handleArchive} style={styles.archive} />
         </>
       ) : null}
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   section: { padding: 14, gap: 6 },
   title: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
   result: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },

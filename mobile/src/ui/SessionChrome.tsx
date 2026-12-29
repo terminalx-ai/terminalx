@@ -18,7 +18,7 @@ import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 
 /**
  * The session's bar, drawn here rather than by the navigator: a glass back
- * button, what the session is (its branch, else its title) over its project,
+ * button, what the session is (its title) over its project and branch,
  * and on the right one glass button to the other view: Terminal from the
  * chat, Chat from the terminal.
  */

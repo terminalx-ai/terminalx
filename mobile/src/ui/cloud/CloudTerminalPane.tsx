@@ -21,6 +21,7 @@ import { FOREGROUND as TERMINAL_FOREGROUND, type Row as ScreenRow } from "@mobil
 import { clockText } from "@mobile/ui/countdown";
 import { keyboardAvoidingBehavior, useKeyboardShown } from "@mobile/ui/keyboard";
 import { Button, StatusDot } from "@mobile/ui/primitives";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 
 const TERMINAL_SYMBOLS = ["/", "-", "|", "~", ":", "*", "$"];
@@ -63,6 +64,7 @@ export function CloudTerminalPane({
 }: CloudTerminalPaneProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const keyboardShown = useKeyboardShown();
   const [mode, setMode] = useState<"direct" | "buffered">("direct");
   const [input, setInput] = useState("");
@@ -494,6 +496,7 @@ export function CloudTerminalPane({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           style={[styles.ptyStrip, { backgroundColor: palette.page, borderBottomColor: palette.border }]}
           contentContainerStyle={styles.ptyStripContent}
         >
@@ -637,7 +640,7 @@ export function CloudTerminalPane({
       </ScrollView>
 
       {/* Terminal Input Bar */}
-      <View style={[styles.inputBar, { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 8 }]}>
+      <View style={[styles.inputBar, { paddingBottom: (keyboardShown ? 0 : Math.max(insets.bottom, tabBarInset)) + 8 }]}>
         <View style={[styles.inputGlass, { backgroundColor: palette.raised, borderColor: palette.border }]}>
           <TextInput
             testID="cloud-terminal-input"
@@ -774,6 +777,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   leaseBar: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
@@ -782,7 +786,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  leaseLeft: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 },
+  leaseLeft: { flex: 1, minWidth: 160, flexDirection: "row", alignItems: "center", gap: 8 },
   cloudBadge: { flexDirection: "row",
     alignItems: "center",
     gap: 5 },

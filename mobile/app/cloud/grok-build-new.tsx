@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Crypto from "expo-crypto";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, EmptyState, Screen } from "@mobile/ui/primitives";
 import { TextField } from "@mobile/ui/TextField";
@@ -50,6 +52,7 @@ export default function GrokBuildNewAgentScreen() {
 
 function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [platform, setPlatform] = useState<GrokBuildPlatform>("ubuntu");
   const [repository, setRepository] = useState("");
@@ -137,7 +140,12 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
   };
 
   return (
-    <Screen testID="grok-build-new-screen">
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.page }]}
+      behavior={keyboardAvoidingBehavior()}
+      keyboardVerticalOffset={insets.top + 44}
+    >
+      <Screen testID="grok-build-new-screen">
       <TextField
         label="Task"
         placeholder="Run the end-to-end tests, check every feature, and record a video."
@@ -224,7 +232,8 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
         onPress={() => void handleLaunch()}
         testID="grok-build-mobile-launch-btn"
       />
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -249,6 +258,7 @@ function Choice({ label, selected, onPress, testID }: { label: string; selected:
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   field: { gap: 8 },
   label: { fontSize: 15, fontWeight: "600", marginLeft: 4 },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

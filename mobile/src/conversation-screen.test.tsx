@@ -233,15 +233,16 @@ it("names the machine in the session subtitle with the name saved on this phone"
   const host = { id: mocks.params.hostId, label: "This computer", hostName: "Office iMac", customName: "Desk", publicKeyB64: "k", endpoint: "localhost", lastConnectedAt: 1, provenance: { kind: "explicit" } };
   mocks.app = { ...mocks.app, hosts: [host], activeHost: host };
   await render();
-  expect(container.textContent).toContain("TerminalX · Desk");
+  expect(container.textContent).toContain("TerminalX · issue-132 · Desk");
   expect(container.textContent).not.toContain("Office iMac");
 });
 
-// 22.07 frame 5: the header names the session by its branch, the notifications sheet by the session's own title, as its notifications do.
-it("titles the session's notification sheet with the session's title, not the branch the header shows", async () => {
+// The header and the notifications sheet name the session by its own title, as the desktop does; its branch is only in the header's second line.
+it("names the session by its title in the header and on its notification sheet, with the branch under the title", async () => {
   mocks.app = { ...mocks.app, sessions: mocks.app.sessions.map((session: { id: string }) => session.id === "worktree" ? { ...session, branch: "pro-990-notifications" } : session) };
   await render();
-  expect(container.textContent).toContain("pro-990-notifications");
+  expect(container.textContent).toContain("Create a new issue");
+  expect(container.textContent).toContain("TerminalX · pro-990-notifications · Mac");
   await pick("Notifications for this session");
   const sheet = container.querySelector("[role='dialog']")!;
   expect(sheet.textContent).toContain("Create a new issue");

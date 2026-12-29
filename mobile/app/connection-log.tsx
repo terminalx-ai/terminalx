@@ -6,16 +6,18 @@ import { useConnectionLogs } from "@mobile/state/connection-log-store";
 import type { ConnectionLogEntry } from "@mobile/transport/connection";
 import { Card } from "@mobile/ui/primitives";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
+import { useLargeText } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 
 const LOG_TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 const ConnectionLogRow = memo(function ConnectionLogRow({ entry, first, last }: { entry: ConnectionLogEntry; first: boolean; last: boolean }) {
   const { palette } = useTheme();
+  const large = useLargeText();
   const formattedTime = useMemo(() => LOG_TIME_FMT.format(new Date(entry.at)), [entry.at]);
   return <View style={[styles.logCardRow, { backgroundColor: palette.card, borderColor: palette.border }, first && styles.cardTop, last && styles.cardBottom]}>
-    <View style={styles.logRow}>
-      <Text style={[styles.logTime, { color: palette.faint }]}>{formattedTime}</Text>
+    <View style={[styles.logRow, large && styles.logRowStacked]}>
+      <Text style={[styles.logTime, { color: palette.muted }]}>{formattedTime}</Text>
       <View style={styles.flex}>
         <Text selectable style={[styles.detail, { color: entry.level === "error" ? palette.danger : entry.level === "warning" ? palette.warning : palette.ink }]}>{entry.message}</Text>
         {entry.detail ? <Text selectable style={[styles.logDetail, { color: palette.muted }]}>{entry.detail}</Text> : null}
@@ -64,8 +66,9 @@ const styles = StyleSheet.create({
   cardTop: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 14, borderTopRightRadius: 14, paddingTop: 14 },
   cardBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 14, borderBottomRightRadius: 14, paddingBottom: 14 },
   logRow: { flexDirection: "row", gap: 10 },
-  logTime: { width: 70, fontSize: 12, fontVariant: ["tabular-nums"] },
+  logRowStacked: { flexDirection: "column", gap: 2 },
+  logTime: { minWidth: 70, flexShrink: 0, fontSize: 12, fontVariant: ["tabular-nums"] },
   logDetail: { fontSize: 12, marginTop: 2 },
   detail: { fontSize: 13, lineHeight: 19 },
-  flex: { flex: 1 },
+  flex: { flex: 1, minWidth: 0 },
 });

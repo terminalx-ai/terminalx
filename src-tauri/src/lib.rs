@@ -172,7 +172,6 @@ pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
 mod artifacts_commands;
 mod branch_overview;
-#[cfg(feature = "desktop")]
 mod branch_rename;
 mod branch_step;
 mod git;

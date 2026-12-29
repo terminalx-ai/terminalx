@@ -76,9 +76,17 @@ fn command_or_swarm_request<'a>(request: &'a str, text: &'a str) -> &'a str {
     goal.split_once("\n\nLaunch configuration:").map_or(goal, |(goal, _)| goal).trim()
 }
 
-/// Provisional first-line title for sessions created outside the desktop composer.
+/// Provisional title for sessions created outside the desktop composer.
+/// Uses [`request_title`] so attribution envelopes and conversational fillers
+/// are stripped and titles break at whole words instead of slicing mid-word.
 pub(crate) fn initial_title(prompt: &str) -> Option<String> {
-    title_request(prompt).trim().lines().next().map(|line| line.chars().take(60).collect())
+    request_title(prompt).or_else(|| {
+        title_request(prompt)
+            .trim()
+            .lines()
+            .next()
+            .map(|line| line.chars().take(60).collect())
+    })
 }
 
 /// A short excerpt, not an extra model request. Keep the user's own task words.
@@ -104,7 +112,7 @@ pub(crate) fn request_title(request: &str) -> Option<String> {
         Regex::new(r"(?i)^work on (?:GitHub|Linear) (?:issue|pull request) [^:]+:\s*").unwrap()
     });
     static REQUEST_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:please|can you|could you|would you|i want you to|i'd like you to|help me)\s+)+").unwrap()
+        Regex::new(r"(?i)^(?:(?:hey|hi|hello|ok|okay|so|well|um|uh|actually|basically|please|can you|could you|would you|i think|i believe|i want you to|i need you to|i'd like you to|help me|we need to|we should|let's|lets|go ahead and|make sure to|make sure)(?:[,:;\s]+|$))+").unwrap()
     });
     let line = ISSUE_PREFIX.replace(line, "");
     let line = REQUEST_PREFIX.replace(&line, "");
@@ -511,6 +519,39 @@ mod tests {
                 .count()
                 <= MAX_TITLE_WORDS
         );
+        assert_eq!(
+            request_title("[TerminalX Effective User v1] {\"authority\":\"host\",\"userId\":\"user\"}\nI think our bots are not working properly and need full permissions")
+                .as_deref(),
+            Some("Our bots are not working properly and need")
+        );
+        assert_eq!(
+            initial_title("[TerminalX Effective User v1] {\"authority\":\"host\",\"userId\":\"user\"}\nOkay, so please fix the mobile session title")
+                .as_deref(),
+            Some("Fix the mobile session title")
+        );
+    }
+
+    #[test]
+    fn attributed_provisional_titles_stay_eligible_for_ai_title_upgrades() {
+        let _home = super::super::temp_home();
+        seed();
+        let attributed = "[TerminalX Effective User v1] {\"authority\":\"host\",\"userId\":\"user\"}\nI think our bots are not working properly and need full permissions";
+        let mut session = index::get("session").unwrap();
+        session.title = "I think our bots are not working properly and need full perm".into();
+        assert!(crate::session_ops::automatic_session_title(&session, attributed));
+        session.title = initial_title(attributed).unwrap();
+        assert!(crate::session_ops::automatic_session_title(&session, attributed));
+
+        // Desktop `initialSessionTitle` strips leaders, capitalizes, and truncates at 60/80 chars
+        // with no 8-word cap; `automatic_session_title` must recognize those outputs too.
+        let desktop_prompt = "[TerminalX Effective User v1] {\"authority\":\"host\",\"userId\":\"user\"}\nOkay, so I think our bots need full permissions across every workspace";
+        session.title = "Our bots need full permissions across every workspace".into();
+        assert!(crate::session_ops::automatic_session_title(&session, desktop_prompt));
+
+        let long_desktop_prompt = "hey please refactor the session title and branch naming pipeline across desktop rust and mobile apps today";
+        session.title = crate::session_names::initial_session_title(long_desktop_prompt, 80);
+        assert!(session.title.len() > 48 && session.title.len() <= 80);
+        assert!(crate::session_ops::automatic_session_title(&session, long_desktop_prompt));
     }
 
     #[test]

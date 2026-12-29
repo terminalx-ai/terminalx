@@ -14,7 +14,7 @@ vi.mock("expo-router", async () => {
 vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: {} }) }));
 vi.mock("react-native", () => {
   const View = ({ children }: any) => <div>{children}</div>;
-  return { View, ScrollView: View, Alert: { alert: vi.fn() }, StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+  return { View, KeyboardAvoidingView: View, ScrollView: View, Platform: { OS: "ios" }, Alert: { alert: vi.fn() }, StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Text: ({ children, accessibilityRole }: any) => <span role={accessibilityRole}>{children}</span>,
     Pressable: ({ children, onPress, accessibilityLabel, accessibilityRole, accessibilityState, disabled }: any) => <button role={accessibilityRole ?? "button"} aria-label={accessibilityLabel} aria-checked={accessibilityState?.checked} disabled={disabled} onClick={onPress}>{children}</button> };
 });

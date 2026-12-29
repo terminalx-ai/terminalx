@@ -62,7 +62,8 @@ export function MenuSheet({ visible, title, note, groups, onClose, testID = "men
   if (!visible) return null;
   const shown = groups.map((group) => ({ ...group, items: group.items.filter((item): item is MenuItem => !!item) })).filter((group) => group.items.length);
   return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
-    <Pressable accessibilityRole="button" accessibilityLabel="Close menu" onPress={onClose} style={styles.backdrop} />
+    <View style={styles.backdrop}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Close menu" onPress={onClose} style={styles.scrim} />
     <View testID={testID} accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.page, borderColor: palette.border, paddingBottom: Math.max(insets.bottom, 16) }]}>
       <View style={[styles.grabber, { backgroundColor: palette.faint }]} />
       <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.ink }]}>{title}</Text>
@@ -95,6 +96,7 @@ export function MenuSheet({ visible, title, note, groups, onClose, testID = "men
         </View>)}
       </ScrollView>
     </View>
+    </View>
   </Modal>;
 }
 
@@ -102,7 +104,9 @@ const styles = StyleSheet.create({
   state: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   word: { flexShrink: 1, fontWeight: "500" },
-  backdrop: { flex: 1, backgroundColor: "#00000080" },
+  // The dimmed page reaches behind the sheet, so its round corners stand on it and not on the bare page.
+  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "#00000080" },
+  scrim: { flex: 1 },
   sheet: { maxHeight: "82%", borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingTop: 8 },
   grabber: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, opacity: 0.6, marginBottom: 12 },
   title: { flexShrink: 0, fontSize: 17, lineHeight: 22, fontWeight: "600", paddingHorizontal: 20 },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chosenSessionName, generatedSessionName, isReferenceName, promptReference } from "./sessionNames";
+import { chosenSessionName, generatedSessionName, initialSessionTitle, isReferenceName, promptReference } from "./sessionNames";
 
 // The same cases as src-tauri/src/session_names.rs: the two must agree.
 describe("generatedSessionName", () => {
@@ -48,5 +48,18 @@ describe("chosenSessionName", () => {
     expect(chosenSessionName(plain)).toBe("Speed up the sidebar");
     expect(chosenSessionName("Fix it")).toBeNull();
     expect(chosenSessionName("Fix it", "Fix a bug")).toBe("Fix a bug");
+  });
+});
+
+describe("initialSessionTitle and conversational leaders", () => {
+  it("strips attribution envelopes, conversational fillers, and cuts at whole words", () => {
+    expect(
+      initialSessionTitle(
+        '[TerminalX Effective User v1] {"authority":"host","userId":"u"}\nOkay, so I think our bots need full permissions across every workspace'
+      )
+    ).toBe("Our bots need full permissions across every workspace");
+    expect(
+      generatedSessionName("Hey, I think our bots need full permissions across workspaces. Let them run end to end.")
+    ).toBe("Our bots need full permissions across");
   });
 });

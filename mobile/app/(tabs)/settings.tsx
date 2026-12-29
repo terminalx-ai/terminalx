@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Switch, Text, useColorScheme, View } from "react-native";
+import { Pressable, StyleSheet, Switch, Text, useColorScheme, useWindowDimensions, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { BarChart3, Bell, CalendarClock, Check, ChevronRight, Puzzle, SlidersHorizontal, Users } from "lucide-react-native";
 import { useCancelledDeletionNotice } from "@mobile/account/cancelled-notice";
@@ -55,6 +55,7 @@ function SettingsScreen() {
   const app = useApp();
   const router = useRouter();
   const scheme = useColorScheme();
+  const { width: viewportWidth, fontScale } = useWindowDimensions();
   const large = useLargeText();
   const { name, palette, setName } = useTheme();
   const machine = useMachines().paired.find((item) => item.active);
@@ -136,6 +137,7 @@ function SettingsScreen() {
   const machineName = machine?.name ?? (app.activeHost ? hostDisplayName(app.activeHost) : null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const layout = useAppViewportLayout({ sidebarCollapsed });
+  const wrapThemeGrid = !large && (layout.isSplit || viewportWidth < 400 || fontScale >= 1.15);
   const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
   const defaultPane: SettingsDetailPane = app.activeHost && machineName
     ? "machine-settings"
@@ -239,10 +241,10 @@ function SettingsScreen() {
     </Card></> : null}
 
     <SectionTitle>Appearance</SectionTitle>
-    <View testID="theme-grid" style={[styles.themeGrid, layout.isSplit && !large && styles.themeGridSplit, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
+    <View testID="theme-grid" style={[styles.themeGrid, wrapThemeGrid && styles.themeGridSplit, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
       const colours = themePalette(theme, scheme);
       const selected = theme === name;
-      return <Pressable key={theme} accessibilityRole="button" accessibilityLabel={`${theme} theme`} accessibilityState={{ selected }} onPress={() => setName(theme)} style={[styles.theme, layout.isSplit && !large && styles.themeSplit, large && styles.themeStacked, { backgroundColor: palette.raised, borderColor: selected ? palette.accent : palette.border }]}>
+      return <Pressable key={theme} accessibilityRole="button" accessibilityLabel={`${theme} theme`} accessibilityState={{ selected }} onPress={() => setName(theme)} style={[styles.theme, wrapThemeGrid && styles.themeSplit, large && styles.themeStacked, { backgroundColor: palette.raised, borderColor: selected ? palette.accent : palette.border }]}>
         <View testID={`theme-preview-${theme}`} style={[styles.swatch, { backgroundColor: colours.page, borderColor: palette.border }]}><View style={[styles.swatchAccent, { backgroundColor: colours.accent }]} /></View>
         <View style={styles.themeName}><Text numberOfLines={1} style={[styles.themeLabel, { color: palette.ink }]}>{theme}</Text>{selected ? <Check size={15} color={palette.accent} /> : null}</View>
       </Pressable>;

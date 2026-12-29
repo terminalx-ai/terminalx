@@ -36,6 +36,7 @@ import {
 import { canStopTicket, deleteTicketsWarning, outsideMergeText, pausedTicketsNotice, stopTicketQuestion, ticketActive, ticketCounts, ticketRun, ticketSpend, ticketsMayChange, waitingFirst, type TicketRun } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
+import { formatAgentLabel } from "@mobile/components/host-admin/format";
 import {
   editableHere,
   normalizeLocalAutomation,
@@ -54,7 +55,9 @@ import { withTextSizePage } from "@mobile/ui/text-size";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import {
+  formatCompletionPolicy,
   formatDuration,
+  formatMissedRunPolicy,
   formatNextRun,
   formatRelativeTime,
   formatRunTitle,
@@ -82,6 +85,8 @@ function renderTriggerIcon(icon: TriggerBadgeIcon, color: string) {
       return <GitPullRequest size={13} color={color} />;
     case "linearIssue":
       return <Layers size={13} color={color} />;
+    case "jiraIssue":
+      return <CircleDot size={13} color={color} />;
     case "webhook":
       return <Webhook size={13} color={color} />;
     case "schedule":
@@ -412,7 +417,9 @@ export function AutomationDetailView({
 
   const agentSummaryLine = automation
     ? [
-        automation.model ? `${automation.agent} · ${automation.model}` : automation.agent,
+        automation.model
+          ? `${formatAgentLabel(automation.agent)} · ${automation.model}`
+          : formatAgentLabel(automation.agent),
         localAuto
           ? localAuto.workspace === "newWorktree"
             ? "New worktree"
@@ -442,14 +449,14 @@ export function AutomationDetailView({
       ? `Up to ${localAuto.missedRunGraceMinutes} min late`
       : "Skips a missed run"
     : orgAuto
-      ? orgAuto.missedRunPolicy === "skip" ? "Skips a missed run" : `Missed runs: ${orgAuto.missedRunPolicy}`
+      ? orgAuto.missedRunPolicy === "skip" ? "Skips a missed run" : orgAuto.missedRunPolicy === "run-once" ? "Runs once for missed runs" : `Missed runs: ${formatMissedRunPolicy(orgAuto.missedRunPolicy)}`
       : null;
   const rules = [
     localAuto?.precheck ? "Checks first" : null,
     timeoutLabel,
     graceLabel,
     localAuto?.keepLatestRunVisible ? "Keeps its latest run open" : null,
-    orgAuto?.completionPolicy && !ofTickets ? (orgAuto.completionPolicy === "suspend" ? "Stops the VM after" : `After a run: ${orgAuto.completionPolicy}`) : null,
+    orgAuto?.completionPolicy && !ofTickets ? (orgAuto.completionPolicy === "suspend" ? "Stops the VM after" : orgAuto.completionPolicy === "keep" ? "Keeps the VM running after" : `After a run: ${formatCompletionPolicy(orgAuto.completionPolicy)}`) : null,
   ].filter(Boolean);
 
   return (
@@ -1083,11 +1090,14 @@ const styles = StyleSheet.create({
   },
   sectionHeader: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 6,
     paddingHorizontal: 4,
   },
   sectionTitle: {
+    flexShrink: 1,
     fontSize: 15,
     fontWeight: "600",
   },
