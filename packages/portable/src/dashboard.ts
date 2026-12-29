@@ -115,7 +115,7 @@ export function workspaceName(session: DashboardSession): string {
   if (session.worktreeRemoved) {
     return session.removedWorkspace?.name ?? session.removedWorkspace?.branch ?? "Removed workspace";
   }
-  return session.worktreeName ?? session.branch ?? session.cwd.replace(/\/+$/, "").split("/").pop() ?? session.cwd;
+  return session.worktreeName ?? session.branch ?? session.cwd.split("/").filter(Boolean).pop() ?? session.cwd;
 }
 
 export function matchesQuery(session: DashboardSession, projectName: string, query: string): boolean {

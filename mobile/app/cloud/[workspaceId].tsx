@@ -1119,11 +1119,12 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
           <View style={styles.composerToolbar}>
             <View style={styles.toolbarLeft}>
               {canAttach ? (
-                <Pressable hitSlop={6}
+                <Pressable
                   testID="cloud-attach-button"
                   accessibilityRole="button"
                   accessibilityLabel="Add attachment"
                   accessibilityState={{ expanded: attachMenuOpen }}
+                  hitSlop={6}
                   disabled={sending}
                   onPress={() => setAttachMenuOpen((open) => !open)}
                   style={[styles.toolbarIcon, { backgroundColor: attachMenuOpen ? palette.selected : "transparent" }]}
@@ -1133,10 +1134,11 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
               ) : null}
               {canOpenControls && tab ? (
                 <>
-                  <Pressable hitSlop={7}
+                  <Pressable
                     testID="cloud-controls-model-chip"
                     accessibilityRole="button"
                     accessibilityLabel="Model and effort"
+                    hitSlop={4}
                     disabled={sending || wheel.heldByOther}
                     onPress={() => setControlsOpen(true)}
                     style={[styles.controlChip, { backgroundColor: palette.selected }]}
@@ -1151,10 +1153,11 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
                     ) : null}
                     <ChevronDown size={13} color={palette.muted} />
                   </Pressable>
-                  <Pressable hitSlop={7}
+                  <Pressable
                     testID="cloud-controls-mode-chip"
                     accessibilityRole="button"
                     accessibilityLabel={`Permission mode: ${tab.settings?.mode ? modeLabel(tab.settings.mode) : "Ask every time"}`}
+                    hitSlop={4}
                     disabled={sending || wheel.heldByOther}
                     onPress={() => setControlsOpen(true)}
                     style={[styles.controlChip, { backgroundColor: palette.raised }]}
@@ -1168,10 +1171,11 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
               ) : null}
             </View>
             {dictation.available && canEdit ? (
-              <Pressable hitSlop={6}
+              <Pressable
                 testID="cloud-dictate-button"
                 accessibilityRole="button"
                 accessibilityLabel="Dictate"
+                hitSlop={6}
                 disabled={sending}
                 onPress={() => void beginDictation()}
                 style={styles.toolbarIcon}
@@ -1210,7 +1214,7 @@ const styles = StyleSheet.create({
   // An icon button with a full 44 pt target.
   reconnectText: { fontSize: 12, fontWeight: "600" },
   goneBar: { flexDirection: "column", alignItems: "stretch", gap: 6 },
-  goneActions: { flexDirection: "row", gap: 8, marginTop: 4 },
+  goneActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   goneActionsStacked: { flexDirection: "column" },
   startBar: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 12, marginTop: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, borderCurve: "continuous", paddingHorizontal: 14, paddingVertical: 12 },
   startTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
@@ -1376,7 +1380,7 @@ const styles = StyleSheet.create({
   toolbarLeft: { flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
   toolbarIcon: { width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   controlChip: {
-    minHeight: 30,
+    minHeight: 36,
     maxWidth: 180,
     paddingHorizontal: 9,
     paddingVertical: 5,

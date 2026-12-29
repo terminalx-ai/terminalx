@@ -163,26 +163,27 @@ export function CloudControlsSheet({
 
   return (
     <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
-      <Pressable
-        testID="cloud-controls-backdrop"
-        accessibilityRole="button"
-        accessibilityLabel="Close agent settings"
-        onPress={onClose}
-        style={styles.backdrop}
-      />
-      <View
-        testID="cloud-controls-sheet"
-        accessibilityViewIsModal
-        onAccessibilityEscape={onClose}
-        style={[
-          styles.sheet,
-          {
-            backgroundColor: palette.card,
-            borderColor: palette.border,
-            paddingBottom: insets.bottom + 18,
-          },
-        ]}
-      >
+      <View style={styles.backdrop}>
+        <Pressable
+          testID="cloud-controls-backdrop"
+          accessibilityRole="button"
+          accessibilityLabel="Close agent settings"
+          onPress={onClose}
+          style={styles.scrim}
+        />
+        <View
+          testID="cloud-controls-sheet"
+          accessibilityViewIsModal
+          onAccessibilityEscape={onClose}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+              paddingBottom: insets.bottom + 18,
+            },
+          ]}
+        >
         <Pressable hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel="Close agent settings"
@@ -371,13 +372,15 @@ export function CloudControlsSheet({
             </View>
           </View>
         </ScrollView>
+        </View>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)" },
+  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.52)" },
+  scrim: { flex: 1 },
   sheet: {
     maxHeight: "86%",
     borderTopLeftRadius: 18,
@@ -421,6 +424,7 @@ const styles = StyleSheet.create({
   sectionLabel: { fontSize: 15, fontWeight: "600" },
   modelChips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   modelChip: {
+    maxWidth: "100%",
     minHeight: 38,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -430,7 +434,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  modelChipText: { fontSize: 13, lineHeight: 18 },
+  modelChipText: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
   modelAliasTag: { fontSize: 12, lineHeight: 16 },
   effortGrid: {
     flexDirection: "row",

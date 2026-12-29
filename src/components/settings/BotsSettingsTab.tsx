@@ -20,6 +20,7 @@ import { useBotStore } from "@/lib/bots";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { googlePluginAuth, type GoogleOAuthConfig, type GooglePluginAccount } from "@/lib/googlePluginAuth";
+import { writePluginFiles } from "@/lib/pluginFiles";
 import { thisComputer } from "@/lib/platform";
 import { openBotInspector, showBotRoleMemory } from "@/lib/botsPage";
 import { openSettingRow } from "@/lib/settingsLinks";
@@ -290,7 +291,7 @@ export function BotsSettingsTab({
       setGoogleAccounts(Array.isArray(updated) ? updated : []);
       setGoogleSetupOpen(false);
       setGoogleNotice("Google account connected.");
-      void googlePluginAuth.syncRuntime(GOOGLE_WORKSPACE_PLUGINS).catch(() => {});
+      void writePluginFiles("google", () => googlePluginAuth.syncRuntime(GOOGLE_WORKSPACE_PLUGINS));
     } catch (cause) {
       setGoogleError(errorMessage(cause));
     } finally {
@@ -338,7 +339,7 @@ export function BotsSettingsTab({
       setGoogleAccounts(Array.isArray(updated) ? updated : []);
       setGoogleSetupOpen(false);
       setGoogleNotice("Google account connected.");
-      void googlePluginAuth.syncRuntime(GOOGLE_WORKSPACE_PLUGINS).catch(() => {});
+      void writePluginFiles("google", () => googlePluginAuth.syncRuntime(GOOGLE_WORKSPACE_PLUGINS));
     } catch (cause) {
       setGoogleError(errorMessage(cause));
     } finally {
@@ -366,7 +367,7 @@ export function BotsSettingsTab({
       setGoogleAccounts(Array.isArray(updated) ? updated : []);
       setGoogleSetupOpen(false);
       setGoogleNotice("Imported Google setup file and signed in.");
-      void googlePluginAuth.syncRuntime(GOOGLE_WORKSPACE_PLUGINS).catch(() => {});
+      void writePluginFiles("google", () => googlePluginAuth.syncRuntime(GOOGLE_WORKSPACE_PLUGINS));
     } catch (cause) {
       setGoogleError(errorMessage(cause));
     } finally {

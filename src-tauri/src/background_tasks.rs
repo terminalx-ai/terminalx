@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use anyhow::Result;
@@ -246,26 +247,17 @@ pub fn discover_output_file(task_id: &str) -> Option<PathBuf> {
     }
 
     let filename = format!("{leaf}.output");
-    let mut candidates = Vec::new();
-    candidates.push(std::env::temp_dir().join("tasks").join(&filename));
     #[cfg(unix)]
-    {
-        candidates.push(PathBuf::from("/tmp/tasks").join(&filename));
-        candidates.push(PathBuf::from("/private/tmp/tasks").join(&filename));
-    }
-    for candidate in candidates {
-        if let Some(valid) = validate_output_path(&candidate) {
+    let temp_roots = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/private/tmp")];
+    #[cfg(not(unix))]
+    let temp_roots = [std::env::temp_dir()];
+    for root in &temp_roots {
+        if let Some(valid) = validate_output_path(&root.join("tasks").join(&filename)) {
             return Some(valid);
         }
     }
 
     // Search shallow `/tmp/claude*/*/tasks/<id>.output` directories used by Claude Code.
-    let mut temp_roots = vec![std::env::temp_dir()];
-    #[cfg(unix)]
-    {
-        temp_roots.push(PathBuf::from("/tmp"));
-        temp_roots.push(PathBuf::from("/private/tmp"));
-    }
     let mut seen_roots = HashSet::new();
     for root in temp_roots {
         let root = std::fs::canonicalize(&root).unwrap_or(root);

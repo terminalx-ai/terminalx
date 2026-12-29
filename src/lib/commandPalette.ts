@@ -31,6 +31,8 @@ export interface PaletteSessionItem extends PaletteEntityBase {
   modified: string;
   /** A cloud session's key (`cloud:<orgId>:<workspaceId>:<sessionId>`); opening it selects it and never wakes it. */
   cloudKey?: string;
+  /** A session on a paired machine (`machine:<machineId>:<projectId>:<sessionId>`). Like a cloud one, it is not in the local store. */
+  machineKey?: string;
   /** Archived (#718): found by what is typed, never among the recent ones, and said so on its row. */
   archived?: boolean;
 }
@@ -49,6 +51,8 @@ export interface PaletteSessionTabItem extends PaletteEntityBase {
   projectPath: string;
   /** Cloud session key when this tab belongs to a cloud session. */
   cloudKey?: string;
+  /** Machine session key when this tab belongs to a session on a paired machine. */
+  machineKey?: string;
   archived?: boolean;
 }
 
@@ -370,7 +374,81 @@ export function buildCloudPaletteSessionTabs(sessions: readonly CloudPaletteSess
   return out;
 }
 
-/** The index with cloud sessions (and optional cloud tabs) among the sessions, newest first; the same index when there are none. */
+/** What the palette needs of a session on a paired machine; `MachineDashboardSession` has it. */
+export interface MachinePaletteSession {
+  key: string;
+  title: string;
+  projectKey: string;
+  projectName: string;
+  machineName: string;
+  branch?: string | null;
+  worktreeName?: string | null;
+  modified: string;
+  archived: boolean;
+  tabs: { tabId: string; title?: string | null; harness: string; status?: TabStatus }[];
+}
+
+/** Sessions on paired machines as palette documents: found by title, project, branch and machine. */
+export function buildMachinePaletteSessions(sessions: readonly MachinePaletteSession[], harnesses: HarnessInfo[]): PaletteSessionItem[] {
+  const harnessById = new Map(harnesses.map((harness) => [harness.id, harness.name]));
+  return sessions
+    .filter((session) => !session.archived)
+    .map((session): PaletteSessionItem => {
+      const agentIds = [...new Set(session.tabs.map((tab) => tab.harness))];
+      const agents = agentIds.map((id) => harnessById.get(id) ?? id);
+      const branch = session.branch ?? null;
+      const secondary = [session.projectName, branch ?? session.worktreeName, session.machineName, agents.join(", ")].filter(Boolean).join(" · ");
+      return {
+        id: `machine-session:${session.key}`,
+        group: "sessions",
+        sessionId: session.key,
+        machineKey: session.key,
+        projectPath: session.projectKey,
+        branch,
+        agents,
+        agentIds,
+        modified: session.modified,
+        primary: session.title,
+        secondary,
+        recentAt: parseDate(session.modified),
+        searchFields: searchFields(session.title, secondary, [session.machineName, session.worktreeName ?? "", branch ?? ""]),
+      };
+    });
+}
+
+/** Their tabs, as `buildCloudPaletteSessionTabs` has the cloud's. */
+export function buildMachinePaletteSessionTabs(sessions: readonly MachinePaletteSession[], harnesses: HarnessInfo[]): PaletteSessionTabItem[] {
+  const harnessById = new Map(harnesses.map((harness) => [harness.id, harness.name]));
+  return sessions.filter((session) => !session.archived).flatMap((session) => session.tabs.map((tab): PaletteSessionTabItem => {
+    const harnessName = harnessById.get(tab.harness) ?? tab.harness;
+    const tabTitle = tab.title?.trim() || harnessName;
+    const primary = `${session.title} › ${tabTitle}`;
+    const secondary = `${harnessName} · ${session.projectName} · ${session.machineName}`;
+    return {
+      id: `machine-session-tab:${session.key}:${tab.tabId}`,
+      group: "session-tabs",
+      sessionId: session.key,
+      tabId: tab.tabId,
+      machineKey: session.key,
+      sessionTitle: session.title,
+      tabTitle,
+      harness: tab.harness,
+      harnessName,
+      status: tab.status ?? "idle",
+      modified: session.modified,
+      projectPath: session.projectKey,
+      primary,
+      secondary,
+      recentAt: parseDate(session.modified),
+      searchFields: [
+        { text: tabTitle, normalized: normalize(tabTitle), target: "keywords", weight: -8 },
+        ...searchFields(primary, secondary, [session.title, harnessName, session.machineName, session.branch ?? ""]),
+      ],
+    };
+  }));
+}
+
+/** The index with sessions kept elsewhere, in the cloud or on a paired machine, and their tabs among the sessions, newest first; the same index when there are none. */
 export function withCloudSessions(index: PaletteIndex, cloud: PaletteSessionItem[], cloudTabs: PaletteSessionTabItem[] = []): PaletteIndex {
   if (!cloud.length && !cloudTabs.length) return index;
   return {

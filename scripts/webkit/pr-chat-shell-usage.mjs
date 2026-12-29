@@ -1035,7 +1035,7 @@ try {
         await need(reminder, "star reminder", 10_000);
         await page.waitForTimeout(400);
         await page.mouse.move(width / 2, 500);
-        await shot(page, "13", `star-${layout.replace("|", "-or-")}-${width}`, theme);
+        await shot(page, "13", `star-${layout.replaceAll("|", "-or-")}-${width}`, theme);
         const facts = await page.evaluate(() => {
           const box = (el) => el?.getBoundingClientRect() ?? null;
           const overlaps = (a, b) => !!a && !!b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;

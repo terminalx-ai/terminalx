@@ -12,6 +12,10 @@ use crate::control::{ControlError, ControlService};
 use crate::store::index;
 use crate::store::review_comments::{self, Action};
 
+/// Said to an agent that is in no swarm on this computer. It may still work for one: the worker of a swarm led from
+/// another computer is known only there, and starting a swarm here would leave its own without an answer.
+const NOT_IN_A_SWARM_HERE: &str = "This tab is in no swarm led from this computer. If your task came from a swarm on another computer, its messages reach you in this chat by themselves and your answer goes back: just answer here. Only to lead a swarm of your own, call manage_swarm(action='status').";
+
 const MAX_DIFF_BYTES: usize = 256 * 1024;
 const MAX_TERMINAL_LINES: usize = 2000;
 const DEFAULT_TERMINAL_LINES: usize = 100;
@@ -1391,9 +1395,7 @@ impl ControlService {
         let (swarm_id, member_name) = mgr
             .lookup_member_by_tab(session_id, tab_id)
             .ok_or_else(|| {
-                ControlError::not_found(
-                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
-                )
+                ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
         let text = params
             .get("text")
@@ -1458,9 +1460,7 @@ impl ControlService {
         let (swarm_id, member_name) = mgr
             .lookup_member_by_tab(session_id, tab_id)
             .ok_or_else(|| {
-                ControlError::not_found(
-                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
-                )
+                ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
         let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
         let limit = params
@@ -1504,9 +1504,7 @@ impl ControlService {
         let (swarm_id, member_name) = mgr
             .lookup_member_by_tab(session_id, tab_id)
             .ok_or_else(|| {
-                ControlError::not_found(
-                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
-                )
+                ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
 
         let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(ControlError::internal)?;

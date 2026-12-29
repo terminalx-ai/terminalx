@@ -471,6 +471,7 @@ impl UnderWay {
     }
 
     /// End what runs and take the copy away.
+    #[cfg(unix)]
     fn clean(&self) {
         self.over.store(true, Ordering::SeqCst);
         self.kill();

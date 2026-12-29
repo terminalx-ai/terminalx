@@ -105,6 +105,8 @@ import {
   continueSessionOnDevice,
   isSourceTabFenced,
   unfenceSourceTab,
+  unlockSourceChat,
+  sourceLockState,
   type HandoffProgress,
   type HandoffSource,
 } from "./crossDeviceHandoff";
@@ -264,6 +266,8 @@ describe("continueSessionOnDevice", () => {
         cwd: "/srv/terminalx-app",
       }),
     );
+    // Machines do not know "default", which older chats still have; to ask every time is "manual" there.
+    expect(createAgentTab.mock.calls[0]).toEqual(expect.arrayContaining([expect.objectContaining({ mode: "manual" })]));
     expect(mocks.selectCloudSession).toHaveBeenCalledWith("machine:studio-1:proj-42:remote-sess-9");
     expect(phases).toEqual(["fencing", "resolving", "resolving", "transferring", "transferring", "launching", "done"]);
   });
@@ -393,6 +397,129 @@ describe("continueSessionOnDevice", () => {
       }),
     );
     expect(retried).toMatchObject({ status: "completed", sessionId: "m-sess-2" });
+  });
+
+  /** A chat on another machine, which keeps the lock on its own side. */
+  function remoteSource(handoffFence = vi.fn(async () => ({ ok: true }))) {
+    const client = { ...makeMachineClient(), listAgentTabs: vi.fn(async () => []), handoffFence } as unknown as WorkspaceRpcClient;
+    const source: HandoffSource = { ...LOCAL_SOURCE, kind: "machine", machineId: "box-1", machineName: "Box one", client } as HandoffSource;
+    return { source, handoffFence };
+  }
+  function machineTarget(client: WorkspaceRpcClient) {
+    mocks.listTransferTargets.mockReturnValue([{
+      id: "machine:box-2", kind: "machine", name: "Dev Box", routeLabel: "Tailscale", available: true,
+      destination: { kind: "machine", machineId: "box-2", machineName: "Dev Box", targetProjectId: "p-2", client },
+    }]);
+  }
+  const MOVED = {
+    projectName: "terminalx-app", worktreePath: "/srv/terminalx-app", branch: "feat/handoff", hasUncommitted: true, destinationKind: "machine",
+    machineProject: { projectId: "p-2", name: "terminalx-app", path: "/srv/terminalx-app" }, conversationCarried: true,
+  };
+  const DIRTY = { code: "anti_clobber_conflict", targetPath: "/srv/terminalx-app", actualFingerprint: "bbb222", conflictingPaths: ["README.md"], reason: "Target working tree has 1 uncommitted file." };
+
+  it("unlocks a chat on another machine, on that machine, when its conflict is cancelled", async () => {
+    mocks.invoke.mockRejectedValue(new Error("unknown command sessions_handoff_device"));
+    const { source, handoffFence } = remoteSource();
+    machineTarget(makeMachineClient());
+    mocks.transferProject.mockRejectedValueOnce(new Error(JSON.stringify(DIRTY)));
+    expect((await continueSessionOnDevice({ source, target: "machine:box-2" })).status).toBe("conflict");
+    const locked = (handoffFence.mock.calls as unknown as [{ op: string; handoffId: string }][])[0]![0];
+
+    cancelCrossDeviceHandoffConflict("tab-1", "sess-1");
+    expect(isSourceTabFenced("tab-1")).toBe(false);
+    expect(handoffFence).toHaveBeenLastCalledWith(expect.objectContaining({ op: "unfence", handoffId: locked.handoffId, tabId: "tab-1" }));
+  });
+
+  it("leaves nothing behind but the files, and frees this chat, when the agent did not start there", async () => {
+    mocks.invoke.mockRejectedValue(new Error("unknown command sessions_handoff_device"));
+    const client = makeMachineClient(vi.fn(async () => ({ sessionId: "m-sess-9", tabId: "m-tab-9", startError: "codex is not signed in" })));
+    machineTarget(client);
+    mocks.transferProject.mockResolvedValueOnce(MOVED);
+
+    const failed = await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch((error: Error) => error);
+    expect((failed as Error).message).toContain("codex is not signed in");
+    // Where the copy is, or nobody would know it is there.
+    expect((failed as Error).message).toContain("/srv/terminalx-app");
+    expect(client.closeAgentTab).toHaveBeenCalledWith("m-sess-9", "m-tab-9", true);
+    expect(isSourceTabFenced("tab-1")).toBe(false);
+  });
+
+  it("does not leave a chat behind in a folder the files are not in", async () => {
+    mocks.invoke.mockRejectedValue(new Error("unknown command sessions_handoff_device"));
+    const client = { ...makeMachineClient(vi.fn(async () => ({ sessionId: "m-sess-9", tabId: "m-tab-9", session: { cwd: "/srv/elsewhere" } }))), hasCapability: () => false } as unknown as WorkspaceRpcClient;
+    machineTarget(client);
+    mocks.transferProject.mockResolvedValueOnce(MOVED);
+    await expect(continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" })).rejects.toThrow(/wrong checkout/);
+    expect(client.closeAgentTab).toHaveBeenCalledWith("m-sess-9", "m-tab-9", true);
+    expect(isSourceTabFenced("tab-1")).toBe(false);
+  });
+
+  it("keeps this chat locked when the other device may have started it, says so, and lets the person unlock it", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "sessions_handoff_device") throw new Error("unknown command sessions_handoff_device");
+      return { ok: true };
+    });
+    machineTarget(makeMachineClient(vi.fn(async () => { throw new Error("timed out"); })));
+    mocks.transferProject.mockResolvedValueOnce(MOVED);
+    const failed = await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch((error: unknown) => error) as Error & { lockedBy?: string };
+    expect(failed.message).toMatch(/Dev Box.*may have started/);
+    expect(failed.lockedBy).toBeTruthy();
+    expect(isSourceTabFenced("tab-1")).toBe(true);
+
+    await unlockSourceChat(LOCAL_SOURCE, failed.lockedBy!);
+    expect(isSourceTabFenced("tab-1")).toBe(false);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("sessions_handoff_fence", expect.objectContaining({ op: "unfence", handoffId: failed.lockedBy }));
+  });
+
+  it.each([
+    "Source tab is already fenced by handoff 'fence-7' targeting 'machine:box-2'",
+    "This chat was continued on another device (machine:box-2). Go on there, or unlock it here with Continue on another device. [fence-7]",
+  ])("names the lock an earlier move left on the chat, so it can be taken off: %s", async (refusal) => {
+    mocks.invoke.mockRejectedValue(new Error(refusal));
+    const failed = await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch((error: unknown) => error) as Error & { lockedBy?: string };
+    expect(failed.lockedBy).toBe("fence-7");
+    expect(failed.message).not.toContain("fence");
+    expect(mocks.agentStop).not.toHaveBeenCalled();
+  });
+
+  it("follows a chat from moving to moved, and names its lock when it is moved again", async () => {
+    const seen: (string | null)[] = [];
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "sessions_handoff_device") throw new Error("unknown command sessions_handoff_device");
+      return { ok: true };
+    });
+    machineTarget(makeMachineClient(vi.fn(async () => ({ sessionId: "m-1", tabId: "m-2" }))));
+    mocks.transferProject.mockImplementationOnce(async () => { seen.push(sourceLockState("tab-1")); return MOVED; });
+    await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" });
+    expect([...seen, sourceLockState("tab-1")]).toEqual(["moving", "moved"]);
+
+    const again = await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch((error: unknown) => error) as Error & { lockedBy?: string };
+    expect(again.lockedBy).toBeTruthy();
+    expect(sourceLockState("tab-1")).toBe("moved");
+    await unlockSourceChat(LOCAL_SOURCE, again.lockedBy!);
+    expect(sourceLockState("tab-1")).toBeNull();
+  });
+
+  it("shows a lock an earlier move left on its computer as soon as it is met", async () => {
+    mocks.invoke.mockRejectedValue(new Error("Source tab is already fenced by handoff 'fence-7' targeting 'machine:box-2'"));
+    await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch(() => undefined);
+    expect(sourceLockState("tab-1")).toBe("unsure");
+  });
+
+  it("unlocks without its computer a chat that only this window locked", async () => {
+    // A computer too old to keep the lock itself.
+    mocks.invoke.mockRejectedValue(new Error("unknown command"));
+    machineTarget(makeMachineClient(vi.fn(async () => ({ sessionId: "m-1", tabId: "m-2" }))));
+    mocks.transferProject.mockResolvedValueOnce(MOVED);
+    await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" });
+    const again = await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch((error: unknown) => error) as Error & { lockedBy?: string };
+    await unlockSourceChat(LOCAL_SOURCE, again.lockedBy!);
+    expect(sourceLockState("tab-1")).toBeNull();
+  });
+
+  it("says when the chat could not be unlocked", async () => {
+    mocks.invoke.mockRejectedValue(new Error("the runtime does not answer"));
+    await expect(unlockSourceChat(LOCAL_SOURCE, "fence-7")).rejects.toThrow(/could not be unlocked/);
   });
 
   it("unfences source tab when handoff fails with an unexpected error", async () => {

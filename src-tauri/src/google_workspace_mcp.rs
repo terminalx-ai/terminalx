@@ -6,7 +6,7 @@
 //! the OS Keychain (`crate::google_plugin_oauth`) and are never passed into
 //! prompts or written to disk.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 
-use crate::agent_configs::{claude_json_to_edit, codex_toml_to_edit, write_back, Homes};
+use crate::agent_configs::{claude_json_to_edit, codex_servers_to_edit, edit_codex_servers, kept_own_server, write_back, Homes, Managed};
 use crate::google_plugin_oauth;
 
 pub const GOOGLE_MCP_SERVER_NAME: &str = "google-workspace";
@@ -1075,10 +1075,31 @@ fn sync_skill_root(skills_root: &Path, enabled: &HashSet<&str>) -> Result<()> {
     Ok(())
 }
 
-fn sync_claude_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<()> {
+/// Whether an entry under our name is one this app wrote. Every version has written the same thing: its own program
+/// with the one argument `mcp-google`. The program's path changes with an update or a move, and Linux adds
+/// ` (deleted)` to it while the app is replaced under a running one, so its file name decides.
+fn is_our_server(command: Option<&str>, args: Option<Vec<Option<&str>>>, exe: &Path) -> bool {
+    let Some(command) = command else { return false };
+    if args.as_deref() != Some(&[Some("mcp-google")][..]) {
+        return false;
+    }
+    let file = command.trim_end_matches(" (deleted)").rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    command == exe.to_string_lossy() || matches!(file.strip_suffix(".exe").unwrap_or(&file), "raccoon" | "terminalx")
+}
+
+/// What the person is told about a server of their own under our name.
+fn own_server_note(homes: &Homes, path: &Path, agent: &str, enable: bool) -> String {
+    if enable {
+        kept_own_server(homes, path, GOOGLE_MCP_SERVER_NAME, agent)
+    } else {
+        format!("The server named “{GOOGLE_MCP_SERVER_NAME}” in {} is your own, so it was kept.", homes.pretty(path))
+    }
+}
+
+fn sync_claude_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<Option<String>> {
     let mut root: Map<String, Value> = match claude_json_to_edit(homes)? {
         Some(root) => root,
-        None if !enable => return Ok(()),
+        None if !enable => return Ok(None),
         None => Map::new(),
     };
 
@@ -1086,63 +1107,56 @@ fn sync_claude_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<()> 
         .entry("mcpServers".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     let Some(servers) = servers_val.as_object_mut() else {
-        return Ok(());
+        return Ok(None);
     };
 
+    let existing = servers.get(GOOGLE_MCP_SERVER_NAME);
+    if let Some(entry) = existing {
+        let args = entry.get("args").and_then(Value::as_array).map(|args| args.iter().map(Value::as_str).collect());
+        if !is_our_server(entry.get("command").and_then(Value::as_str), args, exe) {
+            return Ok(Some(own_server_note(homes, &homes.claude_json, "Claude Code", enable)));
+        }
+    }
     if enable {
-        servers.insert(
-            GOOGLE_MCP_SERVER_NAME.to_string(),
-            json!({
-                "type": "stdio",
-                "command": exe.to_string_lossy(),
-                "args": ["mcp-google"],
-            }),
-        );
+        let desired = json!({
+            "type": "stdio",
+            "command": exe.to_string_lossy(),
+            "args": ["mcp-google"],
+        });
+        if existing == Some(&desired) {
+            return Ok(None);
+        }
+        servers.insert(GOOGLE_MCP_SERVER_NAME.to_string(), desired);
     } else if servers.remove(GOOGLE_MCP_SERVER_NAME).is_none() {
-        return Ok(());
+        return Ok(None);
     }
 
-    write_back(homes, &homes.claude_json, &serde_json::to_vec_pretty(&Value::Object(root))?)
+    write_back(homes, &homes.claude_json, &serde_json::to_vec_pretty(&Value::Object(root))?)?;
+    Ok(None)
 }
 
-fn sync_codex_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<()> {
-    let mut doc: toml::Table = match codex_toml_to_edit(homes)? {
-        Some(doc) => doc,
-        None if !enable => return Ok(()),
-        None => toml::Table::new(),
-    };
-
-    let entry = doc
-        .entry("mcp_servers".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let Some(servers) = entry.as_table_mut() else {
-        return Ok(());
-    };
-
-    if enable {
-        let mut server_table = toml::Table::new();
-        server_table.insert(
-            "command".to_string(),
-            toml::Value::String(exe.to_string_lossy().into_owned()),
-        );
-        server_table.insert(
-            "args".to_string(),
-            toml::Value::Array(vec![toml::Value::String("mcp-google".to_string())]),
-        );
-        servers.insert(
-            GOOGLE_MCP_SERVER_NAME.to_string(),
-            toml::Value::Table(server_table),
-        );
-    } else if servers.remove(GOOGLE_MCP_SERVER_NAME).is_none() {
-        return Ok(());
+fn sync_codex_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<Option<String>> {
+    let servers = codex_servers_to_edit(homes)?;
+    if let Some(entry) = servers.get(GOOGLE_MCP_SERVER_NAME) {
+        let args = entry.get("args").and_then(toml::Value::as_array).map(|args| args.iter().map(toml::Value::as_str).collect());
+        if !is_our_server(entry.get("command").and_then(toml::Value::as_str), args, exe) {
+            return Ok(Some(own_server_note(homes, &homes.codex_toml(), "Codex", enable)));
+        }
     }
-
-    write_back(homes, &homes.codex_toml(), toml::to_string_pretty(&doc)?.as_bytes())
+    let name = GOOGLE_MCP_SERVER_NAME.to_string();
+    if enable {
+        let server = Managed::Command { command: exe.to_string_lossy().into_owned(), args: vec!["mcp-google".to_string()], env: BTreeMap::new() };
+        edit_codex_servers(homes, &[(name, server)], &BTreeSet::new())?;
+    } else {
+        edit_codex_servers(homes, &[], &BTreeSet::from([name]))?;
+    }
+    Ok(None)
 }
 
 /// Synchronize managed Google Workspace `SKILL.md` files and the `google-workspace`
 /// stdio MCP entry for both Claude Code and Codex, in the folders `homes` names.
-pub fn sync_runtime_in(homes: &Homes, exe: &Path, enabled_plugins: &[String]) -> Result<()> {
+/// Returns what the person should know: a server of their own that was kept in place of the plugin's.
+pub fn sync_runtime_in(homes: &Homes, exe: &Path, enabled_plugins: &[String]) -> Result<Vec<String>> {
     let enabled: HashSet<&str> = enabled_plugins.iter().map(String::as_str).collect();
     let any_google_enabled = GOOGLE_WORKSPACE_SKILLS
         .iter()
@@ -1150,18 +1164,18 @@ pub fn sync_runtime_in(homes: &Homes, exe: &Path, enabled_plugins: &[String]) ->
 
     // Both files are read before anything is written: one with a mistake in it stops here, with nothing half done.
     claude_json_to_edit(homes)?;
-    codex_toml_to_edit(homes)?;
+    codex_servers_to_edit(homes)?;
     sync_skill_root(&homes.claude_dir.join("skills"), &enabled)?;
     sync_skill_root(&homes.codex_dir.join("skills"), &enabled)?;
-    sync_claude_mcp_entry(homes, exe, any_google_enabled)?;
-    sync_codex_mcp_entry(homes, exe, any_google_enabled)?;
-    Ok(())
+    let claude = sync_claude_mcp_entry(homes, exe, any_google_enabled)?;
+    let codex = sync_codex_mcp_entry(homes, exe, any_google_enabled)?;
+    Ok(claude.into_iter().chain(codex).collect())
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn google_plugin_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+pub async fn google_plugin_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>> {
         let exe: PathBuf = std::env::current_exe().context("Could not determine TerminalX binary path.")?;
         sync_runtime_in(&Homes::current()?, &exe, &enabled_plugins)
     })
@@ -1340,5 +1354,54 @@ mod tests {
         sync_runtime_in(&homes, Path::new("/opt/terminalx/raccoon"), &["google-docs".to_string()]).unwrap();
         assert!(std::fs::read_to_string(&homes.claude_json).unwrap().contains("mcpServers"));
         assert!(std::fs::read_to_string(homes.codex_toml()).unwrap().contains("mcp_servers"));
+    }
+    #[test]
+    fn a_persons_own_google_workspace_server_is_kept_and_they_are_told() {
+        let exe = Path::new("/opt/terminalx/raccoon");
+        // Another program, another address, and another program that happens to take the same argument.
+        for (claude, codex) in [
+            (r#"{"command":"uvx","args":["workspace-mcp"]}"#, "command = \"uvx\"\nargs = [\"workspace-mcp\"]"),
+            (r#"{"type":"http","url":"https://tools.example/mcp"}"#, "url = \"https://tools.example/mcp\""),
+            (r#"{"command":"npx","args":["mcp-google"]}"#, "command = \"npx\"\nargs = [\"mcp-google\"]"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let homes = Homes::in_home(dir.path());
+            std::fs::create_dir_all(&homes.codex_dir).unwrap();
+            let claude = format!("{{\"mcpServers\":{{\"google-workspace\":{claude}}}}}\n");
+            let codex = format!("# mine\n[mcp_servers.google-workspace]\n{codex}\n");
+            std::fs::write(&homes.claude_json, &claude).unwrap();
+            std::fs::write(homes.codex_toml(), &codex).unwrap();
+
+            let told = sync_runtime_in(&homes, exe, &["google-docs".to_string()]).unwrap();
+            assert_eq!(told.len(), 2, "{told:?}");
+            assert!(told[0].contains(".claude.json") && told[0].contains("Claude Code uses yours"), "{told:?}");
+            assert!(told[1].contains("config.toml") && told[1].contains("Codex uses yours"), "{told:?}");
+            let told = sync_runtime_in(&homes, exe, &[]).unwrap();
+            assert_eq!(told.iter().filter(|note| note.contains("is your own, so it was kept")).count(), 2, "{told:?}");
+            assert_eq!(std::fs::read_to_string(&homes.claude_json).unwrap(), claude);
+            assert_eq!(std::fs::read_to_string(homes.codex_toml()).unwrap(), codex);
+        }
+    }
+
+    #[test]
+    fn an_entry_an_older_app_wrote_is_brought_up_to_date_and_removed() {
+        let exe = Path::new("/opt/terminalx/raccoon");
+        for old in ["/Applications/TerminalX.app/Contents/MacOS/raccoon", "C:\\Programs\\TerminalX\\Raccoon.exe", "/tmp/.mount_a1/usr/bin/raccoon (deleted)", "/usr/bin/terminalx"] {
+            let dir = tempfile::tempdir().unwrap();
+            let homes = Homes::in_home(dir.path());
+            std::fs::create_dir_all(&homes.codex_dir).unwrap();
+            std::fs::write(&homes.claude_json, json!({ "mcpServers": { "google-workspace": { "type": "stdio", "command": old, "args": ["mcp-google"] } } }).to_string()).unwrap();
+            std::fs::write(homes.codex_toml(), format!("[mcp_servers.google-workspace]\ncommand = '{old}'\nargs = [\"mcp-google\"]\n")).unwrap();
+
+            assert!(sync_runtime_in(&homes, exe, &["google-docs".to_string()]).unwrap().is_empty(), "{old}");
+            let claude: Value = serde_json::from_str(&std::fs::read_to_string(&homes.claude_json).unwrap()).unwrap();
+            assert_eq!(claude["mcpServers"]["google-workspace"]["command"], "/opt/terminalx/raccoon", "{old}");
+            assert_eq!(codex_servers_to_edit(&homes).unwrap()["google-workspace"]["command"].as_str(), Some("/opt/terminalx/raccoon"), "{old}");
+
+            assert!(sync_runtime_in(&homes, exe, &[]).unwrap().is_empty(), "{old}");
+            let claude: Value = serde_json::from_str(&std::fs::read_to_string(&homes.claude_json).unwrap()).unwrap();
+            assert!(claude["mcpServers"].get("google-workspace").is_none(), "{old}");
+            assert!(codex_servers_to_edit(&homes).unwrap().is_empty(), "{old}");
+        }
     }
 }

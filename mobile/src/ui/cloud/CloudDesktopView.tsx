@@ -38,6 +38,7 @@ import {
 import type { CloudWorkspaceSession, CloudWorkspaceSnapshot } from "@mobile/cloud/workspace";
 import { keyboardAvoidingBehavior, useKeyboardShown } from "@mobile/ui/keyboard";
 import { Button, StatusDot } from "@mobile/ui/primitives";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 import {
   buildCloudDesktopHtml,
@@ -238,6 +239,7 @@ export function CloudDesktopView({
 }: CloudDesktopViewProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const keyboardShown = useKeyboardShown();
   const WebViewComponent = useMemo(() => resolveDomWebView(), []);
 
@@ -729,7 +731,7 @@ export function CloudDesktopView({
   const showReconnectButton = available && state === "disconnected" && failure !== "image" && failure !== "setup";
   const showBusySpinner = (state === "connecting" && available && !failure) || failure === "setup";
 
-  const bottomPad = (keyboardShown ? 0 : insets.bottom) + 6;
+  const bottomPad = (keyboardShown ? 0 : Math.max(insets.bottom, tabBarInset)) + 6;
 
   return (
     <KeyboardAvoidingView
@@ -739,7 +741,7 @@ export function CloudDesktopView({
     >
       {/* Compact top control bar */}
       <View style={[styles.topBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.topBarScroll}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.topBarScroll}>
           <View testID="cloud-desktop-status" style={[styles.statusPill]}>
             <StatusDot color={statusColor} />
             <Text style={[styles.pillText, { color: palette.ink }]}>{statusText}</Text>
@@ -856,7 +858,7 @@ export function CloudDesktopView({
           testID="cloud-desktop-quality-menu"
           style={[styles.subBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}
         >
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.subBarScroll}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.subBarScroll}>
             {QUALITY_OPTIONS.map((opt) => {
               const selected = qualityMode === opt.mode;
               return (
@@ -981,11 +983,11 @@ export function CloudDesktopView({
             style={[styles.overlay, { backgroundColor: "rgba(15, 17, 23, 0.9)" }]}
           >
             {showBusySpinner ? (
-              <ActivityIndicator size="small" color={palette.ink} />
+              <ActivityIndicator size="small" color="#f5f5f7" />
             ) : failure === "access" ? (
-              <Lock size={28} color={palette.muted} strokeWidth={1.7} />
+              <Lock size={28} color="#a1a1aa" strokeWidth={1.7} />
             ) : (
-              <Monitor size={28} color={palette.muted} strokeWidth={1.7} />
+              <Monitor size={28} color="#a1a1aa" strokeWidth={1.7} />
             )}
             <Text style={[styles.overlayTitle, { color: "#f5f5f7" }]}>{overlayTitle}</Text>
             <Text style={[styles.overlayDetail, { color: "#a1a1aa" }]}>{overlayDetail}</Text>
@@ -1042,7 +1044,7 @@ export function CloudDesktopView({
               </View>
 
               {/* Common desktop chords */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.keyRow}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.keyRow}>
                 {CHORD_KEYS.map((item) => (
                   <Pressable hitSlop={7}
                     key={item.key}
@@ -1058,7 +1060,7 @@ export function CloudDesktopView({
               </ScrollView>
 
               {/* Arrow & navigation keys + F1-F12 toggle */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.keyRow}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.keyRow}>
                 {NAV_KEYS.map((item) => (
                   <Pressable hitSlop={7}
                     key={item.key}
@@ -1091,6 +1093,7 @@ export function CloudDesktopView({
                   testID="cloud-desktop-fn-row"
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="always"
                   contentContainerStyle={styles.keyRow}
                 >
                   {FUNCTION_KEYS.map((item) => (
@@ -1111,7 +1114,7 @@ export function CloudDesktopView({
           ) : null}
 
           {/* Primary always-accessible 1-row quick hotkeys strip */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.quickRow}>
             <Pressable hitSlop={7}
               testID="cloud-desktop-drawer-toggle"
               accessibilityRole="button"
@@ -1306,24 +1309,27 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   zoomBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    minHeight: 34,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
     alignItems: "center",
     justifyContent: "center",
   },
   zoomValueBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 5,
-    minWidth: 38,
+    minHeight: 34,
+    paddingHorizontal: 7,
+    paddingVertical: 6,
+    minWidth: 40,
     alignItems: "center",
     justifyContent: "center",
   },
   controlPill: {
+    minHeight: 34,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -1446,16 +1452,16 @@ const styles = StyleSheet.create({
   },
   textInput: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 38,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 7,
     fontSize: 13,
   },
   sendBtn: {
-    width: 34,
-    height: 34,
+    width: 38,
+    height: 38,
     borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
@@ -1471,8 +1477,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   keyPill: {
-    minHeight: 30,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 11,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",

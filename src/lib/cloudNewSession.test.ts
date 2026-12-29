@@ -211,7 +211,7 @@ describe("new session in a cloud project", () => {
     await place([item("commands", { repositories: [api] })]);
     const prompt = "/review check the login redirect";
     await flow.startInWorkspace(flow.planCloudStart(project("github.com/acme/api")) as never, { ...request, prompt });
-    expect(runtimes.get("commands")!.created[0]).toMatchObject({ prompt, title: "check the login redirect" });
+    expect(runtimes.get("commands")!.created[0]).toMatchObject({ prompt, title: "Check the login redirect" });
   });
 
   it("sends the first prompt while preserving Issues when selection is disabled", async () => {

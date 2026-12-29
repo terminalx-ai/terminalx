@@ -315,7 +315,7 @@ describe("Open GitHub project", () => {
 describe("Create a project (Quick start)", () => {
   const nameField = () => screen.getByLabelText("Project name") as HTMLInputElement;
   const createButton = () => screen.getByRole("button", { name: /^Create/ }) as HTMLButtonElement;
-  const templateCard = (name: string) => screen.getByRole("radio", { name: new RegExp(`^${name.replace(/[+]/g, "\\+")}`) }) as HTMLButtonElement;
+  const templateCard = (name: string) => screen.getByRole("radio", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) }) as HTMLButtonElement;
   const sessionBox = () => screen.getByRole("checkbox", { name: "Open a new session in it when it's ready" }) as HTMLInputElement;
   const ready = async () => {
     await waitFor(() => expect(nameField().value).toBe("my-project"));

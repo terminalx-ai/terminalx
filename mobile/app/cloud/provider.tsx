@@ -367,7 +367,13 @@ export function DisconnectProviderSheet({
           : "Keep & disconnect";
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      statusBarTranslucent
+      onRequestClose={busy ? undefined : onClose}
+    >
       <View
         testID="disconnect-disposition-sheet"
         style={[

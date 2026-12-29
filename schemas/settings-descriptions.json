@@ -129,7 +129,7 @@
   "preferences.markdownStyle": "How a Markdown file reads in its preview. Chats keep their own style.",
   "preferences.mentionNotifications": "When a teammate @mentions you in a shared session.",
   "preferences.mode": "System follows macOS and switches with it.",
-  "preferences.nameBranchesFromFirstMessage": "A small model names the branch after what you asked for, before it is pushed. Uses a little of your quota.",
+  "preferences.nameBranchesFromFirstMessage": "After the first message, a branch with a made-up name is named after the session’s title, or by your own instructions for branch names. Never once it is pushed.",
   "preferences.onboardingStatus": "The guide from the first start: an agent, a project, what it may do, and a first task.",
   "preferences.openPrIn": "Where a pull request opens when you open it outside TerminalX.",
   "preferences.optionAsMeta": "For the shell’s Option-B and Option-F. Off, Option types your keyboard’s own characters, such as @, [ or |.",

@@ -331,7 +331,7 @@ function ConnectedMachineSettingsScreen() {
               >
                 <Text style={[styles.rowLabel, { color: palette.ink }]}>Default agent</Text>
                 <View style={styles.rowValueWrap}>
-                  <Text style={[styles.rowValue, { color: palette.muted }]}>
+                  <Text numberOfLines={1} style={[styles.rowValue, { color: palette.muted }]}>
                     {formatAgentLabel(admin.settings.defaultAgent)}
                   </Text>
                   {agentPickerOpen ? (
@@ -897,13 +897,13 @@ function ConnectedMachineSettingsScreen() {
                             style={[
                               styles.confirmBtn,
                               {
-                                backgroundColor: palette.danger,
-                                borderColor: palette.danger,
+                                backgroundColor: dangerColors.bg,
+                                borderColor: dangerColors.border,
                                 opacity: revoking ? 0.6 : 1,
                               },
                             ]}
                           >
-                            <Text style={[styles.confirmBtnText, { color: palette.page }]}>
+                            <Text style={[styles.confirmBtnText, { color: dangerColors.fg }]}>
                               {revoking ? "Revoking…" : "Revoke device"}
                             </Text>
                           </Pressable>
@@ -1122,8 +1122,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 8,
   },
-  pickerOptionText: { fontSize: 15, fontWeight: "500" },
+  pickerOptionText: { flex: 1, fontSize: 15, fontWeight: "500" },
   effortRow: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -1217,7 +1218,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  confirmBtnText: { fontSize: 13, fontWeight: "600" },
+  confirmBtnText: { fontSize: 13, fontWeight: "600", textAlign: "center" },
   updaterCard: { padding: 14, gap: 12 },
   updaterHeader: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   updaterActions: { flexDirection: "row", alignItems: "center", gap: 8 },

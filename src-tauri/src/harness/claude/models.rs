@@ -17,6 +17,8 @@
 //! not understand — keeps the last good answer if there is one and otherwise
 //! falls back to the built-in list (`models::claude_fallback`), which names no
 //! version for an alias; a failure is asked again after a minute, by anyone.
+//! Either answer is asked again at once when the CLI itself changed: installed,
+//! updated, or another one chosen in Settings.
 //!
 //! The child is run with `--safe-mode`. Without it, each read would start the
 //! reader's MCP servers and run their SessionStart hooks (checked on claude
@@ -26,8 +28,9 @@
 //! The list is this machine's. A cloud workspace's runtime asks its own CLI,
 //! which may be older or newer than the desktop's.
 
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -47,6 +50,8 @@ struct Reading {
     answered: Option<Instant>,
     /// The CLI that gave `models`, home shortened to `~`.
     program: Option<String>,
+    /// Which CLI was asked, answered or not.
+    asked: Install,
     /// False when the CLI could not be asked and `models` is a stand-in.
     ok: bool,
     /// Whether `models` is the CLI's own answer (possibly an older one).
@@ -57,6 +62,10 @@ struct Reading {
 type Probe = Box<dyn Fn() -> Result<Value> + Send + Sync>;
 /// The CLI a probe runs, as a sentence names it.
 type Locate = Box<dyn Fn() -> Option<String> + Send + Sync>;
+/// One installed CLI: the file itself behind any link, and when it was
+/// written. `None` when none is installed. An update changes one or both.
+type Install = Option<(PathBuf, Option<SystemTime>)>;
+type Identify = Box<dyn Fn() -> Install + Send + Sync>;
 
 /// The process-lifetime cache, with the question it asks injected so the
 /// caching can be tested without a CLI.
@@ -66,32 +75,35 @@ pub struct Cache {
     reading_now: Mutex<()>,
     probe: Probe,
     locate: Locate,
+    install: Identify,
     fresh_for: Duration,
     retry_after: Duration,
 }
 
 impl Cache {
     fn new(probe: Probe) -> Self {
-        Self { reading: Mutex::new(None), reading_now: Mutex::new(()), probe, locate: Box::new(|| None), fresh_for: FRESH_FOR, retry_after: RETRY_AFTER }
+        Self { reading: Mutex::new(None), reading_now: Mutex::new(()), probe, locate: Box::new(|| None), install: Box::new(|| None), fresh_for: FRESH_FOR, retry_after: RETRY_AFTER }
     }
 
     /// The cached models, unless it is time to ask again.
-    fn current(&self, refresh: bool) -> Option<Vec<Model>> {
+    fn current(&self, refresh: bool, install: &Install) -> Option<Vec<Model>> {
         let reading = self.reading.lock().unwrap();
         let r = reading.as_ref()?;
-        let due = if r.ok { refresh && r.at.elapsed() >= self.fresh_for } else { r.at.elapsed() >= self.retry_after };
+        let changed = r.asked != *install;
+        let due = if r.ok { refresh && (changed || r.at.elapsed() >= self.fresh_for) } else { changed || r.at.elapsed() >= self.retry_after };
         (!due).then(|| r.models.clone())
     }
 
     /// The account's models. Never empty: with no good answer yet, a failure
     /// yields the built-in list, with the reason logged.
     pub fn get(&self, refresh: bool) -> Vec<Model> {
-        if let Some(models) = self.current(refresh) {
+        let asked = (self.install)();
+        if let Some(models) = self.current(refresh, &asked) {
             return models;
         }
         let _one_at_a_time = self.reading_now.lock().unwrap();
         // Whoever held the gate has just answered the same question.
-        if let Some(models) = self.current(refresh) {
+        if let Some(models) = self.current(refresh, &asked) {
             return models;
         }
         // The cache lock is not held across the read: it spawns a child and waits.
@@ -99,7 +111,7 @@ impl Cache {
         let program = read.is_ok().then(|| (self.locate)()).flatten();
         let mut reading = self.reading.lock().unwrap();
         let next = match read {
-            Ok(models) if !models.is_empty() => Reading { at: Instant::now(), answered: Some(Instant::now()), program, ok: true, listed: true, models },
+            Ok(models) if !models.is_empty() => Reading { at: Instant::now(), answered: Some(Instant::now()), program, asked, ok: true, listed: true, models },
             failed => {
                 match &failed {
                     Err(e) => log::warn!("could not read the Claude model list ({e:#})"),
@@ -107,8 +119,8 @@ impl Cache {
                 }
                 // An older real answer beats the stand-in; either way, ask again soon.
                 match reading.take().filter(|r| r.listed) {
-                    Some(last) => Reading { at: Instant::now(), ok: false, ..last },
-                    None => Reading { at: Instant::now(), answered: None, program: None, ok: false, listed: false, models: claude_fallback() },
+                    Some(last) => Reading { at: Instant::now(), asked, ok: false, ..last },
+                    None => Reading { at: Instant::now(), answered: None, program: None, asked, ok: false, listed: false, models: claude_fallback() },
                 }
             }
         };
@@ -159,7 +171,7 @@ fn shared() -> &'static Cache {
     static C: OnceLock<Cache> = OnceLock::new();
     C.get_or_init(|| match cfg!(test) {
         true => Cache::new(Box::new(|| Err(anyhow::anyhow!("tests do not run the CLI")))),
-        false => Cache { locate: Box::new(program), ..Cache::new(Box::new(ask)) },
+        false => Cache { locate: Box::new(program), install: Box::new(install), ..Cache::new(Box::new(ask)) },
     })
 }
 
@@ -231,6 +243,13 @@ fn program() -> Option<String> {
         None => path.display().to_string(),
     };
     Some(shown)
+}
+
+/// The CLI [`ask`] would run now, to tell when it is no longer the one asked.
+fn install() -> Install {
+    let path = crate::binpath::resolve("claude")?;
+    let written = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+    Some((path.canonicalize().unwrap_or(path), written))
 }
 
 /// Asked from the home directory: the list depends on the account, not on a
@@ -504,6 +523,31 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 4);
     }
 
+    /// Someone sets the app up, sees the stand-in, and installs or updates
+    /// Claude Code: the next look shows what it can run, not the old list
+    /// until some timer runs out.
+    fn a_cli_installed_or_updated_since_is_asked_at_once() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let (mut cache, reads) = scripted(vec![Err("not installed"), Ok(reply("claude-opus-5-5")), Ok(reply("claude-opus-5-6"))]);
+        let build = std::sync::Arc::new(AtomicU64::new(0));
+        let now = build.clone();
+        cache.install = Box::new(move || match now.load(Ordering::SeqCst) {
+            0 => None,
+            n => Some((PathBuf::from("/bin/claude"), Some(SystemTime::UNIX_EPOCH + Duration::from_secs(n)))),
+        });
+        assert_eq!(opus_runs(&cache.get(true)), None);
+        // Installed: asked again though the failure is only a moment old.
+        build.store(1, Ordering::SeqCst);
+        assert_eq!(opus_runs(&cache.get(false)), Some("claude-opus-5-5"));
+        // Updated in place: the answer is fresh, but it is another CLI's.
+        build.store(2, Ordering::SeqCst);
+        assert_eq!(opus_runs(&cache.get(false)), Some("claude-opus-5-5"));
+        assert_eq!(opus_runs(&cache.get(true)), Some("claude-opus-5-6"));
+        // The same CLI is left alone.
+        cache.get(true);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+    }
+
     fn a_reading_says_which_list_it_is_and_how_old() {
         let (mut cache, _) = scripted(vec![Err("no claude on PATH"), Ok(reply("claude-opus-5-5")), Err("hung")]);
         cache.locate = Box::new(|| Some("~/.local/bin/claude".into()));
@@ -567,6 +611,7 @@ mod tests {
         a_good_answer_is_kept_until_it_ages_and_a_refresh_is_asked_for();
         a_failed_first_read_is_a_stand_in_that_is_soon_asked_again();
         a_failed_refresh_keeps_the_last_real_answer();
+        a_cli_installed_or_updated_since_is_asked_at_once();
         a_reading_says_which_list_it_is_and_how_old();
         askers_at_the_same_moment_share_one_read();
         the_shared_cache_runs_no_cli_under_test();

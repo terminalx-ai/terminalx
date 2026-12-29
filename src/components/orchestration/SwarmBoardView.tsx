@@ -6,6 +6,7 @@
  * each (Agents), and how they hang together (Map). The raw data behind it is in the header's menu.
  */
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -64,8 +65,6 @@ import {
   extractMentions,
   filterSwarmMessages,
   filterSwarmWorkers,
-  formatMachineTargetKindBadge,
-  formatMachineTargetLabel,
   formatMentionReplyPrefix,
   getMessageMentions,
   getSwarmStatusCounts,
@@ -85,6 +84,7 @@ import {
 } from "@/lib/swarmBoard";
 import type { SwarmPlanTask, SwarmWorkspaceMode } from "@/lib/swarmClient";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
+import { workerPlace } from "@/components/orchestration/workerPlace";
 import { buildSwarmTargetOptions, formatMachineTargetToken } from "@/lib/swarmConfig";
 import type { DagMachineTarget, DagNode, DagNodeStatus, TaskDag } from "@/lib/taskDag";
 
@@ -180,6 +180,8 @@ export interface SwarmBoardViewProps {
    * marked `needs_you` show as "Needs you"; otherwise they wait for the person's go, as queued work.
    */
   questionPending?: boolean;
+  /** The workers whose own chat waits for an answer or an approval now, by handle. */
+  waitingHandles?: ReadonlySet<string>;
   /** Default worker workspace mode inherited from session / project / global config (defaults to "inherit"). */
   defaultWorkspaceMode?: SwarmWorkspaceMode;
   /** Default worker agent inherited from session / project / global config. */
@@ -654,6 +656,7 @@ export function SwarmBoardView({
   onStartNode,
   onExportGraphSvg,
   questionPending = false,
+  waitingHandles,
   defaultWorkspaceMode = "inherit",
   defaultWorkerAgent = null,
   defaultWorkerModel = null,
@@ -705,6 +708,7 @@ export function SwarmBoardView({
   const modelCatalog = useModels();
   const machineConnections = useMachineConnections();
   const cloudCatalog = useCloudCatalog();
+  const placeOf = useCallback((worker: SwarmWorker) => workerPlace(worker, machineConnections), [machineConnections]);
   const defaultTargetToken = formatMachineTargetToken(defaultMachineTarget) || "local";
   const [memberQuery, setMemberQuery] = useState("");
   const [expandedMemberHandle, setExpandedMemberHandle] = useState<string | null>(null);
@@ -1454,16 +1458,7 @@ export function SwarmBoardView({
       providerLabel && modelLabelText
         ? `${providerLabel} · ${modelLabelText}`
         : modelLabelText || providerLabel || "";
-    const targetKindBadge = formatMachineTargetKindBadge(worker.machineTarget.kind);
-    const targetHostLabel = formatMachineTargetLabel(worker.machineTarget);
-    const targetBadgeText =
-      worker.machineTarget.kind === "auto"
-        ? "Auto"
-        : worker.machineTarget.kind === "local" &&
-            (!worker.machineTarget.label || worker.machineTarget.label.toLowerCase() === "local") &&
-            (!worker.machineTarget.hostId || worker.machineTarget.hostId.toLowerCase() === "local")
-          ? "Local"
-          : `${targetKindBadge} · ${targetHostLabel}`;
+    const place = workerPlace(worker, machineConnections);
     const telemetry = getWorkerTelemetry(worker);
     const wsMode = getWorkerWorkspaceMode(worker);
     const latestMsg = latestMessageByWorker.get(handle);
@@ -1573,7 +1568,8 @@ export function SwarmBoardView({
                 </span>
               )}
               {/* This computer is where agents run unless said: only another place is named here. */}
-              {targetBadgeText !== "Local" && <span data-testid={`swarm-worker-target-${handle}`}>{targetBadgeText}</span>}
+              {place && <span data-testid={`swarm-worker-target-${handle}`}>{place}</span>}
+              {waitingHandles?.has(handle) && <StateWord tone="attention">Needs you</StateWord>}
               {metaParts.length > 0 && (
                 <span className="tabular-nums">
                   {metaParts.join(", ")}
@@ -1611,7 +1607,7 @@ export function SwarmBoardView({
               </span>
             )}
             <span className="text-xs text-muted-foreground">
-              {targetBadgeText === "Local" ? "On this computer" : targetBadgeText}
+              {place ?? "On this computer"}
             </span>
 
             <span className="flex-1" />
@@ -3464,11 +3460,13 @@ export function SwarmBoardView({
                   selectedWorker={inspectedWorkerName}
                   onSelectWorker={handleSelectWorkerAction}
                   questionPending={questionPending}
+                  placeOf={placeOf}
                 />
               )}
 
               {graphMode === "mentions" && (
                 <SwarmHiveGraph
+                  placeOf={placeOf}
                   workers={state.workers}
                   messages={replayMessages}
                   hideInactive={hideInactive}

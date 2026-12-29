@@ -257,7 +257,7 @@ function AgentsListBody({
 
 const styles = StyleSheet.create({
   orgRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  orgChip: { minHeight: 36, justifyContent: "center", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "100%" },
+  orgChip: { minHeight: 38, justifyContent: "center", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "100%" },
   orgText: { fontSize: 15, fontWeight: "500" },
   actions: { gap: 8 },
   agentRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, gap: 3 },

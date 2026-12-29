@@ -186,6 +186,23 @@ it("says once why the agents did not get the plugins, until it works", async () 
   act(() => { removeMarketplacePlugin("gemini-api"); removeMarketplacePlugin("figma"); });
 });
 
+it("says once that a server of the person's own was kept", async () => {
+  const note = "~/.claude.json already has a server named “figma” that this plugin did not add, so yours was kept. Claude Code uses yours, not the plugin’s.";
+  designCreativeMediaSyncRuntime.mockResolvedValue([note] as never);
+  addMarketplacePlugin("figma");
+  const show = () => render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  show();
+  await waitFor(() => expect(getErrorToasts()).toMatchObject([{ title: "Your own server was kept", action: note.slice(0, -1), tone: "warning", count: 1 }]));
+  act(() => dismissError(getErrorToasts()[0].id));
+  cleanup();
+  show();
+  await waitFor(() => expect(designCreativeMediaSyncRuntime).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(getErrorToasts()).toEqual([]);
+  designCreativeMediaSyncRuntime.mockResolvedValue([] as never);
+  act(() => removeMarketplacePlugin("figma"));
+});
+
 it("takes a plugin's files away on the next visit when that failed before", async () => {
   addMarketplacePlugin("gemini-api");
   const show = () => render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);

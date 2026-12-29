@@ -10,12 +10,11 @@ import { Blank, Notice, Page, PageHeader, Row, Rows, Section, StateWord, Toolbar
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { useAccount } from "@/lib/account";
 import { errorMessage, skills } from "@/lib/api";
-import { dismissErrorKey, showError } from "@/lib/errorToasts";
 import { googlePluginAuth, pluginApiKeys, type GooglePluginAccount, type PluginApiKeyAccount } from "@/lib/googlePluginAuth";
-import { invalidateLocalCommands } from "@/lib/localCommands";
 import { addMarketplacePlugin, removeMarketplacePlugin, setMarketplacePluginDisabled, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { checkedOnOpen, mcp, onMcpListing, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import { organizationName } from "@/lib/organizationName";
+import { pluginFilesFailed, writePluginFiles } from "@/lib/pluginFiles";
 import { thisComputer } from "@/lib/platform";
 import {
   ALL_CATALOG_ITEMS,
@@ -49,9 +48,6 @@ function reaches(skill: DiscoveredSkill, agent: Exclude<AgentFilter, null>) {
   return agent === "both" ? skill.agents.includes("claude") && skill.agents.includes("codex") : skill.agents.includes(agent);
 }
 
-/** Which shelf's files could not be written, and why. Kept between visits, so the same reason is said once and not on each. */
-const unwritten = new Map<string, string>();
-
 /**
  * Writes the files of the plugins that are on for the agents on this computer, whenever that set changes. Nothing is
  * written on opening the page while there is nothing to write, or to take away again after a failure.
@@ -64,16 +60,8 @@ function useRuntimeSync(shelf: string, names: string[], sync: ((names: string[])
     const first = synced.current === null;
     if (synced.current === key) return;
     synced.current = key;
-    if (first && !key && !unwritten.has(shelf)) return;
-    void Promise.resolve(sync(key ? key.split(",") : [])).then(() => {
-      if (unwritten.delete(shelf) && !unwritten.size) dismissErrorKey("plugin-files");
-      invalidateLocalCommands();
-    }, (cause) => {
-      const reason = errorMessage(cause);
-      const said = [...unwritten.values()].includes(reason);
-      unwritten.set(shelf, reason);
-      if (!said) showError("The agents on this computer don’t have your latest plugin changes", cause, { title: "Couldn’t update the plugins", key: "plugin-files" });
-    });
+    if (first && !key && !pluginFilesFailed(shelf)) return;
+    void writePluginFiles(shelf, () => sync(key ? key.split(",") : []));
   }, [key]);
 }
 

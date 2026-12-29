@@ -38,6 +38,8 @@ export interface SwarmMentionEdge {
 }
 
 export interface SwarmHiveGraphProps {
+  /** Where a worker runs, when that is not this computer: "Machine · Build box". */
+  placeOf?: (worker: SwarmWorker) => string | null;
   workers: readonly SwarmWorker[];
   messages: readonly SwarmMessage[];
   selectedWorker?: string | null;
@@ -48,6 +50,8 @@ export interface SwarmHiveGraphProps {
 }
 
 export interface SwarmHoneycombGraphProps {
+  /** Where a worker runs, when that is not this computer: "Machine · Build box". */
+  placeOf?: (worker: SwarmWorker) => string | null;
   workers: readonly SwarmWorker[];
   messages?: readonly SwarmMessage[];
   threads?: readonly SwarmGoalThread[];
@@ -348,6 +352,9 @@ export function buildMentionGraphEdges(
 function shortHandle(handle: string, maxLen = 14): string {
   return handle.length > maxLen ? `${handle.slice(0, maxLen - 1)}…` : handle;
 }
+
+/** A place's name alone, cut to stand under a worker in a drawing; the whole of it is in the title. */
+const shortPlace = (place: string) => shortHandle(place.split(" · ")[1] ?? place, 16);
 
 /** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`,
  * starting at the top-left vertex (-120°) so perimeter progress sweeps clockwise across the top edge first. */
@@ -726,6 +733,7 @@ function buildHiveClusterCells(
  * strokes and live pixel-bee worker icons inside each cell.
  */
 export function SwarmHoneycombGraph({
+  placeOf,
   workers,
   messages = [],
   threads,
@@ -1119,7 +1127,7 @@ export function SwarmHoneycombGraph({
                           >
                             <title>
                               @{w.name} ({renderState}
-                              {model ? ` · ${model}` : ""})
+                              {model ? ` · ${model}` : ""}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""})
                             </title>
                             {(isSelected || isBeamSource) && (
                               <circle
@@ -1166,6 +1174,12 @@ export function SwarmHoneycombGraph({
                                 className={isSelected ? "fill-foreground" : "fill-muted-foreground"}
                               >
                                 {shortHandle(w.name, slotInfo.visible.length === 2 ? 9 : 14)}
+                              </text>
+                            )}
+                            {/* Only where a worker stands alone is there room for a second line. */}
+                            {!cell.isHub && slotInfo.visible.length === 1 && placeOf?.(w) && (
+                              <text x={bx + beeSize / 2} y={by + beeSize + unit * 2.1} textAnchor="middle" fontSize={unit} className="fill-muted-foreground">
+                                {shortPlace(placeOf(w)!)}
                               </text>
                             )}
                           </g>
@@ -1314,7 +1328,7 @@ export function SwarmHoneycombGraph({
                     className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
                   >
                     <span className="font-mono">@{w.name}</span>
-                    <span className="text-muted-foreground">· {w.state}</span>
+                    <span className="text-muted-foreground">· {w.state}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
                   </button>
                 ))}
               </div>
@@ -1442,6 +1456,7 @@ function layoutMentionPillNodes(
  * edges, `@all` broadcast expansion, and quiet bottom legend.
  */
 export function SwarmHiveGraph({
+  placeOf,
   workers,
   messages,
   selectedWorker = null,
@@ -1642,7 +1657,7 @@ export function SwarmHiveGraph({
                 >
                   <title>
                     @{node.worker.name} ({node.worker.state}
-                    {effectiveModel ? ` · ${effectiveModel}` : ""})
+                    {effectiveModel ? ` · ${effectiveModel}` : ""}{placeOf?.(node.worker) ? ` · ${placeOf(node.worker)}` : ""})
                   </title>
 
                   {/* Outer dashed ring if member posted without mentioning anyone */}
@@ -1698,6 +1713,11 @@ export function SwarmHiveGraph({
                   >
                     {shortHandle(node.handle, 12)}
                   </text>
+                  {placeOf?.(node.worker) && (
+                    <text data-testid={`swarm-hive-place-${node.handle}`} y={node.height / 2 + unit + 3} textAnchor="middle" fontSize={unit} className="fill-muted-foreground">
+                      {shortPlace(placeOf(node.worker)!)}
+                    </text>
+                  )}
                 </g>
               );
             })}

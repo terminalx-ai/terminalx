@@ -1193,7 +1193,7 @@ impl Default for ClaudePrewarmPool<ClaudeStandbyProcess> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredProvider};
+    use crate::structured_chat::provider::ProviderKind;
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicUsize;
 
@@ -1384,6 +1384,7 @@ mod tests {
     #[test]
     fn real_standby_claude_process_completes_initialize_handshake_and_claims_into_driver() {
         use crate::structured_chat::claude_stdio::ClaudeStdioDriver;
+        use crate::structured_chat::provider::{StructuredEvent, StructuredProvider};
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();

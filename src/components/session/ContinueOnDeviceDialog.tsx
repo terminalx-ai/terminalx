@@ -28,6 +28,8 @@ import { cn } from "@/lib/cn";
 import {
   cancelCrossDeviceHandoffConflict,
   continueSessionOnDevice,
+  settledSourceLock,
+  unlockSourceChat,
   sourceOriginLabel,
   sourceTargetToken,
   type CrossDeviceHandoffResult,
@@ -85,7 +87,12 @@ type DialogPhaseState =
       targetLabel: string;
       conflict: AntiClobberConflict;
     }
-  | { kind: "error"; message: string }
+  | {
+      kind: "error";
+      message: string;
+      /** The lock that stays on this chat, when the failure left one. */
+      lockedBy?: string;
+    }
   | {
       kind: "done";
       result: Extract<CrossDeviceHandoffResult, { status: "completed" }>;
@@ -339,6 +346,7 @@ export function ContinueOnDeviceDialog({
   const [preview, setPreview] = useState<FleetPlacementPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [phaseState, setPhaseState] = useState<DialogPhaseState>({ kind: "idle" });
+  const [unlocking, setUnlocking] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const previewGenRef = useRef(0);
@@ -385,7 +393,9 @@ export function ContinueOnDeviceDialog({
     setSelectedTarget("auto");
     setModelSelection(KEEP_CURRENT_SELECTION);
     setContextMode("focused");
-    setPhaseState({ kind: "idle" });
+    // A chat that was moved is opened to be unlocked: say so before a device is chosen for nothing.
+    const locked = settledSourceLock(source.tabId);
+    setPhaseState(locked ? { kind: "error", ...locked } : { kind: "idle" });
   }, [open, source.sessionId, source.tabId]);
 
   useEffect(() => {
@@ -531,7 +541,20 @@ export function ContinueOnDeviceDialog({
         setPhaseState({ kind: "idle" });
         return;
       }
-      setPhaseState({ kind: "error", message: errorMessage(error) });
+      const lockedBy = (error as { lockedBy?: unknown } | null)?.lockedBy;
+      setPhaseState({ kind: "error", message: errorMessage(error), ...(typeof lockedBy === "string" ? { lockedBy } : {}) });
+    }
+  };
+
+  const unlock = async (lockedBy: string) => {
+    setUnlocking(true);
+    try {
+      await unlockSourceChat(source, lockedBy);
+      onClose();
+    } catch (error) {
+      setPhaseState({ kind: "error", message: errorMessage(error), lockedBy });
+    } finally {
+      setUnlocking(false);
     }
   };
 
@@ -927,7 +950,12 @@ export function ContinueOnDeviceDialog({
                 data-testid="handoff-error"
                 className="rounded-xl border border-pill-error-border px-3 py-2 text-xs text-pill-error-fg"
               >
-                {phaseState.message}
+                <p>{phaseState.message}</p>
+                {phaseState.lockedBy && (
+                  <Button type="button" size="xs" variant="outline" className="mt-2" disabled={unlocking} onClick={() => void unlock(phaseState.lockedBy!)}>
+                    Unlock this chat
+                  </Button>
+                )}
               </div>
             )}
 

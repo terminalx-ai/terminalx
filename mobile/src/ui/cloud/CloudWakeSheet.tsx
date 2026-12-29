@@ -106,28 +106,29 @@ export function CloudWakeSheet({
   const dismiss = waking ? undefined : onClose;
 
   return (
-    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
-      <Pressable
-        testID="cloud-wake-backdrop"
-        accessibilityRole="button"
-        accessibilityLabel="Stay offline"
-        disabled={waking}
-        onPress={dismiss}
-        style={styles.backdrop}
-      />
-      <View
-        testID="cloud-wake-sheet"
-        accessibilityViewIsModal
-        onAccessibilityEscape={dismiss}
-        style={[
-          styles.sheet,
-          {
-            backgroundColor: palette.card,
-            borderColor: palette.border,
-            paddingBottom: insets.bottom + 18,
-          },
-        ]}
-      >
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={dismiss}>
+      <View style={styles.backdrop}>
+        <Pressable
+          testID="cloud-wake-backdrop"
+          accessibilityRole="button"
+          accessibilityLabel="Stay offline"
+          disabled={waking}
+          onPress={dismiss}
+          style={styles.scrim}
+        />
+        <View
+          testID="cloud-wake-sheet"
+          accessibilityViewIsModal
+          onAccessibilityEscape={dismiss}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+              paddingBottom: insets.bottom + 18,
+            },
+          ]}
+        >
         <View style={styles.handleRow}>
           <View style={[styles.handle, { backgroundColor: palette.faint }]} />
         </View>
@@ -239,13 +240,15 @@ export function CloudWakeSheet({
             </Pressable>
           </View>
         </ScrollView>
+        </View>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.56)" },
+  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.56)" },
+  scrim: { flex: 1 },
   sheet: {
     maxHeight: "88%",
     borderTopLeftRadius: 18,
@@ -287,10 +290,11 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   factLabel: { fontSize: 13, lineHeight: 18 },
-  factValueRow: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
+  factValueRow: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 },
   factValueStrong: { fontSize: 13, fontWeight: "600", lineHeight: 18, textAlign: "right", flexShrink: 1 },
   factValue: { fontSize: 13, fontWeight: "500", lineHeight: 18, textAlign: "right", flexShrink: 1, fontVariant: ["tabular-nums"] },
   rateValue: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: "600",
     lineHeight: 18,

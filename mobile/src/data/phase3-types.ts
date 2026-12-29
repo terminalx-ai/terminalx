@@ -802,7 +802,7 @@ export interface BotsSetQuietHoursParams {
 export type SwarmMemberState = "working" | "waiting" | "blocked" | "stopped" | "done" | "killed";
 export type SwarmWakeMode = "working" | "mentions" | "anything";
 export type SwarmWorkspaceMode = "inherit" | "share" | "branch";
-export type SwarmMachineKind = "local" | "ssh" | "cloud-vm";
+export type SwarmMachineKind = "local" | "auto" | "machine" | "ssh" | "cloud-vm";
 
 export interface SwarmMachineTarget {
   kind: SwarmMachineKind;

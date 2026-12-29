@@ -22,8 +22,18 @@ struct CodexPrice {
 }
 
 // Claude rows follow https://platform.claude.com/docs/en/about-claude/pricing
-// (reviewed 2026-10-23). `cache_write` is the 5-minute rate.
+// (reviewed 2026-12-29). `cache_write` is the 5-minute rate.
 const CLAUDE_PRICES: &[(&str, ClaudePrice)] = &[
+    (
+        "claude-fable-5-2",
+        ClaudePrice {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.2,
+            cache_write: 10.0,
+            long_context: None,
+        },
+    ),
     (
         "claude-fable-5-1",
         ClaudePrice {
@@ -45,6 +55,16 @@ const CLAUDE_PRICES: &[(&str, ClaudePrice)] = &[
         },
     ),
     (
+        "claude-opus-5-6",
+        ClaudePrice {
+            input: 4.0,
+            output: 20.0,
+            cache_read: 0.2,
+            cache_write: 5.0,
+            long_context: None,
+        },
+    ),
+    (
         "claude-opus-5-5",
         ClaudePrice {
             input: 4.0,
@@ -61,6 +81,16 @@ const CLAUDE_PRICES: &[(&str, ClaudePrice)] = &[
             output: 25.0,
             cache_read: 0.5,
             cache_write: 6.25,
+            long_context: None,
+        },
+    ),
+    (
+        "claude-sonnet-5-6",
+        ClaudePrice {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.1,
+            cache_write: 2.5,
             long_context: None,
         },
     ),
@@ -192,6 +222,16 @@ const CLAUDE_PRICES: &[(&str, ClaudePrice)] = &[
             cache_read: 0.3,
             cache_write: 3.75,
             long_context: None,
+        },
+    ),
+    (
+        "claude-haiku-5-5",
+        ClaudePrice {
+            input: 0.1,
+            output: 0.5,
+            cache_read: 0.01,
+            cache_write: 0.125,
+            long_context: Some((100_000, 0.5, 2.5, 0.05, 0.625)),
         },
     ),
     (
@@ -622,6 +662,12 @@ mod tests {
         // One million of each kind of token, at the published rates.
         let cost =
             |model| claude_cost(Some(model), 1_000_000, 1_000_000, 1_000_000, 1_000_000).unwrap();
+        assert!((cost("claude-opus-5-6") - 29.2).abs() < 1e-9);
+        assert!((cost("claude-sonnet-5-6") - 14.6).abs() < 1e-9);
+        assert!((cost("claude-fable-5-2") - 58.2).abs() < 1e-9);
+        // Haiku 5.5 is priced by prompt length: over 100,000 tokens the whole request costs more.
+        assert!((claude_cost(Some("claude-haiku-5-5"), 100_000, 1_000_000, 0, 0).unwrap() - 0.51).abs() < 1e-9);
+        assert!((claude_cost(Some("claude-haiku-5-5"), 100_001, 1_000_000, 0, 0).unwrap() - 2.5500005).abs() < 1e-9);
         assert!((cost("claude-opus-5-5") - 29.2).abs() < 1e-9);
         assert!((cost("claude-sonnet-5-5") - 14.6).abs() < 1e-9);
         assert!((cost("claude-fable-5-1") - 72.75).abs() < 1e-9);

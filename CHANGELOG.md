@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.87
+
+- Grok Build Cloud Agents: added Grok Build Cloud Agents provider connection, model listing, launch, and detail views across desktop and mobile, hardened URL validation, auth fences, SSE timeout/504 retry handling, error cleanup, and mobile organization switching (#2192), and gated `ProviderPromptError` arms in `grok_build_connect` so Linux builds compile cleanly (#2197).
+- Mobile artifacts & resumable uploads: fixed mobile artifact disconnects and video thumbnails, added resumable uploads, and addressed offset recovery, security, and mobile lifecycle findings (#2193).
+- PR creation & agent recovery: handled split `pushurl` pull request creation, offered agent recovery on PR failures, and hardened prompt fencing and notifications (#2191).
+- Mobile release: bumped mobile to `0.1.21` (build `25`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.86
 
 - Session header layout & toggle bar: aligned session header chips (pipeline, issue, automation, cloud location, quick-chat place, issue work, cloud chat switcher, and worktree base warning) on a single 24px baseline, fixed pipeline pinwheel vertical misalignment and clipping, and kept the CloudLocation hover highlight scoped to the interactive trigger button (#2189).

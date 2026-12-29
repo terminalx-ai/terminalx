@@ -172,9 +172,9 @@ it("keeps the normal prompt border while dictating a new session", () => {
 });
 
 it.each([
-  ["/review check the login redirect", "check the login redirect"],
+  ["/review check the login redirect", "Check the login redirect"],
   ["/plugin:review-pr\nAudit the release build\nInclude docs", "Audit the release build"],
-  ["/compact", "compact"],
+  ["/compact", "Compact"],
   ["/tmp/file.rs needs changes", "/tmp/file.rs needs changes"],
   ["Discuss /review here", "Discuss /review here"],
 ])("names the session from the task and sends %s unchanged", async (prompt, title) => {

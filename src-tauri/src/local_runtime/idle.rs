@@ -133,6 +133,7 @@ impl IdleRestTracker {
         self.idle_since = Some(at);
     }
 
+    #[cfg(unix)]
     pub fn arm_if_unset(&mut self, at: Instant) {
         self.idle_since.get_or_insert(at);
     }

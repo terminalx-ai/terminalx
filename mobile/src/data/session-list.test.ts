@@ -146,6 +146,26 @@ describe("the session list", () => {
     expect(one(session("q", { kind: "quick", project: QUICK_CHATS, branch: "main" })).branch).toBeNull();
   });
 
+  it("matches desktop conversationTitle: prefers the single tab title over a stale session title and never substitutes branch", () => {
+    const singleTabRenamed = one(session("s1", {
+      title: "New session",
+      branch: "raccoon/fix-bot-permissions",
+      tabs: [{ id: "t1", harness: "claude", status: "idle", title: "Fix bot permissions" }],
+    }));
+    expect(singleTabRenamed.title).toBe("Fix bot permissions");
+    expect(singleTabRenamed.branch).toBe("raccoon/fix-bot-permissions");
+
+    const multiTab = one(session("s2", {
+      title: "Design review",
+      branch: "raccoon/design-review",
+      tabs: [
+        { id: "t1", harness: "claude", status: "idle", title: "Child tab A" },
+        { id: "t2", harness: "codex", status: "idle", title: "Child tab B" },
+      ],
+    }));
+    expect(multiTab.title).toBe("Design review");
+  });
+
   it("names a row as the computer's project list does: by branch, else by title", () => {
     const named = (fields: Partial<SessionSummary>) => { const row = one(session("s", { title: "Fix the login", ...fields })); return [row.name, row.branched]; };
     expect(named({ branch: "dc/design-tweaks" })).toEqual(["dc/design-tweaks", true]);

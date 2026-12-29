@@ -330,6 +330,8 @@ export interface SessionBackend {
    * is typed and sends nothing until it is null. Absent where sends never wait.
    */
   sendHeldReason?: string | null;
+  /** The project's name where `projectPath` is a key and not a folder (a session on a paired machine). */
+  projectName?: string;
   /** The session id the agent event logs are keyed by (the runtime's own id for a cloud session). */
   logSessionId: string;
   /** Cloud only: the remote workspace checkout path for relative paths and file links. */

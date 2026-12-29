@@ -22,6 +22,7 @@ use std::os::fd::{OwnedFd, RawFd};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use serde_json::Value;
 
 #[cfg(unix)]

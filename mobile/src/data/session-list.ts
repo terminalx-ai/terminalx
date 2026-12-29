@@ -192,6 +192,24 @@ export function rowName(session: SessionSummary, title: string): { name: string;
 }
 
 /**
+ * The session's display title, matching desktop `conversationTitle`
+ * (`src/lib/sessions.ts`): multi-tab sessions use `session.title`, while
+ * single-tab sessions prefer the tab's title over a stale/placeholder session
+ * title so desktop and mobile show the same title and never substitute the branch.
+ */
+export function sessionDisplayTitle(session: SessionSummary, fallback = "Untitled chat"): string {
+  const own = session.title?.trim() ?? "";
+  const visibleTabs = visibleSessionTabs(session);
+  if (visibleTabs.length > 1 && own) return own;
+  const singleTab = visibleTabs[0] ?? session.tabs[0];
+  const singleTitle = singleTab?.title?.trim() ?? "";
+  if (singleTitle) return singleTitle;
+  if (own) return own;
+  if (singleTab) return conversationLabel(singleTab, visibleTabs.length ? visibleTabs : session.tabs);
+  return fallback;
+}
+
+/**
  * The facts the shared rules read for the session, as the Mac decided them.
  * An older Mac sends none: the tabs' own lifecycle stands in, which the rules
  * read the same way (a waiting tab with no activity needs the person).
@@ -265,7 +283,7 @@ function chatRow(session: SessionSummary): ChatRow {
   const urgent = visibleFacts.map((fact) => sessionStatus({ tabs: [fact] }).id);
   const order = SESSION_STATUSES.map((rule) => rule.id);
   const first = urgent.reduce((best, id, index) => order.indexOf(id) < order.indexOf(urgent[best]) ? index : best, 0);
-  const title = session.title?.trim() || (visibleTabs[first] ? conversationLabel(visibleTabs[first], visibleTabs) : "Untitled chat");
+  const title = sessionDisplayTitle(session);
   const named = rowName(session, title);
   const liveStatus = liveStatusOf(session);
   const unread = visibleTabs.some(tabUnread);

@@ -63,10 +63,10 @@ pub fn known_dirs() -> Vec<PathBuf> {
         // nvm keeps one bin dir per node version; take them all, newest first.
         let nvm = h.join(".nvm/versions/node");
         if let Ok(rd) = std::fs::read_dir(&nvm) {
-            let mut vers: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("bin")).collect();
-            vers.sort();
-            vers.reverse();
-            v.extend(vers);
+            let mut vers: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            // By number: as text, v9 would come before v24 and v18.8 before v18.20.
+            vers.sort_by_key(|dir| std::cmp::Reverse(dir.file_name().and_then(|name| release_numbers(name.to_string_lossy().trim_start_matches('v')))));
+            v.extend(vers.into_iter().map(|dir| dir.join("bin")));
         }
     }
     #[cfg(unix)]
@@ -79,6 +79,60 @@ pub fn known_dirs() -> Vec<PathBuf> {
         v.push(PathBuf::from(extra));
     }
     v
+}
+
+/// `2.1.358` → `[2, 1, 358]`. `None` for anything that is not a plain release:
+/// a pre-release is never preferred over what the person's PATH has.
+fn release_numbers(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// The agents people commonly have installed more than once: an npm copy left
+/// under an old Node beside the vendor's own installer, say.
+#[cfg(unix)]
+const OFTEN_INSTALLED_TWICE: &[&str] = &["claude", "codex", "agy"];
+
+/// How long each install may take to say its version.
+#[cfg(unix)]
+const INSTALL_VERSION_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// The install of an agent to run, when there are several. The directories
+/// are searched in our order, not in the order of the person's interactive
+/// shell, so the first hit can be a copy they stopped using long ago: their
+/// terminal runs the current one while the app lists last season's models.
+/// The newest release wins. The first hit stays when it does not say a plain
+/// version (a wrapper or a development build), and on a tie.
+#[cfg(unix)]
+fn newest_install(installs: Vec<PathBuf>, version_of: impl Fn(&Path) -> Option<String> + Sync) -> Option<PathBuf> {
+    if installs.len() < 2 {
+        return installs.into_iter().next();
+    }
+    let versions: Vec<Option<Vec<u64>>> = std::thread::scope(|scope| {
+        let version_of = &version_of;
+        let asked: Vec<_> = installs.iter().map(|path| scope.spawn(move || version_of(path).as_deref().and_then(release_numbers))).collect();
+        asked.into_iter().map(|answer| answer.join().ok().flatten()).collect()
+    });
+    let mut best = 0;
+    if versions[0].is_some() {
+        for (at, version) in versions.iter().enumerate() {
+            if *version > versions[best] {
+                best = at;
+            }
+        }
+    }
+    installs.into_iter().nth(best)
+}
+
+/// Every install of `name` in `dirs`, in their order. Two names for one file
+/// count once. A relative directory is passed over: it is read against the
+/// current folder, where a project could put a program that says it is newer.
+#[cfg(unix)]
+fn installs_in(name: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .filter(|path| path.is_absolute() && is_executable(path) && seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
+        .collect()
 }
 
 #[cfg(unix)]
@@ -380,7 +434,7 @@ fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
     let found = match cached {
         Some(Lookup::Found(path)) => return Some(path),
         Some(Lookup::Missing(at)) if now.saturating_duration_since(at) < MISS_RECHECK => return None,
-        Some(Lookup::Missing(_)) => scan(name),
+        Some(Lookup::Missing(_)) => resolve_uncached(name),
         None => resolve_uncached(name),
     };
     let entry = found.clone().map_or(Lookup::Missing(now), Lookup::Found);
@@ -409,7 +463,10 @@ pub fn invalidate_binary(name: &str) {
 pub fn recheck_missing() {
     refresh_login_path();
     let mut guard = cache().lock().unwrap();
-    guard.retain(|_, lookup| match lookup {
+    guard.retain(|_name, lookup| match lookup {
+        // Another install may be the newest by now.
+        #[cfg(unix)]
+        Lookup::Found(_) if OFTEN_INSTALLED_TWICE.contains(&_name.as_str()) => false,
         Lookup::Found(path) => {
             #[cfg(unix)]
             {
@@ -439,7 +496,7 @@ fn scan(name: &str) -> Option<PathBuf> {
         .dirs
         .iter()
         .map(|dir| dir.join(name))
-        .find(|p| is_executable(p))
+        .find(|p| p.is_absolute() && is_executable(p))
     {
         return Some(found);
     }
@@ -450,7 +507,7 @@ fn scan(name: &str) -> Option<PathBuf> {
             .iter()
             .filter(|dir| !dir.is_empty())
             .map(|dir| PathBuf::from(dir).join(name))
-            .find(|p| is_executable(p));
+            .find(|p| p.is_absolute() && is_executable(p));
     }
     None
 }
@@ -467,9 +524,18 @@ fn is_safe_command_name(name: &str) -> bool {
 /// directories. Since [`login_path`] already queried `$SHELL -lc` and kept
 /// every directory on the user's login `PATH`, a miss never spawns an
 /// additional login shell per absent CLI ([`recheck_missing`] reads it again).
+///
+/// An agent found more than once is asked for its version, see [`newest_install`].
 #[cfg(unix)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
-    scan(name)
+    let first = scan(name)?;
+    if !OFTEN_INSTALLED_TWICE.contains(&name) || priority_dir().is_some_and(|dir| first.starts_with(dir)) {
+        return Some(first);
+    }
+    newest_install(installs_in(name, &current_login_path().dirs), |path| {
+        crate::harness::executables::version_within(path, INSTALL_VERSION_TIMEOUT)
+    })
+    .or(Some(first))
 }
 
 #[cfg(windows)]
@@ -511,11 +577,6 @@ fn resolve_in(name: &str, search: &std::ffi::OsStr) -> Option<PathBuf> {
 #[cfg(windows)]
 fn windows_can_start(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|ext| ["exe", "com", "cmd", "bat"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
-}
-
-#[cfg(windows)]
-fn scan(name: &str) -> Option<PathBuf> {
-    resolve_uncached(name)
 }
 
 /// The POSIX shell a setup, archive or action script runs in on Windows:
@@ -957,5 +1018,68 @@ mod tests {
         recheck_missing();
         assert!(login_path().split(':').any(|d| Path::new(d) == new_dir));
         assert_eq!(resolve_system(cli_name), Some(cli));
+    }
+
+    /// A copy of Claude Code left under an old Node was found before the one
+    /// the person's terminal runs: its list ended a release early.
+    #[cfg(unix)]
+    #[test]
+    fn the_newest_of_several_installs_is_run() {
+        let newest = |installs: &[(&str, Option<&str>)]| {
+            let versions: HashMap<PathBuf, Option<String>> = installs.iter().map(|(path, version)| (PathBuf::from(path), version.map(String::from))).collect();
+            newest_install(installs.iter().map(|(path, _)| PathBuf::from(path)).collect(), |path| versions[path].clone())
+                .map(|path| path.display().to_string())
+        };
+        assert_eq!(newest(&[("/old/claude", Some("1.0.89")), ("/new/claude", Some("2.1.358"))]).as_deref(), Some("/new/claude"));
+        // By number, not as text.
+        assert_eq!(newest(&[("/a/claude", Some("2.1.99")), ("/b/claude", Some("2.1.358"))]).as_deref(), Some("/b/claude"));
+        // A tie, a pre-release and an install that does not answer all leave the first one.
+        assert_eq!(newest(&[("/a/codex", Some("0.180.0")), ("/b/codex", Some("0.180.0"))]).as_deref(), Some("/a/codex"));
+        assert_eq!(newest(&[("/a/codex", Some("0.180.0")), ("/b/codex", Some("0.181.0-alpha.3"))]).as_deref(), Some("/a/codex"));
+        assert_eq!(newest(&[("/a/claude", Some("2.1.0")), ("/b/claude", None)]).as_deref(), Some("/a/claude"));
+        // A first hit without a plain version may be a wrapper the person made: it is kept.
+        assert_eq!(newest(&[("/wrapper/claude", None), ("/b/claude", Some("2.1.358"))]).as_deref(), Some("/wrapper/claude"));
+        assert_eq!(newest(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_install_already_found_is_not_another_install() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = ["real", "linked", "empty"].map(|name| dir.path().join(name));
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let cli = dirs[0].join("claude");
+        std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&cli, dirs[1].join("claude")).unwrap();
+        assert_eq!(installs_in("claude", &dirs), vec![cli]);
+    }
+
+    /// `./node_modules/.bin` on the PATH names a folder of whatever project the app was started in.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_in_a_relative_directory_is_never_a_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+        // Under the current folder, so that the relative name does lead to it.
+        let here = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&here).unwrap();
+        let cli = dir.path().join("claude");
+        std::fs::write(&cli, "#!/bin/sh\necho 99.0.0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = dir.path().strip_prefix(&here).unwrap().to_path_buf();
+        assert!(is_executable(&relative.join("claude")));
+        assert!(installs_in("claude", std::slice::from_ref(&relative)).is_empty());
+        assert_eq!(installs_in("claude", &[relative, dir.path().to_path_buf()]), vec![cli]);
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert!(release_numbers("24.20.0") > release_numbers("9.11.2"));
+        assert!(release_numbers("18.20.5") > release_numbers("18.8.0"));
+        assert_eq!(release_numbers("2.1.0-beta"), None);
+        assert_eq!(release_numbers(""), None);
     }
 }

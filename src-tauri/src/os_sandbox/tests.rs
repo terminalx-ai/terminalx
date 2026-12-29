@@ -8,8 +8,10 @@ use super::policy::{
     extract_git_subcommand, get_os_sandbox_status, normalize_domain_target, preview_command,
     validate_security_profiles_settings, PolicyAction,
 };
+#[cfg(unix)]
+use super::profile::canonicalize_best_effort;
 use super::profile::{
-    canonicalize_best_effort, is_valid_profile_id, validate_configured_path_entry,
+    is_valid_profile_id, validate_configured_path_entry,
     validate_domain_pattern, NetworkMode, SandboxBackend, SandboxEnforcement, SandboxError,
     SecurityProfile, SecurityProfilesSettings, ALLOWLIST_ENFORCE_UNSUPPORTED_REASON,
     ALLOWLIST_WARN_ADVISORY_WARNING, PRESET_UNRESTRICTED, PRESET_WORKSPACE_NETWORK,

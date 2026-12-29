@@ -329,9 +329,9 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
   });
 
   it.each([
-    ["/swarm --workers 2 fix non-test related CI build on main", "fix non-test related CI build on main"],
+    ["/swarm --workers 2 fix non-test related CI build on main", "Fix non-test related CI build on main"],
     ['/swarm --title "Release readiness" Audit the logs', "Audit the logs"],
-    [`/swarm ${"x".repeat(70)}`, "x".repeat(60)],
+    [`/swarm ${"x".repeat(70)}`, `X${"x".repeat(59)}`],
   ])("uses the same initial and saved session title for %s", async (command, title) => {
     const begin = vi.fn();
     const host = vi.spyOn(optimisticSession, "getOptimisticSessionHost").mockReturnValue({

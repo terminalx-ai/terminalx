@@ -905,6 +905,76 @@ describe("PRO-639 Live swarm Screen (/swarm/[sessionId])", () => {
   });
 });
 
+describe("team members on another machine", () => {
+  const elsewhere = () => [
+    makeMember("coordinator", "working"),
+    makeMember("p1-near", "working"),
+    makeMember("p2-studio", "working", { machineTarget: { kind: "machine", hostId: "machine:mach-7f3a" } }),
+    makeMember("p3-builder", "waiting", { machineTarget: { kind: "ssh", hostId: "mach-91c2", label: "mach-91c2" } }),
+    makeMember("p4-cloud", "stopped", { machineTarget: { kind: "cloud-vm", hostId: "vm-55e0", label: "Orders VM" } }),
+    makeMember("p5-unknown", "working", { machineTarget: { kind: "machine", hostId: "mach-gone" } }),
+  ];
+  const withFleet = (read: () => Promise<unknown>) => {
+    const api = setupAppMock({ members: elsewhere() });
+    const sshFleetList = vi.fn(read);
+    Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => true), sshFleetList });
+    return sshFleetList;
+  };
+  const named = async () => ({ pairedMachines: [{ machineId: "mach-7f3a", name: "Studio" }, { machineId: "mach-91c2", name: "Build box" }], tunnels: [], discoveredHosts: [] });
+  const show = async (tab: string) => {
+    mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab };
+    await render(<SwarmScreen />);
+    await waitFor(() => { expect(container.querySelector(`[data-testid="swarm-${tab}-tab"]`)).not.toBeNull(); });
+  };
+  const member = (name: string) => container.querySelector(`[data-testid="swarm-member-${name}"]`)!;
+
+  it("names the machine of each, never by its id, and says nothing for those on this computer", async () => {
+    const sshFleetList = withFleet(named);
+    await show("members");
+    await waitFor(() => { expect(member("p2-studio").textContent).toContain("Machine · Studio"); });
+    expect(sshFleetList).toHaveBeenCalledWith({ includeDiscovered: false });
+    expect(member("p3-builder").textContent).toContain("SSH · Build box");
+    expect(member("p4-cloud").textContent).toContain("Cloud VM · Orders VM");
+    expect(member("p2-studio").querySelector("button")!.getAttribute("aria-label")).toContain("Machine · Studio");
+    expect(container.querySelector('[data-testid="swarm-place-p5-unknown"]')!.textContent).toBe("Machine");
+    for (const near of ["coordinator", "p1-near"]) expect(container.querySelector(`[data-testid="swarm-place-${near}"]`)).toBeNull();
+    expect(container.textContent).not.toMatch(/mach-|vm-55e0/);
+  });
+
+  it("still says what kind of machine it is when the names cannot be read", async () => {
+    withFleet(async () => { throw new Error("offline"); });
+    await show("members");
+    expect(container.querySelector('[data-testid="swarm-place-p2-studio"]')!.textContent).toBe("Machine");
+    expect(container.querySelector('[data-testid="swarm-place-p3-builder"]')!.textContent).toBe("SSH");
+    expect(container.textContent).not.toMatch(/mach-/);
+  });
+
+  it("shows its messages in place of a chat this computer does not have", async () => {
+    withFleet(named);
+    await show("members");
+    await act(async () => { member("p2-studio").querySelector<HTMLButtonElement>("button")!.click(); });
+    await clickByTestId("swarm-inspect-p2-studio");
+    expect(mocks.push).not.toHaveBeenCalled();
+    await waitFor(() => { expect(container.querySelector('[data-testid="swarm-board-tab"]')).not.toBeNull(); });
+  });
+
+  it("says in the graph where the chosen one works, and offers its messages", async () => {
+    const api = setupAppMock({ members: [
+      makeMember("coordinator", "working"),
+      makeMember("p2-studio", "working", { machineTarget: { kind: "machine", hostId: "mach-7f3a" } }),
+    ] });
+    Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => true), sshFleetList: vi.fn(named) });
+    await show("graph");
+    const inspector = () => container.querySelector('[data-testid="swarm-graph-inspector"]')!;
+    await waitFor(() => { expect(inspector().textContent).toContain("Machine · Studio"); });
+    expect(inspector().textContent).toContain("@p2-studio");
+    expect(inspector().textContent).not.toContain("Open session");
+    await clickByTestId("swarm-graph-open-session");
+    expect(mocks.push).not.toHaveBeenCalled();
+    await waitFor(() => { expect(container.querySelector('[data-testid="swarm-board-tab"]')).not.toBeNull(); });
+  });
+});
+
 describe("PRO-639 Orchestrator run Screen (/run/[runId])", () => {
   it("renders Plan approval gate with pieces, file ownership slices, and Approve / Request changes / Cancel controls", async () => {
     const planRun = makeRun("awaitingApproval", [

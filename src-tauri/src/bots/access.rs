@@ -20,15 +20,19 @@
 //! connected server's (MCP) tool is never taken for one.
 //!
 //! At every level a bot is refused a write to `bots.json` or the app's
-//! `settings.json` (resolved against its folder, through links, in any letter
-//! case), and a shell command naming either. It is refused too a `gh`
-//! command that posts a comment or a review without its signature
-//! ([`unsigned_post`], PRO-502): it posts with `terminalx bots post` and
-//! `bots reply`, which sign it. That reads commands, so a bot can get around
-//! it; `channels` does not take a mention from the owner's account written
-//! while a Full-access bot was working, which reads none. Who may change a bot, approve a
-//! card or write to the runtime is settled where the command arrives, by who
-//! sent it (`control::Caller`), not here.
+//! internal store and runtime files (`settings.json`, `bot-chat-logins.json`,
+//! `custom-agent-trust.json`, `account/`, `run/`, `runtime/`, `agent-accounts/`,
+//! resolved against its folder, through links, in any letter case), and a shell
+//! command naming them. Full-access, unpaused bots otherwise leave tool calls
+//! to the agent so they can work autonomously like a human session. Restricted
+//! and paused bots (`AskOutward`, `ReadReport`, paused) are also refused
+//! workspace-outside reads, user credential directories (`~/.ssh`, `~/.aws`,
+//! `~/.gnupg`, `~/.netrc`), opaque shell/heredoc constructs, and any `gh`
+//! command that posts a comment or a review without a bot signature
+//! ([`unsigned_post`], PRO-502). `channels` still does not take a mention from
+//! the owner's account written while a Full-access bot was working. Who may
+//! change a bot, approve a card or write to the runtime is settled where the
+//! command arrives, by who sent it (`control::Caller`), not here.
 //!
 //! None of this is a sandbox. Like the run worker's limits
 //! (`orchestration::guard`), it stops what a bot not trying to get around it
@@ -117,22 +121,31 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
     let cwd = payload["cwd"].as_str();
     let access = access.effective();
 
-    // S-02 & S-21: Always deny sensitive TerminalX home paths (`settings.json`,
-    // `bot-chat-logins.json`, `account/`, `run/`, `runtime/`) and user credential
-    // directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`) even for READ_TOOLS
-    // and ReadReport bots, and deny writes/shell access to `bots.json`.
-    if let Some(what) = own_settings(tool, input, cwd) {
+    // S-02 & S-21: Always deny sensitive TerminalX internal store/runtime paths
+    // (`bots.json`, `settings.json`, `bot-chat-logins.json`, `custom-agent-trust.json`,
+    // `account/`, `run/`, `runtime/`, `agent-accounts/`).
+    // For restricted bots (`AskOutward`, `ReadReport`, paused), also deny user
+    // credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`); Full-access
+    // unpaused bots may use SSH/cloud credentials normally, while opaque shell
+    // constructs still fail closed against `own_settings` (allowing only pure
+    // literal single-quoted heredocs that do not reference protected paths).
+    let guard_user_creds = access != BotAccess::Full;
+    if let Some(what) = own_settings(tool, input, cwd, guard_user_creds, access == BotAccess::Full) {
         return Gate::Refuse(format!("TerminalX refused this: it accesses {what}, which is protected from bots. This did not run. Ask your owner in the chat if something there should change."));
     }
+    // Full-access unpaused bots act autonomously without workspace-read confinement
+    // or unsigned `gh` refusals (matching human sessions).
+    if access == BotAccess::Full {
+        return Gate::Leave;
+    }
     // S-21: Confine file-reading tools (`Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `view_image`)
-    // strictly to explicitly assigned workspace roots (the bot's own home, registered projects,
-    // or a safe working directory).
+    // strictly to explicitly assigned workspace roots for restricted bots.
     if FILE_READ_TOOLS.contains(&tool) {
         if let Some(reason) = outside_workspace_read(bot_id, input, cwd) {
             return Gate::Refuse(reason);
         }
     }
-    // S-20: Fail-closed shell scanning for `unsigned_post` and `own_settings`.
+    // S-20: Fail-closed shell scanning for `unsigned_post` and `own_settings` on restricted bots.
     let mut opaque_shell: Option<&'static str> = None;
     if let Some(command) = shell_command(tool, input) {
         match guard::scan_command(&command, &unsigned_post) {
@@ -140,11 +153,11 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
                 return Gate::Refuse(format!("TerminalX refused `{what}`: it would post on GitHub with your owner's login and no line saying a bot wrote it, so it could be taken for your owner's own words. This did not run. Post with `terminalx bots post github --pr PR|--issue ISSUE --text \"…\"` or `terminalx bots post linear --issue ISSUE --text \"…\"`, or answer a mention with `terminalx bots reply --text \"…\"`: they sign the post as yours."));
             }
             guard::CommandScan::Opaque(why) => {
-                // Depth > 4 and heredocs/here-strings are ALWAYS refused at every level;
-                // other opaque constructs (e.g., `sh script.sh`, `$cmd`) are refused at Full
-                // and ReadReport and require owner approval (Ask) at AskOutward.
+                // Depth > 4 and heredocs/here-strings are ALWAYS refused for restricted bots;
+                // other opaque constructs (e.g., `sh script.sh`, `$cmd`) are refused at
+                // ReadReport and require owner approval (Ask) at AskOutward.
                 let hard_refuse = why.contains("depth") || why.contains("heredoc") || why.contains("unterminated");
-                if hard_refuse || access == BotAccess::Full {
+                if hard_refuse {
                     return Gate::Refuse(format!("TerminalX refused this shell command: {why}. Opaque shell constructs cannot be verified against bot safety rules. This did not run."));
                 }
                 opaque_shell = Some(why);
@@ -153,8 +166,7 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
         }
     }
     if opaque_shell.is_none()
-        && (access == BotAccess::Full
-            || reads(tool, input, cwd)
+        && (reads(tool, input, cwd)
             || single(tool, input, |program, args| app_cli(program, cwd) && own_notes(program, args)))
     {
         return Gate::Leave;
@@ -406,12 +418,11 @@ pub(crate) fn app_cli(program: &str, cwd: Option<&str>) -> bool {
 
 /// What a session acting for a bot is launched with in Claude Code's
 /// `--settings`, while Bots is on (PRO-494): a skill's or a custom slash
-/// command's inline `!` command runs when it loads, with no tool call, so
-/// no hook sees it, and in plan mode (Read and report) Claude's own
-/// classifier decides (checked on Claude Code 2.1.330). Turned off, it is
-/// replaced by a placeholder, and the skill's text still loads. At every
-/// level, since a level changes without a relaunch; at Full access the bot
-/// runs those commands itself instead, with nothing asked anyway.
+/// command's inline `!` command runs when it loads, with no tool call, so no
+/// hook sees it. Kept enabled for every bot (including full access) because
+/// Claude settings are launch-time only and cannot be revoked mid-process on a
+/// live pause or access downgrade; full-access bots still run shell commands
+/// freely through normal `Bash` tool calls checked live by [`session_gate`].
 pub fn claude_settings(acting_bot: Option<&str>, settings: &mut Value) {
     if acting_bot.is_some() && super::enabled() {
         settings["disableSkillShellExecution"] = json!(true);
@@ -614,14 +625,22 @@ fn quote(word: &str) -> String {
 /// The app's own protected files, runtime directory, or user credential paths
 /// a call accesses (S-02, S-20, S-21).
 ///
-/// - Secret files & directories (`settings.json`, `custom-agent-trust.json`, `bot-chat-logins.json`,
-///   `account/`, `run/`, `runtime/`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`)
-///   are denied for EVERY tool including `READ_TOOLS` (`Read`, `Grep`, `Glob`,
-///   `LS`, `view_image`) and shell commands.
-/// - `bots.json` is denied for writes and shell commands.
-fn own_settings(tool: &str, input: &Value, cwd: Option<&str>) -> Option<&'static str> {
+/// - Secret files & directories (`bots.json`, `settings.json`, `custom-agent-trust.json`,
+///   `bot-chat-logins.json`, `account/`, `run/`, `runtime/`, `agent-accounts/`, and for
+///   restricted bots `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`) are denied for EVERY
+///   tool including `READ_TOOLS` (`Read`, `Grep`, `Glob`, `LS`, `view_image`) and shell commands.
+/// - For shell commands, `CommandScan::Opaque` fails closed at `BotAccess::Full` as well,
+///   permitting only literal single-quoted heredocs (`<<'...'` / `<<-'...'`) with no
+///   expansion syntax (`$`, backtick) and no reference to protected internal paths.
+fn own_settings(
+    tool: &str,
+    input: &Value,
+    cwd: Option<&str>,
+    guard_user_creds: bool,
+    allow_literal_heredoc: bool,
+) -> Option<&'static str> {
     let root = crate::store::root().ok()?;
-    let guarded = Guarded::new(&root);
+    let guarded = Guarded::new(&root, guard_user_creds);
     let is_read_tool = READ_TOOLS.contains(&tool);
     if !guard::SHELL_TOOLS.contains(&tool) {
         for key in ["file_path", "path", "directory", "notebook_path", "image_path"] {
@@ -658,8 +677,142 @@ fn own_settings(tool: &str, input: &Value, cwd: Option<&str>) -> Option<&'static
             .find_map(|word| guarded.word(word, cwd))
     }) {
         guard::CommandScan::Matched(what) => Some(what),
-        guard::CommandScan::Clear | guard::CommandScan::Opaque(_) => None,
+        guard::CommandScan::Opaque(why) => {
+            if !allow_literal_heredoc {
+                // Restricted bots proceed to S-20 which fails closed on opaque shell.
+                return None;
+            }
+            if is_safe_literal_heredoc(&command, why, &guarded, cwd) {
+                None
+            } else {
+                Some("an opaque shell construct that cannot be verified against TerminalX's protected files")
+            }
+        }
+        guard::CommandScan::Clear => None,
     }
+}
+
+/// Non-code-executing commands that may receive a single literal single-quoted
+/// data heredoc at `BotAccess::Full`. Shells and script interpreters (`sh`,
+/// `bash`, `python3`, `node`, etc.) are intentionally excluded because inline
+/// code can construct protected paths dynamically without `$` or backticks.
+const SAFE_HEREDOC_DATA_COMMANDS: &[&str] = &[
+    "cat", "git", "gh", "tee", "jq", "rg", "grep", "diff", "head", "tail",
+    "wc", "sort", "uniq", "tr", "cut", "base64", "printf", "terminalx", "tnx",
+];
+
+/// Whether an opaque shell command is strictly a single non-code-executing
+/// command with one literal single-quoted heredoc (`<<'TAG'` or `<<-'TAG'`),
+/// no chained commands before/after the heredoc, no expansion syntax, no
+/// protected TerminalX markers, and every command argument vetted by `guarded`.
+fn is_safe_literal_heredoc(command: &str, why: &str, guarded: &Guarded, cwd: Option<&str>) -> bool {
+    if !why.contains("heredoc") || command.contains("<<<") {
+        return false;
+    }
+    if command.contains('$') || command.contains('`') {
+        return false;
+    }
+    let lower = command.to_lowercase();
+    let root_lower = guarded.root.to_string_lossy().to_lowercase();
+    if !root_lower.is_empty() && lower.contains(&root_lower) {
+        return false;
+    }
+    const PROTECTED_MARKERS: &[&str] = &[
+        "bots.json",
+        "settings.json",
+        "bot-chat-logins.json",
+        "custom-agent-trust.json",
+        "agent-accounts",
+        "terminalx_home",
+        "raccoon_home",
+        ".raccoon",
+        "account",
+        "runtime",
+        "run/",
+        "/run",
+    ];
+    if PROTECTED_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return false;
+    }
+
+    let mut lines = command.lines();
+    let Some(first_line) = lines.next() else {
+        return false;
+    };
+    // Require exactly one `<<` on line 1 with a single-quoted delimiter (`<<'TAG'` or `<<-'TAG'`).
+    let Some((before_op, after_op)) = first_line.split_once("<<") else {
+        return false;
+    };
+    if after_op.contains("<<") {
+        return false;
+    }
+    let (strip_tabs, after_dash) = match after_op.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, after_op),
+    };
+    let Some(after_open_quote) = after_dash.trim_start().strip_prefix('\'') else {
+        return false;
+    };
+    let Some((delim, rest_of_first_line)) = after_open_quote.split_once('\'') else {
+        return false;
+    };
+    if delim.is_empty() || !delim.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return false;
+    }
+
+    // Reconstruct the command line without the `<<'TAG'` operator and forbid any
+    // command chaining (`;`, `&`, `|`, subshells) on line 1.
+    let cmd_line = format!("{} {}", before_op.trim(), rest_of_first_line.trim()).trim().to_string();
+    if cmd_line.is_empty() || cmd_line.chars().any(|c| matches!(c, ';' | '&' | '|' | '(' | ')')) {
+        return false;
+    }
+
+    // Find the closing delimiter line and require nothing (except blank lines) after it.
+    let mut found_closing = false;
+    for line in lines {
+        if found_closing {
+            if !line.trim().is_empty() {
+                return false;
+            }
+            continue;
+        }
+        let candidate = if strip_tabs { line.trim_start_matches('\t') } else { line };
+        if candidate == delim {
+            found_closing = true;
+        }
+    }
+    if !found_closing {
+        return false;
+    }
+
+    // Verify the single command's executable is in SAFE_HEREDOC_DATA_COMMANDS and
+    // run `guard::scan_command` with `guarded.word` so symlinks and paths are checked.
+    let mut cmd_words = cmd_line.split_whitespace();
+    let Some(mut first_word) = cmd_words.next() else {
+        return false;
+    };
+    while first_word.contains('=') && !first_word.starts_with('-') && !first_word.starts_with('/') {
+        let Some(next) = cmd_words.next() else {
+            return false;
+        };
+        first_word = next;
+    }
+    let prog_base = Path::new(first_word)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(first_word);
+    if !SAFE_HEREDOC_DATA_COMMANDS.contains(&prog_base) {
+        return false;
+    }
+
+    matches!(
+        guard::scan_command(&cmd_line, &|program, args| {
+            std::iter::once(program)
+                .chain(args.iter().copied())
+                .find_map(|word| guarded.word(word, cwd))
+        }),
+        guard::CommandScan::Clear
+    )
 }
 
 /// Whether `resolved_path` is strictly equal to or inside `dir` (case-insensitive
@@ -681,18 +834,17 @@ fn path_is_or_under(candidate: &Path, dir: &Path) -> bool {
 /// Protected TerminalX files/directories and user credential directories (S-02, S-21).
 struct Guarded {
     root: PathBuf,
-    /// Write/shell-protected files (still blocked for reads when outside workspace).
-    write_files: [(PathBuf, &'static str); 1],
-    /// Read+write+shell-protected secret files.
+    /// Read+write+shell-protected secret files (including `bots.json`).
     secret_files: Vec<(PathBuf, &'static str)>,
     /// Read+write+shell-protected secret/runtime directories.
     secret_dirs: Vec<(PathBuf, &'static str)>,
 }
 
 impl Guarded {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, guard_user_creds: bool) -> Self {
         let root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut secret_files = vec![
+            (root.join("bots.json"), "bots.json"),
             (root.join("settings.json"), "TerminalX's settings.json"),
             (root.join("bot-chat-logins.json"), "TerminalX's bot-chat-logins.json"),
             (root.join("custom-agent-trust.json"), "TerminalX's custom agent approvals"),
@@ -703,15 +855,29 @@ impl Guarded {
             (root.join("runtime"), "TerminalX's installed runtime directory"),
             (root.join("agent-accounts"), "TerminalX's agent accounts directory"),
         ];
+        // Also guard the default `~/.raccoon` store if `TERMINALX_HOME` points elsewhere.
         if let Some(home) = dirs::home_dir() {
             let home = crate::paths::canonicalize(&home).unwrap_or(home);
-            secret_dirs.push((home.join(".ssh"), "your SSH credentials (~/.ssh)"));
-            secret_dirs.push((home.join(".aws"), "your AWS credentials (~/.aws)"));
-            secret_dirs.push((home.join(".gnupg"), "your GnuPG credentials (~/.gnupg)"));
-            secret_files.push((home.join(".netrc"), "your .netrc credentials"));
+            let default_store = home.join(".raccoon");
+            let default_store = crate::paths::canonicalize(&default_store).unwrap_or(default_store);
+            if default_store != root {
+                secret_files.push((default_store.join("bots.json"), "bots.json"));
+                secret_files.push((default_store.join("settings.json"), "TerminalX's settings.json"));
+                secret_files.push((default_store.join("bot-chat-logins.json"), "TerminalX's bot-chat-logins.json"));
+                secret_files.push((default_store.join("custom-agent-trust.json"), "TerminalX's custom agent approvals"));
+                secret_dirs.push((default_store.join("account"), "TerminalX's account credentials"));
+                secret_dirs.push((default_store.join("run"), "TerminalX's runtime socket and token directory"));
+                secret_dirs.push((default_store.join("runtime"), "TerminalX's installed runtime directory"));
+                secret_dirs.push((default_store.join("agent-accounts"), "TerminalX's agent accounts directory"));
+            }
+            if guard_user_creds {
+                secret_dirs.push((home.join(".ssh"), "your SSH credentials (~/.ssh)"));
+                secret_dirs.push((home.join(".aws"), "your AWS credentials (~/.aws)"));
+                secret_dirs.push((home.join(".gnupg"), "your GnuPG credentials (~/.gnupg)"));
+                secret_files.push((home.join(".netrc"), "your .netrc credentials"));
+            }
         }
         Self {
-            write_files: [(root.join("bots.json"), "bots.json")],
             secret_files,
             secret_dirs,
             root,
@@ -719,7 +885,7 @@ impl Guarded {
     }
 
     /// The protected resource `path` names, resolved against `cwd` and through symlinks.
-    fn names(&self, path: &str, cwd: Option<&str>, read_only_tool: bool) -> Option<&'static str> {
+    fn names(&self, path: &str, cwd: Option<&str>, _read_only_tool: bool) -> Option<&'static str> {
         let path = path.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';' | ':'));
         if path.is_empty() {
             return None;
@@ -738,17 +904,10 @@ impl Guarded {
                 return Some(what);
             }
         }
-        if !read_only_tool {
-            for (file, what) in &self.write_files {
-                if key == file.to_string_lossy().to_lowercase() {
-                    return Some(what);
-                }
-            }
-            // Where a relative path starts cannot be told: `bots.json` is the app's until shown otherwise.
-            let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase());
-            if name.as_deref() == Some("bots.json") && cwd.is_none() && Path::new(path).is_relative() {
-                return Some("bots.json");
-            }
+        // Where a relative path starts cannot be told: `bots.json` is the app's until shown otherwise.
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase());
+        if name.as_deref() == Some("bots.json") && cwd.is_none() && Path::new(path).is_relative() {
+            return Some("bots.json");
         }
         None
     }
@@ -756,6 +915,15 @@ impl Guarded {
     /// One shell word: a path, a redirection's target, or an option's value.
     fn word(&self, word: &str, cwd: Option<&str>) -> Option<&'static str> {
         let word = word.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '>' | '<' | '&'));
+        // Dynamic expansion under `$TERMINALX_HOME` / `$RACCOON_HOME` (e.g.
+        // `f=settings.json; cat "$TERMINALX_HOME/$f"`) cannot be resolved statically.
+        let lower = word.to_lowercase();
+        if (lower.contains("$terminalx_home") || lower.contains("${terminalx_home}")
+            || lower.contains("$raccoon_home") || lower.contains("${raccoon_home}"))
+            && word.matches('$').count() > 1
+        {
+            return Some("TerminalX's protected home directory");
+        }
         self.names(word, cwd, false)
             .or_else(|| word.split_once('=').and_then(|(_, value)| self.names(value, cwd, false)))
     }
@@ -848,31 +1016,43 @@ fn expand_home(path: &str, tx_root: &Path) -> PathBuf {
     }
 }
 
-/// `path` against `cwd`, with `.` and `..` taken out and the folders it
-/// passes through followed where they are links.
+/// `path` against `cwd`, with `.` and `..` taken out and symlinks (including
+/// dangling symlinks to not-yet-created files) followed up to a bounded depth.
 fn resolved(path: &Path, cwd: Option<&str>) -> PathBuf {
-    let joined = match cwd {
+    let mut current = match cwd {
         Some(cwd) if path.is_relative() => Path::new(cwd).join(path),
         _ => path.to_path_buf(),
     };
-    if let Ok(real) = crate::paths::canonicalize(&joined) {
-        return real;
-    }
-    let mut out = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            Component::ParentDir => {
-                out = crate::paths::canonicalize(&out).unwrap_or(out);
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
+    for _ in 0..8 {
+        if let Ok(real) = crate::paths::canonicalize(&current) {
+            return real;
         }
+        let mut out = PathBuf::new();
+        for part in current.components() {
+            match part {
+                Component::ParentDir => {
+                    out = crate::paths::canonicalize(&out).unwrap_or(out);
+                    out.pop();
+                }
+                Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        let normalized = match (out.parent().and_then(|parent| crate::paths::canonicalize(parent).ok()), out.file_name()) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => out,
+        };
+        if let Ok(target) = std::fs::read_link(&normalized) {
+            current = if target.is_relative() {
+                normalized.parent().map_or(target.clone(), |parent| parent.join(&target))
+            } else {
+                target
+            };
+            continue;
+        }
+        return normalized;
     }
-    match (out.parent().and_then(|parent| crate::paths::canonicalize(parent).ok()), out.file_name()) {
-        (Some(parent), Some(name)) => parent.join(name),
-        _ => out,
-    }
+    current
 }
 
 /// What a refused ask tells the agent: no answer, a lapsed card, or the owner's no.

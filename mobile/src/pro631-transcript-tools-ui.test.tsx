@@ -235,7 +235,7 @@ function makeApp(overrides: {
 
 function getButton(label: string): HTMLButtonElement {
   const btn = [...container.querySelectorAll("button")].find(
-    (b) => b.textContent === label || b.getAttribute("aria-label") === label,
+    (b) => b.textContent === label || b.getAttribute("aria-label") === label || b.getAttribute("aria-label")?.startsWith(`${label}, `),
   );
   if (!btn) throw new Error(`Button not found: ${label}`);
   return btn;

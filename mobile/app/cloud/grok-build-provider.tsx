@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, KeyboardAvoidingView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as WebBrowser from "expo-web-browser";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
@@ -8,6 +9,7 @@ import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
 import { ConsentRow } from "@mobile/ui/ConsentRow";
 import { FactRows } from "@mobile/ui/FactRows";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { StateWord } from "@mobile/ui/page";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
@@ -51,6 +53,7 @@ export default function GrokBuildProviderScreen() {
 
 function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [provider, setProvider] = useState<GrokBuildProviderSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -165,7 +168,12 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
   };
 
   return (
-    <Screen testID="grok-build-provider-screen">
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.page }]}
+      behavior={keyboardAvoidingBehavior()}
+      keyboardVerticalOffset={insets.top + 44}
+    >
+      <Screen testID="grok-build-provider-screen">
       <Text style={[styles.intro, { color: palette.muted }]}>
         Agents that work on Grok Build's own VMs. Members start them here or on the desktop.
       </Text>
@@ -261,11 +269,13 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
           text={connected ? "Ready to use. Only an owner or admin of the organization can change the key." : "Ask an owner or admin of the organization to connect a Grok Build key."}
         />
       ) : null}
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
   status: { paddingHorizontal: 14, paddingVertical: 12 },
   actions: { gap: 10, marginTop: 4 },

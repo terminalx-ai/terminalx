@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ChevronRight } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,6 +7,7 @@ import { accountDeletionText } from "@mobile/account/deletion";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { organizationRoleName } from "@mobile/cloud/words";
 import { useApp } from "@mobile/state/AppProvider";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, Card, SectionTitle } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
 import { OrganizationDeleteBulk } from "@mobile/ui/OrganizationDeleteBulk";
@@ -66,7 +67,8 @@ export default function AccountScreen() {
       { text: "Sign out", style: "destructive", onPress: () => void signOut() },
     ],
   );
-  return <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: palette.page }} contentContainerStyle={[styles.page, { paddingBottom: Math.max(insets.bottom, tabBarInset) + 24 }]}>
+  return <KeyboardAvoidingView style={[styles.flex, { backgroundColor: palette.page }]} behavior={keyboardAvoidingBehavior()} keyboardVerticalOffset={insets.top + 44}>
+    <ScrollView keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: palette.page }} contentContainerStyle={[styles.page, { paddingBottom: Math.max(insets.bottom, tabBarInset) + 24 }]}>
     {user ? <>
       <Card style={styles.block}>
         <Text style={[styles.label, { color: palette.muted }]}>Signed in as</Text>
@@ -110,7 +112,8 @@ export default function AccountScreen() {
       <Text style={[styles.detail, { color: palette.muted }]}>Not signed in.</Text>
       <Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />
     </View>}
-  </ScrollView>;
+  </ScrollView>
+  </KeyboardAvoidingView>;
 }
 
 const styles = StyleSheet.create({

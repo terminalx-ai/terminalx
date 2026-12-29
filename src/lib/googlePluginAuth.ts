@@ -33,12 +33,13 @@ export const googlePluginAuth = {
     invoke<GooglePluginAccount[]>("google_plugin_set_label", { email, label }),
   signOut: (email: string) =>
     invoke<GooglePluginAccount[]>("google_plugin_sign_out", { email }),
+  /** These three answer with what the person should know: a server of their own that stayed in place of the plugin's. */
   syncRuntime: (enabledPlugins: readonly string[]) =>
-    invoke<void>("google_plugin_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
+    invoke<string[]>("google_plugin_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
   syncBuildWithGoogleRuntime: (enabledPlugins: readonly string[]) =>
-    invoke<void>("build_with_google_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
+    invoke<string[]>("build_with_google_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
   syncDesignCreativeMediaRuntime: (enabledPlugins: readonly string[]) =>
-    invoke<void>("design_creative_media_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
+    invoke<string[]>("design_creative_media_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
   syncScienceRuntime: (enabledPlugins: readonly string[]) =>
     invoke<void>("science_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
 };

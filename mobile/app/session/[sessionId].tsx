@@ -64,7 +64,7 @@ import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
 import { agentConversations } from "@mobile/data/session-navigation";
-import { rowName, visibleSessionTabs } from "@mobile/data/session-list";
+import { rowName, sessionDisplayTitle, visibleSessionTabs } from "@mobile/data/session-list";
 import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome";
 import { MenuSheet, type MenuGroup, type MenuItem } from "@mobile/ui/page";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
@@ -375,8 +375,13 @@ export function SessionDetailView({
   if (!app.activeHost || !tabId || (propHostId && propHostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
   const key = conversationKey(app.activeHost.id, sessionId, tabId);
   const available = !summary || !!conversation;
-  // Named as the session list names it: its branch, else its title; its project beneath.
-  const named = summary ? rowName(summary, summary.title?.trim() || label).name : label;
+  // Always display the session's title (matching desktop and the mobile session list)
+  // rather than substituting the git branch name; show any non-placeholder branch in the subtitle.
+  const named = summary ? sessionDisplayTitle(summary, label) : label;
+  const headerBranch = summary ? (() => {
+    const resolved = rowName(summary, named);
+    return resolved.branched ? resolved.name : null;
+  })() : null;
   const hostId = app.activeHost.id;
   const machine = hostDisplayName(app.activeHost);
   // Closing stops that chat's agent, as on the Mac; its history stays there. The neighbour opens in its place.
@@ -499,7 +504,7 @@ export function SessionDetailView({
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
     {embedded ? null : <Stack.Screen options={{ title: label, headerShown: false }} />}
     {!embedded && propBotId && propItem && Number.isSafeInteger(Number(propItem)) ? <BotQuestionOver botId={propBotId} number={Number(propItem)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
-    {hideHeader ? null : <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminal ? "terminal" : undefined} onView={setView} onChanges={() => setChangesOpen(true)} onMenu={openMenu} />}
+    {hideHeader ? null : <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, headerBranch, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminal ? "terminal" : undefined} onView={setView} onChanges={() => setChangesOpen(true)} onMenu={openMenu} />}
     <MenuSheet testID="session-menu-sheet" visible={menuFor !== null} title={named} groups={menuGroups} onClose={() => setMenuFor(null)} />
     {hasSwarmOrchestration ? (
       <SessionSwarmRunPills
@@ -671,8 +676,8 @@ export function SessionDetailView({
         onClose={() => setPreviewsOpen(false)}
       />
     ) : null}
-    {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
-    <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
+    {/* Named by the session's own title, matching the header and notifications. */}
+    <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={named} onClose={() => setNotifying(false)} />
     {useEnhancedStrip ? (
       showEnhancedStrip && summary ? (
         <SessionTabStrip
