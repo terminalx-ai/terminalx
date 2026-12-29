@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   share: vi.fn(async () => ({ action: "sharedAction" })),
   pause: vi.fn(),
   play: vi.fn(),
+  playbackStatus: "readyToPlay",
+  scheme: "dark",
 }));
 
 vi.mock("react-native", async () => {
@@ -27,11 +29,12 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("../../../modules/tx-media", () => ({ nativeMedia: () => ({ preview: mocks.preview, share: mocks.share }) }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.clipboardSet }));
+vi.mock("expo-file-system", () => ({ File: vi.fn(), Paths: { cache: "cache" } }));
 vi.mock("expo-haptics", () => ({
   impactAsync: vi.fn(async () => undefined),
   ImpactFeedbackStyle: { Light: "light" },
 }));
-vi.mock("expo", () => ({ useEvent: () => ({ status: "readyToPlay" }) }));
+vi.mock("expo", () => ({ useEvent: () => ({ status: mocks.playbackStatus }) }));
 vi.mock("expo-video", () => ({
   VideoView: ({ player, nativeControls }: { player: { source: string }; nativeControls?: boolean }) => (
     <video data-testid="expo-video-view" data-controls={String(nativeControls)} src={player.source} />
@@ -42,27 +45,13 @@ vi.mock("expo-video", () => ({
     return player;
   },
 }));
-vi.mock("@mobile/ui/theme", () => ({
-  useTheme: () => ({
-    palette: {
-      page: "#111113",
-      card: "#1a1a1d",
-      raised: "#212124",
-      selected: "#2c2c30",
-      ink: "#f2f2f3",
-      muted: "#a0a0a6",
-      faint: "#6b6b72",
-      accent: "#e3b45e",
-      accentInk: "#1a1204",
-      success: "#55b979",
-      warning: "#d6a744",
-      info: "#5b8def",
-      danger: "#db695f",
-      border: "#ffffff1a",
-      terminal: "#050506",
-    },
-  }),
-}));
+vi.mock("@mobile/ui/theme", async (actual) => {
+  const real = await actual<typeof import("@mobile/ui/theme")>();
+  return {
+    ...real,
+    useTheme: () => ({ name: "Den", palette: real.themePalette("Den", mocks.scheme), setName: vi.fn() }),
+  };
+});
 
 function makeStaticLoader(entries: Record<string, MediaPreviewEntry>): MediaPreviewLoader {
   const load = vi.fn(async (path: string) => entries[path] ?? { status: "idle" as const });
@@ -74,13 +63,24 @@ function makeStaticLoader(entries: Record<string, MediaPreviewEntry>): MediaPrev
   };
 }
 
+function backgroundBehind(element: Element): string | null {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const background = getComputedStyle(node).backgroundColor;
+    if (background !== "transparent" && background !== "rgba(0, 0, 0, 0)") return background;
+  }
+  return null;
+}
+
 describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => {
   let root: Root;
   let container: HTMLDivElement;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.clearAllMocks();
+    mocks.playbackStatus = "readyToPlay";
+    mocks.scheme = "dark";
+    await import("./VideoPreview");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -107,6 +107,52 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     expect(container.querySelector('[aria-label="Preview document report.pdf"]')).not.toBeNull();
     await act(async () => song!.click());
     expect(open).toHaveBeenCalledExactlyOnceWith("out/recap.MP3");
+  });
+
+  it.each([
+    ["mp3", " Audio/MPEG; codecs=mp3 "], ["m4a", "audio/mp4"], ["aac", "audio/aac"],
+    ["wav", "audio/wav"], ["ogg", "audio/ogg"], ["flac", "audio/flac"],
+    ["aiff", "audio/aiff"], ["caf", "audio/x-caf"], ["mp4", " Video/MP4; codecs=h264 "],
+  ])("keeps %s playback errors readable on black in light mode", async (extension, mediaType) => {
+    mocks.scheme = "light";
+    mocks.playbackStatus = "error";
+    const path = `clip.${extension}`;
+    const loader = makeStaticLoader({
+      [path]: { status: "loaded", path, mediaType, sizeBytes: 512, uri: `file:///cache/${path}` },
+    });
+    await act(async () => root.render(
+      <MediaPreviewProvider loader={loader}>
+        <MediaPreviewRow paths={[path]} loader={loader} />
+      </MediaPreviewProvider>,
+    ));
+    const card = container.querySelector<HTMLElement>('[role="button"]')!;
+    expect(getComputedStyle(card).backgroundColor).toBe("rgb(255, 255, 255)");
+    await act(async () => card.click());
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Retry playback"]')).not.toBeNull());
+    const retry = document.querySelector('[aria-label="Retry playback"]')!;
+    expect(getComputedStyle(retry.firstElementChild!).color).toBe("rgb(255, 255, 255)");
+    expect(backgroundBehind(retry)).toBe("rgb(0, 0, 0)");
+  });
+
+  it("keeps PDF reading on the light page surface with dark text and native preview", async () => {
+    mocks.scheme = "light";
+    const loader = makeStaticLoader({
+      "report.pdf": { status: "loaded", path: "report.pdf", mediaType: "application/pdf", sizeBytes: 512, uri: "file:///cache/report.pdf" },
+    });
+    await act(async () => root.render(
+      <MediaPreviewProvider loader={loader}>
+        <MediaPreviewRow paths={["report.pdf"]} loader={loader} />
+      </MediaPreviewProvider>,
+    ));
+    const card = container.querySelector<HTMLElement>('[aria-label="Preview document report.pdf (512 B)"]')!;
+    await act(async () => card.click());
+    const summary = document.querySelector('[data-testid="document-lightbox-summary"]')!;
+    expect(summary).not.toBeNull();
+    expect(backgroundBehind(summary)).toBe("rgb(255, 255, 255)");
+    const title = [...summary.querySelectorAll("div")].find((node) => node.textContent === "report.pdf")!;
+    expect(getComputedStyle(title).color).toBe("rgb(10, 10, 10)");
+    expect(mocks.preview).toHaveBeenCalledWith("file:///cache/report.pdf", "application/pdf");
+    expect(document.querySelector('[aria-label="Retry playback"]')).toBeNull();
   });
 
   it("shows the retry instruction once when the error already explains how to recover", async () => {
