@@ -286,7 +286,11 @@ for (const colorScheme of schemes) {
   if (recordVideo) await page.waitForTimeout(700);
   if (shots) await page.screenshot({ path: join(shots, `grok-build-cloud-vms-${colorScheme}.png`) });
 
-  const noOverflowCloud = await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  // The rows reach a little past their section on purpose, for the hover; nothing around the section may scroll or be cut sideways.
+  const noOverflowCloud = await section.evaluate((el) => {
+    for (let node = el.parentElement; node; node = node.parentElement) if (node.scrollWidth > node.clientWidth + 1) return false;
+    return true;
+  });
 
   // 2. Open Launch Grok Build dialog and test Ubuntu / Windows / macOS OS switcher
   await page.getByTestId("grok-build-open-launch").click();
@@ -324,10 +328,8 @@ for (const colorScheme of schemes) {
   await detailDialog.waitFor({ state: "hidden" });
 
   // 3. Open Settings -> the organization -> Compute to verify GrokBuildProviderCard
-  await openSettingsSection(page, "Account");
-  await page.getByRole("tab", { name: "Organizations" }).click();
-  await page.getByTestId("organization-switcher-trigger").click();
-  await page.getByRole("listbox", { name: "Organizations" }).getByRole("option", { name: /Acme/ }).click();
+  const { settings } = await openSettingsSection(page, /^All organizations/, { group: "Organizations" });
+  await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^A?Acme/ }).click();
   await page.getByRole("group", { name: "Acme settings" }).getByRole("button", { name: "Compute", exact: true }).click();
   const providerCard = page.getByTestId("grok-build-provider-card");
   await providerCard.waitFor();

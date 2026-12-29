@@ -26,6 +26,9 @@ const BRANCH = "raccoon/Quiet-Amber-Fox";
 const TARGET = "origin/Release-Next";
 
 function setup({ mode, branch, target }) {
+  // Copy link is offered to somebody signed in: a link is shared from an account.
+  const signedOut = window.__PW_STUB__.answers.account_status;
+  window.__PW_STUB__.answers.account_status = { ...signedOut, state: "signed-in", identity: { name: "Ada", email: "ada@example.com" } };
   localStorage.setItem("raccoon.mode", mode);
   localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: "simple", sidebarOpen: true, panelOpen: false, tabStrip: true }));
   const at = "2026-11-16T10:00:00Z";

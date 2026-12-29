@@ -155,13 +155,13 @@ it("saves it switched off where something is missing, and says when GitHub refus
 });
 
 it("waits for the check when Turn on is pressed at once, and then offers to save it switched off", async () => {
-  const ready = Promise.withResolvers<{ ready: boolean; items: { id: string; standing: "missing"; text: string }[] }>();
-  vi.mocked(automationsApi.readiness).mockReturnValue(ready.promise);
+  let answer!: (value: { ready: boolean; items: { id: string; standing: "missing"; text: string }[] }) => void;
+  vi.mocked(automationsApi.readiness).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
   open("tickets");
   await waitFor(() => expect(turnOn().disabled).toBe(false));
   fireEvent.click(turnOn());
   await waitFor(() => expect(automationsApi.readiness).toHaveBeenCalled());
-  ready.resolve({ ready: false, items: [{ id: "agent", standing: "missing", text: "Claude Code is not signed in." }] });
+  answer({ ready: false, items: [{ id: "agent", standing: "missing", text: "Claude Code is not signed in." }] });
   await screen.findByRole("button", { name: "Save switched off" });
   expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
   expect(ensureLabels).not.toHaveBeenCalled();

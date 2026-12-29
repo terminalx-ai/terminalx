@@ -42,6 +42,8 @@ const fixture = `(() => {
       createdAt: "2026-10-01T09:00:00Z", lastSeenAt: "2026-11-03T18:20:00Z", fingerprint: "C04E·5B17·9A2F·13C8", lastSeenTransport: "direct" },
   ];
   let status = {
+    // Without it no code can be made, and the dialog offers the switch instead.
+    remoteControl: true,
     relay: { phase: "connected", message: null, attempt: 0 },
     host: null,
     devices,
