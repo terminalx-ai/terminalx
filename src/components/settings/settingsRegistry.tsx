@@ -460,6 +460,18 @@ export const SETTINGS_ROWS = [
     requires: "opencode",
   }),
   defineSetting({
+    id: "agents.updates", section: "agents", title: "Agent updates",
+    description: "New releases of the installed agents, and updating them.",
+    searchTerms: ["agents", "update", "upgrade", "version", "release", "latest", "npm", "homebrew", "claude", "codex", "check now"], scope: "user",
+    storage: { kind: "system", location: "Agent CLI installations" }, layout: "content",
+  }),
+  defineSetting({
+    id: "agents.updateNotices", section: "agents", title: "Tell me about agent updates",
+    description: "Checks a little after TerminalX starts and every few hours. Nothing installs until you choose Update.",
+    searchTerms: ["agents", "update", "notice", "popup", "card", "new version", "release", "check"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.agentUpdateNotices" },
+  }),
+  defineSetting({
     id: "agents.setup", section: "agents", title: "Installed agents",
     description: `Install, sign in to, and re-check local agents, and choose between an agent's subscription login and an API key kept in ${secretStoreShort}.`,
     searchTerms: ["agents", "installed", "sign in", "login", "api key", "keychain", "anthropic_api_key", "openai_api_key", "custom provider", "switch account", "accounts", "log in", "claude", "codex"], scope: "user",

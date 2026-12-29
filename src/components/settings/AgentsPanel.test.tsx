@@ -25,6 +25,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 vi.mock("@/lib/sessions", () => ({ refreshHarnesses, getSessionStore: () => store }));
 vi.mock("@/lib/tabViews", () => ({ startTabAgent }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: ({ id }: { id: string }) => <div data-testid="terminal-view" data-pane={id} /> }));
+import { checkAgentUpdates } from "@/lib/agentUpdates";
 import { AgentsPanel } from "./AgentsPanel";
 import { AgentLoginToasts } from "./AgentLoginToasts";
 import { useAgentAccountsView } from "./AgentAccounts";
@@ -67,7 +68,7 @@ function backend(command: string, args: Record<string, unknown> = {}) {
   const now = new Date().toISOString();
   switch (command) {
     case "check_agent_readiness": return readiness[harness] ?? { state: "missing", checkedAt: now, version: null };
-    case "agent_latest_version": return latest[harness] ?? null;
+    case "agent_updates_check": return Object.entries(latest).flatMap(([id, version]) => version ? [{ harness: id, name: id, installed: readiness[id].version, latest: version, behind: version !== readiness[id].version, offer: null }] : []);
     case "agent_login_status": return logins[harness];
     case "agent_login_shell_offer": return offers[harness] ?? null;
     case "agent_login_save_key":
@@ -131,6 +132,8 @@ const calls = (command: string) => invoke.mock.calls.filter(([name]) => name ===
 
 /** The page with its first agent opened, which is where most of these tests look. */
 function show(harnesses: HarnessInfo[] = [claude, codex], { closed = false } = {}) {
+  // Settings → Agents looks for releases in the section above this one.
+  void checkAgentUpdates();
   const view = render(<>
     <AgentsPanel harnesses={harnesses} checkRun={0} busy={false} onRecheck={() => {}} />
     <AgentLoginToasts />
@@ -197,25 +200,15 @@ describe("Agents · API key (PRO-306)", () => {
   it("shows the version alone when the latest release is not known", async () => {
     latest = { claude: null, codex: null };
     show();
-    await waitFor(() => expect(calls("agent_latest_version")).toEqual([{ harness: "claude" }]));
-    expect(row("Version")).toBe("2.3.41");
+    await waitFor(() => expect(row("Version")).toBe("2.3.41"));
   });
 
-  it.each([
-    ["2.3.41-beta.1", "2.3.41", " · 2.3.41 available"],
-    ["2.3.41-beta.2", "2.3.41-beta.11", " · 2.3.41-beta.11 available"],
-    ["2.3.41", "2.3.41-beta.1", " · up to date"],
-    ["2.3.41+build.1", "2.3.41+build.2", " · up to date"],
-    ["2.3.41-beta.1", "2.3.41-beta.1", " · up to date"],
-    ["2.3.41oops", "2.3.42", ""],
-    ["2.3.41", "3.invalid", ""],
-    ["unknown", "unknown", ""],
-  ])("shows the release status for installed %s and latest %s", async (version, release, note) => {
-    readiness.claude = ready("claude", { version });
-    latest.claude = release;
-    show([claude]);
-    await waitFor(() => expect(calls("agent_latest_version")).toEqual([{ harness: "claude" }]));
-    await waitFor(() => expect(row("Version")).toBe(version + note));
+  it("says nothing about releases for a version other than the one that was compared", async () => {
+    show();
+    await waitFor(() => expect(row("Version")).toBe("2.3.41 · up to date"));
+    readiness.claude = ready("claude", { version: "2.3.42" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(row("Version")).toBe("2.3.42"));
   });
 
   it("saves a key to the Keychain, shows it masked, and restarts exactly the agent's running tabs", async () => {

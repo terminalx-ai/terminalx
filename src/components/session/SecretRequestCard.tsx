@@ -324,7 +324,6 @@ export function SecretRequestCard({
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-disclosure`}
       data-ask-card
-      data-toast-avoid=""
       data-testid="secret-request-card"
       data-secret-state={validState ?? "unavailable"}
       className="animate-fade-in overflow-hidden rounded-panel border border-border-control bg-popover shadow-elevated"

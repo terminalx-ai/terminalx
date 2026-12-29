@@ -4208,10 +4208,35 @@ pub async fn check_agent_readiness(harness: String) -> CmdResult<harness::readin
     .map_err(err)
 }
 
-/// The latest published release of an agent's CLI, or `None` when it cannot be told (PRO-377).
+/// The installed agents whose latest release is known, and how each that is
+/// behind is updated. `fresh` asks for the releases again.
 #[tauri::command]
-pub async fn agent_latest_version(harness: String) -> CmdResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(move || harness::readiness::latest_version(&harness)).await.map_err(err)
+pub async fn agent_updates_check(fresh: bool) -> CmdResult<Vec<harness::updates::AgentRelease>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if fresh {
+            crate::binpath::recheck_missing();
+        }
+        harness::updates::check(fresh)
+    })
+    .await
+    .map_err(err)
+}
+
+/// The last line an agent's updater printed, as `{harness, line}`.
+const AGENT_UPDATE_PROGRESS_EVENT: &str = "agent_update_progress";
+
+/// Update an agent's CLI the way it was installed. Answers when it has ended.
+#[tauri::command]
+pub async fn agent_update_run(window: tauri::WebviewWindow, harness: String) -> CmdResult<harness::updates::Outcome> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        harness::updates::run(&harness, |line| {
+            let _ = window.emit(AGENT_UPDATE_PROGRESS_EVENT, serde_json::json!({ "harness": harness, "line": line }));
+        })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 // ------------------------------------------------------------------ skills

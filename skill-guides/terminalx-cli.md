@@ -2037,14 +2037,20 @@ terminalx bots delete <bot> --json
   An unpaused **Full access** bot acts autonomously within its own bot identity and organization:
   `sessions create` always records the calling bot session as parent so child sessions inherit
   the bot's access and org (`--parent` and `--no-parent` are refused), and it may prompt (`send`)
-  bot-owned or same-org bot sessions, archive, unarchive, stop, rename, pin, and set status on
+  its own bot-tracked sessions (anything meant for another bot goes through `bots handoff`,
+  `bots tell` or `bots message`, never `send`), archive, unarchive, stop, rename, pin, and set status on
   same-org sessions, lead and steer its own orchestration runs, manage its cloud workspaces,
   operate Local VMs, safe browser/simulator tools, projects (`projects add`), worktrees
   (`worktrees rename`), and MCP session tools. Owner-only walls (`permissions allow`, `bots
   create/rename/delete/resume`, `window.*`, `computer.*`, `share.*`, `automations.*`,
   `pipelines.start`, remote `machine.*` mutations, `local_vm.request`, `workstreams.portfolioManager.set`,
   prompting non-bot owner sessions or unowned cloud sessions, and accessing internal TerminalX
-  auth/store files) remain strictly refused (`forbidden`). Restricted bots (`askOutward`,
+  auth/store files) remain strictly refused (`forbidden`). Two more hold at every access level,
+  Full included: a call that names the owner's own credential files (`~/.ssh`, `~/.aws`,
+  `~/.gnupg`, `~/.netrc`) is refused, while `ssh`, `git` and cloud tools go on using those
+  credentials themselves; and an unsigned GitHub post (`gh pr comment`, `gh issue comment`,
+  `gh pr review`, or a `gh api` write to comments or reviews) is refused: post with
+  `terminalx bots post` or `terminalx bots reply`, which sign it as the bot's. Restricted bots (`askOutward`,
   `readReport`) remain confined to their own sessions, runs, and read-only/allowlisted commands
   (`forbidden`). While any bot is paused, `sessions create`, `runs create`, `runs start`, `runs
   send-back`, `runs widen`, `runs check-failed`, `runs take-over`, and `send` from it are

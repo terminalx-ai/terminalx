@@ -37,6 +37,8 @@ export function machineProblemText(problem: SetupProblem, agent: string, machine
       return `The installer stopped before it finished. Its output is below.`;
     case "login":
       return `Sign-in did not finish. Try again and complete it in your browser.`;
+    case "update":
+      return `The update stopped before it finished. Its output is below.`;
     case "not_found":
       return `The installer finished, but ${machine} cannot find ${agent}. Try again, or install it in a terminal there.`;
     case "start":

@@ -9,38 +9,23 @@ const PEEK_OFFSET_PX = 10;
 const PEEK_SCALE_STEP = 0.05;
 const PEEK_OPACITIES = [1, 0.92, 0.8, 0.66] as const;
 
-/**
- * Interactive composer controls that persistent error toasts and held-queue notices must stay clear of
- * so users can always read/retry errors without losing access to the held tray or Send/Stop controls.
- */
-const AVOID = "[data-composer-box], [data-toast-avoid], [data-held-tray]";
-const LIFTING_NOTICE = '[data-error-toast], [data-local-runtime-notice]';
-const MODAL_OVERLAY = "[data-dialog-overlay]";
-const RELEVANT_LAYOUT = `${AVOID}, ${MODAL_OVERLAY}`;
-const CLEARANCE = 12;
-const DEFAULT_BAND = 160;
-const TOP_SAFE_MARGIN = 16;
-const MIN_STACK = 72;
-
 const COLUMN = "pointer-events-none fixed z-(--z-notice) flex max-w-[calc(100vw-2rem)] flex-col gap-2";
 
-type Place = { top: string; bottom: string; width: string; widthPx: number; right: number; bottomInset: number };
+type Place = { top: string; bottom: string; width: string };
+/**
+ * The deck stays in its corner whatever the page shows there, the composer included: a card that jumps up over the
+ * conversation reads as misplaced, and every card can be dismissed.
+ */
 const PLACES: Record<"main" | "floating", Place> = {
   main: {
     top: "top-22 right-4 max-h-[calc(100dvh-8rem)]",
     bottom: "bottom-8 right-4 max-h-[calc(100dvh-3rem)]",
     width: "w-[380px]",
-    widthPx: 380,
-    right: 16,
-    bottomInset: 32,
   },
   floating: {
     top: "top-22 right-3 max-h-[calc(100dvh-7rem)]",
     bottom: "bottom-3 right-3 max-h-[calc(100dvh-1.5rem)]",
     width: "w-[320px]",
-    widthPx: 320,
-    right: 12,
-    bottomInset: 12,
   },
 };
 
@@ -54,261 +39,6 @@ const TOUCH_CLICK_MS = 400;
  */
 type Hold = { hover: boolean; focus: boolean; press: boolean };
 const isHeld = (hold: Hold) => hold.hover || hold.focus || hold.press;
-
-type BottomClearance = { bottom: number; maxHeight: number };
-
-function nodeAffectsAvoid(node: Node): boolean {
-  if (!(node instanceof Element)) return false;
-  if (node.matches(RELEVANT_LAYOUT)) return true;
-  return node.firstElementChild !== null && node.querySelector(RELEVANT_LAYOUT) !== null;
-}
-
-/**
- * Compute a lifted bottom offset when the bottom-right deck contains an error toast or a visible
- * held-queue tray is open and the default bottom-right zone intersects `[data-composer-box]`,
- * `[data-held-tray]`, or `[data-toast-avoid]`. Always evaluates against the default unlifted zone
- * first and iteratively clears stacked controls (e.g. held tray above composer) to prevent
- * oscillation. A held deck keeps its bottom edge, and is measured again once it is let go.
- */
-function useBottomClearance(
-  place: Place,
-  stackElement: HTMLDivElement | null,
-  hoverRegionElement: HTMLDivElement | null,
-  topColumnElement: HTMLDivElement | null,
-  active: boolean,
-  hasErrorToastHint: boolean,
-  expanded: boolean,
-  hold: { readonly current: Hold },
-  held: boolean,
-): BottomClearance | null {
-  const [clearance, setClearance] = useState<BottomClearance | null>(null);
-  const expandedRef = useRef(expanded);
-  const heldBefore = useRef(held);
-  const measureRef = useRef<((expansion?: boolean) => void) | null>(null);
-  const { right, bottomInset, widthPx } = place;
-
-  useLayoutEffect(() => {
-    const hasInitialError =
-      hasErrorToastHint ||
-      (stackElement?.querySelector(LIFTING_NOTICE) !== null && stackElement !== null);
-    const hasInitialHeldTray = document.querySelector("[data-held-tray]") !== null;
-    if (!active || !stackElement || (!hasInitialError && !hasInitialHeldTray)) {
-      const settle = () => {
-        if (!isHeld(hold.current)) setClearance(null);
-      };
-      measureRef.current = active ? settle : null;
-      if (active) settle();
-      else setClearance(null);
-      return;
-    }
-
-    let ro: ResizeObserver | null = null;
-    let layoutObserver: MutationObserver | null = null;
-    const disconnectObservers = () => {
-      ro?.disconnect();
-      layoutObserver?.disconnect();
-    };
-
-    // Respect any visible waiting notice in the top-right column when vertical space permits.
-    const topLimit = (bottomY: number, needed: number) => {
-      const topBox = topColumnElement?.getBoundingClientRect();
-      if (!topBox || topBox.width <= 0 || topBox.height <= 0 || topBox.bottom <= TOP_SAFE_MARGIN) return TOP_SAFE_MARGIN;
-      const belowTopNotice = Math.ceil(topBox.bottom) + CLEARANCE;
-      return bottomY - belowTopNotice >= needed ? belowTopNotice : TOP_SAFE_MARGIN;
-    };
-
-    const measure = (cause: "layout" | "expansion" | "resize" = "layout") => {
-      // The window's own resize still counts: a held place could be outside the new window.
-      if (cause !== "resize" && isHeld(hold.current)) {
-        // Opened up under the pointer, only its height is new; the bottom edge, and the card on it, stay.
-        if (cause === "expansion") {
-          setClearance((prev) => {
-            if (!prev) return prev;
-            const bottomY = window.innerHeight - prev.bottom;
-            const maxHeight = Math.max(Math.round(bottomY - topLimit(bottomY, MIN_STACK)), MIN_STACK);
-            return prev.maxHeight === maxHeight ? prev : { bottom: prev.bottom, maxHeight };
-          });
-        }
-        return;
-      }
-      if (document.querySelector(MODAL_OVERLAY) !== null) {
-        setClearance((prev) => (prev === null ? prev : null));
-        return;
-      }
-      const hasErrorToast = stackElement.querySelector(LIFTING_NOTICE) !== null;
-      const avoidNodes = [...document.querySelectorAll<HTMLElement>(AVOID)];
-      if (!hasErrorToast && !avoidNodes.some((node) => node.matches("[data-held-tray]"))) {
-        setClearance((prev) => (prev === null ? prev : null));
-        disconnectObservers();
-        return;
-      }
-
-      const visibleAvoid = avoidNodes
-        .map((node) => ({ node, box: node.getBoundingClientRect() }))
-        .filter(({ box }) => box.width > 0 && box.height > 0);
-      const hasVisibleHeldTray = visibleAvoid.some(({ node }) => node.matches("[data-held-tray]"));
-      if (!hasErrorToast && !hasVisibleHeldTray) {
-        setClearance((prev) => (prev === null ? prev : null));
-        return;
-      }
-
-      const columnWidth = Math.max(0, Math.min(widthPx, window.innerWidth - 2 * right));
-      const zoneRight = window.innerWidth - right;
-      const zoneLeft = Math.max(right, zoneRight - columnWidth);
-      const defaultBottomY = window.innerHeight - bottomInset;
-
-      const isExpanded = expandedRef.current;
-      const stackHeight = Math.round(stackElement.getBoundingClientRect().height);
-      const hoverHeight = hoverRegionElement ? Math.round(hoverRegionElement.getBoundingClientRect().height) : 0;
-      const badgeExtra = (() => {
-        if (isExpanded) return 0;
-        const badge = hoverRegionElement?.querySelector<HTMLElement>("[data-notice-overflow-badge]");
-        if (!badge) return 0;
-        const badgeHeight = Math.round(badge.getBoundingClientRect().height);
-        return badgeHeight > 0 ? badgeHeight + 8 : 0;
-      })();
-      const collapsedHeight = Math.max(hoverHeight, stackHeight + badgeExtra);
-      const expandedMax = Math.round(window.innerHeight * 0.6);
-      const naturalExpandedHeight = Math.min(Math.max(Math.round(stackElement.scrollHeight), stackHeight), expandedMax);
-      const measuredHeight = isExpanded ? naturalExpandedHeight : collapsedHeight;
-      const effectiveHeight = measuredHeight > 0 ? measuredHeight : DEFAULT_BAND;
-
-      const overlappingColumn = visibleAvoid
-        .map(({ box }) => box)
-        .filter((box) => box.right > zoneLeft && box.left < zoneRight);
-
-      let candidateBottomY = defaultBottomY;
-      for (let i = 0; i < overlappingColumn.length; i++) {
-        const candidateTopY = candidateBottomY - effectiveHeight;
-        const hitting = overlappingColumn.filter((box) => box.bottom > candidateTopY && box.top < candidateBottomY);
-        if (!hitting.length) break;
-        const nextBottomY = Math.floor(Math.min(...hitting.map((box) => box.top)) - CLEARANCE);
-        if (nextBottomY >= candidateBottomY) break;
-        candidateBottomY = nextBottomY;
-      }
-
-      if (candidateBottomY >= defaultBottomY) {
-        setClearance((prev) => (prev === null ? prev : null));
-        return;
-      }
-
-      const topLimitY = topLimit(candidateBottomY, isExpanded ? MIN_STACK : Math.max(MIN_STACK, collapsedHeight));
-
-      const maxViewportHeight = Math.max(window.innerHeight - topLimitY - TOP_SAFE_MARGIN, MIN_STACK);
-      const requiredHeight = isExpanded
-        ? MIN_STACK
-        : Math.max(MIN_STACK, Math.min(collapsedHeight > 0 ? collapsedHeight : MIN_STACK, maxViewportHeight));
-      const minBottomY = topLimitY + requiredHeight;
-      const finalBottomY = Math.max(candidateBottomY, minBottomY);
-      const nextBottom = Math.max(bottomInset, Math.round(window.innerHeight - finalBottomY));
-      const nextMaxHeight = Math.max(Math.round(finalBottomY - topLimitY), MIN_STACK);
-
-      setClearance((prev) =>
-        prev && prev.bottom === nextBottom && prev.maxHeight === nextMaxHeight
-          ? prev
-          : { bottom: nextBottom, maxHeight: nextMaxHeight },
-      );
-    };
-
-    measureRef.current = (expansion) => measure(expansion ? "expansion" : "layout");
-    const onResize = () => measure("resize");
-    measure();
-    let frame = 0;
-    const schedule = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        measure();
-      });
-    };
-
-    ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
-    const syncAvoidObservers = () => {
-      if (!ro) return;
-      ro.disconnect();
-      const targets = new Set<HTMLElement>([stackElement]);
-      if (hoverRegionElement) targets.add(hoverRegionElement);
-      if (topColumnElement) targets.add(topColumnElement);
-      for (const main of document.querySelectorAll<HTMLElement>("main")) targets.add(main);
-      for (const box of document.querySelectorAll<HTMLElement>(AVOID)) {
-        targets.add(box);
-        if (box.parentElement) targets.add(box.parentElement);
-        if (box.parentElement?.parentElement) targets.add(box.parentElement.parentElement);
-        const panel = box.closest<HTMLElement>('[role="tabpanel"]');
-        if (panel) targets.add(panel);
-        const section = box.closest<HTMLElement>("section");
-        if (section) targets.add(section);
-      }
-      for (const target of targets) ro.observe(target);
-    };
-
-    const syncLayoutMutationObservers = () => {
-      if (!layoutObserver) return;
-      layoutObserver.disconnect();
-      // Observe only narrow, relevant roots — never subtree:true across all of document.body.
-      layoutObserver.observe(stackElement, { childList: true, subtree: true });
-      if (hoverRegionElement) layoutObserver.observe(hoverRegionElement, { childList: true, subtree: false });
-      if (topColumnElement) layoutObserver.observe(topColumnElement, { childList: true, subtree: true });
-      if (document.body) layoutObserver.observe(document.body, { childList: true, subtree: false });
-      const mains = document.querySelectorAll<HTMLElement>("main");
-      for (const main of mains) {
-        if (!main.contains(stackElement)) layoutObserver.observe(main, { childList: true, subtree: true });
-      }
-      for (const box of document.querySelectorAll<HTMLElement>(AVOID)) {
-        const parent = box.parentElement;
-        if (parent && parent !== document.body && !parent.closest("main")) {
-          layoutObserver.observe(parent, { childList: true, subtree: false });
-        }
-      }
-    };
-
-    layoutObserver = typeof MutationObserver !== "undefined"
-      ? new MutationObserver((records) => {
-          let relevant = false;
-          for (const record of records) {
-            if (
-              record.target === stackElement ||
-              stackElement.contains(record.target) ||
-              (hoverRegionElement && (record.target === hoverRegionElement || hoverRegionElement.contains(record.target))) ||
-              (topColumnElement && (record.target === topColumnElement || topColumnElement.contains(record.target)))
-            ) {
-              relevant = true;
-              break;
-            }
-            for (const node of record.addedNodes) if (nodeAffectsAvoid(node)) { relevant = true; break; }
-            if (relevant) break;
-            for (const node of record.removedNodes) if (nodeAffectsAvoid(node)) { relevant = true; break; }
-            if (relevant) break;
-          }
-          if (!relevant) return;
-          syncAvoidObservers();
-          syncLayoutMutationObservers();
-          schedule();
-        })
-      : null;
-
-    syncAvoidObservers();
-    syncLayoutMutationObservers();
-    window.addEventListener("resize", onResize);
-
-    return () => {
-      measureRef.current = null;
-      if (frame) cancelAnimationFrame(frame);
-      window.removeEventListener("resize", onResize);
-      disconnectObservers();
-    };
-  }, [active, hasErrorToastHint, stackElement, hoverRegionElement, topColumnElement, right, bottomInset, widthPx, hold]);
-
-  useLayoutEffect(() => {
-    const changed = expandedRef.current !== expanded;
-    const letGo = heldBefore.current && !held;
-    expandedRef.current = expanded;
-    heldBefore.current = held;
-    if ((changed || letGo) && active) measureRef.current?.(changed);
-  }, [active, expanded, held]);
-
-  return clearance;
-}
 
 /** The element the toasts stack in, for a notice raised from deep in a page to join. */
 let stack: HTMLElement | null = null;
@@ -429,9 +159,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
   const place = PLACES[kind];
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [hoverRegion, setHoverRegion] = useState<HTMLDivElement | null>(null);
-  const [topColumn, setTopColumn] = useState<HTMLDivElement | null>(null);
   const [count, setCount] = useState(0);
-  const [hasErrorToast, setHasErrorToast] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [pressed, setPressed] = useState(false);
@@ -449,7 +177,6 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
   const interacting = (hovered || focused || pressed) && count > 0;
   const expanded = interacting && count >= 2;
   const hiddenCount = !expanded && count > MAX_PEEK + 1 ? count - (MAX_PEEK + 1) : 0;
-  const clearance = useBottomClearance(place, element, hoverRegion, topColumn, count > 0, hasErrorToast, expanded, hold, interacting);
 
   // Reset hover/focus holds whenever the last toast leaves.
   useEffect(() => {
@@ -514,8 +241,6 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
     const sync = () => {
       const cards = collectToastCards(element);
       setCount((prev) => (prev === cards.length ? prev : cards.length));
-      const nextHasError = element.querySelector('[data-error-toast]') !== null;
-      setHasErrorToast((prev) => (prev === nextHasError ? prev : nextHasError));
       const held = isHeld(hold.current);
       // Held, a second toast opens the deck at once and never lands on the one in use.
       applyDeckLayout(element, cards, expanded || held);
@@ -548,7 +273,6 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
       ? new MutationObserver((records) => {
           const relevant = records.some(
             (record) =>
-              record.type === "attributes" ||
               record.target === element ||
               (record.target instanceof HTMLElement && record.target.classList.contains("contents")),
           );
@@ -561,7 +285,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
           sync();
         })
       : null;
-    mo?.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-error-toast", "data-toast-tone"] });
+    mo?.observe(element, { childList: true, subtree: true });
 
     return () => {
       ro?.disconnect();
@@ -642,13 +366,11 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
 
   return (
     <>
-      <div ref={setTopColumn} data-notice-column="top" className={cn(COLUMN, place.top, place.width)}>
+      <div data-notice-column="top" className={cn(COLUMN, place.top, place.width)}>
         {waiting}
       </div>
       <div
         data-notice-column="bottom"
-        data-notice-lifted={clearance ? "true" : undefined}
-        style={clearance ? { bottom: `${clearance.bottom}px`, maxHeight: `${clearance.maxHeight}px` } : undefined}
         className={cn(COLUMN, place.bottom, place.width)}
       >
         <div
@@ -677,7 +399,6 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
             onFocus={handleFocus}
             onScroll={() => { if (element && anchor.current) anchor.current.above = aboveBottom(element, anchor.current.card); }}
             onBlur={handleBlur}
-            style={expanded && clearance ? { maxHeight: `min(60dvh, ${clearance.maxHeight}px)` } : undefined}
             className={cn(
               "relative flex flex-col gap-2",
               count > 0 ? "pointer-events-auto" : "pointer-events-none",

@@ -13,9 +13,9 @@ import { cn } from "@/lib/cn";
 
 /** What the status line says while a setup run is under way or has stopped. */
 export function setupStatus(flow: AgentSetupFlow): string | null {
-  if (flow.phase === "running") return flow.step === "install" ? (flow.chain ? "Installing · sign-in next" : "Installing") : "Signing in";
+  if (flow.phase === "running") return flow.step === "install" ? (flow.chain ? "Installing · sign-in next" : "Installing") : flow.step === "update" ? "Updating" : "Signing in";
   if (flow.phase === "checking") return "Checking installation and login…";
-  if (flow.phase === "failed") return "Setup did not finish";
+  if (flow.phase === "failed") return flow.step === "update" ? "Update did not finish" : "Setup did not finish";
   return null;
 }
 
@@ -31,6 +31,8 @@ function problemText(problem: SetupProblem, harness: HarnessInfo, detail?: strin
       return `The installer stopped before it finished. Its output is below.`;
     case "login":
       return `Sign-in did not finish. Try again and complete it in your browser.`;
+    case "update":
+      return `The update stopped before it finished. Its output is below.`;
     case "not_found":
       return `The installer finished, but TerminalX cannot find ${harness.binary}. Try again to look for it, or follow the setup guide.`;
     case "start":
@@ -233,9 +235,10 @@ export function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo
     </div> : card ? null : <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
       <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">{flow.phase === "checking"
-        ? "Checking installation and login…"
+        ? flow.step === "update" ? "Checking the installed version…" : "Checking installation and login…"
         : flow.step === "install"
           ? `Running ${harness.name}'s official installer.${flow.chain ? " Sign-in follows." : ""}`
+          : flow.step === "update" ? `Updating ${harness.name}. It asks here if it needs something from you.`
           : `Signing in to ${harness.name}. Finish in your browser; TerminalX checks again when it is done.`}</span>
       <Button type="button" size="xs" variant="ghost" aria-label={`Cancel ${harness.name} setup`} onClick={() => cancelAgentSetup(harness.id)}>Cancel</Button>
     </div>}

@@ -58,7 +58,7 @@ const backend = `(() => {
   answers.check_agent_readiness = ({ harness }) => harness === "opencode" ? { state: "missing", checkedAt: now(), version: null } : ready(harness);
   answers.agent_setup_running = null;
   // PRO-377: the latest releases, for "· up to date" beside the version.
-  answers.agent_latest_version = ({ harness }) => harness === "claude" ? "2.3.41" : harness === "codex" ? "0.167.0" : null;
+  answers.agent_updates_check = () => [{ harness: "claude", name: "Claude Code", installed: "2.3.41", latest: "2.3.41", behind: false, offer: null }, { harness: "codex", name: "Codex", installed: "0.166.0", latest: "0.167.0", behind: true, offer: { action: "run", command: "npm install -g @openai/codex@latest", installedWith: "npm", inPlace: true } }];
   answers.agent_login_status = ({ harness }) => state.logins[harness];
   answers.agent_login_shell_offer = ({ harness }) => state.offers[harness] ?? null;
   answers.agent_login_save_key = log("save", ({ harness }) => { state.logins[harness] = { ...state.logins[harness], mode: "api_key", saved: { masked: masked(harness), savedAt: now() }, verified: undefined }; stale(harness); return state.logins[harness]; });
@@ -86,7 +86,11 @@ async function layout(page) {
     const main = panel.closest("main") ?? document.body;
     const scroller = [...document.querySelectorAll("*")].find((element) => element.contains(panel) && getComputedStyle(element).overflowY === "auto");
     const bounds = panel.getBoundingClientRect();
+    // Scrolled out of the dialog a button is not seen, so nothing in the corner can lie on it.
+    const seen = scroller?.getBoundingClientRect();
+    const shown = (button, box) => !panel.contains(button) || !seen || (box.top < seen.bottom && box.bottom > seen.top);
     const buttons = [...panel.querySelectorAll("button"), ...document.querySelectorAll('[role="status"][aria-label] button')]
+      .filter((button) => shown(button, button.getBoundingClientRect()))
       .map((button) => ({ label: button.getAttribute("aria-label") ?? button.textContent.trim(), box: button.getBoundingClientRect(), lines: Math.round(button.getBoundingClientRect().height / parseFloat(getComputedStyle(button).lineHeight || "16")) }))
       .filter(({ box }) => box.width > 0);
     const overlaps = [];

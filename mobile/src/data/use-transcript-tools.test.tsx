@@ -325,6 +325,9 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
         if (params?.path === "huge.png") {
           return { ok: false, refusal: { code: "too_large", message: "Image exceeds 5 MiB wire limit." } };
         }
+        if (params?.path === "missing.png") {
+          return { ok: false, refusal: { code: "not_found", message: "Media file not found." } };
+        }
         if (params?.path === "demo.mp4") {
           return { ok: true, value: { path: "demo.mp4", mediaType: "video/mp4", sizeBytes: 18 * 1024 * 1024, data: "AAAA" } };
         }
@@ -382,6 +385,12 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
     await act(async () => {
       const big = await latest.load("huge.png");
       expect(big).toEqual({ status: "oversized", message: "Image exceeds 5 MiB wire limit." });
+    });
+
+    // Not-found refusals preserve `code: "not_found"` so chat thumbnails can suppress dead cards.
+    await act(async () => {
+      const missing = await latest.load("missing.png");
+      expect(missing).toEqual({ status: "error", message: "Media file not found.", code: "not_found" });
     });
 
     // Documents and opaque chat-media tokens automatically request allowDocuments: true.

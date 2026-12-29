@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
+import { AgentUpdatesSettings } from "./AgentUpdatesSettings";
 import { Markdown } from "@/components/chat/Markdown";
 import { cn } from "@/lib/cn";
 import { THEMES, hasLightMode, setMode, setTheme, useTheme, type Mode, type ThemeId } from "@/lib/theme";
@@ -327,6 +328,7 @@ export function AgentsTab({ onOpenSkills, row, openRequest = 0, showIntroduction
   return (
     <div className="flex flex-col gap-6">
       {showIntroduction && <p className="text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>}
+      <AgentUpdatesSettings />
       <RegisteredSetting setting="agents.setup"><div>
         <AgentsPanel harnesses={store.harnesses} checkRun={checkRun} busy={busy} onRecheck={() => void recheck()} row={row} openRequest={openRequest} />
         {recheckError && <p role="alert" className="mt-2 text-xs text-destructive">{recheckError}</p>}

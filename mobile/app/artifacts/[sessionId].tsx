@@ -654,7 +654,8 @@ function ArtifactsBrowserScreen() {
         activeVideoPathRef.current = item.previewPath;
       }
       if (mediaLoader.supported) {
-        void mediaLoader.load(item.previewPath, { priority: true });
+        const current = mediaLoader.get(item.previewPath);
+        void mediaLoader.load(item.previewPath, { priority: true, force: current.status === "error" });
       }
       scrollToPreview();
     },

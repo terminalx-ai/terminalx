@@ -83,6 +83,10 @@ pub struct Stop {
     /// What a person can do about it, the main one first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
+    /// What the checks themselves blame, where it is nothing in the code
+    /// ([`external_cause`]). Such a stop ends once the checks have run again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 /// An Actions run asked to run its failed jobs again. `attempt` is the one
@@ -125,7 +129,7 @@ pub const UNKNOWN_COUNT: &str = "It is not known how many CI fixes this pull req
 
 impl Stop {
     pub fn new(kind: &str, text: String, at: String, commit: Option<String>) -> Self {
-        let mut stop = Self { kind: kind.into(), text, at, commit, actions: Vec::new() };
+        let mut stop = Self { kind: kind.into(), text, at, commit, actions: Vec::new(), cause: None };
         stop.offer();
         stop
     }
@@ -133,12 +137,20 @@ impl Stop {
     /// What a person can do about it. The screens show these and guess nothing.
     fn offer(&mut self) {
         let actions: &[&str] = match (self.kind.as_str(), &self.commit) {
+            // What was read can be wrong about the cause: a person may say so.
+            ("notCode", _) if self.cause.is_some() => &["allowCiFix"],
             ("notCode", _) => &[],
             ("protected", Some(_)) => &["approveCiFix"],
             ("blocked", _) | (_, None) => &["allowCiFix"],
             _ => &["pushCiFix", "allowCiFix"],
         };
         self.actions = actions.iter().map(|action| action.to_string()).collect();
+    }
+
+    /// The checks blame something outside the code.
+    pub fn caused_by(&mut self, cause: &str) {
+        self.cause = Some(cause.into());
+        self.offer();
     }
 
     /// The author has left a commit that nobody pushed.
@@ -260,6 +272,41 @@ impl Failures {
     }
 }
 
+/// What GitHub, a runner or a registry writes when a job failed for a reason
+/// no commit can change, by what is behind it. Whole phrases of theirs, in
+/// lower case, and no single word: a project's own tests of its billing, its
+/// rate limiting or its gateway print those words too.
+const EXTERNAL: &[(&str, &[&str])] = &[
+    ("GitHub billing or a spending limit", &[
+        "recent account payments have failed",
+        "spending limit needs to be increased",
+        "account is locked due to a billing",
+    ]),
+    ("a runner or service outage", &[
+        "runner has received a shutdown signal",
+        "lost communication with the server",
+        "no space left on device",
+        "github actions is currently experiencing",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+    ]),
+    ("an API or registry rate limit", &[
+        "api rate limit exceeded",
+        "secondary rate limit",
+        "toomanyrequests",
+        "pull rate limit",
+    ]),
+];
+
+/// What failed checks blame in `text` (their logs, their annotations, what
+/// they say of themselves) when it is nothing in the code: billing, an outage
+/// or a rate limit. A fix would use up a round and change nothing.
+pub fn external_cause(text: &str) -> Option<&'static str> {
+    let text = text.to_ascii_lowercase();
+    EXTERNAL.iter().find(|(_, phrases)| phrases.iter().any(|phrase| text.contains(phrase))).map(|(cause, _)| *cause)
+}
+
 fn not_code(state: &str) -> bool {
     matches!(state, "cancelled" | "stale" | "action_required")
 }
@@ -312,6 +359,8 @@ static NOISE: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"(thread '[^']*'|\bnode:|\bpid[:=]?) ?\(?\d+\)?", "$1 <id>"),
         (r"\b(127\.0\.0\.1|localhost|\[::1\]):\d+", "$1:<port>"),
         (r"/actions/runs/\d+(?:/job/\d+)?", "/actions/runs/<id>"),
+        // A check run that is no Actions job: a new one with every run.
+        (r"/runs/\d+\b", "/runs/<id>"),
     ]
     .into_iter()
     .map(|(pattern, with)| (Regex::new(pattern).expect("noise pattern"), with))
@@ -441,6 +490,64 @@ mod tests {
     }
 
     #[test]
+    fn billing_outages_and_rate_limits_are_no_failure_of_the_code() {
+        for (said, cause) in [
+            ("The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings", "GitHub billing or a spending limit"),
+            ("The job was not started because your spending limit needs to be increased.", "GitHub billing or a spending limit"),
+            ("The job was not started because your account is locked due to a billing issue.", "GitHub billing or a spending limit"),
+            ("##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.", "a runner or service outage"),
+            ("The self-hosted runner: runner-7 lost communication with the server. Verify the machine is running", "a runner or service outage"),
+            ("System.IO.IOException: No space left on device : '/home/runner/runners/2.317.0/_diag/Worker.log'", "a runner or service outage"),
+            ("GitHub Actions is currently experiencing degraded performance", "a runner or service outage"),
+            ("error: RPC failed; HTTP 502 Bad Gateway", "a runner or service outage"),
+            ("npm ERR! 503 Service Unavailable - GET https://registry.npmjs.org/left-pad", "a runner or service outage"),
+            ("fatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 504 Gateway Timeout", "a runner or service outage"),
+            ("HTTP 403: API rate limit exceeded for installation ID 4242.", "an API or registry rate limit"),
+            ("You have exceeded a secondary rate limit. Please wait a few minutes before you try again.", "an API or registry rate limit"),
+            ("toomanyrequests: You have reached your pull rate limit.", "an API or registry rate limit"),
+            ("Error response from daemon: You have reached your pull rate limit. You may increase the limit by authenticating", "an API or registry rate limit"),
+        ] {
+            assert_eq!(external_cause(&format!("| Run tests\n| {said}\n| ##[error]Process completed with exit code 1.")), Some(cause), "{said}");
+        }
+        // Billing comes first: a job that never started says nothing else that counts.
+        assert_eq!(external_cause("503 Service Unavailable\nrecent account payments have failed"), Some("GitHub billing or a spending limit"));
+    }
+
+    #[test]
+    fn a_projects_own_billing_and_rate_limit_tests_fail_on_the_code() {
+        for said in [
+            "FAIL src/billing/invoice.test.ts > billing > charges the spending limit once",
+            "test billing::locked_account_is_refused ... FAILED",
+            "AssertionError: expected status 429 (rate limited) to be 200",
+            "thread 'rate_limit::bucket_refills' panicked at src/rate_limit.rs:41:9",
+            "✗ gateway returns 502 when the upstream is down (expected 502, got 500)",
+            "error[E0432]: unresolved import `crate::payments::failed`",
+            "expected \"Payment failed\" to be in the document",
+            "FAIL runner/shutdown.test.ts > the runner stops on a signal",
+            "Error: no space left in the ring buffer",
+            "service unavailable: expected the retry to succeed",
+            "TypeError: Cannot read properties of undefined (reading 'rateLimit')",
+            "",
+        ] {
+            assert_eq!(external_cause(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn only_a_stop_that_names_a_cause_outside_the_code_can_be_overridden() {
+        let mut stop = Stop::new("notCode", "test did not fail on the code.".into(), String::new(), None);
+        assert!(stop.actions.is_empty() && stop.cause.is_none());
+        assert!(!serde_json::to_string(&stop).unwrap().contains("cause"));
+        stop.caused_by("a runner or service outage");
+        assert_eq!(stop.actions, ["allowCiFix"]);
+        // The author's own commit is not what a person is asked about here.
+        stop.name_commit("2222222".into());
+        assert_eq!(stop.actions, ["allowCiFix"]);
+        let kept: Stop = serde_json::from_str(&serde_json::to_string(&stop).unwrap()).unwrap();
+        assert_eq!(kept, stop);
+    }
+
+    #[test]
     fn the_same_failure_is_known_again_through_its_noise() {
         let names = ["test".to_string()];
         let first = "test\tRun tests\t2026-12-22T10:00:01.1234567Z \u{1b}[31mFAIL\u{1b}[39m src/lib/format.test.ts (1.25 s)\n\
@@ -466,6 +573,10 @@ mod tests {
         let later = "FAIL [ 59.020s] (1201/1540) app server::resizes\n thread 'server::resizes' (4410) panicked at src/server.rs:271:94: refused 127.0.0.1:50122\nhttps://github.com/acme/errors/actions/runs/52/job/98\n";
         assert_eq!(fingerprint(&names, runner), fingerprint(&names, later));
         assert_ne!(fingerprint(&names, runner), fingerprint(&names, &later.replace("271:94", "280:9")));
+        // A check run's findings, under the page of the run that made them.
+        let alert = "https://github.com/acme/errors/runs/801\n| src/db.rs:14 [failure] SQL injection: This query depends on a user-provided value.";
+        assert_eq!(fingerprint(&names, alert), fingerprint(&names, &alert.replace("/runs/801", "/runs/977")));
+        assert_ne!(fingerprint(&names, alert), fingerprint(&names, &alert.replace("db.rs:14", "db.rs:90")));
         // Words and plain numbers that look like hex stay: they can be what differs.
         assert_ne!(fingerprint(&names, "error: port 12345678 in use"), fingerprint(&names, "error: port 87654321 in use"));
         assert_ne!(fingerprint(&names, "error: defaced"), fingerprint(&names, "error: effaced"));

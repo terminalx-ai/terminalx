@@ -4157,10 +4157,10 @@ export const floatingWindow = {
 };
 
 // ---- agent setup (PRO-152)
-export type AgentSetupStep = "install" | "login";
+export type AgentSetupStep = "install" | "login" | "update";
 export const agentSetup = {
   /**
-   * Run an agent's official installer, or its own sign-in, in setup pane `id`
+   * Run an agent's official installer, its own sign-in, or its package manager's update, in setup pane `id`
    * (`setup:<harness>:<run>`, a pane of no session). A pane whose step has
    * ended goes on with the next one, its output kept above. The pane's exit
    * code says how the step ended (`agentSetupFlow.ts`).

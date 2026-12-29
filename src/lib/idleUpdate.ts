@@ -57,6 +57,16 @@ export function hasWorkingTabs(sessions: readonly SessionEntry[] = trackedSessio
   return false;
 }
 
+/** How many of this computer's tabs run a turn on `harness` now. */
+export function workingTabsOf(harness: string, sessions: readonly SessionEntry[] = trackedSessions): number {
+  let working = 0;
+  for (const session of sessions) {
+    if (session.archived) continue;
+    for (const tab of session.tabs) if (tab.harness === harness && tab.status === "in_progress") working++;
+  }
+  return working;
+}
+
 /** True only when no tab is working and no tab holds a queued follow-up message. */
 export function isAppIdleForUpdate(sessions: readonly SessionEntry[] = trackedSessions): boolean {
   return !hasWorkingTabs(sessions) && totalHeldMessageCount() === 0;

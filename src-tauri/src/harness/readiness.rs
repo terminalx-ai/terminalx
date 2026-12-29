@@ -183,26 +183,35 @@ pub fn check_account_binary(id: &str, path: Option<String>, dir: &std::path::Pat
 /// than the directory's own login.
 const ACCOUNT_CHECK_UNSET: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
-/// Cached `--version` probe keyed by `(path, mtime, len)` so repeated readiness
-/// checks never re-spawn `<cli> --version` unless the binary changed on disk.
-fn cached_binary_version(path: &str) -> Option<String> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::SystemTime;
+/// What tells one installed file from the next in its place. The date and size
+/// are not enough: npm dates every file it writes 1985, and a launcher script
+/// often keeps its size. A new file has a new number and change time.
+type Stamp = (Option<std::time::SystemTime>, u64, (u64, i64, i64));
 
-    type Stamp = (Option<SystemTime>, u64);
-    type VersionCache = HashMap<PathBuf, (Stamp, Option<String>)>;
-    static VERSION_CACHE: OnceLock<Mutex<VersionCache>> = OnceLock::new();
-    let cache = VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+static VERSIONS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (Stamp, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-    let key = PathBuf::from(path);
-    let stamp = std::fs::metadata(&key)
-        .ok()
-        .map(|meta| (meta.modified().ok(), meta.len()));
+fn stamp_of(path: &std::path::Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let file = (0, meta.created().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_millis() as i64), 0);
+    Some((meta.modified().ok(), meta.len(), file))
+}
+
+/// Cached `--version` probe, so repeated readiness checks never re-spawn
+/// `<cli> --version` unless the program changed on disk ([`Stamp`]). Only an
+/// answer is kept: a program too slow for the deadline once, on a busy
+/// computer, is asked again.
+pub(crate) fn installed_version(path: &std::path::Path) -> Option<String> {
+    let stamp = stamp_of(path);
     if let Some(stamp) = stamp {
-        if let Some((cached_stamp, version)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            if *cached_stamp == stamp {
-                return version.clone();
+        if let Some((kept, version)) = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+            if *kept == stamp {
+                return Some(version.clone());
             }
         }
     }
@@ -213,14 +222,20 @@ fn cached_binary_version(path: &str) -> Option<String> {
         .ok()
         .and_then(|text| super::executables::version_token(&text));
 
-    if let Some(stamp) = stamp {
-        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= 64 {
-            guard.clear();
+    if let (Some(stamp), Some(version)) = (stamp, &parsed) {
+        let mut kept = VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= 64 {
+            kept.clear();
         }
-        guard.insert(key, (stamp, parsed.clone()));
+        kept.insert(path.to_path_buf(), (stamp, version.clone()));
     }
     parsed
+}
+
+/// Ask `path` for its version again: a launcher can stay as it is while what
+/// it starts was updated.
+pub(crate) fn forget_version(path: &std::path::Path) {
+    VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
 }
 
 fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -> Readiness {
@@ -320,7 +335,7 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
         // Run `--version` (mtime-cached) concurrently with the auth probe so
         // cold readiness checks pay max(version, auth) instead of version + auth.
         let (version, (state, login_method, plan, acct, org)) = std::thread::scope(|scope| {
-            let version_handle = scope.spawn(|| cached_binary_version(&path));
+            let version_handle = scope.spawn(|| installed_version(std::path::Path::new(&path)));
             let auth_out = probe_auth();
             let ver = version_handle.join().ok().flatten();
             (ver, auth_out)
@@ -352,61 +367,33 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
     result
 }
 
-/// How long an answer about an agent's latest release is kept (PRO-377).
-const LATEST_FOR: Duration = Duration::from_secs(6 * 60 * 60);
-
-static LATEST: std::sync::Mutex<Vec<(String, std::time::Instant, Option<String>)>> = std::sync::Mutex::new(Vec::new());
-
-fn npm_agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| crate::data_privacy::http_agent().timeout(Duration::from_secs(5)).build())
-}
-
-/// The latest published release of an agent's CLI, from the npm registry,
-/// for the "· up to date" beside its version in Settings (PRO-377). `None`
-/// when the agent has no package, data privacy mode is on, or the registry
-/// does not answer; an answer is kept for six hours.
-pub fn latest_version(harness: &str) -> Option<String> {
-    let package = super::npm_package(harness)?;
-    if let Some((_, _, answer)) = LATEST.lock().unwrap().iter().find(|(id, at, _)| id == harness && at.elapsed() < LATEST_FOR) {
-        return answer.clone();
-    }
-    let answer = npm_agent()
-        .get(&format!("https://registry.npmjs.org/{package}/latest"))
-        .call()
-        .ok()
-        .and_then(|response| response.into_json::<Value>().ok())
-        .and_then(|body| release_version(&body));
-    // A failed lookup is asked again next time rather than kept.
-    if answer.is_some() {
-        let mut cache = LATEST.lock().unwrap();
-        cache.retain(|(id, _, _)| id != harness);
-        cache.push((harness.to_owned(), std::time::Instant::now(), answer.clone()));
-    }
-    answer
-}
-
-/// The `version` of a registry `latest` document, when it looks like one.
-fn release_version(body: &Value) -> Option<String> {
-    let version = body.get("version")?.as_str()?;
-    (!version.is_empty() && version.len() <= 40 && version.starts_with(|c: char| c.is_ascii_digit()) && version.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c)))
-        .then(|| version.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn reads_a_release_version_from_the_registry() {
-        assert_eq!(super::release_version(&json!({"name": "@anthropic-ai/claude-code", "version": "2.3.41"})).as_deref(), Some("2.3.41"));
-        assert_eq!(super::release_version(&json!({"version": "<script>"})), None);
-        assert_eq!(super::release_version(&json!({"version": ""})), None);
-        assert_eq!(super::release_version(&json!({})), None);
-        assert_eq!(super::super::npm_package("claude"), Some("@anthropic-ai/claude-code"));
-        assert_eq!(super::super::npm_package("codex"), Some("@openai/codex"));
-        assert_eq!(super::latest_version("no-such-agent"), None);
-    }
-
     use super::*;
+
+    /// npm gives every file it installs one fixed date, so an update can leave a
+    /// launcher with the date and size it had: the version must be read again.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_program_is_asked_again_though_its_date_and_size_are_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("agent");
+        let install = |version: &str| {
+            let next = dir.path().join("next");
+            std::fs::write(&next, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let fixed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(499_162_500);
+            std::fs::File::options().write(true).open(&next).unwrap().set_modified(fixed).unwrap();
+            std::fs::rename(&next, &program).unwrap();
+        };
+        // On a busy computer the program can miss its deadline: that is no answer, and is asked again.
+        let read = || (0..10).find_map(|_| installed_version(&program));
+        install("0.176.0");
+        assert_eq!(read().as_deref(), Some("0.176.0"));
+        install("0.180.0");
+        assert_eq!(read().as_deref(), Some("0.180.0"));
+    }
 
     #[test]
     fn account_details_only_keep_display_fields_of_a_known_login() {

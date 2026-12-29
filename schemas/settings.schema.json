@@ -1293,6 +1293,10 @@
           ],
           "type": "string"
         },
+        "agentUpdateNotices": {
+          "description": "Checks a little after TerminalX starts and every few hours. Nothing installs until you choose Update.",
+          "type": "boolean"
+        },
         "aiEditor": {
           "description": "Checks, rewrites or translates your draft when you ask, and shows each change to accept or refuse.",
           "type": "boolean"

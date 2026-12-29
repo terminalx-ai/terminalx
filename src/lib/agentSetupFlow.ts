@@ -28,6 +28,8 @@ export type SetupProblem =
   | "install"
   /** The sign-in did not finish. */
   | "login"
+  /** The package manager's update failed. */
+  | "update"
   /** A step finished but the CLI is not to be found. */
   | "not_found"
   /** The step could not be started at all. */
@@ -53,7 +55,7 @@ export function afterExit(flow: AgentSetupFlow, code: number | null): AgentSetup
     code === SETUP_EXIT.permission ? "permission"
     : code === SETUP_EXIT.offline ? "offline"
     : code === SETUP_EXIT.download ? "download"
-    : step === "install" ? "install" : "login";
+    : step;
   return { phase: "failed", step, pane, chain, problem };
 }
 
@@ -64,6 +66,8 @@ export function afterExit(flow: AgentSetupFlow, code: number | null): AgentSetup
 export function afterCheck(flow: AgentSetupFlow, readiness: AgentReadiness): AgentSetupFlow {
   if (flow.phase !== "checking") return flow;
   const { step, pane, chain } = flow;
+  // The update's own exit said it worked; whether anyone is signed in is not its business.
+  if (step === "update" && readiness.state !== "missing") return { phase: "done" };
   switch (readiness.state) {
     case "ready":
       return { phase: "done" };
@@ -85,8 +89,19 @@ export function setupActive(flow: AgentSetupFlow | null | undefined): flow is Ex
 
 let flows: Record<string, AgentSetupFlow> = {};
 const listeners = new Set<() => void>();
+const ended = new Set<(harness: string, step: AgentSetupStep) => void>();
+/** Hear each step that ends, however it ended, until the returned function is called. */
+export function onAgentSetupEnd(listener: (harness: string, step: AgentSetupStep) => void): () => void {
+  ended.add(listener);
+  return () => { ended.delete(listener); };
+}
+
 function put(harness: string, flow: AgentSetupFlow) {
+  const before = flows[harness];
   flows = { ...flows, [harness]: flow };
+  if ((before?.phase === "running" || before?.phase === "checking") && (flow.phase === "done" || flow.phase === "idle" || flow.phase === "failed")) {
+    for (const hear of [...ended]) hear(harness, before.step);
+  }
   for (const listener of listeners) listener();
 }
 const subscribe = (changed: () => void) => {

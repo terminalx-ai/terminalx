@@ -8,7 +8,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { thisComputer, fileManager } from "@/lib/platform";
 import { bindingText } from "@/lib/shortcuts";
-import { invoke } from "@tauri-apps/api/core";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { BookOpen, Check, ChevronRight, CircleAlert, CircleCheck, Eye, EyeOff, FileText, FolderOpen, KeyRound, Plus, RefreshCw, Search, Settings2, Trash2, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -16,7 +15,7 @@ import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { compareAgentVersions } from "@/lib/agentVersion";
+import { useAgentUpdates } from "@/lib/agentUpdates";
 import type { AgentReadiness } from "@/lib/agentReadiness";
 import {
   agentExecutables, errorMessage, opencode, openrouterUsage,
@@ -101,18 +100,6 @@ function useOpenCode() {
   return { overview, error, load, take };
 }
 
-function useLatest(version: string | null): string | null {
-  const [latest, setLatest] = useState<string | null>(null);
-  useEffect(() => {
-    if (!version) return;
-    let live = true;
-    invoke<string | null>("agent_latest_version", { harness: "opencode" })
-      .then((found) => live && setLatest(found ?? null)).catch(() => live && setLatest(null));
-    return () => { live = false; };
-  }, [version]);
-  return latest;
-}
-
 /** The OpenCode tab of Settings → Agents. */
 export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
   harness: HarnessInfo;
@@ -134,8 +121,8 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
     return () => { live = false; };
   }, [openRouterConnected]);
   const version = readiness?.version ?? null;
-  const latest = useLatest(version);
-  const update = version && latest && (compareAgentVersions(latest, version) ?? 0) > 0 ? latest : null;
+  const release = useAgentUpdates().releases.find((candidate) => candidate.harness === "opencode");
+  const update = release?.behind && release.installed === version ? release.latest : null;
   const installed = readiness?.state !== "missing" && !!harness.path;
 
   return <div>
@@ -162,7 +149,6 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
         </Button>
       </span>
     </div>
-    {update && <p className="mt-1 text-xs text-faint">Run <span className="font-mono text-xs">opencode upgrade</span> in a terminal, then Refresh. Tabs already open keep the version they started with.</p>}
     <dl className="mt-2 rounded-lg border border-hairline">
       {([
         ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],

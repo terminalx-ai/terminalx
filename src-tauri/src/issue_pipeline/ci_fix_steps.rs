@@ -12,6 +12,13 @@ const PERSON_PUSHES: &str = "Only a person can push this commit: on the issue pa
 const PERSON_TURNS_FIXING_ON: &str = "Only a person can turn on fixing failed checks: in the project's Autopilot settings, or on the issue page in TerminalX.";
 const AUTHOR_AT_WORK: &str = "An agent is at work in the author's checkout. Wait until its turn ends, then look at the change again before you push it.";
 const NOT_IN_CLOUD: &str = "A cloud workspace does not fix failed checks yet.";
+const NOTHING_SENT: &str = "Nothing was sent to the author session.";
+
+/// The failed checks with no log whose page is a check run of this pull
+/// request's repository: what such a run found is with its annotations.
+fn annotated(pr_url: &str, failures: &Failures) -> Vec<PrCheck> {
+    failures.without_log().into_iter().filter(|check| check.url.as_deref().is_some_and(|url| crate::github::checks::map_check_run(pr_url, url).is_some())).cloned().collect()
+}
 
 /// Whether this run may not fix checks because of where it is: in a cloud
 /// workspace only a ticket's may, since nobody is there to send them on.
@@ -210,6 +217,16 @@ impl Step<'_> {
         Ok(())
     }
 
+    /// The checks blame something no commit changes. Nobody is woken for it,
+    /// and no round is counted. It ends when they have run again, or with a
+    /// person's word that it is the code after all.
+    fn stop_for_cause(&mut self, cause: &str, names: &[String]) -> Result<()> {
+        let (reports, them) = if names.len() == 1 { ("it reports", "it") } else { ("they report", "them") };
+        self.stop_fixing("notCode", format!("{} did not fail on the code: what {reports} points to {cause}. {NOTHING_SENT} Run {them} again on GitHub once that is settled.", list(names)), None)?;
+        if let Some(stop) = self.fix().stop.as_mut() { stop.caused_by(cause); }
+        Ok(())
+    }
+
     /// Say the stop again. A look at GitHub, a message or a turn of the
     /// author changes nothing about it but the commit it names.
     fn keep_stop(&mut self) {
@@ -291,6 +308,8 @@ impl Step<'_> {
         let looking = self.looking;
         if let Some(fix) = self.p.ci_fix.as_mut().filter(|_| on) {
             let over = match fix.stop.as_ref().map(|stop| stop.kind.as_str()) {
+                // What a check itself blamed is read again once it has run again.
+                Some("notCode") if fix.stop.as_ref().is_some_and(|stop| stop.cause.is_some()) => !matches!(assessment, Assessment::Fix(_)),
                 Some("notCode") => !matches!(assessment, Assessment::NotCode { .. }),
                 Some("unreadable") => !looking,
                 _ => false,
@@ -369,9 +388,10 @@ impl Step<'_> {
         self.failed_at(pr, &names);
         if !self.fix().allowed {
             if policy.rerun_first && self.run_again(pr, &failures)? { return Ok(true); }
-            if !failures.explained() {
+            // A check run may hold what it found where only a request shows it.
+            if !failures.explained() && annotated(&pr.url, &failures).is_empty() {
                 let why = if names.len() == 1 { "failed without saying why" } else { "failed without saying why they did" };
-                self.stop_fixing("external", format!("{} {why}, and there is no log to read. Nothing was sent to the author session.", list(&names)), None)?;
+                self.stop_fixing("external", format!("{} {why}, and there is no log to read. {NOTHING_SENT}", list(&names)), None)?;
                 return Ok(true);
             }
             let fix = self.fix();
@@ -499,12 +519,34 @@ impl Step<'_> {
     /// Read what failed, and send it, unless it is what the last fix was for.
     fn send_fix(&mut self, pr: &PrSnapshot, failures: &Failures, names: &[String]) -> Result<()> {
         self.doing = "Reading the failed checks";
+        let allowed = self.fix().allowed;
         let mut log = None;
-        if !failures.logged.is_empty() {
-            if self.background && self.host.defer_ci_fix(&self.p.id) {
-                return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
+        let mut asked = annotated(&pr.url, failures);
+        if (!failures.logged.is_empty() || !asked.is_empty()) && self.background && self.host.defer_ci_fix(&self.p.id) {
+            return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
+        }
+        let read = (!failures.logged.is_empty()).then(|| self.host.failed_logs(&pr.url, &pr.head_sha, &failures.logged));
+        // A job that never started has no log. Why is with its check run, and
+        // is known before anybody waits for a log that will not come.
+        if read.as_ref().is_some_and(|read| read.as_ref().map_or(true, |logs| !logs.missing.is_empty())) {
+            asked.extend(failures.logged.iter().filter(|check| check.actions.as_ref().is_some_and(|actions| actions.job_id.is_some())).cloned());
+        }
+        let annotations = if asked.is_empty() { None } else {
+            match self.host.check_annotations(&pr.url, &pr.head_sha, &asked) {
+                Ok(found) => Some(found),
+                Err(error) => {
+                    // The fix goes on with what the checks say of themselves.
+                    log::warn!("issue pipeline {}: read check annotations: {error:#}", self.p.id);
+                    None
+                }
             }
-            match self.host.failed_logs(&pr.url, &pr.head_sha, &failures.logged) {
+        };
+        let found = annotations.as_ref().map(|found| found.text.as_str()).filter(|text| !text.is_empty());
+        if !allowed {
+            if let Some(cause) = found.and_then(ci_fix::external_cause) { return self.stop_for_cause(cause, names); }
+        }
+        if let Some(read) = read {
+            match read {
                 Ok(logs) => {
                     let fix = self.fix();
                     // A log GitHub holds back now it may give at the next look.
@@ -532,15 +574,30 @@ impl Step<'_> {
         // A log nobody could read, once a person allowed it: described as the others are.
         let mut without_log = failures.without_log();
         if log.is_none() { without_log.extend(&failures.logged); }
-        let told: Vec<&str> = log.as_ref().map(|logs| logs.text.as_str()).into_iter().chain(without_log.iter().filter_map(|check| check.summary.as_deref())).collect();
-        let fingerprint = ci_fix::fingerprint(names, &told.join("\n"));
+        // Their check runs were asked, and said nothing either.
+        if !allowed && log.is_none() && found.is_none() && !failures.explained() {
+            let why = if names.len() == 1 { "failed without saying why" } else { "failed without saying why they did" };
+            return self.stop_fixing("external", format!("{} {why}, and there is no log to read. {NOTHING_SENT}", list(names)), None);
+        }
+        let told = log.as_ref().map(|logs| logs.text.as_str()).into_iter().chain(found).chain(without_log.iter().filter_map(|check| check.summary.as_deref())).collect::<Vec<_>>().join("\n");
+        // Billing, an outage, a rate limit: a fix would use up a round and change nothing.
+        if !allowed {
+            if let Some(cause) = ci_fix::external_cause(&told) { return self.stop_for_cause(cause, names); }
+        }
+        let fingerprint = ci_fix::fingerprint(names, &told);
         let fix = self.fix();
         if !fix.allowed && fix.round > 0 && fix.fingerprint.as_deref() == Some(fingerprint.as_str()) {
             let text = format!("The same failure came back after CI fix {}: {}. No further fix was tried.", fix.round, list(names));
             fix.ended(ci_fix::FAILED);
             return self.stop_fixing("repeated", text, None);
         }
-        let path = log.as_ref().map(|logs| self.host.save_check_log(&self.p.author.session_id, &logs.text)).transpose()?;
+        // One file for the author: the logs, then what the check runs found.
+        let file = match (log.as_ref().map(|logs| logs.text.as_str()), found) {
+            (Some(logs), Some(found)) => Some(format!("{logs}\n{found}")),
+            (Some(text), None) | (None, Some(text)) => Some(text.to_string()),
+            (None, None) => None,
+        };
+        let path = file.map(|text| self.host.save_check_log(&self.p.author.session_id, &text)).transpose()?;
         let instructions = self.host.fix_instructions(&self.p.project_path);
 
         // Reading took a while: whatever was true before it is asked again.
@@ -557,7 +614,7 @@ impl Step<'_> {
         fix.leave();
         fix.enter(ci_fix::FIXING, at);
         let (round, max_rounds) = (fix.round, fix.max_rounds);
-        let prompt = ci_fix_prompt::fix(&FixRequest { pr_url: &pr.url, commit: short(&pr.head_sha), round, max_rounds, log: path.as_deref(), logs: log.as_ref(), without_log: &without_log, instructions: instructions.as_deref() });
+        let prompt = ci_fix_prompt::fix(&FixRequest { pr_url: &pr.url, commit: short(&pr.head_sha), round, max_rounds, log: path.as_deref(), logs: log.as_ref(), annotations: annotations.as_ref(), without_log: &without_log, instructions: instructions.as_deref() });
         self.p.reminded = false;
         self.fixing(format!("CI fix {round} of {max_rounds}: the author session is fixing {} on {}.", list(names), short(&pr.head_sha)));
         let author = self.p.author.clone();
@@ -731,6 +788,12 @@ impl Step<'_> {
 
     /// What a run waiting on its checks says beside "waiting for checks", when a fix is behind it.
     pub(super) fn waiting_note(&mut self, head: &str, names: &[String]) -> Option<String> {
+        // Checks that blamed something outside the code are running again:
+        // that stop is over, and what they say this time is read anew.
+        if let Some(fix) = self.p.ci_fix.as_mut().filter(|fix| fix.stop.as_ref().is_some_and(|stop| stop.cause.is_some())) {
+            fix.stop = None;
+            fix.unread = 0;
+        }
         let fix = self.p.ci_fix.as_ref()?;
         if fix.is(ci_fix::RERUN) && same_commit(&fix.commit, head) { return Some(rerun_note(&fix.checks, head)); }
         let round = fix.pushed(head).filter(|_| fix.is(ci_fix::WAITING))?;

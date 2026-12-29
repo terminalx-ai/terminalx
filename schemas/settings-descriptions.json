@@ -102,6 +102,7 @@
   "portForwarding.rangeTo": "Ports on this computer that may be used.",
   "portForwarding.strategy": "The same number as in the workspace when it is free, or always one from your range.",
   "preferences.accent": "The main button, the focus ring and what is working.",
+  "preferences.agentUpdateNotices": "Checks a little after TerminalX starts and every few hours. Nothing installs until you choose Update.",
   "preferences.aiEditor": "Checks, rewrites or translates your draft when you ask, and shows each change to accept or refuse.",
   "preferences.aiEditorModel": "Your draft is sent to this model’s provider.",
   "preferences.allowSessionsToMergePrs": "An agent you ask may merge with gh. Off, it merges through TerminalX, after the review and checks.",

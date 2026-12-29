@@ -120,7 +120,6 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
         ref={ref}
         tabIndex={-1}
         data-ask-card
-        data-toast-avoid=""
         onKeyDown={onKeyDown}
         className="animate-fade-in overflow-hidden rounded-[16px] border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
@@ -747,7 +746,6 @@ export function QuestionCard({
         ref={cardRef}
         tabIndex={-1}
         data-ask-card
-        data-toast-avoid=""
         data-collapsed={collapsed ? "true" : "false"}
         className="animate-fade-in overflow-hidden rounded-2xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >

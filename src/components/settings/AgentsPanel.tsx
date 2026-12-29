@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { secretStoreShort, secretStoreWord, thisComputer } from "@/lib/platform";
-import { invoke } from "@tauri-apps/api/core";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Check, ChevronRight, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -12,7 +11,6 @@ import { FoldBody } from "@/components/ui/Fold";
 import { StateWord, type Tone } from "@/components/ui/page";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
 import { useAgentReadiness, type AgentReadiness } from "@/lib/agentReadiness";
-import { compareAgentVersions } from "@/lib/agentVersion";
 import { setupActive, useAgentSetupFlow, type AgentSetupFlow } from "@/lib/agentSetupFlow";
 import {
   agentLogins, keepLine, KEY_PAGES, showAgentLoginNotice, tabsKeepingOlderLogin, takesApiKey, useAgentLogin,
@@ -28,6 +26,7 @@ import { PairedMachineAuthBanner } from "./PairedMachineAuthBanner";
 import { isRemoteAuthRelayCli } from "@/lib/remoteAuthRelay";
 import { AgentConfigFileRow, AgentExecutableRow } from "./AgentExecutable";
 import { OpenCodeAgent } from "./OpenCodeAgent";
+import { VersionLine } from "./AgentVersionLine";
 import { AntigravityAgent } from "./AntigravityAgent";
 import { AcpRegistryButton, AddAcpAgentButton, CustomAgentDetails, isCustomAgent } from "./CustomAcpAgents";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -233,7 +232,7 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
         {checking ? "Checking…" : custom ? CUSTOM_BADGES[value?.state ?? "unknown"] : BADGES[value?.state ?? "unknown"]}
       </StatusLine>
       {!custom && <Details rows={[
-        ["Version", value?.version ?? null],
+        ["Version", value?.version ? <VersionLine harness={harness.id} version={value.version} /> : null],
         ["Login", value?.state === "ready" ? (value.loginMethod ?? "Local login found") : null],
       ]} />}
     </div>
@@ -406,7 +405,6 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
   </div> : null;
 
   const own = ownLogin(readiness);
-  const latest = useLatestVersion(harness.id, readiness?.version ?? null);
   const statusLine = usingKey ? <KeyStatus status={status!} verifying={busy === "verify"} now={now} />
     : flow && setupActive(flow) ? runBadge(flow) : checking ? "Checking…" : BADGES[own?.state ?? "unknown"];
   const dot = usingKey
@@ -447,7 +445,7 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
       <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
         <StatusLine dot={dot} onRefresh={() => { recheck(); if (usingKey) void verify(); }} refreshing={checking || busy === "verify"}>{statusLine}</StatusLine>
         <Details rows={[
-          ["Version", readiness?.version ? <VersionLine version={readiness.version} latest={latest} /> : null],
+          ["Version", readiness?.version ? <VersionLine harness={harness.id} version={readiness.version} /> : null],
           ...(harness.id === "codex" ? [] : [["Login", loginRow] as [string, ReactNode]]),
           ...(harness.id === "claude" && own?.organization ? [["Organization", own.organization] as [string, ReactNode]] : []),
           ...(harness.id === "codex" && status?.config ? [["Config", <Mono key="config">{status.config}</Mono>] as [string, ReactNode]] : []),
@@ -471,25 +469,6 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
     )}
     <AgentFiles harness={harness} onChanged={recheck} />
   </div>;
-}
-
-/** The latest release of an agent's CLI, asked once the installed version is known (PRO-377). */
-function useLatestVersion(harness: string, version: string | null): string | null {
-  const [latest, setLatest] = useState<string | null>(null);
-  useEffect(() => {
-    if (!version) return;
-    let live = true;
-    invoke<string | null>("agent_latest_version", { harness }).then((found) => live && setLatest(found ?? null)).catch(() => live && setLatest(null));
-    return () => { live = false; };
-  }, [harness, version]);
-  return latest;
-}
-
-/** Show the version alone when release precedence is unknown. */
-function VersionLine({ version, latest }: { version: string; latest: string | null }) {
-  const comparison = latest === null ? null : compareAgentVersions(latest, version);
-  const note = comparison === null ? null : comparison > 0 ? `${latest} available` : "up to date";
-  return <>{version}{note && <span className="text-faint"> · {note}</span>}</>;
 }
 
 function KeyStatus({ status, verifying, now }: { status: AgentLoginStatus; verifying: boolean; now: number }) {
