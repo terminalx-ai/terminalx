@@ -15,6 +15,18 @@ Closing an incomplete viewer, changing host/session, eviction, unmount, abort, c
 - Background **read-ahead during viewing** is supported. Background **OS execution** is not promised: iOS/Android may suspend JS, the paired socket, and the local server after switching apps or locking the device. Keep TerminalX visible to finish a download. A stalled request times out after 30 seconds; reopen/retry after interruption. There is no background transfer service.
 - Existing range-capable paired hosts work without a public URL. New hosts add a cheap size/modification-time revision to reject changes during a download; older hosts without that field cannot detect same-size edits. Legacy hosts which reject offset reads must be updated. Cloud `fs/1` retains its existing 32 MiB host limit and first-read hashing; this change does not relax host filesystem safeguards. Team-artifact delivery retains its existing provider limits.
 
+## Source coverage
+
+| Source | Progressive playback through the new cache | Remaining limit |
+| --- | --- | --- |
+| Paired session files and `chat-media:` tokens, over LAN or relay | Yes, using `session.mediaPreview` offset reads | Requires a range-capable host and a native module build; older hosts lack same-size mutation detection. |
+| Local published artifacts | Yes, using version-pinned `artifacts.get` ranges | The existing artifact authorization and supported containers still apply. |
+| Cloud workspace video/audio with recognized extensions | Yes, using version-pinned `fs.read`; `/workspace/` paths are normalized | The host's existing 32 MiB limit and first-read whole-file hash remain. A larger cloud video is refused, not streamed. |
+| Cloud extensionless files or unrecognized video extensions | No progressive routing | The current cloud loader selects streaming by known extension. These files retain the existing full-file reader or are not recognized as media links. |
+| Team artifacts | No new progressive transport | `teamArtifacts.get` retains its existing bounded inline/provider response. Local-artifact streaming does not imply team-artifact streaming. |
+| External issue/tracker links | No new authenticated range/cache path | Existing web-link behavior remains; imported session attachments use the paired path above. |
+| Direct public HTTP(S) player URLs | Native player behavior only | This change does not add background completion or shared disk caching to arbitrary external URLs. |
+
 ## Automated checks
 
 From the repository root:
@@ -58,3 +70,16 @@ Validated on 2026-12-29, from base `9abdca1a14720c2a3005a96b99a403ae899627dc`:
 - A 390-pixel-wide fixture of the production document controls was inspected through TerminalX's browser: [dark screenshot](evidence/document-controls-dark.png). `node mobile/scripts/media-stream/visual.mjs` serves that fixture; only the unavailable OS presentation is replaced in the browser fixture. TerminalX refused `browser.set.media` for the bot-owned session, so light appearance was not emulated or checked by another route.
 
 The AVPlayer evidence runs the production Swift cache on macOS. It is not a physical iPhone/Android measurement, a live paired-device relay bandwidth test, or a native PDF UI interaction. Native PDF integration is covered by module builds and component regressions; physical-device playback, PDF presentation, background suspension and the full shipped application build remain untested. No existing simulator, device pairing, or other session was modified.
+
+## Additional supplied-fixture and cloud verification
+
+The owner's two silent 75-second H.264 files were read directly from their temporary location and were neither moved nor added to the repository. Top-level atom inspection confirmed `faststart.mp4` has `moov` at byte 32, before `mdat`, and `trailer.mp4` has `moov` at byte 14,094,572, after `mdat`. Both are 14,117,458 bytes.
+
+| Fixture | Bytes received when playback advanced | Bytes received at the successful 60-second seek | Completed local replay |
+| --- | ---: | ---: | --- |
+| `faststart.mp4` | 2,883,584 | 3,145,728 | Passed, zero host reads |
+| `trailer.mp4` | 3,369,554 | 3,631,698 | Passed, zero host reads |
+
+Both runs used the production Swift loopback cache and AVPlayer with the same 80 ms/block throttle, received all remaining bytes, checked exact cached contents, and passed suffix/HEAD/invalid-range and partial-file cleanup checks. These remain macOS native-cache checks, separate from a phone's actual paired/relay connection.
+
+Three additional cloud-hook regressions verify early playable state before EOF, version-pinned reads, a tail-seek request ahead of sequential read-ahead, no duplicate block fetches, completed-cache replay with no further RPCs, the 32 MiB host refusal, and the missing-native-module error without attempting a whole-video JS read. The focused follow-up run passed 23 tests and mobile TypeScript checking passed. No production changes were needed for these fixtures.
