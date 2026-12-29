@@ -580,7 +580,8 @@ export function AgentDashboard() {
   const list = preferences.view === "list";
   return (
     <TeamArtifactsFrame>
-    <div ref={listRef} data-testid="overview" className={cn("@container/page flex min-h-0 min-w-0 flex-1 flex-col", list && "overflow-y-scroll scrollbar-gutter-stable scrollbar-thin")}>
+    {/* The same scroll container for every view: when it stopped being one as the view changed, WebKit left the new board or table at its smallest height. */}
+    <div ref={listRef} data-testid="overview" className="@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto scrollbar-gutter-stable scrollbar-thin">
       <div className={cn("mx-auto flex w-full shrink-0 flex-col gap-4 px-4 pt-6 @min-[640px]/page:px-8 @min-[640px]/page:pt-8 [@media(max-height:560px)]:gap-2 [@media(max-height:560px)]:pt-3!", list ? "max-w-4xl" : "max-w-none")}>
         <PageHeader title="Overview" lead={lead} actions={<><MultiOrgPresenceFaces orgIds={[...visibleIds]} />{showLegacyPeople && <ActiveNow people={people} />}</>} />
         {!nothingYet && (

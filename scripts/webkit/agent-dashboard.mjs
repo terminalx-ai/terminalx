@@ -170,7 +170,8 @@ try {
         continue;
       }
       await page.getByRole("radio", { name: "Board", exact: true }).click();
-      if (count) await page.getByText("Layout review is complete", { exact: true }).first().waitFor();
+      const board = page.getByTestId("overview-board");
+      await board.getByText("Layout review is complete", { exact: true }).filter({ visible: true }).first().waitFor();
       assert.equal(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:updater|check")), null, "layout fixture reports no available update");
       await page.evaluate(async ({ textScale }) => {
         await document.fonts.ready;
@@ -180,7 +181,7 @@ try {
           nodes.forEach((el, i) => el.style.fontSize = `${sizes[i]}px`);
         }
       }, config);
-      const columns = labels.map((label) => page.getByRole("region", { name: label, exact: true }));
+      const columns = labels.map((label) => board.getByRole("region", { name: label, exact: true }));
       const boxes = await Promise.all(columns.map((column) => column.boundingBox()));
       assert.equal(boxes[1].y > boxes[0].y + 10, config.stacked, `${context}: expected stacked/multi-column layout`);
       for (const [index, column] of columns.entries()) {

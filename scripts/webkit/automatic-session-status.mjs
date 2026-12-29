@@ -121,11 +121,13 @@ try {
       await badge.scrollIntoViewIfNeeded();
       // A row that was out of view is drawn a moment after it comes into it, and has no text to read before.
       for (const until = Date.now() + 5_000; !(await badge.innerText()).trim() && Date.now() < until;) await page.waitForTimeout(50);
+      const drawn = await badge.boundingBox();
+      assert.ok(drawn && drawn.width > 0 && drawn.height > 0, `table: ${row.title}'s status has a size`);
       assert.equal((await badge.innerText()).trim(), row.label, `table: ${row.title}`);
       // PRO-385: the one status the row shows is in the Status column; the board's bucket ("Done") is not.
       const cells = await tr.locator("td").allInnerTexts();
       assert.equal(cells.filter((text) => text.trim() === "Done").length, 0, `table: ${row.title} shows no "Done" (${JSON.stringify(cells)})`);
-      // No machine is paired in this fixture, so there is no Where column (PRO-346): Status is the fifth.
+      // No machine is paired in this fixture, so there is no Where column (PRO-346): Status is the second.
       assert.equal(await tr.locator("td").nth(1).locator("[data-session-status]").count(), 1, `table: ${row.title} status sits in the Status column`);
     }
     if (width === 1440) {
