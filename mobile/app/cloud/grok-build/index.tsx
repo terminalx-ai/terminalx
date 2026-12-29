@@ -221,6 +221,7 @@ function AgentsListBody({
           {agents.map((agent, index) => (
             <Pressable
               key={agent.id}
+              accessibilityRole="button"
               onPress={() =>
                 router.push({
                   pathname: "/cloud/grok-build/[agentId]",
@@ -228,18 +229,21 @@ function AgentsListBody({
                 })
               }
               testID={`grok-build-mobile-agent-${agent.id}`}
-              style={[
+              style={({ pressed }) => [
                 styles.agentRow,
                 index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                pressed ? { backgroundColor: palette.raised } : null,
               ]}
             >
               <View style={styles.agentHead}>
                 <Text style={[styles.agentTitle, { color: palette.ink }]} numberOfLines={1}>
                   {agent.name || grokBuildRepoShortName(agent.repository)}
                 </Text>
-                <Text style={[styles.badge, { color: palette.accent, borderColor: palette.border }]}>
-                  {grokBuildPlatformLabel(agent.platform)}
-                </Text>
+                <View style={[styles.badgeWrap, { borderColor: palette.border }]}>
+                  <Text style={[styles.badge, { color: palette.accent }]}>
+                    {grokBuildPlatformLabel(agent.platform)}
+                  </Text>
+                </View>
               </View>
               <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={1}>
                 {grokBuildStatusLabel(agent.status)} · {grokBuildRepoShortName(agent.repository)}
@@ -255,13 +259,14 @@ function AgentsListBody({
 
 const styles = StyleSheet.create({
   orgRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  orgChip: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "48%" },
+  orgChip: { minHeight: 38, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "48%", justifyContent: "center" },
   orgText: { fontSize: 13, fontWeight: "600" },
   actions: { gap: 8 },
   section: { padding: 14 },
   agentRow: { padding: 14, gap: 4 },
   agentHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   agentTitle: { flex: 1, fontSize: 15, fontWeight: "600" },
-  badge: { fontSize: 11, fontWeight: "600", borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  badgeWrap: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
+  badge: { fontSize: 11, fontWeight: "600" },
   meta: { fontSize: 13, lineHeight: 18 },
 });

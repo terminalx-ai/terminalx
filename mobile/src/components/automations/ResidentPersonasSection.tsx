@@ -106,10 +106,10 @@ export function ResidentPersonasSection({
                       {summary.detailLine}
                     </Text>
                     <View style={styles.metaRow}>
-                      <Text style={[styles.sessionMeta, { color: active ? palette.info : palette.faint }]}>
+                      <Text style={[styles.sessionMeta, { color: active ? palette.info : palette.muted }]}>
                         {resident.activeSessions} active {resident.activeSessions === 1 ? "session" : "sessions"}
                       </Text>
-                      <Text style={[styles.dot, { color: palette.faint }]}>·</Text>
+                      <Text style={[styles.dot, { color: palette.muted }]}>·</Text>
                       <Text numberOfLines={1} style={[styles.sessionMeta, { color: palette.muted }]}>
                         {canDrive ? "Tap to edit" : "Tap to inspect"}
                       </Text>
@@ -141,8 +141,10 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 8,
     paddingHorizontal: 4,
     marginTop: 6,
   },
@@ -186,6 +188,7 @@ const styles = StyleSheet.create({
   },
   nameRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 6,
   },
@@ -208,11 +211,13 @@ const styles = StyleSheet.create({
   },
   metaRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 5,
     marginTop: 2,
   },
   sessionMeta: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: "500",
   },

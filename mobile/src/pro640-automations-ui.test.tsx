@@ -596,7 +596,7 @@ describe("PRO-640 automation formatting helpers", () => {
         },
       }),
     );
-    expect(triggerBadgeMeta(ghPrAuto)).toMatchObject({ label: "GitHub PR", detail: "opened · checkFailed", icon: "githubPr" });
+    expect(triggerBadgeMeta(ghPrAuto)).toMatchObject({ label: "GitHub PR", detail: "Opened · Check failed", icon: "githubPr" });
 
     const linearAuto = normalizeLocalAutomation(sampleLocal());
     expect(triggerBadgeMeta(linearAuto)).toMatchObject({ label: "Linear Issue", detail: "Procyonlabs · bug", icon: "linearIssue" });

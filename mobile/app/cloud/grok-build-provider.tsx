@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, KeyboardAvoidingView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as WebBrowser from "expo-web-browser";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
 import { ConsentRow } from "@mobile/ui/ConsentRow";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { TextField, type TextFieldHandle } from "@mobile/ui/TextField";
@@ -50,6 +52,7 @@ export default function GrokBuildProviderScreen() {
 
 function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [provider, setProvider] = useState<GrokBuildProviderSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -162,7 +165,12 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
   };
 
   return (
-    <Screen testID="grok-build-provider-screen">
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.page }]}
+      behavior={keyboardAvoidingBehavior()}
+      keyboardVerticalOffset={insets.top + 44}
+    >
+      <Screen testID="grok-build-provider-screen">
       <Text style={[styles.intro, { color: palette.muted }]}>
         Launch autonomous Grok Build Cloud Agent tasks on Ubuntu, Windows, and macOS VMs directly from desktop and mobile.
       </Text>
@@ -185,45 +193,47 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
       ) : null}
 
       {showForm ? (
-        <Card>
-          <View style={styles.section}>
-            <TextField
-              ref={keyFieldRef}
-              label="Grok Build Cloud Agents API key"
-              placeholder="Paste API key"
-              secret
-              onFilledChange={setKeyFilled}
-              autoCapitalize="none"
-              autoCorrect={false}
-              testID="grok-build-mobile-key-input"
-            />
-            <ConsentRow
-              value={billingAccepted}
-              onValueChange={setBillingAccepted}
-              text="Cloud Agent usage is billed directly to this Grok Build account."
-            />
-            <ConsentRow
-              value={orgUseAccepted}
-              onValueChange={setOrgUseAccepted}
-              text="Allow organization members to launch Grok Build Cloud Agents with this key."
-            />
-            <View style={styles.actions}>
-              <Button
-                label={busy === "connect" ? "Connecting…" : replacing ? "Replace key" : "Connect Grok Build"}
-                disabled={!keyFilled || !billingAccepted || !orgUseAccepted || busy !== null}
-                onPress={() => void handleConnect()}
-                testID="grok-build-mobile-connect-btn"
-              />
-              <Button
-                label="Open Grok Build dashboard"
-                kind="secondary"
-                onPress={() => {
-                  if (isSafeHttpsUrl(helpUrl)) void WebBrowser.openBrowserAsync(helpUrl);
-                }}
+        <>
+          <Card>
+            <View style={styles.section}>
+              <TextField
+                ref={keyFieldRef}
+                label="Grok Build Cloud Agents API key"
+                placeholder="Paste API key"
+                secret
+                onFilledChange={setKeyFilled}
+                autoCapitalize="none"
+                autoCorrect={false}
+                testID="grok-build-mobile-key-input"
               />
             </View>
+          </Card>
+          <ConsentRow
+            value={billingAccepted}
+            onValueChange={setBillingAccepted}
+            text="Cloud Agent usage is billed directly to this Grok Build account."
+          />
+          <ConsentRow
+            value={orgUseAccepted}
+            onValueChange={setOrgUseAccepted}
+            text="Allow organization members to launch Grok Build Cloud Agents with this key."
+          />
+          <View style={styles.actions}>
+            <Button
+              label={busy === "connect" ? "Connecting…" : replacing ? "Replace key" : "Connect Grok Build"}
+              disabled={!keyFilled || !billingAccepted || !orgUseAccepted || busy !== null}
+              onPress={() => void handleConnect()}
+              testID="grok-build-mobile-connect-btn"
+            />
+            <Button
+              label="Open Grok Build dashboard"
+              kind="secondary"
+              onPress={() => {
+                if (isSafeHttpsUrl(helpUrl)) void WebBrowser.openBrowserAsync(helpUrl);
+              }}
+            />
           </View>
-        </Card>
+        </>
       ) : provider?.canManage ? (
         <View style={styles.actions}>
           <Button
@@ -250,11 +260,13 @@ function ProviderBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string
           text={connected ? "Connected and ready. Only organization owners and admins can replace the key." : "Ask an organization owner or administrator to connect Grok Build."}
         />
       )}
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   intro: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
   section: { padding: 14, gap: 12 },
   title: { fontSize: 16, fontWeight: "600" },

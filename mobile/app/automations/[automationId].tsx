@@ -36,6 +36,7 @@ import {
 import { canStopTicket, deleteTicketsWarning, outsideMergeText, pausedTicketsNotice, stopTicketQuestion, ticketActive, ticketCounts, ticketRun, ticketSpend, ticketsMayChange, waitingFirst, type TicketRun } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
+import { formatAgentLabel } from "@mobile/components/host-admin/format";
 import {
   editableHere,
   normalizeLocalAutomation,
@@ -54,7 +55,9 @@ import { withTextSizePage } from "@mobile/ui/text-size";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
 import {
+  formatCompletionPolicy,
   formatDuration,
+  formatMissedRunPolicy,
   formatNextRun,
   formatRelativeTime,
   formatRunTitle,
@@ -81,6 +84,8 @@ function renderTriggerIcon(icon: TriggerBadgeIcon, color: string) {
       return <GitPullRequest size={13} color={color} />;
     case "linearIssue":
       return <Layers size={13} color={color} />;
+    case "jiraIssue":
+      return <CircleDot size={13} color={color} />;
     case "webhook":
       return <Webhook size={13} color={color} />;
     case "schedule":
@@ -411,7 +416,9 @@ export function AutomationDetailView({
 
   const agentSummaryLine = automation
     ? [
-        automation.model ? `${automation.agent} · ${automation.model}` : automation.agent,
+        automation.model
+          ? `${formatAgentLabel(automation.agent)} · ${automation.model}`
+          : formatAgentLabel(automation.agent),
         localAuto
           ? localAuto.workspace === "newWorktree"
             ? "New worktree"
@@ -441,7 +448,7 @@ export function AutomationDetailView({
       ? `Grace: ${localAuto.missedRunGraceMinutes}m`
       : "Missed: Skip"
     : orgAuto
-      ? `Missed: ${orgAuto.missedRunPolicy}`
+      ? `Missed: ${formatMissedRunPolicy(orgAuto.missedRunPolicy)}`
       : null;
 
   return (
@@ -703,7 +710,7 @@ export function AutomationDetailView({
                     ]}
                   >
                     <Text style={[styles.policyPillText, { color: palette.muted }]}>
-                      After run: {orgAuto.completionPolicy}
+                      After run: {formatCompletionPolicy(orgAuto.completionPolicy)}
                     </Text>
                   </View>
                 ) : null}
@@ -1182,11 +1189,14 @@ const styles = StyleSheet.create({
   },
   sectionHeader: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 6,
     paddingHorizontal: 4,
   },
   sectionTitle: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: "600",
     letterSpacing: 0.7,

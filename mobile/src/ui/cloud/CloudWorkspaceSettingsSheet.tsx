@@ -286,27 +286,34 @@ export function CloudWorkspaceSettingsSheet({
       : "Save settings";
 
   return (
-    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
-      <Pressable
-        testID="cloud-settings-backdrop"
-        accessibilityRole="button"
-        accessibilityLabel="Close workspace settings"
-        onPress={saving || archiving ? undefined : onClose}
-        style={styles.backdrop}
-      />
-      <View
-        testID="cloud-settings-sheet"
-        accessibilityViewIsModal
-        onAccessibilityEscape={saving || archiving ? undefined : onClose}
-        style={[
-          styles.sheet,
-          {
-            backgroundColor: palette.page,
-            borderColor: palette.border,
-            paddingBottom: insets.bottom + 18,
-          },
-        ]}
-      >
+    <Modal
+      visible={visible}
+      transparent
+      statusBarTranslucent
+      animationType="slide"
+      onRequestClose={saving || archiving ? undefined : onClose}
+    >
+      <View style={styles.backdrop}>
+        <Pressable
+          testID="cloud-settings-backdrop"
+          accessibilityRole="button"
+          accessibilityLabel="Close workspace settings"
+          onPress={saving || archiving ? undefined : onClose}
+          style={styles.scrim}
+        />
+        <View
+          testID="cloud-settings-sheet"
+          accessibilityViewIsModal
+          onAccessibilityEscape={saving || archiving ? undefined : onClose}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.page,
+              borderColor: palette.border,
+              paddingBottom: insets.bottom + 18,
+            },
+          ]}
+        >
         <View style={styles.handleRow}>
           <View style={[styles.handle, { backgroundColor: palette.faint }]} />
         </View>
@@ -726,13 +733,15 @@ export function CloudWorkspaceSettingsSheet({
             </View>
           ) : null}
         </ScrollView>
+        </View>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)" },
+  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.52)" },
+  scrim: { flex: 1 },
   sheet: {
     maxHeight: "90%",
     borderTopLeftRadius: 26,

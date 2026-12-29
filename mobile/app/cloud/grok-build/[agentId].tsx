@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, KeyboardAvoidingView, StyleSheet, Text, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as WebBrowser from "expo-web-browser";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { TextField } from "@mobile/ui/TextField";
@@ -40,6 +42,7 @@ export default function GrokBuildAgentDetailScreen() {
 
 function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: string; agentId: string }) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const [agent, setAgent] = useState<GrokBuildAgent | null>(null);
   const [latestRun, setLatestRun] = useState<GrokBuildRun | null>(null);
   const [artifacts, setArtifacts] = useState<GrokBuildArtifact[]>([]);
@@ -163,7 +166,12 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
   };
 
   return (
-    <Screen testID="grok-build-detail-screen">
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.page }]}
+      behavior={keyboardAvoidingBehavior()}
+      keyboardVerticalOffset={insets.top + 44}
+    >
+      <Screen testID="grok-build-detail-screen">
       {error ? <Notice tone="danger" text={error} /> : null}
 
       <Card>
@@ -212,12 +220,15 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
             artifacts.map((artifact) => (
               <View key={artifact.path} style={styles.artifactRow}>
                 <View style={styles.artifactMeta}>
-                  <Text style={[styles.body, { color: palette.ink }]}>{artifact.path}</Text>
+                  <Text numberOfLines={2} ellipsizeMode="middle" style={[styles.body, { color: palette.ink }]}>
+                    {artifact.path}
+                  </Text>
                   <Text style={[styles.meta, { color: palette.muted }]}>{formatArtifactBytes(artifact.sizeBytes)}</Text>
                 </View>
                 <Button
                   label="Open"
                   kind="secondary"
+                  size="small"
                   disabled={busy !== null}
                   onPress={() => void handleOpenArtifact(artifact.path)}
                 />
@@ -246,11 +257,13 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
           </View>
         </Card>
       ) : null}
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   section: { padding: 14, gap: 10 },
   title: { fontSize: 17, fontWeight: "600" },
   heading: { fontSize: 15, fontWeight: "600" },
@@ -258,5 +271,5 @@ const styles = StyleSheet.create({
   meta: { fontSize: 13 },
   actions: { gap: 8, marginTop: 4 },
   artifactRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
-  artifactMeta: { flex: 1 },
+  artifactMeta: { flex: 1, minWidth: 0 },
 });

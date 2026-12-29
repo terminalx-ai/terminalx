@@ -8,7 +8,7 @@ import { Notice } from "@mobile/ui/Notice";
 import { Button } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
 import { TextField, type TextFieldHandle } from "@mobile/ui/TextField";
-import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
+import { keyboardAvoidingBehavior, useKeyboardShown } from "@mobile/ui/keyboard";
 import { useTheme } from "@mobile/ui/theme";
 
 export interface AntigravityWorkspaceRpc {
@@ -47,6 +47,7 @@ export function CloudAntigravitySignInSheet({
 }: CloudAntigravitySignInSheetProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboardShown = useKeyboardShown();
   const field = useRef<TextFieldHandle>(null);
 
   const [loading, setLoading] = useState(false);
@@ -235,14 +236,14 @@ export function CloudAntigravitySignInSheet({
               {
                 backgroundColor: palette.page,
                 borderColor: palette.border,
-                paddingBottom: Math.max(insets.bottom, 16),
+                paddingBottom: keyboardShown ? 12 : Math.max(insets.bottom, 16),
               },
             ]}
           >
             <View style={[styles.header, { borderBottomColor: palette.border }]}>
               <View style={styles.headerTitleWrap}>
                 <Sparkles size={18} color={palette.accent} />
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={[styles.title, { color: palette.ink }]} numberOfLines={1}>
                     Antigravity sign-in
                   </Text>
@@ -256,7 +257,7 @@ export function CloudAntigravitySignInSheet({
               </Pressable>
             </View>
 
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+            <ScrollView style={styles.bodyScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
               {loading && !status ? (
                 <View style={styles.center}>
                   <Spinner size={20} color={palette.accent} />
@@ -383,11 +384,12 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.45)" },
   scrim: { flex: 1 },
   sheetWrap: { maxHeight: "88%" },
-  sheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderTopWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  sheet: { maxHeight: "100%", flexShrink: 1, borderTopLeftRadius: 20, borderTopRightRadius: 20, borderTopWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth, gap: 12 },
-  headerTitleWrap: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
+  headerTitleWrap: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
   title: { fontSize: 16, fontWeight: "600" },
   subtitle: { fontSize: 12, lineHeight: 16 },
+  bodyScroll: { flexGrow: 0, flexShrink: 1 },
   body: { padding: 16, gap: 14 },
   center: { alignItems: "center", gap: 8, paddingVertical: 20, paddingHorizontal: 12 },
   sectionTitle: { fontSize: 16, fontWeight: "600", textAlign: "center" },

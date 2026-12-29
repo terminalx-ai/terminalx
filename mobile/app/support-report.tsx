@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Linking, Platform, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Linking, Platform, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { usePreventRemove, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import {
   canSubmitReport, coverageLabel, features, localReportSource, prepareReport, reportExport, reportWindows, sourceLabels, supportConsole, supportError, supportReference, symptoms,
@@ -12,9 +13,15 @@ import { supportApi } from "@mobile/support/api";
 import { scopedConnectionSnapshot, supportConnectionClassifications, supportConnectionStages } from "@mobile/transport/connection";
 import { pairingInstancesVersion, subscribePairingInstances, supportPairingsCurrent, type SupportPairing } from "@mobile/store/pairing-instance";
 import { readHosts } from "@mobile/store/hosts";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, Card, Screen } from "@mobile/ui/primitives";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
+
+function formatReportEnum(value: string): string {
+  const words = value.replace(/[-_]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : value;
+}
 
 // Retain the exact attempted submission and its receipt across navigation.
 let pendingReport: {
@@ -37,6 +44,7 @@ function ReportForm() {
   const split = useSplitPane();
   const app = useApp();
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const owner = app.session?.user.userId;
   const [previous] = useState(() => pendingReport?.owner === owner ? pendingReport : undefined);
   const [problem, setProblem] = useState<Problem>(previous?.problem ?? { feature: "connection", symptom: "failed" });
@@ -133,7 +141,8 @@ function ReportForm() {
   const coverage = preview && coverageLabel(preview.local, preview);
   const label = (value: string) => <Text style={{ color: palette.ink }}>{value}</Text>;
 
-  return <Screen>
+  return <KeyboardAvoidingView style={[styles.flex, { backgroundColor: palette.page }]} behavior={keyboardAvoidingBehavior()} keyboardVerticalOffset={insets.top + 44}>
+    <Screen>
     <Card style={styles.card}>
       {label("TerminalX Support keeps reports for 30 days. Each report identifies this app’s version and platform.")}
       {receipt ? <>
@@ -171,7 +180,7 @@ function ReportForm() {
         </>}
         {preview && <>
           {label(`${new Date(preview.from).toISOString()} to ${new Date(preview.to).toISOString()}`)}
-          {!attach && label(`Problem: ${problem.feature} · ${problem.symptom}`)}
+          {!attach && label(`Problem: ${formatReportEnum(problem.feature)} · ${formatReportEnum(problem.symptom)}`)}
           {label(`Phone: ${sourceLabels[preview.local.status]}${preview.local.truncated ? " (limited to newest events)" : ""}`)}
           {coverage && label(coverage)}
           {attach && !canSubmitReport(preview, attach) && label("This attachment needs device events. Edit the draft to select this phone’s connection events.")}
@@ -206,18 +215,26 @@ function ReportForm() {
         ) : null}
       </>}
     </Card>
-  </Screen>;
+  </Screen>
+  </KeyboardAvoidingView>;
 }
 
 function Option({ label, value, onChange, disabled }: { label: string; value: boolean; onChange: (value: boolean) => void; disabled: boolean }) {
   const { palette } = useTheme();
   return <View style={styles.option}>
     <Text style={[styles.optionLabel, { color: palette.ink }]}>{label}</Text>
-    <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled} />
+    <Switch
+      accessibilityLabel={label}
+      value={value}
+      onValueChange={onChange}
+      disabled={disabled}
+      trackColor={{ false: palette.selected, true: palette.accent }}
+      thumbColor={Platform.OS === "android" ? (value ? palette.accentInk : palette.ink) : undefined}
+    />
   </View>;
 }
 
-function Choices<T extends string | number>({ title, options, value, onChange, disabled, display = (entry) => String(entry).replace("-", " ") }: {
+function Choices<T extends string | number>({ title, options, value, onChange, disabled, display = (entry) => formatReportEnum(String(entry)) }: {
   title: string; options: readonly T[]; value: T; onChange: (value: T) => void; disabled: boolean; display?: (value: T) => string;
 }) {
   const { palette } = useTheme();
@@ -228,6 +245,7 @@ function Choices<T extends string | number>({ title, options, value, onChange, d
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   card: { padding: 16, gap: 14 },
   input: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, minHeight: 44, padding: 8 },
   option: { flexDirection: "row", alignItems: "center", gap: 12 },

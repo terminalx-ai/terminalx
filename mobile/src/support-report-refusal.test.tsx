@@ -21,9 +21,11 @@ vi.mock("@mobile/transport/credential-rotation", () => ({ rotateCredentialIfNeed
 vi.mock("@mobile/transport/e2ee-keypair", () => ({ loadOrCreateE2EESecretKey: async () => new Uint8Array(32).fill(9) }));
 vi.mock("expo-router", () => ({ usePreventRemove: () => undefined, useRouter: () => ({ back: mocks.back }) }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.2.36", ios: { buildNumber: "120" } } } }));
-vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: { ink: "#fff", muted: "#999", border: "#333" } }) }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock("@mobile/ui/theme", () => ({ useTheme: () => ({ palette: { ink: "#fff", muted: "#999", border: "#333", page: "#111", selected: "#222", accent: "#e3b45e", accentInk: "#111" } }) }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   TextInput: ({ accessibilityLabel, value, onChangeText }: any) => <input aria-label={accessibilityLabel} value={value} onChange={(event) => onChangeText(event.currentTarget.value)} />,
   Switch: ({ value, onValueChange, accessibilityLabel }: any) => <input type="checkbox" role="switch" aria-label={accessibilityLabel} checked={!!value} onChange={(event) => onValueChange(event.currentTarget.checked)} />,
