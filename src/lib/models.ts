@@ -105,9 +105,9 @@ export function modelLabel(harness: string, id: string): string {
 const claudeContextWindows: Readonly<Partial<Record<string, number>>> = {
   "claude-fable-5": 1_000_000, "claude-fable-5-1": 1_000_000, "claude-fable-5-2": 1_000_000,
   "claude-mythos-5": 1_000_000, "claude-mythos-5-1": 1_000_000, "claude-mythos-5-2": 1_000_000,
-  "claude-opus-5": 1_000_000, "claude-opus-5-5": 1_000_000,
+  "claude-opus-5": 1_000_000, "claude-opus-5-5": 1_000_000, "claude-opus-5-6": 1_000_000,
   "claude-opus-4-7": 1_000_000, "claude-opus-4-8": 1_000_000,
-  "claude-sonnet-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
+  "claude-sonnet-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-sonnet-5-6": 1_000_000, "claude-haiku-5-5": 1_000_000,
   "claude-opus-4": 200_000, "claude-opus-4-1": 200_000, "claude-opus-4-5": 200_000,
   "claude-sonnet-4": 200_000, "claude-sonnet-4-5": 200_000,
   "claude-haiku-4-5": 200_000,

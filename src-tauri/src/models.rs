@@ -4,8 +4,10 @@
 //! Claude and Codex are read from their CLIs: which models an account may
 //! run, and what a family alias like `opus` runs today, is decided there and
 //! not by us (see `harness::claude::models` and `harness::codex::models`).
-//! Both are spliced in by the `list_models` command. The Claude entries here
-//! are only what is offered when the CLI cannot be asked.
+//! Antigravity is read from `agy acp` when it is signed in (see
+//! `structured_chat::acp::discovery::read_for_pickers`). All are spliced in by
+//! the `list_models` command. The Claude and Antigravity entries here are only
+//! what is offered when the CLI cannot be asked.
 
 use serde::Serialize;
 
@@ -52,16 +54,16 @@ fn m(harness: &str, id: &str, label: &str, efforts: &[&str], default_effort: Opt
 }
 
 /// What each Claude alias ran when this list was written, read from the CLI
-/// itself (claude 2.1.288) rather than assumed. Used only when the CLI cannot
+/// itself (claude 2.1.358) rather than assumed. Used only when the CLI cannot
 /// be asked: the versions are offered pinned under their own ids, which stay
 /// true whatever the aliases move to, and the aliases are offered without a
 /// version. A new release means changing the id here and adding its price in
 /// `stats::pricing`; tests fail until both are done.
 pub const CLAUDE_ALIASES: &[(&str, &str)] = &[
-    ("fable", "claude-fable-5-1"),
-    ("opus", "claude-opus-5-5"),
-    ("sonnet", "claude-sonnet-5-5"),
-    ("haiku", "claude-haiku-4-5-20251001"),
+    ("fable", "claude-fable-5-2"),
+    ("opus", "claude-opus-5-6"),
+    ("sonnet", "claude-sonnet-5-6"),
+    ("haiku", "claude-haiku-5-5"),
 ];
 
 /// `claude-opus-5-5` → `Opus 5.5`, `claude-haiku-4-5-20251001` → `Haiku 4.5`:
@@ -94,24 +96,13 @@ pub fn family_label(alias: &str) -> String {
 /// claim about what it runs, then the versions known when this was written,
 /// pinned.
 pub fn claude_fallback() -> Vec<Model> {
-    let full = ["low", "medium", "high", "xhigh", "max"];
-    let efforts = |alias: &str| -> (&[&str], Option<&str>) {
-        if alias == "haiku" {
-            (&[], None)
-        } else {
-            (&full, Some("high"))
-        }
-    };
+    let efforts = ["low", "medium", "high", "xhigh", "max"];
     let mut out: Vec<Model> = CLAUDE_ALIASES
         .iter()
-        .map(|(alias, _)| {
-            let (efforts, default_effort) = efforts(alias);
-            Model { alias: true, ..m("claude", alias, &family_label(alias), efforts, default_effort, *alias == "opus") }
-        })
+        .map(|(alias, _)| Model { alias: true, ..m("claude", alias, &family_label(alias), &efforts, Some("high"), *alias == "opus") })
         .collect();
-    out.extend(CLAUDE_ALIASES.iter().map(|(alias, runs)| {
-        let (efforts, default_effort) = efforts(alias);
-        m("claude", runs, &claude_label(runs).unwrap_or_else(|| runs.to_string()), efforts, default_effort, false)
+    out.extend(CLAUDE_ALIASES.iter().map(|(_, runs)| {
+        m("claude", runs, &claude_label(runs).unwrap_or_else(|| runs.to_string()), &efforts, Some("high"), false)
     }));
     out
 }
@@ -120,13 +111,13 @@ pub fn claude_fallback() -> Vec<Model> {
 /// by design.
 pub fn catalog() -> Vec<Model> {
     let mut out = claude_fallback();
-    let agy_efforts = ["low", "medium", "high"];
+    let agy_efforts = ["low", "medium", "high", "xhigh"];
     out.extend([
-        // Google Antigravity fallback catalog (overridden by live `agy acp` configOptions discovery).
+        // Google Antigravity, as `agy` 1.6.1 lists its Gemini models: only until this machine's own `agy acp` has answered.
         m("antigravity", "gemini-4-neon", "Gemini 4 Neon", &agy_efforts, Some("high"), true),
-        m("antigravity", "gemini-4-carbon", "Gemini 4 Carbon", &agy_efforts, Some("high"), false),
-        m("antigravity", "gemini-4-argon", "Gemini 4 Argon", &agy_efforts, Some("high"), false),
-        m("antigravity", "gemini-3.8-flash", "Gemini 3.8 Flash", &agy_efforts, Some("high"), false),
+        m("antigravity", "gemini-4-carbon", "Gemini 4 Carbon", &agy_efforts[..3], Some("high"), false),
+        m("antigravity", "gemini-helium", "Gemini Helium", &agy_efforts, Some("high"), false),
+        m("antigravity", "gemini-4-hydrogen", "Gemini 4 Hydrogen", &agy_efforts, Some("high"), false),
         // Cursor
         m("cursor", "auto", "Auto", &[], None, true),
         m("cursor", "sonnet-4.5", "Sonnet 4.5", &[], None, false),
@@ -169,6 +160,8 @@ pub fn catalog() -> Vec<Model> {
 }
 
 fn from_discovered(harness: &str, items: Vec<crate::structured_chat::provider::DiscoveredModel>) -> Vec<Model> {
+    // The first stands in only when the agent names no current model.
+    let named = items.iter().any(|d| d.is_default);
     items
         .into_iter()
         .enumerate()
@@ -179,7 +172,7 @@ fn from_discovered(harness: &str, items: Vec<crate::structured_chat::provider::D
             efforts: d.efforts,
             default_effort: d.default_effort,
             accepts_images: true,
-            is_default: d.is_default || idx == 0,
+            is_default: d.is_default || (!named && idx == 0),
             upgrade: None,
             description: d.description,
             alias: false,
@@ -279,6 +272,7 @@ fn opencode(
 /// [`offered`], asking each agent in turn: for a phone's picker, which the
 /// runtime answers off the desktop's thread pool. `refresh` re-reads both lists.
 pub fn list(codex: &crate::harness::codex::models::Cache, refresh: bool) -> Vec<Model> {
+    crate::structured_chat::acp::read_for_pickers();
     offered(crate::harness::claude::models::get(refresh), codex.get(refresh))
 }
 
@@ -303,7 +297,7 @@ mod tests {
             assert!(runs.contains(alias), "{runs} is not a {alias} model");
         }
         // What the menu reads today. A release changes this line and the table together.
-        assert_eq!(pinned.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), vec!["Fable 5.1", "Opus 5.5", "Sonnet 5.5", "Haiku 4.5"]);
+        assert_eq!(pinned.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), vec!["Fable 5.2", "Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
     }
 
     #[test]

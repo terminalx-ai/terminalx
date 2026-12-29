@@ -63,7 +63,8 @@ import { chooseMode } from "@/lib/dialogs";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
-import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { ComposerModelMenuContent } from "@/components/models/ComposerModelMenuContent";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
@@ -2700,7 +2701,7 @@ export function NewSessionView({
                       <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
+                  <ComposerModelMenuContent>
                     <AgentModelMenu
                       context="new"
                       current={{
@@ -2747,7 +2748,7 @@ export function NewSessionView({
                       }}
                       onClose={() => modelMenu.root.onOpenChange(false)}
                     />
-                  </DropdownMenuContent>
+                  </ComposerModelMenuContent>
                 </DropdownMenu>
 
                 {!remote && harness && !available && (
