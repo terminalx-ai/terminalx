@@ -89,6 +89,9 @@ describe("session PR transport", () => {
   });
 });
 
+/** The head commit a merge was confirmed at. */
+const seen = "a".repeat(40);
+
 it.each([
   { machine: false, enterprise: false },
   { machine: true, enterprise: false },
@@ -112,12 +115,12 @@ it.each([
     await expect(access.ready()).rejects.toThrow("did not return associated PR");
     expect(mutate).not.toHaveBeenCalled();
     await access.ready();
-    await access.merge("squash");
+    await access.merge("squash", seen);
     expect(call).toHaveBeenCalledTimes(3);
     expect(call).toHaveBeenLastCalledWith("git.prs", { repo: "app", branch: a.head, number: a.number });
     expect(mutate.mock.calls).toEqual([
       ["git.prReady", { repo: "app", number: a.number }],
-      ["git.prMerge", { repo: "app", number: a.number, method: "squash" }],
+      ["git.prMerge", { repo: "app", number: a.number, method: "squash", head: seen }],
     ]);
   }
 });
@@ -266,11 +269,12 @@ it("records Branch panel PR creation on the machine under its native session ID"
   const access = reopened.prAccess!(association);
   await expect(access.read()).resolves.toEqual(pr);
   await access.ready();
-  await access.merge("squash");
+  // The commit the person saw goes along: without it the machine would merge whatever was pushed since.
+  await access.merge("squash", seen);
   await reopened.conversation!(pr, association).read();
   expect(call).toHaveBeenCalledWith("git.prs", { repo, number, branch: head, url });
   expect(mutate).toHaveBeenCalledWith("git.prReady", { repo, url });
-  expect(mutate).toHaveBeenCalledWith("git.prMerge", { repo, url, method: "squash" });
+  expect(mutate).toHaveBeenCalledWith("git.prMerge", { repo, url, method: "squash", head: seen });
   expect(call).toHaveBeenCalledWith("git.prConversation", { repo, url });
   expect(invoke).not.toHaveBeenCalled();
 });

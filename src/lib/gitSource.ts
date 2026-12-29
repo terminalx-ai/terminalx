@@ -444,9 +444,9 @@ export function cloudGitSource(input: { workspaceKey: string; remote: RemoteGit;
           const { target, url, connection } = await writeTarget();
           await repository.readyPr(target, url, connection);
         },
-        merge: async (method) => {
+        merge: async (method, head) => {
           const { target, url, connection } = await writeTarget();
-          await repository.mergePr(target, method, undefined, url, connection);
+          await repository.mergePr(target, method, head, url, connection);
         },
       };
     },
