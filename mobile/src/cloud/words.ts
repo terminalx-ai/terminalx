@@ -79,7 +79,7 @@ export function listStatus(
 ): { words: string; mark: "needs" | "working" | "attention" | "running" | "changing" | "idle" } {
   if (deleteState(workspace, latestOperation) === "deleting") return { words: "Deleting…", mark: "changing" };
   if (latestOperation?.action === "suspend" && operationActive(latestOperation) && workspace.state !== "suspended") return { words: "Stopping", mark: "changing" };
-  if (latestOperation?.action === "resume" && operationActive(latestOperation) && workspace.state !== "ready") return { words: "Starting", mark: "changing" };
+  if (latestOperation?.action === "resume" && operationActive(latestOperation) && workspace.state !== "ready") return { words: "Waking", mark: "changing" };
   if (latestOperation?.action === "archive" && operationActive(latestOperation) && workspace.state !== "archived") return { words: "Archiving…", mark: "changing" };
   const waiting = workspace.runtimeActivity?.pendingApprovals ?? 0;
   const running = workspace.state === "ready";

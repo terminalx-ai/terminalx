@@ -96,6 +96,8 @@ describe("a stopped workspace, in words (#988)", () => {
     expect(listStatus({ state: "ready", runtimeActivity: { activeTurns: 1, pendingApprovals: 1 } })).toEqual({ words: "Needs your answer", mark: "needs" });
     expect(listStatus({ state: "ready", runtimeActivity: { pendingApprovals: 3 } }).words).toBe("3 waiting for an answer");
     expect(listStatus({ state: "ready" })).toEqual({ words: "Running", mark: "running" });
+    // A stopped VM being woken says so from the first tap, before its own state has changed.
+    expect(listStatus({ state: "suspended" }, { action: "resume", state: "queued" })).toEqual({ words: "Waking", mark: "changing" });
     expect(listStatus({ state: "suspended" })).toEqual({ words: "Stopped", mark: "idle" });
     expect(listStatus({ state: "resuming" })).toEqual({ words: "Waking", mark: "changing" });
     expect(listStatus({ state: "attention-required" })).toEqual({ words: "Needs attention", mark: "attention" });
