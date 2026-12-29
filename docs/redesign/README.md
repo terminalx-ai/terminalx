@@ -131,6 +131,7 @@ Plugins picture was taken while that page was still reading its folders.
 | --- | --- | --- |
 | Session details | Pills in the session's header | "…" in the header |
 | Filters and sorting of the lists | A row above each list | "…" on most lists. Artifacts, Customizations and a machine's page on a tablet keep their row |
+| Transfer in "All machines and cloud" | A button on every row | Press and hold the row. With one machine chosen, it is under "…" |
 | Permission mode | A label on the box | The box's options, with the desktop's words |
 
 ### Words
