@@ -8,6 +8,7 @@ import { ArtifactPublishedCard, TranscriptRow, TranscriptToolsContext } from "..
 import { MediaPreviewProvider, MediaPreviewRow } from "./MediaPreviewRow";
 
 const mocks = vi.hoisted(() => ({
+  preview: vi.fn(async () => true),
   clipboardSet: vi.fn(async () => true),
   share: vi.fn(async () => ({ action: "sharedAction" })),
   pause: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock("react-native", async () => {
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+vi.mock("../../../modules/tx-media", () => ({ nativeMedia: () => ({ preview: mocks.preview, share: mocks.share }) }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.clipboardSet }));
 vi.mock("expo-haptics", () => ({
   impactAsync: vi.fn(async () => undefined),
@@ -149,7 +151,7 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     expect(document.body.textContent).toContain("Release Notes");
     expect(document.body.textContent).toContain("All checks passed.");
 
-    // Close lightbox and open PDF document summary with Share button.
+    // Opening a PDF invokes the native preview directly and retains explicit Share or save.
     await act(async () => {
       (document.querySelector('[aria-label="Close media preview"]') as HTMLElement).click();
     });
@@ -157,6 +159,7 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     await act(async () => {
       pdfCard.click();
     });
+    expect(mocks.preview).toHaveBeenCalledWith("file:///cache/report.pdf", "application/pdf");
     const shareBtn = document.querySelector('[data-testid="document-share-button"]') as HTMLElement | null;
     expect(shareBtn).not.toBeNull();
     await act(async () => {

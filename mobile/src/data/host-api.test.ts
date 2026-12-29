@@ -908,7 +908,7 @@ describe("Phase 1 Phone RPC HostApi wire contract (PRO-629, PRO-630, PRO-631, PR
     });
     expect(chunkedArtRequest).toHaveBeenNthCalledWith(1, "artifacts.get", { sessionId: "s1", slug: "demo-video" });
     expect(chunkedArtRequest).toHaveBeenNthCalledWith(2, "artifacts.get", { sessionId: "s1", slug: "demo-video", chunked: true, offset: 0 });
-    expect(chunkedArtRequest).toHaveBeenNthCalledWith(3, "artifacts.get", { sessionId: "s1", slug: "demo-video", chunked: true, offset: 3 });
+    expect(chunkedArtRequest).toHaveBeenNthCalledWith(3, "artifacts.get", { sessionId: "s1", slug: "demo-video", version: 1, chunked: true, offset: 3 });
 
     // Chunked text `artifacts.get` reassembles markdown text chunks when requested with `chunked: true`.
     const textArtRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {

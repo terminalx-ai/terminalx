@@ -6262,6 +6262,15 @@ fn preview_mime_for_path(path: &Path, allow_documents: bool) -> Option<String> {
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "rtf" => "application/rtf",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aiff" => "audio/aiff",
+        "caf" => "audio/x-caf",
+        "usdz" => "model/vnd.usdz+zip",
         "excalidraw" => "application/vnd.excalidraw+json",
         _ => return None,
     };
@@ -6837,6 +6846,9 @@ fn read_session_media_preview_chunk_inner(
             "thumbnailUnavailable": true,
         }));
     }
+    let media_version = format!("{}-{}", total_size, meta.modified().ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos()).unwrap_or(0));
     let overhead = 256 + trimmed.len().saturating_mul(2) + mime.len();
     let chunk = read_media_chunk(file, total_size, offset, max_bytes, wire_limit, overhead)?;
     let data = general_purpose::STANDARD.encode(&chunk.bytes);
@@ -6845,6 +6857,7 @@ fn read_session_media_preview_chunk_inner(
             "path": trimmed,
             "mediaType": mime,
             "sizeBytes": total_size,
+            "mediaVersion": media_version,
             "offset": chunk.offset,
             "nextOffset": chunk.next_offset,
             "hasMore": chunk.has_more,
@@ -9785,6 +9798,32 @@ mod tests {
         for path in [other, escape] {
             let err = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap_err();
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
+        }
+    }
+
+    #[test]
+    fn media_ranges_are_seekable_versioned_and_bounded_on_relay() {
+        let _home = store::temp_home();
+        let repo = tempfile::tempdir().unwrap();
+        let path = repo.path().join("clip.mp4");
+        let bytes: Vec<u8> = (0..900_000).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        index::save(&[session_entry("s-ranges", "t-ranges", repo.path(), None, None)]).unwrap();
+        let first = read_session_media_preview_chunk("s-ranges", "clip.mp4", Some(0), Some(256 * 1024), 64 * 1024).unwrap();
+        assert!(first["hasMore"].as_bool().unwrap());
+        assert!(first["nextOffset"].as_u64().unwrap() < 64 * 1024);
+        assert!(serde_json::to_vec(&first).unwrap().len() + 256 <= 64 * 1024);
+        let tail = read_session_media_preview_chunk("s-ranges", "clip.mp4", Some(880_000), Some(256 * 1024), 64 * 1024).unwrap();
+        assert_eq!(tail["mediaVersion"], first["mediaVersion"]);
+        assert_eq!(general_purpose::STANDARD.decode(tail["data"].as_str().unwrap()).unwrap(), bytes[880_000..]);
+        assert_eq!(tail["hasMore"], false);
+        std::fs::write(&path, b"replacement").unwrap();
+        let changed = read_session_media_preview_chunk("s-ranges", "clip.mp4", Some(0), Some(128), 4096).unwrap();
+        assert_ne!(changed["mediaVersion"], first["mediaVersion"]);
+        for (name, mime) in [("report.pdf", "application/pdf"), ("voice.mp3", "audio/mpeg"), ("model.usdz", "model/vnd.usdz+zip")] {
+            std::fs::write(repo.path().join(name), b"fixture").unwrap();
+            let reply = read_session_media_preview_chunk_inner(None, "s-ranges", name, Some(0), Some(128), true, false, 4096).unwrap();
+            assert_eq!(reply["mediaType"], mime);
         }
     }
 

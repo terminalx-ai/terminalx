@@ -198,3 +198,7 @@ tests. Evidence: [light](../docs/screenshots/issue-388/light.png),
 [dark](../docs/screenshots/issue-388/dark.png),
 [scrolled table](../docs/screenshots/issue-388/table-scrolled.png), and
 [copy menu](../docs/screenshots/issue-388/link-copy-menu.png).
+
+## Media streaming and native previews
+
+Large paired-host and local-artifact videos now play from a native range cache while the rest downloads. PDFs open directly in native preview, with explicit Share or save available. This requires a new iOS/Android native build. See [transport, compatibility limits and validation](scripts/media-stream/README.md).

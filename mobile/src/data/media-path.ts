@@ -1,8 +1,8 @@
 const imageExtension = /\.(?:png|apng|jpe?g|jfif|gif|webp|avif|bmp|ico|tiff?|heic|heif|jxl|psd)$/i;
 const videoExtension = /\.(?:mp4|m4v|mov|webm)$/i;
 const mediaExtension = /\.(?:png|apng|jpe?g|jfif|gif|webp|avif|bmp|ico|tiff?|heic|heif|jxl|psd|mp4|m4v|mov|webm)$/i;
-const documentExtension = /\.(?:pdf|md|markdown|html?|txt|csv|json|svg|docx|pptx|xlsx|rtf)$/i;
-const bareDocumentExtension = /\.(?:pdf|html?|docx|pptx|xlsx|rtf)$/i;
+const documentExtension = /\.(?:pdf|md|markdown|html?|txt|csv|json|svg|docx|pptx|xlsx|rtf|mp3|m4a|aac|wav|ogg|flac|aiff|caf|usdz)$/i;
+const bareDocumentExtension = /\.(?:pdf|html?|docx|pptx|xlsx|rtf|mp3|m4a|aac|wav|ogg|flac|aiff|caf|usdz)$/i;
 const CHAT_MEDIA_TOKEN_RE = /^chat-media:[^:\s/\\\0]+:\d+:\d+$/;
 const MAX_MENTIONED_MEDIA = 8;
 

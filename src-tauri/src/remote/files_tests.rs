@@ -449,3 +449,34 @@ async fn stat_hashes_a_large_file_only_when_asked() {
     let asked = call(&f.rpc, &peer, "fs.stat", json!({ "path": "large.bin", "etag": true })).await.unwrap();
     assert_eq!(asked["etag"], etag(&content));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn media_ranges_allow_large_seekable_files_without_hashing_or_changing_editor_limits() {
+    let f = fixture();
+    let (viewer, _events) = peer(&f.rpc, "media-viewer", Authority::Participate).await;
+    let path = f.root.join("long.mp4");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.set_len(MAX_FILE_BYTES + 1024).unwrap();
+    file.seek(SeekFrom::End(-4)).unwrap();
+    file.write_all(b"tail").unwrap();
+    let first = call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true, "length": 256 * 1024 })).await.unwrap();
+    assert_eq!(first["size"], MAX_FILE_BYTES + 1024);
+    assert_eq!(STANDARD.decode(first["dataB64"].as_str().unwrap()).unwrap().len(), 256 * 1024);
+    assert!(first.get("etag").is_none(), "streaming reads never hash the complete file");
+    assert_eq!(first["eof"], false);
+    let tail = call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true, "offset": MAX_FILE_BYTES + 1020, "version": first["version"], "length": 4 })).await.unwrap();
+    assert_eq!(STANDARD.decode(tail["dataB64"].as_str().unwrap()).unwrap(), b"tail");
+    assert_eq!(tail["eof"], true);
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4" })).await.unwrap_err(), "too_large");
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "../long.mp4", "mediaRange": true })).await.unwrap_err(), "path_forbidden");
+    std::fs::write(f.root.join("notes.txt"), "notes").unwrap();
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "notes.txt", "mediaRange": true })).await.unwrap_err(), "invalid_params");
+    file.set_len(MAX_FILE_BYTES + 2048).unwrap();
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true, "version": first["version"] })).await.unwrap_err(), "conflict");
+    file.set_len(MAX_MEDIA_BYTES + 1).unwrap();
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true })).await.unwrap_err(), "too_large");
+    std::fs::write(f.root.join("sound.mp3"), b"ID3audio").unwrap();
+    let audio = call(&f.rpc, &viewer, "fs.read", json!({ "path": "sound.mp3", "mediaRange": true })).await.unwrap();
+    assert_eq!(audio["mediaType"], "audio/mpeg");
+    assert!(audio.get("etag").is_none());
+}

@@ -26,6 +26,7 @@
   "flac": {"kind": "audio", "mime": "audio/flac"},
   "aif": {"kind": "audio", "mime": "audio/aiff"},
   "aiff": {"kind": "audio", "mime": "audio/aiff"},
+  "caf": {"kind": "audio", "mime": "audio/x-caf"},
   "wma": {"kind": "audio", "mime": "audio/x-ms-wma"},
   "amr": {"kind": "audio", "mime": "audio/amr"},
   "mp4": {"kind": "video", "mime": "video/mp4"},

@@ -11,6 +11,7 @@ import type {
   ChatArtifactItem,
   CustomizationsListResult,
   DeviceScope,
+  HostApi,
   DevicesListResult,
   MacSettings,
   NewSessionOptions,
@@ -43,8 +44,12 @@ const mocks = vi.hoisted(() => ({
   copy: vi.fn(async () => undefined),
   share: vi.fn(async () => ({ action: "sharedAction" })),
   notifications: null as any,
+  nativeEnabled: false,
+  nativeShare: vi.fn(async () => {}),
+  nativePreview: vi.fn(async () => true),
 }));
 
+vi.mock("../modules/tx-media", () => ({ nativeMedia: () => mocks.nativeEnabled ? { share: mocks.nativeShare, preview: mocks.nativePreview } : null }));
 vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
 vi.mock("@mobile/cloud/CloudProvider", () => ({
   useCloudCatalog: () => null,
@@ -701,7 +706,7 @@ function makeHostApi(opts: {
       sizeBytes: 3_400_000,
       uri: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
     })),
-    mediaPreview: vi.fn(async (_sessionId: string, path: string) => {
+    mediaPreview: vi.fn<HostApi["mediaPreview"]>(async (_sessionId: string, path: string) => {
       if (path.endsWith(".mp4") || path === "chat-media:tab-main:19:0") {
         return {
           ok: true as const,
@@ -1095,6 +1100,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  mocks.nativeEnabled = false;
+  mocks.nativeShare.mockClear();
+  mocks.nativePreview.mockClear();
   await act(async () => {
     root.unmount();
   });
@@ -1146,7 +1154,7 @@ describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
         sessionId: "sess-1",
         slug: "architecture-spec",
         version: 2,
-      });
+      }, expect.objectContaining({ onStream: expect.any(Function), signal: expect.any(AbortSignal) }));
     });
 
     // Image preview & fullscreen zoom modal
@@ -1890,6 +1898,73 @@ describe("PRO-641 chunked file:// chat document preview in Artifacts", () => {
       });
     } finally {
       vi.doUnmock("expo-file-system");
+    }
+  });
+});
+
+describe("Native artifact media actions", () => {
+  it("selects the first PDF without launching a viewer until Open preview is pressed", async () => {
+    mocks.nativeEnabled = true;
+    const api = makeHostApi();
+    const get = api.artifactsGet;
+    api.artifactsGet = vi.fn(async (params) => ({ ...await get(params), localUri: "file:///cache/report.pdf", truncated: false }));
+    api.artifactsList = vi.fn(async () => ({ sessionId: "sess-1", artifacts: localArtifactsFixture.filter((item) => item.kind === "pdf"), chatItems: [] }));
+    mocks.app.api = api;
+    await render(<ArtifactsBrowserScreen />);
+    await waitFor(() => expect(container.querySelector('[aria-label="Open q4-security-audit.pdf"]')).not.toBeNull());
+    expect(mocks.nativePreview).not.toHaveBeenCalled();
+    await act(async () => (container.querySelector('[aria-label="Open q4-security-audit.pdf"]') as HTMLElement).click());
+    expect(mocks.nativePreview).toHaveBeenCalledWith("file:///cache/report.pdf", "application/pdf");
+  });
+
+  it("does not automatically retry a failed initial artifact selection", async () => {
+    const api = makeHostApi();
+    api.artifactsGet = vi.fn(async () => { throw new Error("Disconnected"); });
+    mocks.app.api = api;
+    await render(<ArtifactsBrowserScreen />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+    expect(api.artifactsGet).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["video", "complete"], ["video", "cancel"], ["audio", "complete"]])("keeps chat %s streaming progress and supports %s safely", async (kind, outcome) => {
+    mocks.nativeEnabled = true;
+    const mediaType = kind === "audio" ? "audio/mpeg" : "video/mp4";
+    const name = kind === "audio" ? "clip.mp3" : "clip.mp4";
+    const item: ChatArtifactItem = { id: "chat-media:main:1:0", filename: name, title: name, kind: kind === "audio" ? "document" : "video", contentType: mediaType, sizeBytes: 600_000,
+      sender: "agent", tabId: "main", seq: 1, createdAt: "", snippet: "", previewPath: "chat-media:main:1:0" };
+    const api = makeHostApi({ chatItems: [item] });
+    api.artifactsList = vi.fn(async () => ({ sessionId: "sess-1", artifacts: [], chatItems: [item] }));
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => { release = resolve; });
+    const stream = { uri: "http://127.0.0.1:1234/clip", fileUri: `file:///cache/${name}`, done, close: vi.fn(async () => {}) };
+    let signal!: AbortSignal;
+    api.mediaPreview = vi.fn<HostApi["mediaPreview"]>(async (_sessionId: string, path: string, options) => {
+      signal = options!.signal!;
+      options!.onStream!({ path, mediaType, sizeBytes: 600_000, uri: stream.uri, stream });
+      options!.onProgress!(262_144, 600_000);
+      await done;
+      return { ok: true as const, path, mediaType, sizeBytes: 600_000, uri: stream.fileUri, stream, data: "" };
+    });
+    mocks.app.api = api;
+    await render(<ArtifactsBrowserScreen />);
+    await waitFor(() => expect(container.querySelector(`[data-testid='chat-artifact-row-${item.id}']`)).not.toBeNull());
+    await act(async () => (container.querySelector(`[data-testid='chat-artifact-row-${item.id}']`) as HTMLElement).click());
+    await waitFor(() => expect(container.querySelector("[data-testid='artifact-preview-cancel-load']")).not.toBeNull());
+    expect(container.querySelector("[data-testid='mock-video-player']")?.getAttribute("data-uri")).toBe(stream.uri);
+    expect(container.textContent).toContain("Downloading 256 KB");
+    await act(async () => (container.querySelector("[data-testid='artifact-share-button']") as HTMLElement).click());
+    expect(mocks.nativeShare).not.toHaveBeenCalled();
+    if (outcome === "cancel") {
+      await act(async () => (container.querySelector("[data-testid='artifact-preview-cancel-load']") as HTMLElement).click());
+      expect(signal.aborted).toBe(true);
+      await act(async () => { release(); await done; });
+      expect(container.querySelector("[data-testid='mock-video-player']")).toBeNull();
+      expect(stream.close).toHaveBeenCalled();
+    } else {
+      await act(async () => { release(); await done; });
+      await waitFor(() => expect(container.querySelector("[data-testid='artifact-preview-cancel-load']")).toBeNull());
+      await act(async () => (container.querySelector("[data-testid='artifact-share-button']") as HTMLElement).click());
+      expect(mocks.nativeShare).toHaveBeenCalledWith(stream.fileUri, mediaType);
     }
   });
 });
