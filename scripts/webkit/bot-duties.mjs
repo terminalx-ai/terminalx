@@ -6,7 +6,7 @@
 // one's fields. Nothing overlaps, nothing leaves the window, and no page error.
 // Run after pnpm build: node scripts/webkit/bot-duties.mjs
 // BOT_DUTIES_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve } from "./harness.mjs";
+import { launch, open, openSession, report, serve, openBotPanel } from "./harness.mjs";
 
 const shots = process.env.BOT_DUTIES_SHOTS;
 const server = await serve();
@@ -81,7 +81,7 @@ try {
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const view = await openSession(page, "bot-home", "Argus, Watcher");
-      await view.getByTestId("inspector-tab-home").click();
+      await openBotPanel(view, "home");
       await view.getByTestId("inspector-manage-duties").click();
       const drawer = page.getByTestId("bot-drawer-duties");
       const duties = drawer.getByTestId("bot-duties");

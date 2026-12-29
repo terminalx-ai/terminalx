@@ -68,6 +68,30 @@ describe("the bots' store (PRO-466)", () => {
     expect(mocks.listeners.size).toBe(0);
   });
 
+  it("reads the bots again by itself after a read that failed, and stops once it is switched off", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.api.list.mockRejectedValueOnce(new Error("the file is locked")).mockRejectedValueOnce(new Error("the file is locked")).mockResolvedValue(listOf(3, [bot("1", "Atlas")]));
+      await bootBots();
+      expect(getBotStore().error).toBe("the file is locked");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getBotStore().error).toBe("the file is locked");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect([getBotStore().error, names()]).toEqual([null, ["Atlas"]]);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(mocks.api.list).toHaveBeenCalledTimes(3);
+
+      resetBotsForTests();
+      mocks.api.list.mockReset().mockRejectedValue(new Error("gone"));
+      await bootBots();
+      shutBots();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(mocks.api.list).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("boots once: reads the bots, then follows bots_changed and a reattached runtime", async () => {
     mocks.api.list.mockResolvedValue(listOf(3, [bot("1", "Atlas")], 1));
     await bootBots();

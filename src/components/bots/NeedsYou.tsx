@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, type FormEvent } from "react";
-import { CircleQuestionMark, MessageSquare, RotateCw, Send, Split, TriangleAlert } from "@/icons";
+import { CircleQuestionMark, MessageSquare, Play, RotateCw, Send, Split, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { agent, errorMessage } from "@/lib/api";
@@ -9,7 +9,8 @@ import { cn } from "@/lib/cn";
 import { openBot, selectSession } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
-import type { BotItem, NeedsYouEntry, NeedsYouUndelivered } from "@/types/botItems";
+import { suggestionsApi } from "@/lib/botSuggestions";
+import type { BotItem, NeedsYouEntry, NeedsYouPermission, NeedsYouSuggestion, NeedsYouUndelivered } from "@/types/botItems";
 import { BotAvatar } from "./BotAvatar";
 
 /**
@@ -34,7 +35,7 @@ const WHAT: Record<string, string> = { answer: "Your answer", comment: "Your com
 /** What a message that has not reached the home chat says: what the owner did is recorded, the bot was not told yet. */
 export function undeliveredNote(bot: Pick<Bot, "name">, entry: Pick<NeedsYouUndelivered, "number" | "kind" | "count" | "error">): string {
   const what = entry.count > 1 ? `${entry.count} of your messages` : WHAT[entry.kind] ?? "Your message";
-  return `${what} on item #${entry.number} ${entry.count > 1 ? "are" : "is"} recorded but not delivered yet${entry.error ? `: ${entry.error}` : ""}. ${bot.name} gets ${entry.count > 1 ? "them" : "it"} when its home chat next starts, or send again now.`;
+  return `${what} on item #${entry.number} ${entry.count > 1 ? "are" : "is"} recorded but not delivered yet${entry.error ? `: ${entry.error}` : ""}. TerminalX keeps trying to give ${entry.count > 1 ? "them" : "it"} to ${bot.name}, or send again now.`;
 }
 
 /**
@@ -259,9 +260,75 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
   );
 }
 
+/**
+ * Whether a bot may do something, asked in one of its sessions. Allow is offered only while all of what it wants to do
+ * is on screen: a longer command is read, and answered, in its session.
+ */
+export function PermissionCard({ bot, entry, compact = false }: { bot: Bot; entry: NeedsYouPermission; compact?: boolean }) {
+  const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [detailRef, cutOff] = useCutOff<HTMLPreElement>(entry.detail);
+  const whole = !entry.cut && cutOff === false && entry.options.includes("allow") && entry.options.includes("deny");
+  const answer = (option: "allow" | "deny") => {
+    setBusy(option);
+    setError(null);
+    agent.respondPermission(entry.sessionId, entry.tabId, entry.requestId, option).then(
+      () => refreshNeedsYou(),
+      (cause) => setError(errorMessage(cause)),
+    ).finally(() => setBusy(null));
+  };
+  const asks = `${bot.name} asks to ${entry.tool === "Bash" ? "run a command" : `use ${entry.tool}`}`;
+  return (
+    <article className={cn("flex min-w-0 gap-3", compact ? "px-3 py-2" : "px-4 py-3")} data-testid="needs-you-permission" aria-label={asks}>
+      {compact ? <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} /> : <CircleQuestionMark className="mt-0.5 size-4 shrink-0 text-warning" />}
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{asks}</p>
+          <span className="shrink-0 text-xs text-faint" title={entry.at}>{waited(entry.at)}</span>
+        </div>
+        <pre ref={detailRef} className="line-clamp-6 min-w-0 font-mono text-xs break-words whitespace-pre-wrap text-foreground" data-testid="needs-you-permission-detail">{entry.detail}</pre>
+        <p className="truncate text-xs text-faint">in {entry.sessionTitle || "a session"}</p>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {whole && <Button size="xs" variant="secondary" disabled={!!busy} busy={busy === "allow"} onClick={() => answer("allow")} data-testid="needs-you-allow">Allow once</Button>}
+          {whole && <Button size="xs" variant="ghost" disabled={!!busy} busy={busy === "deny"} onClick={() => answer("deny")} data-testid="needs-you-deny">Deny</Button>}
+          <Button size="xs" variant="ghost" onClick={() => selectSession(entry.sessionId)} data-testid="needs-you-open">{whole ? "Open the session" : "Read it in the session"}</Button>
+        </div>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </div>
+    </article>
+  );
+}
+
+/** What a bot proposes, answered on its own line: Start makes it an item and tells the bot to begin. */
+export function SuggestionNote({ bot, suggestion }: { bot: Bot; suggestion: NeedsYouSuggestion }) {
+  const [busy, setBusy] = useState<"start" | "dismiss" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const act = (what: "start" | "dismiss") => {
+    setBusy(what);
+    setError(null);
+    const call = what === "start" ? suggestionsApi.start(bot.id, suggestion.number) : suggestionsApi.dismiss(bot.id, suggestion.number);
+    Promise.resolve<unknown>(call).then(() => refreshNeedsYou(), (cause) => setError(errorMessage(cause))).finally(() => setBusy(null));
+  };
+  return (
+    <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2" data-testid="needs-you-suggestion" aria-label={`${bot.name} suggests: ${suggestion.title}`}>
+      <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} />
+      <div className="min-w-[200px] flex-1">
+        <p className="text-sm break-words text-foreground">{suggestion.title}</p>
+        <p className="text-xs break-words text-muted-foreground">{bot.name} · {suggestion.why}</p>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button size="xs" variant="secondary" disabled={!!busy || !!bot.paused} busy={busy === "start"} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")}><Play /> Start</Button>
+        <Button size="xs" variant="ghost" disabled={!!busy} busy={busy === "dismiss"} onClick={() => act("dismiss")}>Dismiss</Button>
+      </div>
+    </article>
+  );
+}
+
 /** One row of the Bots page's Needs you queue (23.02): the question, whose it is, the recommended answer and Open. */
 export function NeedsYouRow({ bot, entry }: { bot: Bot; entry: NeedsYouEntry }) {
   if (entry.kind === "agentQuestion") return <AgentQuestionCard bot={bot} entry={entry} compact />;
+  if (entry.kind === "permission") return <PermissionCard bot={bot} entry={entry} compact />;
   return <ItemRow bot={bot} item={entry.item} />;
 }
 

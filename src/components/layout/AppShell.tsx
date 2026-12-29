@@ -531,7 +531,7 @@ export function AppShell() {
   const opening = store.view === "new" && !store.selectedSessionId ? store.newSessionReturn : null;
   const behind = opening?.sessionId ? (store.sessions.find((s) => s.id === opening.sessionId && !s.archived) ?? null) : null;
   // Both of a session's docks have the Device tab: the drawer's, and the right panel's unless it is hidden there.
-  const localDockVisible = (prefs.terminalDrawerOpen || (prefs.panelOpen && prefs.panelTerminalDock !== false)) && !botView && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
+  const localDockVisible = (prefs.terminalDrawerOpen || (prefs.panelOpen && prefs.panelTerminalDock !== false)) && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
   // Keep the full-screen New Session composer clean on entry: its right panel uses local state so entering
   // New Session never inherits `prefs.panelOpen` from active sessions, while toggling still works locally.
   const newSessionScreen = !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && !opening && store.view === "new";
@@ -548,9 +548,11 @@ export function AppShell() {
   // leads none it opens the page that says how to start one (18.08), which nothing else in the session offers
   // (#1404). A cloud session, or one whose run is still being read, has none to open: the keys do nothing there.
   const orchestrating = experimentalSwitches?.orchestratorRuns === true;
-  const selectedRun = useRun(selected && !cloudKey ? selected.id : undefined, orchestrating);
+  // A bot's chat leads runs whether or not that switch is on, and has no page to start one from.
+  const botLead = !!botView && !!selected?.bot;
+  const selectedRun = useRun(selected && !cloudKey ? selected.id : undefined, orchestrating || botLead);
   useShortcut("app.runView", () => {
-    if (!selected || selectedRun === undefined) return;
+    if (!selected || selectedRun === undefined || (botLead && !selectedRun)) return;
     if (!canLeave()) return;
     setSettingsOpen(false);
     showRunView(selected.id, true);
@@ -693,7 +695,7 @@ export function AppShell() {
                 </ErrorBoundary>
               </main>
             ) : botView ? (
-              // A bot's view (PRO-468): its header, tabs and chats, a selected chat of the bot's open in it.
+              // A bot's view (PRO-468): the ordinary session view of the chat selected, with what the bot adds to it.
               <ErrorBoundary key={botView.botId} label="the bot">
                 <Suspense fallback={viewFallback}>
                   <BotView botId={botView.botId} chatId={botView.chatId} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} titlebarInset={TITLEBAR_INSET} />

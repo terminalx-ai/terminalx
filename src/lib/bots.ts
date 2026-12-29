@@ -63,7 +63,12 @@ let unlisten: (() => void)[] = [];
 /** What the app answers while no runtime is attached (`runtime_error` in src-tauri/src/lib.rs). */
 const RUNTIME_CONNECTING = "The background runtime is not attached.";
 
-async function listBots(mine: number) {
+/** How long after a failed read the bots are read again by themselves; after the last, only Try again reads them. */
+export const READ_AGAIN_MS = [5_000, 15_000, 60_000];
+let readAgain: ReturnType<typeof setTimeout> | undefined;
+
+async function listBots(mine: number, failed = 0) {
+  clearTimeout(readAgain);
   try {
     const list = await botsApi.list();
     if (mine === generation && isList(list)) take(list);
@@ -74,6 +79,7 @@ async function listBots(mine: number) {
     if (reason(error).includes(RUNTIME_CONNECTING)) return;
     // The bots are unknown, not absent: keep what was read and say why.
     set({ loaded: true, error: reason(error) });
+    if (failed < READ_AGAIN_MS.length) readAgain = setTimeout(() => void listBots(mine, failed + 1), READ_AGAIN_MS[failed]);
   }
 }
 
@@ -108,6 +114,7 @@ export function shutBots() {
   if (!booted) return;
   booted = false;
   generation++;
+  clearTimeout(readAgain);
   for (const stop of unlisten) stop();
   unlisten = [];
   set(EMPTY);

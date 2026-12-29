@@ -15,7 +15,7 @@
 // deeper, and nothing is cut short (an ellipsis or a clamp) that the 1440 layout shows in full.
 // Run after pnpm build: node scripts/webkit/bot-handoffs-page.mjs
 // BOT_HANDOFFS_PAGE_SHOTS=<dir> saves a screenshot of each case.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage, openBotPanel } from "./harness.mjs";
 
 const shots = process.env.BOT_HANDOFFS_PAGE_SHOTS;
 const server = await serve();
@@ -339,9 +339,7 @@ try {
       // A way in: the hand-off row among an item's links opens the thread that holds it, at that step.
       await setCase("chain");
       const mira = await openSession(page, "mira-home", "Mira, Chief of staff");
-      if (!(await mira.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
-        await mira.getByTestId("bot-inspector-toggle").click();
-      }
+      await openBotPanel(mira);
       await mira.getByTestId("inspector-tab-home").click();
       await mira.getByText("Offline mode: get the screens designed before any build work").first().click();
       const sheet = page.getByTestId("bot-item-sheet");

@@ -2195,7 +2195,7 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     prefs.setPrefs({ sidebarSections: {} });
   });
 
-  it("shows Bots destination and expandable per-bot session tree with status icons, source micro-labels, hover +, and Setup menu", async () => {
+  it("shows Bots destination and expandable per-bot session tree with the marks of any session row, where each chat came from, hover +, and Setup menu", async () => {
     const botStore = await import("@/lib/bots");
     const botsPage = await import("@/lib/botsPage");
     const experimental = await import("@/lib/experimentalSettings");
@@ -2238,7 +2238,7 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     expect(within(destinations).queryByRole("button", { name: /^Bots/ })).toBeNull();
     const botsSection = screen.getByTestId("bots-sidebar-section");
 
-    // Bot sessions are listed under Bots, never duplicated under Projects.
+    // A bot's chats are listed under Bots, never duplicated under Projects.
     const projectGroup = screen.getByRole("group", { name: "web" });
     expect(within(projectGroup).queryByText("Deploy flake")).toBeNull();
     expect(within(projectGroup).getByText("Talk proj-1")).toBeTruthy();
@@ -2246,33 +2246,36 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     // Atlas auto-expands because it has active (waiting / in_progress) sessions; Iris starts collapsed.
     const atlasGroup = within(botsSection).getByRole("group", { name: "Atlas" });
     const irisGroup = within(botsSection).getByRole("group", { name: "Iris" });
-    expect(within(atlasGroup).getAllByTestId("bot-session-row")).toHaveLength(4);
-    expect(within(irisGroup).queryAllByTestId("bot-session-row")).toHaveLength(0);
+    const rowsUnder = (group: HTMLElement) => new Map([...group.querySelectorAll<HTMLElement>("[data-testid=bot-sessions] [data-row-place]")].map((row) => [row.querySelector("[data-row-title]")!.textContent!, row]));
+    const rows = rowsUnder(atlasGroup);
+    // The home chat first; a duty's finished run waits behind one line.
+    expect([...rows.keys()]).toEqual(["Home chat", "PR #42 check", "Deploy flake"]);
+    expect(within(atlasGroup).getByTestId("bot-quiet-runs").textContent).toBe("1 earlier duty run");
+    expect(rowsUnder(irisGroup).size).toBe(0);
 
-    // Indented child rows show live runtime status icons and source app micro-labels.
-    const rowsById = new Map(
-      within(atlasGroup).getAllByTestId("bot-session-row").map((el) => [el.dataset.session!, el]),
-    );
-    expect(rowsById.get("atlas-ask")?.dataset.status).toBe("needs_attention");
-    expect(rowsById.get("atlas-ask")?.dataset.source).toBe("github");
-    expect(within(rowsById.get("atlas-ask")!).getByTestId("bot-session-source").textContent).toBe("GitHub · acme/app#42");
-    expect(rowsById.get("atlas-slack")?.dataset.status).toBe("running");
-    expect(rowsById.get("atlas-slack")?.dataset.source).toBe("slack");
-    expect(rowsById.get("atlas-slack")?.querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
-    expect(rowsById.get("atlas-slack")?.querySelector(".animate-spin")).toBeNull();
-    expect(within(rowsById.get("atlas-slack")!).getByTestId("bot-session-source").textContent).toBe("Slack · #eng-ops");
-    expect(rowsById.get("atlas-duty")?.dataset.status).toBe("unread");
-    expect(rowsById.get("atlas-duty")?.dataset.source).toBe("duty");
-    expect(rowsById.get("atlas-home")?.dataset.status).toBe("idle");
-    expect(rowsById.get("atlas-home")?.dataset.source).toBe("home");
+    // The one row of every session: its agent's mark, its status, one line, its own menu and Archive (none for the home chat).
+    for (const row of rows.values()) expect(within(row).getByTestId("provider-icon-stack").dataset.providers).toBe("claude");
+    expect(within(rows.get("PR #42 check")!).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
+    expect(within(rows.get("Deploy flake")!).getByTestId("row-status-dot").dataset.statusTone).toBe("working");
+    expect(within(rows.get("Deploy flake")!).getByRole("button", { name: "Archive Deploy flake" })).toBeTruthy();
+    expect(within(rows.get("Home chat")!).queryByRole("button", { name: "Archive Home chat" })).toBeNull();
+    // Where the chat came from is a quiet mark on that line, and read out with the row's status.
+    expect(within(rows.get("PR #42 check")!).getByTestId("bot-session-source").dataset.source).toBe("github");
+    expect(within(rows.get("Deploy flake")!).getByRole("button", { name: "Deploy flake", description: /Slack · #eng-ops/ })).toBeTruthy();
+    expect(within(rows.get("Home chat")!).queryByTestId("bot-session-source")).toBeNull();
 
-    // Clicking an indented child session selects that exact session.
-    fireEvent.click(rowsById.get("atlas-slack")!);
+    // The line of duty runs opens and is remembered.
+    fireEvent.click(within(atlasGroup).getByTestId("bot-quiet-runs"));
+    expect([...rowsUnder(atlasGroup).keys()]).toContain("Nightly audit");
+    expect(prefs.getPrefs().sidebarSections["bot-runs:b1"]).toBe("expanded");
+
+    // Clicking a chat selects that exact session.
+    fireEvent.click(within(atlasGroup).getByRole("button", { name: "Deploy flake" }));
     expect(store.getSessionStore().selectedSessionId).toBe("atlas-slack");
 
-    // Expanding Iris persists via useFold.
+    // Expanding Iris is remembered.
     fireEvent.click(within(irisGroup).getByTestId("bot-fold"));
-    expect(within(irisGroup).getAllByTestId("bot-session-row")).toHaveLength(1);
+    expect(rowsUnder(irisGroup).size).toBe(1);
     expect(prefs.getPrefs().sidebarSections["bot:b2"]).toBe("expanded");
 
     // Hover + button starts a new chat with Atlas and selects it.
@@ -2286,8 +2289,8 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     const menu = await screen.findByTestId("bot-row-menu");
     fireEvent.click(within(menu).getByTestId("bot-row-setup"));
     expect(botsPage.getBotInspectorRequest()).toMatchObject({ botId: "b1", tab: "setup" });
-    expect(store.getSessionStore().view).toBe("bot");
-    expect(store.getSessionStore().selectedBotId).toBe("b1");
+    // The bot's page opens on the chat of its that was open.
+    expect(store.getSessionStore().selectedSessionId).toBe("atlas-new");
   });
 
   it("renders New Bot and Skip actions when 0 bots exist, and Skip hides the Bots menu", async () => {
