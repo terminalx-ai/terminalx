@@ -522,9 +522,9 @@ export default function StatsScreen() {
                 </View>
 
                 <View style={styles.heatmapLegend}>
-                  <Text style={[styles.legendLabel, { color: palette.faint }]}>15 weeks</Text>
+                  <Text style={[styles.legendLabel, { color: palette.muted }]}>15 weeks</Text>
                   <View style={styles.legendScale}>
-                    <Text style={[styles.legendLabel, { color: palette.faint }]}>Less</Text>
+                    <Text style={[styles.legendLabel, { color: palette.muted }]}>Less</Text>
                     {([0, 1, 2, 3, 4] as const).map((level) => (
                       <View
                         key={level}
@@ -534,7 +534,7 @@ export default function StatsScreen() {
                         ]}
                       />
                     ))}
-                    <Text style={[styles.legendLabel, { color: palette.faint }]}>More</Text>
+                    <Text style={[styles.legendLabel, { color: palette.muted }]}>More</Text>
                   </View>
                 </View>
               </Card>
@@ -633,7 +633,7 @@ export default function StatsScreen() {
                                     {formatResetCountdown(win.resetsAt)}
                                   </Text>
                                 </View>
-                                <Text style={[styles.footText, styles.tabular, { color: palette.faint }]}>
+                                <Text style={[styles.footText, styles.tabular, { color: palette.muted }]}>
                                   {`${Math.max(0, 100 - clamped)}% remaining`}
                                 </Text>
                               </View>
@@ -791,8 +791,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 6,
   },
-  metricLabel: { fontSize: 12, fontWeight: "600" },
+  metricLabel: { flexShrink: 1, fontSize: 12, fontWeight: "600" },
   metricValue: { fontSize: 22, fontWeight: "700", letterSpacing: -0.4 },
   metricSub: { fontSize: 12 },
   heatmapCard: { padding: 14, gap: 12 },

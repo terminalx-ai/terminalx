@@ -90,6 +90,71 @@ export function orgRoleCanManage(role?: string | null): boolean {
   return normalized === "owner" || normalized === "admin";
 }
 
+/** Human-friendly label for automation lifecycle / GitHub / PR event identifiers. */
+export function formatAutomationEventLabel(event: string): string {
+  switch (event) {
+    case "created":
+      return "Created";
+    case "updated":
+      return "Updated";
+    case "deleted":
+      return "Deleted";
+    case "opened":
+      return "Opened";
+    case "pushed":
+      return "Pushed";
+    case "closed":
+      return "Closed";
+    case "reviewRequested":
+    case "review_requested":
+      return "Review requested";
+    case "checkFailed":
+    case "check_failed":
+      return "Check failed";
+    case "issueOpened":
+    case "issue_opened":
+      return "Issue opened";
+    case "issueEdited":
+    case "issue_edited":
+      return "Issue edited";
+    case "issueDeleted":
+    case "issue_deleted":
+      return "Issue deleted";
+    case "issueClosed":
+    case "issue_closed":
+      return "Issue closed";
+    default: {
+      const spaced = event
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/[-_]+/g, " ")
+        .trim();
+      return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1).toLowerCase() : event;
+    }
+  }
+}
+
+export function formatMissedRunPolicy(policy: string): string {
+  switch (policy) {
+    case "run-once":
+      return "Run once";
+    case "skip":
+      return "Skip";
+    default:
+      return formatAutomationEventLabel(policy);
+  }
+}
+
+export function formatCompletionPolicy(policy: string): string {
+  switch (policy) {
+    case "suspend":
+      return "Suspend compute";
+    case "keep":
+      return "Keep running";
+    default:
+      return formatAutomationEventLabel(policy);
+  }
+}
+
 /** Produces the trigger badge label, icon, tone, and concise detail chip for an automation row/detail. */
 export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
   if (item.source === "local" && item.local) {
@@ -106,7 +171,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     if (auto.eventTrigger?.source.kind === "githubIssue") {
       const src = auto.eventTrigger.source;
       const parts = [
-        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...(src.events && src.events.length > 0 ? [src.events.map(formatAutomationEventLabel).join(" · ")] : []),
         src.repo || null,
       ].filter(Boolean);
       return {
@@ -118,7 +183,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     }
     if (auto.eventTrigger?.source.kind === "githubPullRequest") {
       const src = auto.eventTrigger.source;
-      const detail = src.events.length > 0 ? src.events.join(" · ") : src.repo || null;
+      const detail = src.events.length > 0 ? src.events.map(formatAutomationEventLabel).join(" · ") : src.repo || null;
       return {
         label: "GitHub PR",
         detail,
@@ -130,7 +195,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
       const src = auto.eventTrigger.source;
       const parts = [
         src.teamName || null,
-        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...(src.events && src.events.length > 0 ? [src.events.map(formatAutomationEventLabel).join(" · ")] : []),
         ...src.labels,
       ].filter(Boolean);
       return {
@@ -144,7 +209,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
       const src = auto.eventTrigger.source;
       const parts = [
         src.projectKey || null,
-        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...(src.events && src.events.length > 0 ? [src.events.map(formatAutomationEventLabel).join(" · ")] : []),
         ...src.labels,
       ].filter(Boolean);
       return {
@@ -186,7 +251,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     if (org.githubTrigger) {
       return {
         label: "GitHub PR",
-        detail: org.githubTrigger.event,
+        detail: formatAutomationEventLabel(org.githubTrigger.event),
         icon: "githubPr",
         tone: "info",
       };

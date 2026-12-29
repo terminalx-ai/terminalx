@@ -37,6 +37,7 @@ import {
 import { useApp } from "@mobile/state/AppProvider";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
+import { keyboardDismissMode } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState } from "@mobile/ui/primitives";
 import { withTextSizePage } from "@mobile/ui/text-size";
@@ -435,9 +436,16 @@ function AutomationsListScreen() {
                   {displayLabel}
                 </Text>
                 {showOfflinePill ? (
-                  <View style={[styles.offlinePill, { backgroundColor: palette.card }]}>
-                    <Text style={[styles.offlinePillText, { color: palette.muted }]}>Offline</Text>
-                  </View>
+                  compactScope ? (
+                    <View
+                      accessibilityLabel="Offline"
+                      style={[styles.offlineDot, { backgroundColor: palette.warning }]}
+                    />
+                  ) : (
+                    <View style={[styles.offlinePill, { backgroundColor: palette.card }]}>
+                      <Text style={[styles.offlinePillText, { color: palette.muted }]}>Offline</Text>
+                    </View>
+                  )
                 ) : (
                   <Text style={[styles.segmentCount, { color: palette.muted }]}>{count}</Text>
                 )}
@@ -588,6 +596,8 @@ function AutomationsListScreen() {
 
       <ScrollView
         style={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={keyboardDismissMode()}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]}
         refreshControl={
           <RefreshControl
@@ -940,6 +950,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderRadius: 999,
+  },
+  offlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   offlinePillText: {
     fontSize: 10.5,

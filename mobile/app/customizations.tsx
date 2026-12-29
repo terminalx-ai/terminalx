@@ -390,7 +390,7 @@ function CustomizationsScreen() {
                 </Text>
               </View>
               <View style={styles.legendSpacer} />
-              <Text style={[styles.legendFree, { color: palette.faint }]}>
+              <Text style={[styles.legendFree, { color: palette.muted }]}>
                 {formatCompactTokens(budgetShares.remaining)} free
               </Text>
             </View>
@@ -740,8 +740,8 @@ function CustomizationsScreen() {
 
         {/* Security Note */}
         <View style={styles.securityNoteRow}>
-          <Lock size={12} color={palette.faint} />
-          <Text style={[styles.securityNoteText, { color: palette.faint }]}>
+          <Lock size={12} color={palette.muted} />
+          <Text style={[styles.securityNoteText, { color: palette.muted }]}>
             {state.canDrive ? "Driver scope active. " : "View-only scope. "}
             MCP credentials and local host file paths stay on {hostName}.
           </Text>

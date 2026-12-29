@@ -42,7 +42,7 @@ vi.mock("react-native", () => {
   const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: unknown }) => <div data-testid={testID} data-bg={flat(style).backgroundColor as string | undefined}>{children}</div>;
   return {
     useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
-    View, Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>, ScrollView: View,
+    View, KeyboardAvoidingView: View, Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>, ScrollView: View,
     FlatList: ({ data = [], renderItem, keyExtractor, ListHeaderComponent, ListEmptyComponent, ListFooterComponent }: any) => (
       <div>
         {ListHeaderComponent}

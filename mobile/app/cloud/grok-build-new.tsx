@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Crypto from "expo-crypto";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { TextField } from "@mobile/ui/TextField";
@@ -49,6 +51,7 @@ export default function GrokBuildNewAgentScreen() {
 
 function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [platform, setPlatform] = useState<GrokBuildPlatform>("ubuntu");
   const [repository, setRepository] = useState("");
@@ -136,7 +139,12 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
   };
 
   return (
-    <Screen testID="grok-build-new-screen">
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.page }]}
+      behavior={keyboardAvoidingBehavior()}
+      keyboardVerticalOffset={insets.top + 44}
+    >
+      <Screen testID="grok-build-new-screen">
       {error ? <Notice tone="danger" text={error} /> : null}
 
       <Card>
@@ -236,7 +244,13 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
 
           <View style={styles.switchRow}>
             <Text style={[styles.switchLabel, { color: palette.ink }]}>Auto-create pull request</Text>
-            <Switch value={autoCreatePr} onValueChange={setAutoCreatePr} />
+            <Switch
+              accessibilityLabel="Auto-create pull request"
+              value={autoCreatePr}
+              onValueChange={setAutoCreatePr}
+              trackColor={{ false: palette.selected, true: palette.accent }}
+              thumbColor={Platform.OS === "android" ? (autoCreatePr ? palette.accentInk : palette.ink) : undefined}
+            />
           </View>
         </View>
       </Card>
@@ -247,22 +261,24 @@ function LaunchBody({ catalog, orgId }: { catalog: CloudCatalog; orgId: string }
         onPress={() => void handleLaunch()}
         testID="grok-build-mobile-launch-btn"
       />
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   section: { padding: 14, gap: 12 },
   label: { fontSize: 14, fontWeight: "600" },
-  osRow: { flexDirection: "row", gap: 8 },
-  osPill: { flex: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 10 },
+  osRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  osPill: { flex: 1, minWidth: 96, borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 10 },
   osLabel: { fontSize: 14, fontWeight: "600" },
   osSub: { fontSize: 11, marginTop: 2 },
   hint: { fontSize: 12 },
   modelWrap: { gap: 6 },
   modelPills: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  modelChip: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
+  modelChip: { minHeight: 38, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, justifyContent: "center" },
   modelText: { fontSize: 12 },
-  switchRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  switchLabel: { fontSize: 14 },
+  switchRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  switchLabel: { flex: 1, minWidth: 0, fontSize: 14 },
 });

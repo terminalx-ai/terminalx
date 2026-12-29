@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { Alert, Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
 import type { CloudMember, CloudShare, CloudShares } from "@mobile/cloud/api";
 import { useCloudCatalog } from "@mobile/cloud/CloudProvider";
@@ -125,10 +125,20 @@ function Shares({ catalog, orgId, workspaceId }: { catalog: CloudCatalog; orgId:
       <Text numberOfLines={1} style={[styles.name, { color: palette.ink }]}>{catalog.people.name(share.userId)}</Text>
       <Text numberOfLines={1} style={[styles.meta, { color: palette.muted }]}>{share.email}</Text>
       {manage ? <>
-        <View style={styles.roles}>{(["viewer", "driver"] as const).map((role) => <Pressable key={role} accessibilityRole="button" accessibilityLabel={`${catalog.people.name(share.userId)}: ${role === "viewer" ? "View only" : "Can send"}`} accessibilityState={{ selected: share.role === role }} disabled={busy !== null || share.role === role} onPress={() => void put(share, { role, canApprove: share.canApprove })} style={[styles.role, { backgroundColor: share.role === role ? palette.selected : palette.raised }]}><Text style={[styles.roleText, { color: palette.ink }]}>{role === "viewer" ? "View only" : "Can send"}</Text></Pressable>)}</View>
+        <View style={styles.roles}>{(["viewer", "driver"] as const).map((role) => {
+          const selected = share.role === role;
+          return <Pressable key={role} accessibilityRole="button" accessibilityLabel={`${catalog.people.name(share.userId)}: ${role === "viewer" ? "View only" : "Can send"}`} accessibilityState={{ selected }} disabled={busy !== null || selected} onPress={() => void put(share, { role, canApprove: share.canApprove })} style={[styles.role, { backgroundColor: selected ? palette.selected : palette.raised, borderColor: selected ? palette.accent : palette.border }]}><Text style={[styles.roleText, { color: palette.ink }]}>{role === "viewer" ? "View only" : "Can send"}</Text></Pressable>;
+        })}</View>
         <View style={styles.approve}>
           <Text style={[styles.meta, styles.flex, { color: palette.ink }]}>Can approve permissions</Text>
-          <Switch accessibilityLabel={`${catalog.people.name(share.userId)}: can approve permissions`} value={share.canApprove} disabled={busy !== null} onValueChange={(value) => void put(share, { role: share.role, canApprove: value })} />
+          <Switch
+            accessibilityLabel={`${catalog.people.name(share.userId)}: can approve permissions`}
+            value={share.canApprove}
+            disabled={busy !== null}
+            onValueChange={(value) => void put(share, { role: share.role, canApprove: value })}
+            trackColor={{ false: palette.selected, true: palette.accent }}
+            thumbColor={Platform.OS === "android" ? (share.canApprove ? palette.accentInk : palette.ink) : undefined}
+          />
         </View>
         <Button label="Remove" kind="danger" disabled={busy !== null} onPress={() => remove(share)} />
       </> : <Text style={[styles.meta, { color: palette.muted }]}>{share.role === "viewer" ? "View only" : "Can send"}{share.canApprove ? " · can approve permissions" : ""}</Text>}
@@ -158,7 +168,7 @@ const styles = StyleSheet.create({
   roles: { flexDirection: "row", gap: 8 },
   // One under the other: two labelled buttons side by side do not fit a small phone.
   add: { gap: 8 },
-  role: { flex: 1, minHeight: 44, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  role: { flex: 1, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, alignItems: "center", justifyContent: "center" },
   roleText: { fontSize: 14, fontWeight: "600" },
   approve: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 },
 });
