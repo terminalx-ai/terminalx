@@ -56,6 +56,8 @@ const STOP_SIGNAL_EXIT = /^provider exited \((?:129|130|143)\)(?::|$)/;
 
 /** How the cloud runtime's "this turn ended with the restart" notice begins (src-tauri `cloud_agents`). */
 const RUNTIME_RESTARTED_NOTICE = "The workspace runtime restarted";
+/** How the line a stopped session ends with begins: `SESSION_CLOSED_MESSAGE` in src-tauri/src/recovery.rs. */
+const SESSION_CLOSED_NOTICE = "Session closed.";
 
 /**
  * How Claude Code begins a compaction's summary. Logs from before #524 hold
@@ -1319,12 +1321,14 @@ export class TranscriptReducer {
             // Ignore malformed optional usage metadata.
           }
         } else if (!payload.text.startsWith("tool_pending:")) {
-          // A cloud runtime that restarted several times says so each time;
-          // back to back, that notice is shown once. Every other notice,
-          // local sessions' included, is shown as often as it was said.
+          // A cloud runtime that restarted several times says so each time,
+          // and older apps wrote a session's closing again for every stop
+          // asked for since: back to back, either is shown once. Every other
+          // notice is shown as often as it was said.
           const turn = this.ensureTurn(event);
           const last = turn.work[turn.work.length - 1];
-          if (payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) && last?.kind === "status" && last.text === payload.text) break;
+          const saidOnce = payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) || payload.text.startsWith(SESSION_CLOSED_NOTICE);
+          if (saidOnce && last?.kind === "status" && last.text === payload.text) break;
           turn.work.push({ kind: "status", text: payload.text, ...(payload.handoff ? { handoff: payload.handoff, ts: event.ts } : {}), key: `st${event.seq}`, seq: event.seq });
         }
         break;
