@@ -93,6 +93,8 @@ export const ESTIMATE_DELAY_MS = 400;
 const NO_AGENTS: string[] = [];
 
 export interface SchedulesTarget {
+  /** Told once the dialog is closed, and only if something was changed in it, so that a list behind it can read again. */
+  onChanged?: () => void;
   orgId: string;
   workspaceId: string;
   name: string;
@@ -122,7 +124,7 @@ export function CloudSchedulesDialog(props: SchedulesTarget & { onClose: () => v
   return <ScopedSchedulesDialog key={JSON.stringify([stamp, props.orgId, props.workspaceId])} {...props} />;
 }
 
-function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesTarget & { onClose: () => void }) {
+function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose, onChanged }: SchedulesTarget & { onClose: () => void }) {
   const capture = useAutomationFence();
   const listRequest = useRef(0);
   const status = useSyncExternalStore(subscribeAccount, () => getAccount().status);
@@ -172,6 +174,18 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
   // Not while a change is on its way: its own answer reads the list again.
   useTicketRefresh(busy === null && (schedules?.some(ticketsMayChange) ?? false), lookAgain);
 
+  const outcome = useRef({ changed: false, closed: false });
+  const noteChange = () => {
+    outcome.current.changed = true;
+    // A change that was still on its way when the dialog closed.
+    if (outcome.current.closed) onChanged?.();
+  };
+  const close = () => {
+    outcome.current.closed = true;
+    onClose();
+    if (outcome.current.changed) onChanged?.();
+  };
+
   /** One change at a time; the list is read again after it, whatever became of it. */
   const act = async (key: string, work: () => Promise<string | null>) => {
     const current = capture();
@@ -181,6 +195,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
     setNotice(null);
     try {
       const message = await work();
+      noteChange();
       if (!current()) return;
       setNotice(message);
       setConfirming(null);
@@ -208,7 +223,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
 
   const requestClose = () => {
     if (creating && formDirty) setConfirmClose(true);
-    else onClose();
+    else close();
   };
 
   return (
@@ -242,7 +257,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
             )}
             {error && <Notice tone="failed"><span className="break-words">{error}</span></Notice>}
             {notice && <p role="status" className="text-muted-foreground">{notice}</p>}
-            {confirmClose && <DiscardNotice text="You have an unsaved scheduled task. Discard it and close?" onDiscard={() => { setConfirmClose(false); onClose(); }} onKeep={() => setConfirmClose(false)} />}
+            {confirmClose && <DiscardNotice text="You have an unsaved scheduled task. Discard it and close?" onDiscard={() => { setConfirmClose(false); close(); }} onKeep={() => setConfirmClose(false)} />}
 
             {/* The form opens where its button was, not under the list. */}
             {creating && (
@@ -260,6 +275,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                   setFormDirty(false);
                 }}
                 onCreated={(secret) => {
+                  noteChange();
                   if (webhookAvailable && secret) setCreatedSecret(secret);
                   setCreating(false);
                   setFormDirty(false);
@@ -292,7 +308,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                     onAskDelete={() => setConfirming({ kind: "delete", id: schedule.id })}
                     onDelete={() => void remove(schedule)}
                     onCancel={() => setConfirming(null)}
-                    onChanged={() => void reload()}
+                    onChanged={() => { noteChange(); void reload(); }}
                     onLeave={requestClose}
                   />
                 ))}

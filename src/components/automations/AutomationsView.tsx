@@ -231,6 +231,10 @@ export function AutomationsView({
     return () => window.clearInterval(timer);
   }, [selected?.id, hasLiveRun]);
 
+  const openCloudSchedules = (ws: { id: string; name: string }) => {
+    if (!organizationId) return;
+    openSchedulesDialog({ orgId: organizationId, workspaceId: ws.id, name: ws.name.trim() || "Cloud VM", onChanged: () => setListVersion((version) => version + 1) });
+  };
   const orgCloudWorkspaces = useMemo(() => {
     if (!organizationId) return [];
     const org = catalog.orgs[organizationId];
@@ -398,7 +402,7 @@ export function AutomationsView({
         duplicateFrom={duplicating}
         draft={editingDraft}
         prefill={prefill ?? undefined}
-        cloudPlaces={organizationId ? orgCloudWorkspaces.map((ws) => ({ id: `cloud:${ws.id}`, name: `Cloud · ${ws.name.trim() || ws.id}`, open: () => openSchedulesDialog({ orgId: organizationId, workspaceId: ws.id, name: ws.name.trim() || "Cloud VM" }) })) : []}
+        cloudPlaces={organizationId ? orgCloudWorkspaces.map((ws) => ({ id: `cloud:${ws.id}`, name: `Cloud · ${ws.name.trim() || ws.id}`, open: () => openCloudSchedules(ws) })) : []}
         onOpenChange={(open) => {
           if (!open) {
             setEditing(undefined);
@@ -631,7 +635,7 @@ export function AutomationsView({
               <DropdownMenuSeparator />
               <DropdownMenuLabel>In a cloud VM</DropdownMenuLabel>
               {orgCloudWorkspaces.map((ws) => (
-                <DropdownMenuItem key={ws.id} onSelect={() => openSchedulesDialog({ orgId: organizationId, workspaceId: ws.id, name: ws.name.trim() || "Cloud VM" })}>
+                <DropdownMenuItem key={ws.id} onSelect={() => openCloudSchedules(ws)}>
                   <Cloud aria-hidden className="size-4 text-muted-foreground" /><span className="truncate">{ws.name.trim() || ws.id}</span>
                 </DropdownMenuItem>
               ))}

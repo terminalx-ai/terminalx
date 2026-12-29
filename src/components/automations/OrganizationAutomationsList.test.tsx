@@ -208,7 +208,7 @@ describe("Organization automations list", () => {
     render(<OrganizationAutomationsList {...props} />);
     await screen.findByText("Webhook · Production API · by Sam");
     fireEvent.click(screen.getByRole("button", { name: "Cloud check" }));
-    expect(opened).toHaveBeenCalledWith({ orgId: "org-a", workspaceId: "workspace-1", name: "Production API" });
+    expect(opened).toHaveBeenCalledWith({ orgId: "org-a", workspaceId: "workspace-1", name: "Production API", onChanged: expect.any(Function) });
 
     const pause = async () => {
       fireEvent.keyDown(screen.getByRole("button", { name: "More for all automations" }), { key: "ArrowDown" });

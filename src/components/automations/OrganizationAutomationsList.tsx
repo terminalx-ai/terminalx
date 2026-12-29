@@ -33,7 +33,8 @@ interface Props {
 }
 
 export function OrganizationAutomationsList(props: Props) {
-  const { stamp, allowed } = useAutomationScope();
+  // Not the dialog's own scope: the list has to go on working after a dialog over it was opened and closed.
+  const { stamp, allowed } = useAutomationScope("account");
   return <ScopedList key={JSON.stringify([stamp, props.organizationId, allowed])} {...props} cloudAllowed={allowed} />;
 }
 
@@ -76,7 +77,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, actions
   const [failed, setFailed] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [pausingAll, setPausingAll] = useState(false);
-  const capture = useAutomationFence();
+  const capture = useAutomationFence("account");
   const catalog = useCloudCatalog();
 
   useEffect(() => {
@@ -238,7 +239,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, actions
         order: live ? 0 : 1,
         busy: running === row.id,
         onOpen: () => {
-          if (capture()()) openSchedulesDialog({ orgId: organizationId, workspaceId: row.workspaceId, name: workspace || "Cloud VM" });
+          if (capture()()) openSchedulesDialog({ orgId: organizationId, workspaceId: row.workspaceId, name: workspace || "Cloud VM", onChanged: () => setRefreshVersion((version) => version + 1) });
         },
         // Without a ticket there is nothing for such an automation to run on.
         onRunNow: row.state === "active" && !startedByTickets(row) && running === null ? () => void runNow(row) : undefined,
