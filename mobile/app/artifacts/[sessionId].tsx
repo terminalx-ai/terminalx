@@ -491,9 +491,17 @@ function ArtifactsBrowserScreen() {
   // triggers a surprise 100+ MB download.
   const mediaLoad = mediaLoader.load;
   const mediaSupported = mediaLoader.supported;
+  const mediaRetain = mediaLoader.retain;
+  const mediaCancel = mediaLoader.cancel;
+  const selectedMediaPath = artifacts.scope === "local" ? selectedChatItem?.previewPath : undefined;
+  useEffect(() => {
+    if (!selectedMediaPath || !mediaSupported) return;
+    const release = mediaRetain?.(selectedMediaPath);
+    return () => { mediaCancel?.(selectedMediaPath); release?.(); };
+  }, [selectedMediaPath, mediaSupported, mediaRetain, mediaCancel]);
   useEffect(() => {
     if (!selectedChatItem || !mediaSupported) return;
-    if (selectedChatItem.kind === "video" || selectedChatItem.contentType.startsWith("audio/")) return;
+    if (selectedChatItem.kind === "video" || /^audio\//i.test(selectedChatItem.contentType.trim())) return;
     void mediaLoad(selectedChatItem.previewPath, { priority: true });
   }, [mediaLoad, mediaSupported, selectedChatItem]);
 
@@ -669,7 +677,7 @@ function ArtifactsBrowserScreen() {
       }
       artifacts.clearSelection();
       setSelectedChatItem(item);
-      if (item.kind === "video" || item.contentType.startsWith("audio/")) {
+      if (item.kind === "video" || /^audio\//i.test(item.contentType.trim())) {
         activeVideoPathRef.current = item.previewPath;
       }
       if (mediaLoader.supported) {
@@ -1010,7 +1018,7 @@ function ArtifactsBrowserScreen() {
             onRetryLoad={
               selectedChatItem && mediaLoader.supported
                 ? () => {
-                    if (selectedChatItem.kind === "video" || selectedChatItem.contentType.startsWith("audio/")) {
+                    if (selectedChatItem.kind === "video" || /^audio\//i.test(selectedChatItem.contentType.trim())) {
                       activeVideoPathRef.current = selectedChatItem.previewPath;
                     }
                     void mediaLoader.load(selectedChatItem.previewPath, { force: true, priority: true });
@@ -1018,7 +1026,7 @@ function ArtifactsBrowserScreen() {
                 : undefined
             }
             onRequestLoad={
-              selectedChatItem && (selectedChatItem.kind === "video" || selectedChatItem.contentType.startsWith("audio/")) && mediaLoader.supported
+              selectedChatItem && (selectedChatItem.kind === "video" || /^audio\//i.test(selectedChatItem.contentType.trim())) && mediaLoader.supported
                 ? () => {
                     activeVideoPathRef.current = selectedChatItem.previewPath;
                     void mediaLoader.load(selectedChatItem.previewPath, { priority: true });

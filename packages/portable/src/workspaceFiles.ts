@@ -204,6 +204,7 @@ export interface ReadOptions extends PathScope {
 export async function readRemoteFile(client: WorkspaceRpcClient, path: string, options: ReadOptions = {}): Promise<RemoteFile> {
   const rel = remoteFilePath(path, options.absolute, options.machine);
   for (let attempt = 0; ; attempt++) {
+    abortIfNeeded(options.signal);
     try {
       return await readOnce(client, rel, options);
     } catch (error) {

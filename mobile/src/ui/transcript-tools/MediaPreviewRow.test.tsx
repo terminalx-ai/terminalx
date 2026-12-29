@@ -314,3 +314,35 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     expect(container.querySelector('[data-testid="media-preview-row"]')).toBeNull();
   });
 });
+
+it("retains the selected path across completion and releases it when switching, closing or unmounting the viewer", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const entry: MediaPreviewEntry = { status: "loaded", path: "clip.mp4", mediaType: "video/mp4", sizeBytes: 3, uri: "http://127.0.0.1:1234/clip" };
+  const loader = makeStaticLoader({ "clip.mp4": entry, "other.mp4": { ...entry, path: "other.mp4" } });
+  const releases: ReturnType<typeof vi.fn>[] = [];
+  loader.retain = vi.fn(() => { const release = vi.fn(); releases.push(release); return release; });
+  loader.cancel = vi.fn();
+  let open!: (path: string) => void;
+  function Open() { open = useContext(MediaLinkContext)!; return null; }
+  const view = () => <MediaPreviewProvider loader={loader}><Open /></MediaPreviewProvider>;
+  try {
+    await act(async () => root.render(view()));
+    await act(async () => open("clip.mp4"));
+    expect(loader.retain).toHaveBeenCalledExactlyOnceWith("clip.mp4");
+    entry.uri = "file:///cache/clip.mp4";
+    await act(async () => root.render(view()));
+    expect(releases[0]).not.toHaveBeenCalled();
+    expect(loader.retain).toHaveBeenCalledTimes(1);
+    await act(async () => open("other.mp4"));
+    expect(releases[0]).toHaveBeenCalledOnce();
+    expect(loader.cancel).toHaveBeenCalledWith("clip.mp4");
+    const close = document.querySelector('[aria-label="Close media preview"]') as HTMLElement;
+    await act(async () => close.click());
+    expect(releases[1]).toHaveBeenCalledOnce();
+    await act(async () => open("clip.mp4"));
+  } finally {
+    await act(async () => root.unmount());
+  }
+  expect(releases[2]).toHaveBeenCalledOnce();
+});

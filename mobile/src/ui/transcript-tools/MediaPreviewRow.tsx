@@ -175,7 +175,7 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   const insets = useSafeAreaInsets();
   const [path, setPath] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
-  const { load, supported, cancel } = loader;
+  const { load, supported, cancel, retain } = loader;
   const loaderGetRef = useRef(loader.get);
   loaderGetRef.current = loader.get;
   const pendingForceRef = useRef(false);
@@ -186,6 +186,7 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   }, [supported]);
   useEffect(() => {
     if (!path || !supported) return;
+    const release = retain?.(path);
     const force = pendingForceRef.current;
     pendingForceRef.current = false;
     if (force) {
@@ -193,7 +194,8 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
     } else {
       void load(path);
     }
-  }, [load, path, supported]);
+    return () => { cancel?.(path); release?.(); };
+  }, [load, path, supported, cancel, retain]);
   const entry = path && supported ? loader.get(path) : null;
   const close = () => {
     if (path && (entry?.status === "loading" || (entry?.status === "loaded" && entry.downloading))) {
@@ -382,7 +384,7 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
     return spinner;
   }
   const kind = classifyMediaEntry(entry.path, entry.mediaType);
-  if (kind === "video" || entry.mediaType.startsWith("audio/")) {
+  if (kind === "video" || /^audio\//i.test(entry.mediaType.trim())) {
     return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} stream={entry.stream} /></Suspense>;
   }
   if (kind === "document") {

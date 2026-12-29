@@ -100,3 +100,22 @@ describe("the native range cache pump", () => {
     expect(native.close).toHaveBeenCalledWith("fixture", true);
   });
 });
+
+it.each([
+  ["Audio/MPEG; codecs=mp3", "mp3"], ["audio/mp4", "m4a"], ["audio/aac", "aac"],
+  ["audio/wav", "wav"], ["audio/ogg", "ogg"], ["audio/flac", "flac"],
+  ["audio/aiff", "aiff"], ["audio/x-caf", "caf"], [" Video/QuickTime ; codecs=h264", "mov"],
+])("uses the playback suffix for streamed %s", async (mediaType, extension) => {
+  const { native } = bridge();
+  const first = { ...part(0, 3), sizeBytes: 3, mediaType };
+  const stream = await startMediaStream(native, first, vi.fn());
+  await stream.done;
+  expect(native.create).toHaveBeenCalledWith(3, mediaType, extension);
+  await stream.close();
+});
+
+it("offers a retry when the computer sends invalid media metadata", async () => {
+  const { native } = bridge();
+  await expect(startMediaStream(native, { ...part(0, 3), sizeBytes: 0 }, vi.fn())).rejects.toThrow("Retry");
+  expect(native.create).not.toHaveBeenCalled();
+});

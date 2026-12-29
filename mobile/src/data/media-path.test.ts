@@ -107,3 +107,12 @@ describe("media-path Windows, document, and chat-media token parsing", () => {
     expect(extractMentionedMedia(many)).toHaveLength(8);
   });
 });
+
+it.each(["mp3", "m4a", "aac", "wav", "ogg", "flac", "aiff", "caf", "usdz"])("recognizes safe bare, relative and Windows %s attachments without widening source or link rules", (ext) => {
+  expect(extractMentionedMedia(`song.${ext} output/song.${ext} C:\\output\\song.${ext}`)).toEqual([
+    { path: `song.${ext}`, kind: "document" },
+    { path: `output/song.${ext}`, kind: "document" },
+    { path: `C:/output/song.${ext}`, kind: "document" },
+  ]);
+  expect(extractMentionedMedia(`\`\`\`\noutput/song.${ext}\n\`\`\` https://example.test/song.${ext} ../song.${ext} //host/song.${ext} package.json README.md`)).toEqual([]);
+});

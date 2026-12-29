@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { extractChatArtifactsFromEvents } from "@mobile/data/use-artifacts-customizations";
+import type { AgentEvent } from "@terminalx/portable/events";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1919,9 +1921,41 @@ describe("Native artifact media actions", () => {
     expect(api.artifactsGet).toHaveBeenCalledTimes(1);
   });
 
+  it("does not auto-download extension-only chat audio and cancels it when another item is selected", async () => {
+    const items = extractChatArtifactsFromEvents([{ id: "audio", sessionId: "sess-1", tabId: "main", seq: 1, harness: "codex", ts: "",
+      payload: { type: "assistant_text", text: "[Song](out/song.mp3) [Other](out/other.m4a)" } }] as AgentEvent[], "main");
+    const api = makeHostApi({ chatItems: items });
+    api.artifactsList = vi.fn(async () => ({ sessionId: "sess-1", artifacts: [], chatItems: items }));
+    const releases: (() => void)[] = [];
+    const signals: AbortSignal[] = [];
+    const close = vi.fn(async () => {});
+    api.mediaPreview = vi.fn<HostApi["mediaPreview"]>(async (_sessionId, path, options) => {
+      signals.push(options!.signal!);
+      const done = new Promise<void>((resolve) => { releases.push(resolve); });
+      const mediaType = path.endsWith("mp3") ? "audio/mpeg" : "audio/mp4";
+      const stream = { uri: `http://127.0.0.1:1234/${signals.length}`, fileUri: `file:///cache/${signals.length}.mp3`, done, close };
+      options!.onStream!({ path, mediaType, sizeBytes: 600_000, uri: stream.uri, stream });
+      await done;
+      return { ok: true, path, mediaType, sizeBytes: 600_000, uri: stream.fileUri, stream, data: "" };
+    });
+    mocks.app.api = api;
+    await render(<ArtifactsBrowserScreen />);
+    await waitFor(() => expect(container.querySelector(`[data-testid='chat-artifact-row-${items[0]!.id}']`)).not.toBeNull());
+    expect(api.mediaPreview).not.toHaveBeenCalled();
+    await act(async () => (container.querySelector(`[data-testid='chat-artifact-row-${items[0]!.id}']`) as HTMLElement).click());
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+    await act(async () => (container.querySelector(`[data-testid='chat-artifact-row-${items[1]!.id}']`) as HTMLElement).click());
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+    expect(close).toHaveBeenCalled();
+    await act(async () => { for (const release of releases) release(); });
+    expect(container.querySelector("[data-testid='mock-video-player']")?.getAttribute("data-uri")).toBe("file:///cache/2.mp3");
+  });
+
   it.each([["video", "complete"], ["video", "cancel"], ["audio", "complete"]])("keeps chat %s streaming progress and supports %s safely", async (kind, outcome) => {
     mocks.nativeEnabled = true;
-    const mediaType = kind === "audio" ? "audio/mpeg" : "video/mp4";
+    const mediaType = kind === "audio" ? "Audio/MPEG; codecs=mp3" : "video/mp4";
     const name = kind === "audio" ? "clip.mp3" : "clip.mp4";
     const item: ChatArtifactItem = { id: "chat-media:main:1:0", filename: name, title: name, kind: kind === "audio" ? "document" : "video", contentType: mediaType, sizeBytes: 600_000,
       sender: "agent", tabId: "main", seq: 1, createdAt: "", snippet: "", previewPath: "chat-media:main:1:0" };

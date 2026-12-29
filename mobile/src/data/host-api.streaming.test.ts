@@ -114,3 +114,29 @@ it("fills each full cache block with one paired read when the wire budget permit
   expect(request.mock.calls.map(([, params]) => params.offset)).toEqual([0, B, 2 * B, 3 * B, 4 * B]);
   expect(native.write).toHaveBeenCalledTimes(5);
 });
+
+it("offers a retry and removes the incomplete cache when an artifact range is invalid", async () => {
+  const request = vi.fn(async (_method: string, params: { offset?: number }) => ({ ok: true, value: params.offset
+    ? { dataBase64: "QUJD" }
+    : { sessionId: "session", slug: "clip", version: 1, kind: "video", contentType: "video/mp4", sizeBytes: B * 2,
+      offset: 0, nextOffset: B, hasMore: true, dataBase64: Buffer.alloc(B).toString("base64") } }));
+  const api = new HostApi({ request, onEvent: () => () => {} } as unknown as HostConnection);
+  await expect(api.artifactsGet({ sessionId: "session", slug: "clip" }, { onStream: vi.fn() })).rejects.toThrow("Retry");
+  expect(native.close).toHaveBeenCalledWith("test", true);
+});
+
+it.each(["paired", "artifact"])("streams %s audio with mixed-case parameterized MIME metadata", async (source) => {
+  const mediaType = " Audio/MPEG; codecs=mp3";
+  const request = vi.fn(async (_method: string, params: { offset?: number }) => {
+    const offset = params.offset ?? 0;
+    const data = Buffer.alloc(B).toString("base64");
+    return { ok: true, value: { path: "song.mp3", sessionId: "session", slug: "song", version: 1, kind: "document",
+      mediaType, contentType: mediaType, sizeBytes: B * 2, offset, nextOffset: offset + B, hasMore: offset === 0, data, dataBase64: data } };
+  });
+  const api = new HostApi({ request, onEvent: () => () => {} } as unknown as HostConnection);
+  const onStream = vi.fn();
+  if (source === "paired") await api.mediaPreview("session", "song.mp3", { onStream, allowDocuments: true });
+  else await api.artifactsGet({ sessionId: "session", slug: "song" }, { onStream });
+  expect(onStream).toHaveBeenCalledOnce();
+  expect(native.create).toHaveBeenCalledWith(B * 2, mediaType, "mp3");
+});

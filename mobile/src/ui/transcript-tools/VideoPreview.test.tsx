@@ -170,3 +170,16 @@ it("only preserves the source supplied by a known stream on completion", async (
     await act(async () => root.unmount());
   }
 });
+
+it.each([
+  [" Audio/MPEG; codecs=mp3", "mp3"], ["audio/mp4", "m4a"], ["audio/aac", "aac"],
+  ["audio/wav", "wav"], ["audio/ogg", "ogg"], ["audio/flac", "flac"],
+  ["audio/aiff", "aiff"], ["audio/x-caf", "caf"], ["Video/QuickTime; codecs=h264", "mov"],
+])("uses the playback suffix for inline %s", async (mediaType, extension) => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<VideoPreview uri={`data:${mediaType};base64,QUJD`} mediaType={mediaType} />));
+    expect(container.querySelector("video")?.getAttribute("src")).toMatch(new RegExp(`\\.${extension}$`));
+  } finally { await act(async () => root.unmount()); }
+});
