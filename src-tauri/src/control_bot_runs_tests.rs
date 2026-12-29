@@ -549,33 +549,33 @@ fn a_check_back_on_a_report_wakes_for_the_leads_report_a_workers_and_a_report_se
     assert!(lead.item(1).activity.last().unwrap().text.contains("the run's lead or one of its workers ends a turn with its report"), "the item says which reports wake it");
 
     // 1. The lead ends its turn with a question for the bot: woken, in the chat that set it, and the check-back is taken.
-    runs::reported(&lead.service.manager, &run_lead.id, Some("Shall I go on?"), false);
+    runs::reported(&lead.service.manager, &run_lead.id, Some("t"), Some("Shall I go on?"), false);
     assert!(woken().is_empty(), "a lead's reply that is no report wakes nothing");
-    runs::reported(&lead.service.manager, &run_lead.id, Some(&report("partial")), false);
+    runs::reported(&lead.service.manager, &run_lead.id, Some("t"), Some(&report("partial")), false);
     let wakes = woken();
     assert_eq!(wakes.len(), 1, "{wakes:?}");
     assert_eq!(wakes[0].0, lead.chat.id);
     assert!(wakes[0].1.contains(&format!("The lead of run {}", run.id)) && wakes[0].1.contains("(partial)") && wakes[0].1.contains(&format!("terminalx sessions report {}", run_lead.id)), "{}", wakes[0].1);
     assert!(lead.item(1).check_back.is_none(), "once");
     assert!(lead.item(1).activity.iter().any(|entry| entry.by == runs::BY_TERMINALX && entry.text.contains("the lead of run")));
-    runs::reported(&lead.service.manager, &run_lead.id, Some(&report("partial")), false);
+    runs::reported(&lead.service.manager, &run_lead.id, Some("t"), Some(&report("partial")), false);
     assert!(woken().is_empty(), "taken: the bot sets the next one");
 
     // 2. A worker of the run reports and its piece is blocked: woken, with the piece named.
     lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
-    runs::reported(&lead.service.manager, &worker.id, Some(&report("partial")), true);
+    runs::reported(&lead.service.manager, &worker.id, Some("t"), Some(&report("partial")), true);
     let wakes = woken();
     assert_eq!(wakes.len(), 1, "{wakes:?}");
     assert!(wakes[0].1.contains(&format!("The worker of piece register of run {}", run.id)), "{}", wakes[0].1);
     // One that owed a report and gave none after it was asked again wakes it too: its piece moved on all the same.
     lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
-    runs::reported(&lead.service.manager, &worker.id, Some("I stopped."), true);
+    runs::reported(&lead.service.manager, &worker.id, Some("t"), Some("I stopped."), true);
     assert!(woken()[0].1.contains("no readable report"));
 
     // 3. A session the chat started with --report, outside the run: woken in the chat that started it.
     let helper = started_by(&lead, "report-of-atlas", &lead.chat.id);
     lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
-    runs::reported(&lead.service.manager, &helper.id, Some(&report("done")), true);
+    runs::reported(&lead.service.manager, &helper.id, Some("t"), Some(&report("done")), true);
     let wakes = woken();
     assert_eq!(wakes.len(), 1, "{wakes:?}");
     assert!(wakes[0].1.contains(&format!("Session {}, which you started to report back", helper.id)) && wakes[0].1.contains("(done)"), "{}", wakes[0].1);
@@ -583,15 +583,15 @@ fn a_check_back_on_a_report_wakes_for_the_leads_report_a_workers_and_a_report_se
     // Not the chat that set it, and not linked to the item: nothing.
     let other = started_by(&lead, "other-of-atlas", &run_lead.id);
     lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
-    runs::reported(&lead.service.manager, &other.id, Some(&report("done")), true);
+    runs::reported(&lead.service.manager, &other.id, Some("t"), Some(&report("done")), true);
     assert!(woken().is_empty());
     // A time-only wait is still a report wait (`--check-back TIME` wakes sooner on a report), and a paused bot waits.
     crate::bots::pause(lead.service.sink.as_ref(), &lead.atlas, crate::bots::OWNER).unwrap();
-    runs::reported(&lead.service.manager, &helper.id, Some(&report("done")), true);
+    runs::reported(&lead.service.manager, &helper.id, Some("t"), Some(&report("done")), true);
     assert!(woken().is_empty(), "paused");
     crate::bots::resume(lead.service.sink.as_ref(), &lead.atlas).unwrap();
     // The bot's own chat ending a turn with a report block is not a worker's report.
-    runs::reported(&lead.service.manager, &lead.chat.id, Some(&report("done")), false);
+    runs::reported(&lead.service.manager, &lead.chat.id, Some("t"), Some(&report("done")), false);
     assert!(woken().is_empty(), "the bot's own chat");
     assert!(lead.item(1).check_back.is_some(), "still waiting");
 }
@@ -667,7 +667,7 @@ fn a_report_that_came_while_the_bot_was_paused_wakes_it_after_the_resume() {
     let helper = started_by(&lead, "report-of-atlas", &lead.chat.id);
     lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
     crate::bots::pause(lead.service.sink.as_ref(), &lead.atlas, crate::bots::OWNER).unwrap();
-    runs::reported(&lead.service.manager, &helper.id, Some(&report("done")), true);
+    runs::reported(&lead.service.manager, &helper.id, Some("t"), Some(&report("done")), true);
     tick(&lead);
     assert!(woken().is_empty(), "paused: it waits");
     crate::bots::resume(lead.service.sink.as_ref(), &lead.atlas).unwrap();
@@ -827,4 +827,48 @@ fn a_bot_whose_files_cannot_be_read_is_told_so_at_its_start() {
     assert!(note().contains("Your work list could not be read") && note().contains("Your role"), "{}", note());
     std::fs::write(root.join("bots.json"), "{broken").unwrap();
     assert!(note().contains("your record could not be read"), "{}", note());
+}
+
+/// A worker that says a closing line after its report has reported: its bot is told what it reported, not that there is
+/// no report.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_report_followed_by_a_closing_line_is_told_as_the_report_it_is() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    lead.bot("bots.items.add", json!({"title": "Runner move", "start": true})).unwrap();
+    let helper = started_by(&lead, "report-of-atlas", &lead.chat.id);
+    lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
+    for payload in [
+        json!({"type": "user_message", "text": "Work"}),
+        json!({"type": "turn_started"}),
+        json!({"type": "assistant_text", "text": report("partial")}),
+        json!({"type": "assistant_text", "text": "That is where it stands."}),
+        json!({"type": "turn_completed", "status": "ok"}),
+    ] {
+        lead.service.manager.publish_external(&helper.id, "t", serde_json::from_value(payload).unwrap()).unwrap();
+    }
+    runs::reported(&lead.service.manager, &helper.id, Some("t"), Some("That is where it stands."), true);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(wakes[0].1.contains("(partial)") && !wakes[0].1.contains("no readable report"), "{}", wakes[0].1);
+
+    // Another tab of the same session ends a turn with no report: what the first one said is not its report.
+    index::update(|entries| {
+        let entry = entries.iter_mut().find(|entry| entry.id == helper.id).unwrap();
+        let mut second = entry.tabs[0].clone();
+        second.id = "t2".into();
+        entry.tabs.push(second);
+        Ok(())
+    })
+    .unwrap();
+    for payload in [json!({"type": "user_message", "text": "Review"}), json!({"type": "turn_started"}), json!({"type": "assistant_text", "text": "I stopped."}), json!({"type": "turn_completed", "status": "ok"})] {
+        lead.service.manager.publish_external(&helper.id, "t2", serde_json::from_value(payload).unwrap()).unwrap();
+    }
+    lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
+    runs::reported(&lead.service.manager, &helper.id, Some("t2"), Some("I stopped."), true);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(wakes[0].1.contains("no readable report"), "{}", wakes[0].1);
 }

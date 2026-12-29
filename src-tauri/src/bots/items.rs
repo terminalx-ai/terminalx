@@ -1225,9 +1225,12 @@ const ASK_CHARS: usize = 2000;
 /// Everything waiting on the owner, across the bots: each item that needs
 /// them, and each question open in a session that works for a bot: its
 /// agent's own (`agentQuestion`), or whether it may do something (`permission`).
-pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
+/// `only`: the bots it speaks of, by id, for a caller who may see no others (`phone::workspace_call`); every bot when
+/// `None`. Judged here, where everything is read: all of it is about one of `bots`, so nothing of another bot is in it.
+pub fn needs_you(manager: &crate::session::SessionManager, only: Option<&std::collections::BTreeSet<String>>) -> Result<Value> {
     super::require_enabled()?;
-    let bots = crate::store::bots::list()?;
+    let mut bots = crate::store::bots::list()?;
+    bots.retain(|bot| only.is_none_or(|only| only.contains(&bot.id)));
     let sessions = sessions();
     let mut entries: Vec<Value> = Vec::new();
     let mut counts: BTreeMap<String, (usize, usize)> = bots.iter().map(|bot| (bot.id.clone(), (0, 0))).collect();
@@ -1275,8 +1278,8 @@ pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
         let title = entry.title.clone();
         if !is_agent_question(&ask.tool_name) {
             // Said whole or marked as cut: the owner is never offered to allow what they were not shown.
-            let whole = super::access::asked_for(&ask.tool_name, &ask.input);
-            let detail: String = whole.chars().take(ASK_CHARS).collect();
+            let asked = super::access::asked_for(&ask.tool_name, &ask.input);
+            let detail: String = asked.text.chars().take(ASK_CHARS).collect();
             entries.push(json!({
                 "kind": "permission",
                 "botId": bot,
@@ -1285,9 +1288,9 @@ pub fn needs_you(manager: &crate::session::SessionManager) -> Result<Value> {
                 "tabId": ask.tab_id,
                 "requestId": ask.request_id,
                 "sessionTitle": title,
-                "tool": ask.tool_name,
-                "what": super::access::describe(&ask.tool_name, &ask.input).split_whitespace().collect::<Vec<_>>().join(" "),
-                "cut": detail.len() < whole.len(),
+                "tool": asked.tool,
+                "what": asked.what.split_whitespace().collect::<Vec<_>>().join(" "),
+                "cut": !asked.whole || detail.len() < asked.text.len(),
                 "detail": detail,
                 "options": ask.options,
             }));
@@ -1730,7 +1733,7 @@ fn act(manager: &crate::session::SessionManager, id: &str, number: u64, newest: 
 
 fn owner_call(manager: &crate::session::SessionManager, operation: &str, params: &Value) -> Result<Value> {
     if operation == "needsYou" {
-        return needs_you(manager);
+        return needs_you(manager, None);
     }
     let id = params["id"].as_str().ok_or_else(|| refused("id must be a string"))?;
     let bot = super::get(id)?;

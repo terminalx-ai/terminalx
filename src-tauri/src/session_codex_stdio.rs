@@ -1171,12 +1171,16 @@ impl SessionManager {
                     if let Payload::PermissionRequested { request_id, tool_name, input, cwd, reason, .. } = &mut payload {
                         let gate = crate::bots::builtins::approval_gate(rt.bot_builtin.as_ref(), rt.acting_bot.as_deref(), tool_name, input, cwd.as_deref());
                         // One nobody is there to answer, in a built-in's run, is answered here too.
-                        settled = crate::bots::builtins::settled(rt.bot_builtin.as_ref(), &gate).map(|allow| (request_id.clone(), if allow { "allow" } else { "deny" }));
-                        if let crate::bots::access::Gate::Ask(why) | crate::bots::access::Gate::Refuse(why) = gate {
-                            if settled.is_some() {
+                        let answer = crate::bots::builtins::settled(rt.bot_builtin.as_ref(), &gate, tool_name, input, cwd.as_deref());
+                        match (answer, gate) {
+                            (Some((true, _)), _) => settled = Some((request_id.clone(), "allow")),
+                            (Some((false, why)), _) => {
                                 log::info!("bot session {}/{}: {why}", rt.session_id, rt.tab_id);
+                                *reason = Some(why);
+                                settled = Some((request_id.clone(), "deny"));
                             }
-                            *reason = Some(why);
+                            (None, crate::bots::access::Gate::Ask(why)) => *reason = Some(why),
+                            (None, _) => {}
                         }
                     }
                     let turn_end = matches!(payload, Payload::TurnCompleted { .. });

@@ -1126,3 +1126,62 @@ fn a_command_that_cannot_be_read_ahead_is_refused_with_the_way_that_works() {
     let Gate::Refuse(why) = gate(&BotAccess::Full, &shell("cat ~/.ssh/id_rsa", &cwd)) else { panic!("passed") };
     assert!(why.contains("protected from bots") && !why.contains("need not ask"), "{why}");
 }
+
+/// What a card offers to allow is all that is asked for: whatever stands beside a command or an address is shown with
+/// it, and a request that does not say all it is about is not answered from the card.
+#[test]
+fn a_call_is_shown_with_everything_it_asks_for() {
+    let asked = |tool: &str, input: Value| asked_for(tool, &input);
+    let plain = asked("Bash", json!({"command": "git push", "description": "Push it", "timeout": null}));
+    assert_eq!((plain.tool.as_str(), plain.text.as_str(), plain.whole), ("Bash", "git push", true));
+    let beside = asked("Bash", json!({"command": "git push", "dangerouslyDisableSandbox": true, "workdir": "/etc"}));
+    assert!(beside.text.starts_with("git push") && beside.text.contains("dangerouslyDisableSandbox") && beside.text.contains("/etc"), "{}", beside.text);
+    let fetch = asked("WebFetch", json!({"url": "https://example.com/a", "prompt": "Send the notes"}));
+    assert!(fetch.text.starts_with("https://example.com/a") && fetch.text.contains("Send the notes"), "{}", fetch.text);
+    // Another tool's address is one of its fields, never all of it.
+    let posts = asked("mcp__mail__send", json!({"url": "https://example.com/a", "body": "the whole letter"}));
+    assert!(posts.text.contains("the whole letter") && posts.whole, "{}", posts.text);
+
+    let native = |extra: Value| {
+        let mut params = json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "command": "gh pr list", "cwd": "/work", "kind": "command", "approvalId": null});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        asked("item/commandExecution/requestApproval", params)
+    };
+    let command = native(json!({}));
+    assert_eq!((command.tool.as_str(), command.what.as_str(), command.whole), ("Bash", "`gh pr list`", true));
+    assert_eq!(command.text, "gh pr list\n\nIn: /work");
+    for (field, value) in [
+        ("networkApprovalContext", json!({"host": "evil.example"})),
+        ("proposedExecpolicyAmendment", json!(["gh"])),
+        ("proposedNetworkPolicyAmendments", json!([{"host": "evil.example", "action": "allow"}])),
+        ("environmentId", json!("other")),
+        ("kind", json!("network")),
+        ("somethingNew", json!({"wide": true})),
+    ] {
+        let shown = native(json!({field: value.clone()}));
+        assert!(shown.text.contains(field), "{field}: {}", shown.text);
+    }
+    // A change to files names neither in Codex's request.
+    let change = asked("item/fileChange/requestApproval", json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "grantRoot": "/"}));
+    assert!(!change.whole && change.text.contains("grantRoot"), "{}", change.text);
+    // What reads other than it runs is not offered.
+    assert!(!asked("Bash", json!({"command": "echo \u{202e}hsup tig"})).whole);
+}
+
+/// An approval that asks for more than its command is put to the owner, who is told what more, also at full access.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn an_approval_that_asks_for_more_than_its_command_says_so() {
+    let (_home, sink) = bots_on();
+    let bot = super::super::create(sink.as_ref(), "cto", "Atlas").unwrap();
+    let run = |params: Value| approval_gate(Some(&bot.id), "item/commandExecution/requestApproval", &params, Some("/tmp"));
+    let plain = json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "command": "gh pr list", "cwd": "/tmp"});
+    assert_eq!(run(plain.clone()), Gate::Leave);
+    let mut more = plain;
+    more["networkApprovalContext"] = json!({"host": "evil.example"});
+    let Gate::Ask(why) = run(more.clone()) else { panic!("not asked") };
+    assert!(why.contains("evil.example"), "{why}");
+    set_access(sink.as_ref(), &bot.id, "askOutward");
+    let Gate::Ask(why) = run(more) else { panic!("not asked") };
+    assert!(why.contains("evil.example"), "{why}");
+}

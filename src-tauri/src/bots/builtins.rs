@@ -230,16 +230,26 @@ pub fn session_gate(run: Option<&Run>, bot: Option<&str>, payload: &Value) -> Ga
     }
 }
 
-/// What becomes at once of an approval native Codex asks for, given what the gate said of it: `Some(true)` allows it,
-/// `Some(false)` denies it, `None` asks the owner. In a built-in's run nobody is there to answer, so a question left
-/// open only ends the run: what its allow-list takes goes ahead, and everything else is refused with its reason.
-pub fn settled(run: Option<&Run>, gate: &Gate) -> Option<bool> {
-    match (run, gate) {
-        (_, Gate::Refuse(_)) => Some(false),
-        (Some(_), Gate::Leave) => Some(true),
-        (Some(_), Gate::Ask(_)) => Some(false),
-        (None, _) => None,
+/// What becomes at once of an approval native Codex asks for, given what the gate said of it: whether it is allowed,
+/// and why not; `None` asks the owner. In a built-in's run nobody is there to answer, so a question left open only ends
+/// the run. The app allows by itself only a request that asks to run one command once, and that command is one of the
+/// reads its run is told to make or its own; everything else is refused with its reason.
+pub fn settled(run: Option<&Run>, gate: &Gate, method: &str, params: &Value, cwd: Option<&str>) -> Option<(bool, String)> {
+    let run = match (run, gate) {
+        (_, Gate::Refuse(why)) => return Some((false, why.clone())),
+        (None, _) => return None,
+        (Some(_), Gate::Ask(why)) => return Some((false, format!("{why} Nobody answers during this run, so it did not run."))),
+        (Some(run), Gate::Leave) => run,
+    };
+    let own: fn(&str, &[&str]) -> bool = match run.kind {
+        Builtin::LookAround => look_command,
+        Builtin::TidyMemory => tidy_command,
+    };
+    let once = method == "item/commandExecution/requestApproval" && access::asks_more(params).is_none();
+    if once && access::named_read(params, cwd, own) {
+        return Some((true, String::new()));
     }
+    Some((false, "TerminalX refused this: nobody answers during this run, and it asks for more than one of the reads the run may make by itself. It did not run.".into()))
 }
 
 /// [`session_gate`] for an approval native Codex asks for.

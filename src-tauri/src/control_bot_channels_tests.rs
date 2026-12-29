@@ -82,13 +82,13 @@ fn a_mention_starts_a_chat_with_its_source_and_the_reply_goes_to_its_thread() {
     assert_eq!(chat.unknown[channels::SESSION_KEY]["kind"], "github");
 
     // A second mention on the same pull request goes to the same chat.
-    put(mention(&sentry, "github:acme/app:12", "@paresh", "owner"));
+    put(mention(&sentry, "github:acme/app:12", "@ada", "owner"));
     assert_eq!(channels::deliver(&service.manager), 1);
     assert_eq!(channels::SENT_FOR_TESTS.lock().unwrap().drain(..).map(|(session, _, _)| session).collect::<Vec<_>>(), std::slice::from_ref(&session));
 
     // The bot answers from that chat: in the thread, signed as its own.
     service.manager.install_review_test_cli(&chat.id, &chat.tabs[0].id, "sentry-secret");
-    channels::TEST_ME.with(|slot| *slot.borrow_mut() = Some(channels::Me { github: Some("paresh".into()), ..Default::default() }));
+    channels::TEST_ME.with(|slot| *slot.borrow_mut() = Some(channels::Me { github: Some("ada".into()), ..Default::default() }));
     let posts: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>> = Default::default();
     let log = posts.clone();
     channels::TEST_POSTS.with(|slot| {
@@ -104,7 +104,7 @@ fn a_mention_starts_a_chat_with_its_source_and_the_reply_goes_to_its_thread() {
     let (path, body) = posts.borrow()[0].clone();
     assert_eq!(path, "repos/acme/app/issues/7/comments");
     assert!(body.starts_with("The token never reaches the log."), "the newest mention is the owner's, so no one else is named: {body}");
-    assert!(body.contains("Written by **Sentry**, a TerminalX bot, on behalf of @paresh."), "{body}");
+    assert!(body.contains("Written by **Sentry**, a TerminalX bot, on behalf of @ada."), "{body}");
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn only_a_bot_posts_from_its_own_session_and_a_paused_one_posts_nothing() {
     assert_eq!(paused.code, "bot_paused", "{paused:?}");
 
     // A paused bot's mentions wait for it.
-    put(mention(&sentry, "github:acme/app:11", "@paresh", "owner"));
+    put(mention(&sentry, "github:acme/app:11", "@ada", "owner"));
     assert_eq!(channels::deliver(&service.manager), 0);
     assert_eq!(channels::read().unwrap().mentions.iter().filter_map(|kept| match kept { Kept::Known(mention) => Some(mention.state.clone()), Kept::Other(_) => None }).collect::<Vec<_>>(), [channels::WAITING]);
 }
@@ -208,8 +208,8 @@ fn a_mention_that_failed_waits_before_it_is_tried_again() {
     let (service, _sink) = headless_service();
     let sentry = service.execute("bots.create", json!({"role": "security-auditor", "name": "Sentry"}), "r").unwrap()["bot"]["id"].as_str().unwrap().to_owned();
     let failed = |minutes: i64| Some((chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339());
-    put(Mention { tries: 3, tried: failed(1), ..mention(&sentry, "github:acme/app:11", "@paresh", "owner") });
+    put(Mention { tries: 3, tried: failed(1), ..mention(&sentry, "github:acme/app:11", "@ada", "owner") });
     assert_eq!(channels::deliver(&service.manager), 0, "a minute after its third try");
-    put(Mention { tries: 3, tried: failed(30), ..mention(&sentry, "github:acme/app:12", "@paresh", "owner") });
+    put(Mention { tries: 3, tried: failed(30), ..mention(&sentry, "github:acme/app:12", "@ada", "owner") });
     assert_eq!(channels::deliver(&service.manager), 1, "half an hour after it");
 }

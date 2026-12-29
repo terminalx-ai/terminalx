@@ -84,8 +84,23 @@ pub fn session_gate(bot: Option<&str>, payload: &Value) -> Gate {
 /// [`session_gate`] for an approval native Codex asks for: it runs no hooks,
 /// so its requests to run a command or change files are where its calls meet
 /// the gate. Plan mode's read-only sandbox runs the rest without asking.
+///
+/// The gate judges the command. What the request asks for besides it ([`asks_more`]) is always put to the owner, with
+/// the card saying what it is: the card shows none of it by itself.
 pub fn approval_gate(bot: Option<&str>, method: &str, params: &Value, cwd: Option<&str>) -> Gate {
-    session_gate(bot, &approval_payload(method, params, cwd))
+    let gate = session_gate(bot, &approval_payload(method, params, cwd));
+    let Some(more) = asks_more(params).filter(|_| bot.is_some()) else { return gate };
+    match gate {
+        Gate::Leave => Gate::Ask(format!("Codex asks for more here than to run this once: {more}")),
+        Gate::Ask(why) => Gate::Ask(format!("{why} Codex also asks for more than to run it once: {more}")),
+        refused => refused,
+    }
+}
+
+/// Whether the command a native Codex approval asks for is one of the app's or GitHub's reads, or a command `own`
+/// takes, cut or filtered at most. Not the wider reading of files ([`reads`]): that needs no approval there.
+pub(crate) fn named_read(params: &Value, cwd: Option<&str>, own: impl Fn(&str, &[&str]) -> bool) -> bool {
+    params["command"].is_string() && reads_or("Bash", &json!({"command": params["command"]}), cwd, |program, args| own_reads(program, args) || own(program, args))
 }
 
 /// A native Codex approval request as the hooks' payload says a tool call.
@@ -653,11 +668,70 @@ pub(crate) fn describe(tool: &str, input: &Value) -> String {
     }
 }
 
-/// All a call asks to do, for the owner to read before they allow it: a command as it is, else its input.
-pub(crate) fn asked_for(tool: &str, input: &Value) -> String {
-    shell_command(tool, input)
-        .or_else(|| input["url"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default())
+/// A call as the owner reads it before they allow it (`items::needs_you`).
+pub(crate) struct Asked {
+    /// The tool, by the name an agent in a terminal gives it.
+    pub tool: String,
+    /// The call in one short line.
+    pub what: String,
+    /// All the call asks for.
+    pub text: String,
+    /// `text` is all of it. When not, it is not answered from there.
+    pub whole: bool,
+}
+
+/// The fields of a native Codex approval request that ask for nothing: which request it is, when, where, why, and the
+/// command again in parts (Codex 0.180's schema). Every other field asks for more than the command, one a later Codex
+/// adds too: another environment, network access, a lasting change of what is allowed.
+const APPROVAL_ASKS_NOTHING: [&str; 10] = ["threadId", "turnId", "itemId", "approvalId", "startedAtMs", "cwd", "reason", "command", "commandActions", "availableDecisions"];
+
+/// What a native Codex approval asks for besides its command, if anything.
+pub(crate) fn asks_more(params: &Value) -> Option<Value> {
+    let more: serde_json::Map<String, Value> = params
+        .as_object()?
+        .iter()
+        .filter(|(name, value)| !value.is_null() && !APPROVAL_ASKS_NOTHING.contains(&name.as_str()) && !(*name == "kind" && *value == "command"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    (!more.is_empty()).then_some(Value::Object(more))
+}
+
+/// All a call asks to do. A command or an address stands alone only when nothing is beside it; whatever is, follows.
+pub(crate) fn asked_for(tool: &str, input: &Value) -> Asked {
+    let pretty = |value: &Value| serde_json::to_string_pretty(value).unwrap_or_default();
+    // The fields of `input` that are not in `shown`.
+    let beside = |shown: &[&str]| -> Option<Value> {
+        let rest: serde_json::Map<String, Value> = input.as_object()?.iter().filter(|(name, value)| !value.is_null() && !shown.contains(&name.as_str())).map(|(name, value)| (name.clone(), value.clone())).collect();
+        (!rest.is_empty()).then_some(Value::Object(rest))
+    };
+    let with = |text: String, rest: Option<Value>| match rest {
+        Some(rest) => format!("{text}\n\nWith:\n{}", pretty(&rest)),
+        None => text,
+    };
+    let native = matches!(tool, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval");
+    let payload = if native { approval_payload(tool, input, None) } else { json!({"tool_name": tool, "tool_input": input}) };
+    let named = payload["tool_name"].as_str().unwrap_or(tool);
+    let (text, mut whole) = if named == "Bash" && native {
+        let folder = input["cwd"].as_str().map(|cwd| format!("\n\nIn: {cwd}")).unwrap_or_default();
+        match input["command"].as_str() {
+            Some(command) => (with(format!("{command}{folder}"), asks_more(input)), true),
+            None => (pretty(input), true),
+        }
+    } else if native {
+        // Codex names no file and no change in this request: the change itself is in the chat only.
+        (pretty(input), false)
+    } else if let Some(command) = shell_command(tool, input) {
+        (with(command, beside(&["command", "description"])), true)
+    } else if let Some(url) = input["url"].as_str().filter(|_| FETCH_TOOLS.contains(&tool)) {
+        (with(url.to_owned(), beside(&["url"])), true)
+    } else {
+        (pretty(input), true)
+    };
+    // Characters that make a line read other than it is: what is on screen would not be what runs.
+    if text.chars().any(|c| !matches!(c, '\n' | '\t') && super::chat::breaks_line(c)) {
+        whole = false;
+    }
+    Asked { tool: named.to_owned(), what: describe(named, &payload["tool_input"]), text, whole }
 }
 
 /// A shell tool's command as one line: Claude's string, or Codex's words.

@@ -690,7 +690,7 @@ pub fn lead_told(manager: &SessionManager, run: &Run) {
     }
 }
 
-/// A turn ended in `session_id` with `final_message`, in a session that is not a bot's own chat: when it is a run's
+/// A turn ended in tab `tab_id` of `session_id` with `final_message`, in a session that is not a bot's own chat: when it is a run's
 /// lead or worker, or a session a bot's chat started with `--report`, and its bot asked to check back when a worker
 /// reports, that check-back is woken (#1545). The run's own messages to its lead wake it too ([`lead_told`]); a
 /// piece's worker reports to no one but the lead's `terminalx wait`, and a lead or a `--report` session to no one
@@ -699,7 +699,7 @@ pub fn lead_told(manager: &SessionManager, run: &Run) {
 /// `owed` is whether the tab owes a report (`sessions create --report`, a run's worker): its turn end comes here once
 /// it is not asked again for one, with or without a report. A tab that owes none comes here only for a reply that
 /// ends with a readable report: a lead's turn ends for many other reasons (it waits on its owner's approval, say).
-pub fn reported(manager: &SessionManager, session_id: &str, final_message: Option<&str>, owed: bool) {
+pub fn reported(manager: &SessionManager, session_id: &str, tab_id: Option<&str>, final_message: Option<&str>, owed: bool) {
     if !super::enabled_cached() {
         return;
     }
@@ -712,6 +712,17 @@ pub fn reported(manager: &SessionManager, session_id: &str, final_message: Optio
     if chat::session_bot(&entry).is_some() {
         return;
     }
+    // A report followed by a closing line is not in the turn's last message, and is a report all the same: read as
+    // `sessions report` reads it, so the bot is never told there is none.
+    let status = status.or_else(|| {
+        match worker_report::of_tab(&manager.load_events(session_id, tab_id?).ok()?, None, false)["status"].as_str()? {
+            "done" => Some(Status::Done),
+            "partial" => Some(Status::Partial),
+            "blocked" => Some(Status::Blocked),
+            "failed" => Some(Status::Failed),
+            _ => None,
+        }
+    });
     let runs = runs_store::list().unwrap_or_default();
     let in_run = runs.iter().rev().find_map(|run| {
         if run.lead.session_id == session_id {
@@ -760,7 +771,7 @@ pub fn reported_later(manager: &SessionManager, session_id: &str, final_message:
         return;
     }
     let (manager, session, message) = (manager.clone(), session_id.to_string(), final_message.map(str::to_owned));
-    let spawned = std::thread::Builder::new().name("bot-check-back".into()).spawn(move || reported(&manager, &session, message.as_deref(), false));
+    let spawned = std::thread::Builder::new().name("bot-check-back".into()).spawn(move || reported(&manager, &session, None, message.as_deref(), false));
     if let Err(error) = spawned {
         log::warn!("look for bots' check-backs on a report: {error:#}");
     }

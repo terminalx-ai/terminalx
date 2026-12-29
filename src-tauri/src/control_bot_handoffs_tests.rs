@@ -225,7 +225,7 @@ fn a_bots_message_is_never_an_approval_and_is_never_the_owners() {
     assert_eq!(item.state, crate::bots::items::ItemState::NeedsYou);
     assert!(item.question.is_some());
     assert!(item.activity.iter().all(|entry| entry.by != crate::bots::OWNER), "nothing of the owner's: {:?}", item.activity);
-    let needs = crate::bots::items::needs_you(&team.service.manager).unwrap();
+    let needs = crate::bots::items::needs_you(&team.service.manager, None).unwrap();
     assert_eq!(needs["entries"].as_array().unwrap().len(), 1);
 
     // Nothing a bot sends is kept as the owner's either.

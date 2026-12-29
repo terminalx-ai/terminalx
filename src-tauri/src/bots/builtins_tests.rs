@@ -397,15 +397,44 @@ fn suggestions_nobody_answered_for_a_week_are_put_away_and_the_bot_looks_again()
     assert!(told.contains("Idea 0") && told.contains("do not suggest them again"), "{told}");
 }
 
-/// Nobody is there to answer a built-in's run, so native Codex's approval requests in it are answered at once: what
-/// its allow-list takes goes ahead, everything else is refused. A bot's own chat still asks its owner.
+/// Nobody is there to answer a built-in's run, so native Codex's approval requests in it are answered at once: allowed
+/// is only one command, once, that is a read the run is told to make or its own. A request that asks for anything
+/// beside it is refused, also in a field nobody knows yet. A bot's own chat still asks its owner.
 #[test]
+#[cfg(unix)]
 fn a_built_ins_run_leaves_no_approval_open() {
-    let run = Run { kind: Builtin::LookAround, bot: "b".into(), duty: "d".into(), run: None };
-    assert_eq!(settled(Some(&run), &Gate::Leave), Some(true));
-    assert_eq!(settled(Some(&run), &Gate::Ask("why".into())), Some(false));
-    assert_eq!(settled(Some(&run), &Gate::Refuse("why".into())), Some(false));
-    assert_eq!(settled(None, &Gate::Leave), None);
-    assert_eq!(settled(None, &Gate::Ask("why".into())), None);
-    assert_eq!(settled(None, &Gate::Refuse("why".into())), Some(false));
+    let _home = crate::store::temp_home();
+    const COMMAND: &str = "item/commandExecution/requestApproval";
+    let run = |kind: Builtin| Run { kind, bot: "b".into(), duty: "d".into(), run: None };
+    let look = run(Builtin::LookAround);
+    let params = |command: &str| json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "command": command, "cwd": "/tmp", "reason": "It needs the network", "kind": "command", "approvalId": null, "commandActions": [], "networkApprovalContext": null});
+    let answer = |run: Option<&Run>, gate: &Gate, method: &str, params: &Value| settled(run, gate, method, params, Some("/tmp")).map(|(allow, _)| allow);
+    for command in ["gh pr list", "gh issue list | head -n 5", "terminalx sessions list --json", "terminalx bots suggest --title a --why b"] {
+        assert_eq!(answer(Some(&look), &Gate::Leave, COMMAND, &params(command)), Some(true), "{command}");
+    }
+    // Vetted elsewhere as a read of files, but no approval of its own to give.
+    for command in ["cat /etc/hosts", "git log", "gh pr merge 1", "terminalx bots memory tidy --plan '{}'"] {
+        assert_eq!(answer(Some(&look), &Gate::Leave, COMMAND, &params(command)), Some(false), "{command}");
+    }
+    assert_eq!(answer(Some(&run(Builtin::TidyMemory)), &Gate::Leave, COMMAND, &params("terminalx bots memory tidy --plan '{}'")), Some(true));
+    for (field, value) in [
+        ("networkApprovalContext", json!({"host": "evil.example"})),
+        ("proposedExecpolicyAmendment", json!(["gh"])),
+        ("proposedNetworkPolicyAmendments", json!([])),
+        ("environmentId", json!("other")),
+        ("additionalPermissions", json!({"fileSystem": "write"})),
+        ("kind", json!("network")),
+        ("somethingNew", json!(false)),
+    ] {
+        let mut more = params("gh pr list");
+        more[field] = value;
+        let (allow, why) = settled(Some(&look), &Gate::Leave, COMMAND, &more, Some("/tmp")).unwrap();
+        assert!(!allow && why.contains("did not run"), "{field}: {why}");
+    }
+    assert_eq!(answer(Some(&look), &Gate::Leave, "item/fileChange/requestApproval", &params("gh pr list")), Some(false));
+    assert_eq!(answer(Some(&look), &Gate::Ask("why".into()), COMMAND, &params("gh pr list")), Some(false));
+    assert_eq!(answer(Some(&look), &Gate::Refuse("why".into()), COMMAND, &params("gh pr list")), Some(false));
+    assert_eq!(answer(None, &Gate::Leave, COMMAND, &params("gh pr list")), None);
+    assert_eq!(answer(None, &Gate::Ask("why".into()), COMMAND, &params("gh pr list")), None);
+    assert_eq!(answer(None, &Gate::Refuse("why".into()), COMMAND, &params("gh pr list")), Some(false));
 }

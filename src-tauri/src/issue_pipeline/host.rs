@@ -73,7 +73,7 @@ impl LocalHost {
         crate::orchestration::engine::worker_turn_ended(&crate::orchestration::host::ManagerHost::new(self.sink.clone(), self.manager.clone()), session_id);
         // Once the piece has followed it: a bot that asked to check back when a worker reports is woken (#1545).
         if !asked_again {
-            crate::bots::runs::reported(&self.manager, session_id, final_message, true);
+            crate::bots::runs::reported(&self.manager, session_id, Some(tab_id), final_message, true);
         }
     }
 
