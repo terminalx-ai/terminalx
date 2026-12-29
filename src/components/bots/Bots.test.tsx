@@ -719,6 +719,7 @@ describe("Bots: labels", () => {
     expect(roleDuties(TEMPLATES[0].role)).toEqual(["First thing for CTO.", "Second thing."]);
     expect(roleDuties("No headings here")).toEqual([]);
     expect(accessLabel("full")).toBe("Full access");
+    expect(accessLabel("askOutward")).toBe("Asks before acting outside");
     expect(accessLabel("ownerOnly")).toBe("ownerOnly (acts as Read and report)");
     expect(worksInLabel(["personal", "org-1"], [{ id: "org-1", name: "Acme Corp" }])).toBe("Personal, Acme Corp");
     expect(worksInLabel(["personal", "org-unknown"], [{ id: "org-1", name: "Acme Corp" }])).toBe("Personal, org-unknown");

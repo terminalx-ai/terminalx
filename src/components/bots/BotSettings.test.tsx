@@ -48,6 +48,7 @@ vi.mock("@/lib/settingsLinks", async (importOriginal) => ({ ...(await importOrig
 const { bootBots, resetBotsForTests } = await import("@/lib/bots");
 const { resetBotsPageForTests, showBotSettings, showBotsTeam, getBotsPage } = await import("@/lib/botsPage");
 const { BotsView } = await import("./BotsView");
+const { accessLabel } = await import("./botLabels");
 const { getSessionStore, openAgents } = await import("@/lib/sessions");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { resetChatAppsForTests } = await import("@/lib/botChatApps");
@@ -185,6 +186,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
   it("access: each level is saved as picked; a level a newer app wrote is said plainly", async () => {
     const page = await open([bot("b1", "Sentry")], "b1");
     for (const level of ["askOutward", "readReport", "full"] as const) {
+      expect(page.getByTestId(`bot-access-${level}`).textContent).toContain(accessLabel(level));
       fireEvent.click(page.getByTestId(`bot-access-${level}`));
       await waitFor(() => expect(lastPatch()).toEqual({ access: level }));
       await waitFor(() => expect(page.getByTestId(`bot-access-${level}`).getAttribute("aria-checked")).toBe("true"));

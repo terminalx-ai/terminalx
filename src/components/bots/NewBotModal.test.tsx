@@ -99,6 +99,7 @@ vi.mock("./useBotPlace", () => ({
 }));
 
 const { NewBotModal } = await import("./NewBotModal");
+const { accessLabel } = await import("./botLabels");
 const { readBotPrefs } = await import("@/lib/botPrefs");
 const { resetBotAvatarsForTests } = await import("./BotMascotAvatar");
 
@@ -425,6 +426,11 @@ describe("NewBotModal menus and functionality", () => {
     cleanup();
     render(<NewBotModal open initialRoleId="cto" onClose={vi.fn()} />);
     expect(chosenAccess()).toBe("bots-hire-access-full");
+  });
+
+  it("names each access level as the bot's own page does", () => {
+    render(<NewBotModal open onClose={vi.fn()} />);
+    for (const level of ["full", "askOutward", "readReport"] as const) expect(screen.getByTestId(`bots-hire-access-${level}`).textContent).toContain(accessLabel(level));
   });
 
   it("a suggestion never changes a name or an access level the person set", () => {

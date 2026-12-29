@@ -22,6 +22,7 @@ import { openSettingRow } from "@/lib/settingsLinks";
 import { relativeTime } from "@/lib/time";
 import type { BotMention, BotPost } from "@/types/botChannels";
 import { effectiveAccess, runsOnPlace, type Bot, type BotAccess, type BotAsker, type BotAskerMay, type BotPatch } from "@/types/bots";
+import { ACCESS_NAMES } from "./botLabels";
 import { BOT_IDLE_SUSPEND_MINUTES, bringBotBack, moveBot, type MoveStep } from "@/lib/botMove";
 import { useCloudChoices, useMachineChoices, usePlaceName, type PlaceChoice } from "./useBotPlace";
 import { BotAvatar } from "./BotAvatar";
@@ -289,9 +290,9 @@ function MoveDialog({ bot, kind, onClose, onMove }: { bot: Bot; kind: "cloud" | 
 }
 
 const ACCESS: { value: BotAccess; icon: ComponentType<{ className?: string }>; title: string; note: string }[] = [
-  { value: "full", icon: ShieldOff, title: "Full access", note: "Runs without asking, like your sessions. May push, merge and post." },
-  { value: "askOutward", icon: ShieldAlert, title: "Ask before outward actions", note: "Reads, searches the web and runs commands that read. Asks before anything else, opening a web page too." },
-  { value: "readReport", icon: Eye, title: "Read and report", note: "Reads, searches the web and runs only commands that read. Asks before a comment, a message or opening a web page. Changes nothing." },
+  { value: "full", icon: ShieldOff, title: ACCESS_NAMES.full, note: "Runs without asking, like your sessions. May push, merge and post." },
+  { value: "askOutward", icon: ShieldAlert, title: ACCESS_NAMES.askOutward, note: "Reads, searches the web and runs commands that read. Asks before anything else, opening a web page too." },
+  { value: "readReport", icon: Eye, title: ACCESS_NAMES.readReport, note: "Reads, searches the web and runs only commands that read. Asks before a comment, a message or opening a web page. Changes nothing." },
 ];
 
 function Access({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange: (access: BotAccess) => void }) {
@@ -311,7 +312,7 @@ function Access({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange: (a
       <p className="text-xs text-faint" data-testid="bot-access-hint">
         The next thing the bot does is held to the level you pick, in a conversation already open too. While it is paused it only reads. A web
         search goes to the agent's provider, and reading a connected server's resources reaches that server: both count as reads, so keep secrets
-        from a bot that should not send them anywhere. On native Codex, which cannot ask before each action, Ask before outward actions runs in plan
+        from a bot that should not send them anywhere. On native Codex, which cannot ask before each action, “{ACCESS_NAMES.askOutward}” runs in plan
         mode.
       </p>
     </div>

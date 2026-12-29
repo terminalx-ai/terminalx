@@ -1,4 +1,5 @@
 import type { BotAccess, BotRoleTemplate } from "@/types/bots";
+import { ACCESS_NAMES } from "./botLabels";
 
 /** The role list's groups (23.03). A role this build does not place goes under Other. */
 const GROUPS: { label: string; roles: string[] }[] = [
@@ -21,9 +22,9 @@ export function groupRoles(templates: BotRoleTemplate[]): { label: string; templ
 
 /** What a bot may do without asking, most first, in the words the New bot dialog and a bot's settings share. */
 export const ACCESS_TIERS: { value: BotAccess; title: string; note: string }[] = [
-  { value: "full", title: "Everything", note: "Edits, runs commands and opens pull requests without asking." },
-  { value: "askOutward", title: "Work here, ask before it leaves", note: "Asks before it pushes, comments or sends a message." },
-  { value: "readReport", title: "Read and report", note: "Reads code and writes reports. Changes nothing." },
+  { value: "full", title: ACCESS_NAMES.full, note: "Edits, runs commands and opens pull requests without asking." },
+  { value: "askOutward", title: ACCESS_NAMES.askOutward, note: "Asks before it pushes, comments or sends a message." },
+  { value: "readReport", title: ACCESS_NAMES.readReport, note: "Reads code and writes reports. Changes nothing." },
 ];
 
 const READ_REPORT_ROLES = new Set(["security-auditor", "watcher"]);

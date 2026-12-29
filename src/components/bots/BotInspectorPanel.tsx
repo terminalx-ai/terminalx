@@ -38,6 +38,7 @@ import type { ChatAppService } from "@/types/botChatApps";
 import type { DutyState, QuietHours } from "@/types/botDuties";
 import type { BotItem } from "@/types/botItems";
 import { effectiveAccess, type Bot } from "@/types/bots";
+import { ACCESS_NAMES } from "./botLabels";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
 import { ChatAppDialog } from "./BotChatApps";
@@ -58,12 +59,10 @@ function normalizeTab(tab: BotInspectorTab): CanonicalTab {
   return "home";
 }
 
-const ACCESS_LABEL = { full: "Full access", askOutward: "Asks before outward", readReport: "Read and report" } as const;
-
 export function botAccessLabel(bot: Bot): string {
   const known = effectiveAccess(bot.access);
   // A level a newer app wrote is shown as it is, and acted on as read and report.
-  return known === bot.access ? ACCESS_LABEL[known] : `${bot.access} (read and report here)`;
+  return known === bot.access ? ACCESS_NAMES[known] : `${bot.access} (read and report here)`;
 }
 
 /**

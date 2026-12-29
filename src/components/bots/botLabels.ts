@@ -56,11 +56,14 @@ export function botSlugPreview(name: string, maxChars = 40): string {
   return trimmed || "bot";
 }
 
+/** What a bot may do without asking, in the one set of words every page uses for it. */
+export const ACCESS_NAMES = { full: "Full access", askOutward: "Asks before acting outside", readReport: "Read and report" } as const;
+
 /** The access level as the page names it. A level a newer app wrote is shown as itself, and acted on as read and report. */
 export function accessLabel(access: BotAccess): string {
   const known = effectiveAccess(access);
   if (known !== access) return `${access} (acts as Read and report)`;
-  return known === "full" ? "Full access" : known === "askOutward" ? "Asks before acting outside" : "Read and report";
+  return ACCESS_NAMES[known];
 }
 
 /**

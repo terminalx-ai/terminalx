@@ -377,6 +377,13 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     await waitFor(() => expect(mocks.dutyRun).toHaveBeenCalledWith("b1", "d1"));
   });
 
+  it("names what it may do in the words its settings use", async () => {
+    mocks.bots = { ...mocks.bots, bots: [{ ...atlas, access: "askOutward" }] };
+    view();
+    fireEvent.click(screen.getByTestId("inspector-tab-files"));
+    expect((await screen.findByTestId("inspector-setup-access")).textContent).toContain("Asks before acting outside");
+  });
+
   it("shows how it is set up, each line opening where it is read and changed", async () => {
     mocks.bots = { ...mocks.bots, unreadable: 2, bots: [{ ...atlas, access: "someday", runsOn: "cloud:w1" }] };
     view();
