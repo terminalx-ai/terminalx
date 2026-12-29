@@ -428,9 +428,15 @@ impl SessionManager {
     }
 
     /// Every session held at a terminal question now. Waits for no tab.
-    #[allow(dead_code)]
     pub(crate) fn held_starts_now(&self) -> Vec<HeldStart> {
         self.held_starts.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Hold a session at a terminal question, as a start does whose agent asks one.
+    #[cfg(test)]
+    pub(crate) fn hold_start_for_tests(&self, session: &str, tab: &str, question: &str) {
+        let start = HeldStart { session_id: session.into(), tab_id: tab.into(), question: Some(question.into()) };
+        self.held_starts.lock().unwrap().insert(format!("{session}/{tab}"), start);
     }
 
     /// Keep [`Self::held_starts_now`] in step with the tab's queue.

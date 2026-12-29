@@ -319,13 +319,14 @@ fn a_member_of_a_workspace_sees_nothing_of_another_members_bots() {
         crate::bots::items::ask(&*sink, &bot, 1, &format!("{name} asks"), &["Yes".into(), "No".into()], None).unwrap();
         let chat = crate::bots::chat::home_chat(&*sink, &bot.id).unwrap();
         manager.put_question_for_tests(&chat.id, &chat.tabs[0].id, "Bash", json!({"command": format!("echo {name} runs")}));
+        manager.hold_start_for_tests(&chat.id, &chat.tabs[0].id, &format!("{name} waits"));
         bot
     };
     let (atlas, iris) = (hire("Atlas", "user-a"), hire("Iris", "user-b"));
     for (user, own, other) in [("user-a", &atlas, &iris), ("user-b", &iris, &atlas)] {
         let seen = workspace_call(&manager, "list", &json!({}), Some(user)).unwrap();
         let text = seen.to_string();
-        for word in ["proposes", "works", "asks", "runs"] {
+        for word in ["proposes", "works", "asks", "runs", "waits"] {
             assert!(text.contains(&format!("{} {word}", own.name)), "{user} misses {word}: {text}");
             assert!(!text.contains(&format!("{} {word}", other.name)), "{user} is shown the other's: {word}");
         }

@@ -1307,6 +1307,22 @@ pub fn needs_you(manager: &crate::session::SessionManager, only: Option<&std::co
             "questions": ask.input.get("questions").cloned().unwrap_or(json!([])),
         }));
     }
+    // A session whose first message waits behind a question its agent's terminal asks: answered there, by the owner.
+    for held in manager.held_starts_now() {
+        let Some(entry) = sessions.iter().find(|entry| entry.id == held.session_id) else { continue };
+        let Some(bot) = super::chat::acting_bot(entry).filter(|id| counts.contains_key(id)) else { continue };
+        counts.entry(bot.clone()).or_default().0 += 1;
+        entries.push(json!({
+            "kind": "agentQuestion",
+            "botId": bot,
+            "at": entry.modified,
+            "sessionId": held.session_id,
+            "tabId": held.tab_id,
+            "requestId": format!("terminal:{}", held.tab_id),
+            "sessionTitle": entry.title,
+            "questions": [{"question": held.question.unwrap_or_else(|| "Its terminal waits for an answer".into())}],
+        }));
+    }
     entries.sort_by(|a, b| b["at"].as_str().unwrap_or_default().cmp(a["at"].as_str().unwrap_or_default()));
     // What the bots propose, beside what they wait for: it holds nothing up, so it is in no count. They were kept only
     // on each bot's own page, where nobody answered them.
