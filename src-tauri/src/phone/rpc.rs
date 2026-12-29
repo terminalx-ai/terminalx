@@ -9719,7 +9719,7 @@ mod tests {
         assert_eq!((held["error"]["code"].as_str(), held["error"]["message"].as_str()), (Some("conflict"), Some("This project is in Trial. Leave Trial first.")));
         assert_eq!(store::projects::issue_pipeline_settings(&proj.path).unwrap(), before);
         let other = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "maxRounds": 4 })).unwrap();
-        assert_eq!(other["settings"]["fixChecks"], json!({ "enabled": false, "maxRounds": 3, "rerunFirst": true }), "what the app can do, always said");
+        assert_eq!(other["settings"]["fixChecks"], json!({ "enabled": true, "maxRounds": 3, "rerunFirst": true }), "what the app does unless the project turns it off, always said");
         assert_eq!((&other["settings"]["trial"], &other["settings"]["autoMerge"], &other["settings"]["maxRounds"]), (&json!(true), &json!(false), &json!(4)));
         store::projects::leave_trial(&proj.path).unwrap();
 

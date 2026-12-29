@@ -451,9 +451,9 @@ export function canChooseSmallFindings(settings: Pick<IssuePipelineSettings, "sm
   return settings?.smallFindings != null;
 }
 
-/** A project's choice for failed checks, with the defaults for whatever it has not set: off, three fixes, one run again first. */
+/** A project's choice for failed checks, with the defaults for whatever it has not set: on, three fixes, one run again first. Off only where the project says so. */
 export function fixChecksOf(settings: Pick<IssuePipelineSettings, "fixChecks">): NonNullable<IssuePipelineSettings["fixChecks"]> {
-  return { enabled: false, maxRounds: 3, rerunFirst: true, ...settings.fixChecks };
+  return { enabled: true, maxRounds: 3, rerunFirst: true, ...settings.fixChecks };
 }
 
 /** The CI fix a run is at work on now; null when it is not, whatever its record holds. The old stop stays beside `allowed` until the fix a person allowed is sent. */
@@ -765,8 +765,8 @@ export function pipelineSettings(project: { issuePipeline?: IssuePipelineSetting
  * `auto_merge_at_start` and `resolve_conflicts_at_start` decide it.
  */
 export function pipelineLaunchDefaults(settings: IssuePipelineSettings, attended: boolean): { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean } {
-  // Said only where the project turned it on: a switch nobody touched stores nothing.
-  const fixing = fixChecksOf(settings).enabled ? { fixChecks: true } : {};
+  // Said only to an engine that can fix checks, and where the project did not turn it off.
+  const fixing = canFixChecks(settings) && fixChecksOf(settings).enabled ? { fixChecks: true } : {};
   if (settings.trial) {
     const which = trialSessionsOf(settings);
     return { autoMerge: false, resolveConflicts: settings.resolveConflicts ?? attended, trial: which === "all" || (which === "issues" && attended), ...fixing };

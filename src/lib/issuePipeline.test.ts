@@ -285,6 +285,26 @@ describe("where a pipeline stands", () => {
     expect(pipelineLaunchDefaults({ ...on, requirePerson: true }, true)).toEqual({ autoMerge: false, resolveConflicts: true });
   });
 
+  it("fixes failed checks unless the project turned that off, and says so only to an engine that can", async () => {
+    const { DEFAULT_PIPELINE_SETTINGS: unset, canFixChecks, fixChecksOf, pipelineLaunchDefaults } = await load();
+    // Nothing chosen: on, three fixes, one more try of the same commit first.
+    expect(fixChecksOf(unset)).toEqual({ enabled: true, maxRounds: 3, rerunFirst: true });
+    expect(fixChecksOf({ fixChecks: undefined })).toEqual({ enabled: true, maxRounds: 3, rerunFirst: true });
+    // The project's own word stands, off included.
+    const off = { enabled: false, maxRounds: 3, rerunFirst: true };
+    expect(fixChecksOf({ fixChecks: off })).toEqual(off);
+    expect(fixChecksOf({ fixChecks: { enabled: true, maxRounds: 5, rerunFirst: false } })).toEqual({ enabled: true, maxRounds: 5, rerunFirst: false });
+    // An engine that cannot fix checks sends no `fixChecks`, and is never told to.
+    expect(canFixChecks(unset)).toBe(false);
+    expect(pipelineLaunchDefaults(unset, true)).toEqual({ autoMerge: true, resolveConflicts: true });
+    // One that can sends the project's choice with its settings, chosen or not.
+    const on = { ...unset, fixChecks: { enabled: true, maxRounds: 3, rerunFirst: true } };
+    expect(pipelineLaunchDefaults(on, true)).toEqual({ autoMerge: true, resolveConflicts: true, fixChecks: true });
+    expect(pipelineLaunchDefaults(on, false)).toEqual({ autoMerge: false, resolveConflicts: false, fixChecks: true });
+    expect(pipelineLaunchDefaults({ ...on, trial: true }, true)).toEqual({ autoMerge: false, resolveConflicts: true, trial: true, fixChecks: true });
+    expect(pipelineLaunchDefaults({ ...unset, fixChecks: off }, true)).toEqual({ autoMerge: true, resolveConflicts: true });
+  });
+
   it("offers each switch's choice as which sessions start with it on, and stores none for issues", async () => {
     const { switchChoiceOf, switchDefaultOf } = await load();
     expect([undefined, true, false].map(switchDefaultOf)).toEqual(["issues", "all", "off"]);

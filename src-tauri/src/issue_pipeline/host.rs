@@ -663,6 +663,10 @@ impl Host for LocalHost {
         crate::github::checks::logs_of(pr_url, head_sha, checks)
     }
 
+    fn check_annotations(&self, pr_url: &str, head_sha: &str, checks: &[crate::github::PrCheck]) -> Result<crate::github::checks::CheckAnnotations> {
+        crate::github::checks::annotations_of(pr_url, head_sha, checks)
+    }
+
     fn save_check_log(&self, session_id: &str, log: &str) -> Result<std::path::PathBuf> {
         let path = crate::store::attachments_dir(session_id)?.join(format!("check-failures-{}.log", uuid::Uuid::now_v7()));
         crate::store::write_atomic(&path, log.as_bytes())?;
