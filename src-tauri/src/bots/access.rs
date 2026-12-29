@@ -1002,7 +1002,14 @@ fn own_settings(
     // One command at a time, as the shell ends them (`cd;cat x`, `cd ~&&cat x`,
     // a new line), so a folder change takes its folder from its own words only.
     let mut changes = false;
-    for part in command.split([';', '&', '|', '\n', '(', ')', '{', '}']) {
+    // Redirections go first, with what they point at, wherever they stand
+    // (`cd ~/code>/dev/null`, `cd 2>&1 ~/code`, `&>`, `>|`): none is a folder
+    // to change to, and their `&` and `|` end no command.
+    static REDIRECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(\d+|&)?(>>|>\||>&|<&|<>|>|<)[ \t]*(&?[^\s;&|()<>]+)?").expect("a valid pattern")
+    });
+    let unredirected = REDIRECTION.replace_all(&command, " ");
+    for part in unredirected.split([';', '&', '|', '\n', '(', ')', '{', '}']) {
         let words: Vec<&str> = part.split_whitespace().map(|word| word.trim_matches(['"', '\''])).collect();
         let mut targets: Vec<&str> = Vec::new();
         for (at, word) in words.iter().enumerate() {
@@ -1015,6 +1022,9 @@ fn own_settings(
                     let redirect = next.trim_start_matches(|c: char| c.is_ascii_digit());
                     if redirect.starts_with(['>', '<']) {
                         if redirect.chars().all(|c| matches!(c, '>' | '<')) { after.next(); }
+                    } else if next.contains(['>', '<']) {
+                        // A redirection in a form not known here: what follows it may or may not be the folder.
+                        return Some("a folder the command changes to, which cannot be told before it runs");
                     } else if !(next.starts_with('-') && next.len() > 1) {
                         operand = Some(next);
                         break;
@@ -1092,12 +1102,12 @@ fn own_settings(
         // (`-eKEY ~`, `-g '*' KEY`), and so does whether it goes down
         // (`-r`, `--recurs`, `-d recurse`): for a search every word is read as
         // a folder, and where it runs counts too.
-        let searches = matches!(name.as_str(), "rg" | "ag" | "ack" | "find" | "fd" | "tree" | "du" | "grep" | "egrep" | "fgrep" | "zgrep" | "ggrep")
+        let searches = matches!(name.as_str(), "rg" | "ag" | "ack" | "ugrep" | "ug" | "find" | "gfind" | "fd" | "fdfind" | "tree" | "du" | "gdu" | "grep" | "egrep" | "fgrep" | "zgrep" | "ggrep" | "gegrep" | "gfgrep")
             || (name == "git" && args.contains(&"grep"));
-        let walks_down = searches || matches!(name.as_str(), "tar" | "bsdtar" | "gtar" | "rsync" | "ditto" | "zip" | "7z" | "cp" | "scp");
         // Any other program handed a folder above them may read down from it
-        // too. `/` alone is as often a separator (`tr / _`) as a folder.
-        let starts: Vec<&str> = plain.iter().copied().filter(|arg| walks_down || *arg != "/").collect();
+        // too. Only for these few is `/` alone a separator (`tr / _`), not a folder.
+        const SEPARATES: &[&str] = &["tr", "cut", "awk", "gawk", "paste", "column", "sed", "gsed"];
+        let starts: Vec<&str> = plain.iter().copied().filter(|arg| *arg != "/" || !SEPARATES.contains(&name.as_str())).collect();
         let here = searches;
         places.iter().find_map(|place| starts.iter().find_map(|start| guarded.above(start, place.as_deref())))
             .or_else(|| here.then(|| places.iter().flatten().find_map(|place| guarded.above(place, None))).flatten())
