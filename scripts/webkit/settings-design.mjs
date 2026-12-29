@@ -159,7 +159,12 @@ try {
     const popover = page.getByRole("menu");
     const reset = popover.getByRole("menuitem", { name: "Reset to project value" });
     const openFile = popover.getByRole("menuitem", { name: "Open .terminalx/settings.local.json" });
-    checks["Reset and Open sit on one line"] = Math.abs((await reset.boundingBox()).y - (await openFile.boundingBox()).y) <= 2;
+    // The menu grows while it opens: both are measured in one snapshot, so that no frame passes between them.
+    await Promise.all([reset.waitFor(), openFile.waitFor()]);
+    checks["Reset and Open sit on one line"] = await reset.or(openFile).evaluateAll((items) => {
+      const boxes = items.map((item) => item.getBoundingClientRect());
+      return boxes.length === 2 && boxes.every((box) => box.width > 0 && box.height > 0) && Math.abs(boxes[0].top - boxes[1].top) <= 2;
+    });
     checks["Reset is outlined"] = await reset.evaluate((node) => getComputedStyle(node).boxShadow !== "none" || getComputedStyle(node).borderTopWidth !== "0px");
     await shoot("09.32-where-this-value-comes-from");
     await page.keyboard.press("Escape");
