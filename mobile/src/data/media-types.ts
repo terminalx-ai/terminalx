@@ -7,9 +7,14 @@ export function audioMediaTypeForExtension(extension: string): string | undefine
   return audioTypes.get(extension.toLowerCase());
 }
 
+/** Both native cache modules expect a bare type/subtype without codec parameters. */
+export function baseMediaType(mediaType: string): string {
+  return mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
 /** Native players and document viewers use the same suffix for inline and streamed cache files. */
 export function mediaExtensionForMime(mediaType: string, fallback = "bin"): string {
-  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const mime = baseMediaType(mediaType);
   switch (mime) {
     case "video/mp4": return "mp4";
     case "video/quicktime": return "mov";

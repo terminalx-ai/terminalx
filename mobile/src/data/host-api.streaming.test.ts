@@ -138,5 +138,5 @@ it.each(["paired", "artifact"])("streams %s audio with mixed-case parameterized 
   if (source === "paired") await api.mediaPreview("session", "song.mp3", { onStream, allowDocuments: true });
   else await api.artifactsGet({ sessionId: "session", slug: "song" }, { onStream });
   expect(onStream).toHaveBeenCalledOnce();
-  expect(native.create).toHaveBeenCalledWith(B * 2, mediaType, "mp3");
+  expect(native.create).toHaveBeenCalledWith(B * 2, "audio/mpeg", "mp3");
 });

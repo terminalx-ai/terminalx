@@ -102,15 +102,22 @@ describe("the native range cache pump", () => {
 });
 
 it.each([
-  ["Audio/MPEG; codecs=mp3", "mp3"], ["audio/mp4", "m4a"], ["audio/aac", "aac"],
-  ["audio/wav", "wav"], ["audio/ogg", "ogg"], ["audio/flac", "flac"],
-  ["audio/aiff", "aiff"], ["audio/x-caf", "caf"], [" Video/QuickTime ; codecs=h264", "mov"],
-])("uses the playback suffix for streamed %s", async (mediaType, extension) => {
+  ["Audio/MPEG; codecs=mp3", "audio/mpeg", "mp3"],
+  ["audio/mp4", "audio/mp4", "m4a"],
+  ["audio/aac", "audio/aac", "aac"],
+  ["audio/wav", "audio/wav", "wav"],
+  ["audio/ogg", "audio/ogg", "ogg"],
+  ["audio/flac", "audio/flac", "flac"],
+  ["audio/aiff", "audio/aiff", "aiff"],
+  ["audio/x-caf", "audio/x-caf", "caf"],
+  [" Video/QuickTime ; codecs=h264", "video/quicktime", "mov"],
+  ["video/mp4; codecs=h264", "video/mp4", "mp4"],
+])("passes a bare MIME type and the matching extension to the native cache for %s", async (mediaType, expected, extension) => {
   const { native } = bridge();
   const first = { ...part(0, 3), sizeBytes: 3, mediaType };
   const stream = await startMediaStream(native, first, vi.fn());
   await stream.done;
-  expect(native.create).toHaveBeenCalledWith(3, mediaType, extension);
+  expect(native.create).toHaveBeenCalledWith(3, expected, extension);
   await stream.close();
 });
 
@@ -118,4 +125,17 @@ it("offers a retry when the computer sends invalid media metadata", async () => 
   const { native } = bridge();
   await expect(startMediaStream(native, { ...part(0, 3), sizeBytes: 0 }, vi.fn())).rejects.toThrow("Retry");
   expect(native.create).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("preserves raw host MIME metadata while checking subsequent ranges (changed: %s)", async (changed) => {
+  const { native } = bridge();
+  const mediaType = " Audio/MPEG; codecs=mp3";
+  const first = { ...part(0, 3), sizeBytes: 6, mediaType };
+  const stream = await startMediaStream(native, first, async () => ({ ...part(3, 3), sizeBytes: 6,
+    mediaType: changed ? "audio/mpeg; codecs=aac" : mediaType }));
+  if (changed) await expect(stream.done).rejects.toThrow("changed");
+  else await stream.done;
+  expect(native.create).toHaveBeenCalledWith(6, "audio/mpeg", "mp3");
+  expect(first.mediaType).toBe(mediaType);
+  await stream.close(true);
 });

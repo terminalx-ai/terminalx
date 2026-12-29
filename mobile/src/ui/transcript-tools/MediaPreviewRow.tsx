@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react-native";
 import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
+import { audioMediaTypeForExtension } from "@mobile/data/media-types";
 import { attachmentLinkPath, type AttachmentMediaKind } from "@mobile/data/media-path";
 import { Markdown } from "../Markdown";
 import { MediaLinkContext } from "../mediaLink";
@@ -72,6 +73,9 @@ function isMarkdownDocument(mediaType: string, ext: string): boolean {
 
 function documentKindStyle(ext: string, mediaType: string, palette: Palette) {
   const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mime.startsWith("audio/") || (!mime && audioMediaTypeForExtension(ext))) {
+    return { label: ext ? ext.toUpperCase().slice(0, 5) : "AUDIO", color: palette.accent, icon: Play, description: "Audio", audio: true };
+  }
   if (mime === "application/pdf" || ext === "pdf") {
     return { label: "PDF", color: palette.danger, icon: FileText, description: "PDF document" };
   }
@@ -496,13 +500,13 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
             const loadedDoc = entry.status === "loaded" ? entry : null;
             const docMeta = documentKindStyle(ext, loadedDoc?.mediaType ?? "", palette);
             const DocIcon = docMeta.icon;
-            const sizeLabel = loadedDoc ? formatBytes(loadedDoc.sizeBytes) : "Tap to open";
+            const sizeLabel = loadedDoc ? formatBytes(loadedDoc.sizeBytes) : docMeta.audio ? "Tap to play" : "Tap to open";
             return (
               <Pressable
                 key={raw}
                 testID={`media-doc-card-${fileName}`}
                 accessibilityRole="button"
-                accessibilityLabel={`Preview document ${fileName}${loadedDoc ? ` (${sizeLabel})` : ""}`}
+                accessibilityLabel={`${docMeta.audio ? "Play audio" : "Preview document"} ${fileName}${loadedDoc ? ` (${sizeLabel})` : ""}`}
                 onPress={() => preview?.(path)}
                 style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
               >
@@ -586,8 +590,8 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
               >
                 <RefreshCw size={18} color={palette.muted} />
                 <Text numberOfLines={1} style={[styles.fileName, { color: palette.ink }]}>{fileName}</Text>
-                <Text numberOfLines={2} style={[styles.fallbackMsg, { color: palette.danger }]}>
-                  {entry.message} · Tap to retry
+                <Text numberOfLines={3} style={[styles.fallbackMsg, { color: palette.danger }]}>
+                  {entry.message}{/\bretry\b/i.test(entry.message) ? "" : " · Tap to retry"}
                 </Text>
               </Pressable>
             );

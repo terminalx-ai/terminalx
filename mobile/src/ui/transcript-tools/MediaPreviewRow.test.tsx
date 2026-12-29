@@ -91,6 +91,35 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     container.remove();
   });
 
+  it("labels audio for playback and waits for a tap to open it", async () => {
+    const loader = makeStaticLoader({});
+    const open = vi.fn();
+    await act(async () => {
+      root.render(
+        <MediaLinkContext.Provider value={open}>
+          <MediaPreviewRow paths={["out/recap.MP3", "out/report.pdf"]} loader={loader} />
+        </MediaLinkContext.Provider>,
+      );
+    });
+    expect(loader.load).not.toHaveBeenCalled();
+    const song = container.querySelector<HTMLElement>('[aria-label="Play audio recap.MP3"]');
+    expect(song?.textContent).toContain("Tap to play");
+    expect(container.querySelector('[aria-label="Preview document report.pdf"]')).not.toBeNull();
+    await act(async () => song!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith("out/recap.MP3");
+  });
+
+  it("shows the retry instruction once when the error already explains how to recover", async () => {
+    const message = "The computer sent invalid media metadata. Retry to reload it.";
+    const loader = makeStaticLoader({ "track.aac": { status: "error", message } });
+    await act(async () => root.render(<MediaPreviewRow paths={["track.aac"]} loader={loader} />));
+    const card = container.querySelector<HTMLElement>('[aria-label="Retry preview for track.aac"]');
+    expect(card?.textContent).toContain(message);
+    expect(card?.textContent).not.toContain("Tap to retry");
+    await act(async () => card!.click());
+    expect(loader.load).toHaveBeenCalledWith("track.aac", { force: true });
+  });
+
   it("renders image, video thumbnail, and document cards and opens markdown & PDF previews in the lightbox", async () => {
     const mdBase64 = Buffer.from("# Release Notes\n\nAll checks passed.", "utf8").toString("base64");
     const loader = makeStaticLoader({
