@@ -1475,15 +1475,52 @@ fn text_to_edit(homes: &Homes, path: &Path) -> Result<Option<String>> {
 /// `~/.claude.json`, to change it and write it back: see [`text_to_edit`]. One that does not parse is an error too.
 pub(crate) fn claude_json_to_edit(homes: &Homes) -> Result<Option<serde_json::Map<String, Value>>> {
     let Some(text) = text_to_edit(homes, &homes.claude_json)? else { return Ok(None) };
-    serde_json::from_str(&text).map(Some).map_err(|e| anyhow!("{} has a mistake in it, so it was left as it is. Correct the file, then try again ({e}).", homes.pretty(&homes.claude_json)))
+    let shown = homes.pretty(&homes.claude_json);
+    let root: serde_json::Map<String, Value> = serde_json::from_str(&text).map_err(|e| anyhow!("{shown} has a mistake in it, so it was left as it is. Correct the file, then try again ({e})."))?;
+    if root.get("mcpServers").is_some_and(|servers| !servers.is_object()) {
+        bail!("`mcpServers` in {shown} is not a list of servers, so the file was left as it is. Correct it, then try again.");
+    }
+    Ok(Some(root))
 }
 
-/// Codex's `config.toml`, to change it and write it back: see [`text_to_edit`]. One that does not parse is an error too.
-pub(crate) fn codex_toml_to_edit(homes: &Homes) -> Result<Option<toml::Table>> {
+/// The servers in Codex's `config.toml`, to decide what to change there with [`edit_codex_servers`]; none when the
+/// file is not there or empty. One that cannot be read or does not parse is an error: see [`text_to_edit`].
+pub(crate) fn codex_servers_to_edit(homes: &Homes) -> Result<toml::Table> {
     let path = homes.codex_toml();
-    let Some(text) = text_to_edit(homes, &path)? else { return Ok(None) };
+    let Some(text) = text_to_edit(homes, &path)? else { return Ok(toml::Table::new()) };
+    let shown = homes.pretty(&path);
     // Its message alone: the whole error quotes the line, which may hold a key.
-    text.parse::<toml::Table>().map(Some).map_err(|e| anyhow!("{} has a mistake in it, so it was left as it is. Correct the file, then try again ({}).", homes.pretty(&path), e.message()))
+    let mut root = text.parse::<toml::Table>().map_err(|e| anyhow!("{shown} has a mistake in it, so it was left as it is. Correct the file, then try again ({}).", e.message()))?;
+    match root.remove("mcp_servers") {
+        None => Ok(toml::Table::new()),
+        Some(toml::Value::Table(servers)) => Ok(servers),
+        Some(_) => bail!("`mcp_servers` in {shown} is not a list of servers, so the file was left as it is. Correct it, then try again."),
+    }
+}
+
+/// Codex's `config.toml` with `add` put in (or brought up to date) and `drop` taken out. Everything else keeps its
+/// place and its comments, and a file that already says this is not written.
+pub(crate) fn edit_codex_servers(homes: &Homes, add: &[(String, Managed)], drop: &BTreeSet<String>) -> Result<()> {
+    let path = homes.codex_toml();
+    let before = text_to_edit(homes, &path)?.unwrap_or_default();
+    let current = codex_servers_of(&before)?;
+    let add: Vec<(String, Transport)> = add.iter().map(|(name, server)| (name.clone(), server.transport())).filter(|server| !holds(&current, std::slice::from_ref(server))).collect();
+    let mut written = before.clone();
+    if !add.is_empty() {
+        written = codex_with(&written, &add)?.0;
+    }
+    if drop.iter().any(|name| current.contains_key(name)) {
+        written = codex_without(&written, drop)?;
+    }
+    if written == before {
+        return Ok(());
+    }
+    write_back(homes, &path, written.as_bytes())
+}
+
+/// What the person is told when a plugin's server has the name of one of their own, which stays.
+pub(crate) fn kept_own_server(homes: &Homes, path: &Path, name: &str, agent: &str) -> String {
+    format!("{} already has a server named “{name}” that this plugin did not add, so yours was kept. {agent} uses yours, not the plugin’s.", homes.pretty(path))
 }
 
 /// Writes one of those files in a single step, through a link if it is one, so a stop part way leaves the old file whole.
