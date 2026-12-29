@@ -1,3 +1,4 @@
+import { MEDIA_BLOCK_BYTES, startMediaStream, type MediaStream } from "./media-stream";
 import { Buffer } from "buffer";
 import * as Crypto from "expo-crypto";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
@@ -744,7 +745,7 @@ export interface TurnCheckpointSummary {
 
 /** PRO-631: Worktree-confined media preview (`session.mediaPreview`). */
 export type MediaPreviewResult =
-  | { ok: true; path: string; mediaType: string; sizeBytes: number; data: string; uri: string }
+  | { ok: true; path: string; mediaType: string; sizeBytes: number; data: string; uri: string; stream?: MediaStream }
   | { ok: false; message: string; code?: string };
 
 export type MediaPreviewThumbnailResult =
@@ -752,6 +753,7 @@ export type MediaPreviewThumbnailResult =
   | { ok: false; message: string; code?: string; unsupported?: boolean; unavailable?: boolean; sizeBytes?: number };
 
 export interface MediaPreviewOptions {
+  onStream?: (preview: { path: string; mediaType: string; sizeBytes: number; uri: string; stream: MediaStream }) => void;
   allowDocuments?: boolean;
   onProgress?: (loadedBytes: number, totalBytes: number) => void;
   signal?: AbortSignal;
@@ -2069,19 +2071,23 @@ export class HostApi {
       data?: unknown;
       nextOffset?: unknown;
       hasMore?: unknown;
+      offset?: number;
+      mediaVersion?: string;
     };
     if (options?.signal?.aborted) {
       return { ok: false, message: "Download cancelled.", code: "cancelled" };
     }
+    const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
+    const bounded = native ? { maxBytes: MEDIA_BLOCK_BYTES, offset: 0 } : {};
     let useAllowDocuments = options?.allowDocuments === true;
     let result = await this.connection.request<PreviewPayload>(
       "session.mediaPreview",
-      useAllowDocuments ? { sessionId, path, allowDocuments: true } : { sessionId, path },
+      useAllowDocuments ? { sessionId, path, allowDocuments: true, ...bounded } : { sessionId, path, ...bounded },
     );
     // Older hosts enforce `deny_unknown_fields` on `session.mediaPreview` and reject `allowDocuments`.
     if (!result.ok && useAllowDocuments && isUnknownFieldRefusal(result.refusal, ["allowDocuments"])) {
       useAllowDocuments = false;
-      result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path });
+      result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path, ...bounded });
     }
     if (!result.ok) return { ok: false, message: result.refusal.message, code: result.refusal.code };
     const value = result.value;
@@ -2095,7 +2101,7 @@ export class HostApi {
     }
     if (value.hasMore !== true) {
       options?.onProgress?.(value.sizeBytes, value.sizeBytes);
-      if (value.mediaType.startsWith("video/")) {
+      if (value.mediaType.startsWith("video/") || value.mediaType.startsWith("audio/") || options?.allowDocuments) {
         const cachedUri = await writeSingleChunkCacheMedia(value.mediaType, value.data);
         if (cachedUri) {
           return {
@@ -2116,6 +2122,28 @@ export class HostApi {
         data: value.data,
         uri: `data:${value.mediaType};base64,${value.data}`,
       };
+    }
+    if (native && options?.onStream && /^(video|audio)\//.test(value.mediaType)) {
+      try {
+        const first = { data: value.data, offset: value.offset ?? 0, sizeBytes: value.sizeBytes, mediaType: value.mediaType, mediaVersion: value.mediaVersion };
+        const stream = await startMediaStream(native, first, async (offset, length) => {
+          const next = await this.connection.request<PreviewPayload>("session.mediaPreview", {
+            sessionId, path, offset, maxBytes: length, ...(useAllowDocuments ? { allowDocuments: true } : {}),
+          });
+          if (!next.ok) throw new HostRefusal(next.refusal.message, next.refusal.code);
+          const part = next.value;
+          if (typeof part?.data !== "string" || typeof part.sizeBytes !== "number" || typeof part.mediaType !== "string" || typeof part.offset !== "number") {
+            throw new Error("The computer sent an invalid media range.");
+          }
+          return { data: part.data, offset: part.offset, sizeBytes: part.sizeBytes, mediaType: part.mediaType, mediaVersion: part.mediaVersion };
+        }, options);
+        try { options.onStream({ path: value.path, mediaType: value.mediaType, sizeBytes: value.sizeBytes, uri: stream.uri, stream }); }
+        catch (error) { await stream.close(true); throw error; }
+        await stream.done;
+        return { ok: true, path: value.path, mediaType: value.mediaType, sizeBytes: value.sizeBytes, data: "", uri: stream.fileUri, stream };
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "Could not stream media. Retry to reload it.", code: options.signal?.aborted ? "cancelled" : "stream_failed" };
+      }
     }
     const totalSize = value.sizeBytes;
     const assembled = await reassembleChunkedMedia(
@@ -3481,7 +3509,11 @@ export class HostApi {
     });
   }
 
-  async artifactsGet(params: ArtifactsGetParams): Promise<ArtifactContent> {
+  async artifactsGet(params: ArtifactsGetParams, options?: { signal?: AbortSignal; onStream?: (content: ArtifactContent) => void; onProgress?: (loaded: number, total: number) => void }): Promise<ArtifactContent> {
+    const checkCancelled = () => { if (options?.signal?.aborted) throw new Error("Download cancelled."); };
+    checkCancelled();
+    const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
+    if (native) params = { ...params, chunked: true, offset: 0, maxBytes: MEDIA_BLOCK_BYTES };
     type ArtifactChunkPayload = ArtifactContent & {
       offset?: unknown;
       nextOffset?: unknown;
@@ -3524,6 +3556,7 @@ export class HostApi {
       }
     }
 
+    checkCancelled();
     if (!first || typeof first !== "object") {
       return first;
     }
@@ -3531,7 +3564,7 @@ export class HostApi {
     const contentType = typeof first.contentType === "string" ? first.contentType : "";
     const isVideo = first.kind === "video" || contentType.startsWith("video/");
     if (first.hasMore !== true) {
-      if (isVideo && typeof first.dataBase64 === "string" && first.dataBase64.length > 0 && !first.localUri) {
+      if (typeof first.dataBase64 === "string" && first.dataBase64.length > 0 && !first.localUri) {
         const cachedUri = await writeSingleChunkCacheMedia(contentType || "video/mp4", first.dataBase64);
         if (cachedUri) {
           return { ...baseContent, localUri: cachedUri };
@@ -3540,17 +3573,41 @@ export class HostApi {
       return baseContent;
     }
 
+    if (native && options?.onStream && (isVideo || contentType.startsWith("audio/")) && typeof first.dataBase64 === "string") {
+      const stream = await startMediaStream(native, {
+        data: first.dataBase64, offset: Number(first.offset ?? 0), sizeBytes: first.sizeBytes, mediaType: contentType, mediaVersion: String(first.version),
+      }, async (offset, length) => {
+        const next = await this.connection.request<ArtifactChunkPayload>("artifacts.get", {
+          ...baseParams, version: first.version, chunked: true, offset, maxBytes: length,
+        });
+        if (!next.ok) throw new HostRefusal(next.refusal.message, next.refusal.code);
+        const part = next.value;
+        if (typeof part?.dataBase64 !== "string" || typeof part.offset !== "number") throw new Error("Invalid artifact range.");
+        return { data: part.dataBase64, offset: part.offset, sizeBytes: part.sizeBytes, mediaType: part.contentType, mediaVersion: String(part.version) };
+      }, options);
+      const content = { ...baseContent, dataBase64: null, truncated: false, stream };
+      try { options.onStream({ ...content, localUri: stream.uri, downloading: true }); }
+      catch (error) { await stream.close(true); throw error; }
+      await stream.done;
+      return { ...content, localUri: stream.fileUri, downloading: false };
+    }
+
     const initialOffset = typeof first.offset === "number" && Number.isFinite(first.offset) ? first.offset : 0;
     if (typeof first.nextOffset !== "number" || !Number.isFinite(first.nextOffset) || first.nextOffset <= initialOffset) {
       throw new HostRefusal("The computer sent an invalid artifact chunk.", "invalid_response");
     }
 
     const fetchNext = async (offset: number): Promise<ArtifactChunkPayload> => {
+      checkCancelled();
       const nextRes = await this.connection.request<ArtifactChunkPayload>(
         "artifacts.get",
-        compactParams({ ...baseParams, chunked: true, offset, maxBytes: params.maxBytes }),
+        compactParams({ ...baseParams, version: first.version, chunked: true, offset, maxBytes: params.maxBytes }),
       );
+      checkCancelled();
       if (!nextRes.ok) throw new HostRefusal(nextRes.refusal.message, nextRes.refusal.code);
+      if (nextRes.value.version !== first.version || nextRes.value.sizeBytes !== first.sizeBytes || nextRes.value.offset !== offset) {
+        throw new Error("The artifact changed or returned an invalid range. Retry to reload it.");
+      }
       return nextRes.value;
     };
 
@@ -3580,14 +3637,18 @@ export class HostApi {
 
     const inlineLimit = first.inlineLimitBytes > 0 ? first.inlineLimitBytes : 512 * 1024;
     const writer = await openCacheMediaWriter(contentType);
+    if (!writer && first.sizeBytes > 512 * 1024) throw new Error("Could not create a media cache file. Free some storage and retry.");
     const keepInlineBuffer = !writer || (!isVideo && first.sizeBytes > 0 && first.sizeBytes <= inlineLimit);
     const parts: Buffer[] = [];
     let totalBytes = 0;
 
     const appendBase64 = async (chunkBase64: string) => {
       const decoded = Buffer.from(chunkBase64, "base64");
+      checkCancelled();
       totalBytes += decoded.length;
+      if (totalBytes > first.sizeBytes) throw new Error("The artifact grew during download. Retry to reload it.");
       if (writer) await writer.write(decoded);
+      options?.onProgress?.(totalBytes, first.sizeBytes);
       if (keepInlineBuffer && totalBytes <= inlineLimit) {
         parts.push(decoded);
       } else if (!writer) {
@@ -3613,6 +3674,8 @@ export class HostApi {
         }
         offset = chunk.nextOffset;
       }
+      checkCancelled();
+      if (totalBytes !== first.sizeBytes) throw new Error("The artifact download is incomplete. Retry to reload it.");
       if (writer) {
         writer.close();
         const inlineData = keepInlineBuffer && totalBytes <= inlineLimit
@@ -4217,6 +4280,18 @@ function mediaExtensionForMime(mediaType: string): string {
     case "image/bmp": return "bmp";
     case "image/tiff": return "tiff";
     case "image/svg+xml": return "svg";
+    case "audio/mpeg": return "mp3";
+    case "audio/mp4": return "m4a";
+    case "audio/wav": return "wav";
+    case "audio/aac": return "aac";
+    case "audio/ogg": return "ogg";
+    case "audio/flac": return "flac";
+    case "audio/aiff": return "aiff";
+    case "audio/x-caf": return "caf";
+    case "model/vnd.usdz+zip": return "usdz";
+    case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "docx";
+    case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "pptx";
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "xlsx";
     case "application/pdf": return "pdf";
     case "text/markdown": return "md";
     case "text/html": return "html";
@@ -4324,6 +4399,7 @@ async function reassembleChunkedMedia(
     return { ok: false, message: "The computer sent an invalid media preview chunk." };
   }
   const writer = await openCacheMediaWriter(mediaType);
+  if (!writer && (progressOpts?.totalBytes ?? 0) > 512 * 1024) return { ok: false, message: "Could not create a media cache file. Free some storage and retry." };
   const parts: Buffer[] = [];
   let loadedBytes = 0;
   const totalBytes = progressOpts?.totalBytes ?? 0;

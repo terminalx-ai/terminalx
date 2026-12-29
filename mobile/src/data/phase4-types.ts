@@ -96,6 +96,9 @@ export interface ArtifactContent {
   dataBase64: string | null;
   sandboxCsp: string | null;
   localUri?: string | null;
+  stream?: import("./media-stream").MediaStream;
+  downloading?: boolean;
+  loadedBytes?: number;
 }
 
 export interface TeamArtifactVersionSummary {

@@ -34,8 +34,10 @@ use super::protocol::{valid_client_request_id, RpcError};
 /// Raw bytes per read or write part. Base64 in the JSON answer, sealed and
 /// base64 again for the relay, keeps a part well under its 1 MiB frame.
 pub const PART_BYTES: usize = 384 * 1024;
-/// Largest file read or written remotely, in parts.
+/// Largest editor file read or written remotely, in parts.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Media reads stream to disk; retain a finite transfer ceiling independent of editor buffers.
+const MAX_MEDIA_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 5000;
 /// Serialized entries per `fs.list` answer; a frame must cross the relay.
 const LIST_RESPONSE_BYTES: usize = 384 * 1024;
@@ -332,6 +334,9 @@ impl WorkspaceFiles {
     /// binary; every part carries `version`, and a later part asked with the
     /// first one's `version` is `conflict` if the file changed in between.
     /// A small UTF-8 file comes back whole as `text`, anything else as `dataB64`.
+    /// `mediaRange: true` reads bounded audio/video ranges without a content etag or
+    /// whole-file hash. It preserves path authorization and revision checks, and
+    /// allows files up to MAX_MEDIA_BYTES without changing editor read/write limits.
     pub fn read(&self, params: &Value) -> Result<Value, RpcError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -341,6 +346,8 @@ impl WorkspaceFiles {
             offset: u64,
             length: Option<usize>,
             version: Option<String>,
+            #[serde(default)]
+            media_range: bool,
         }
         let p: Params = parse(params)?;
         let path = self.existing_path(&p.path)?;
@@ -349,8 +356,12 @@ impl WorkspaceFiles {
             return Err(RpcError::invalid("not a file"));
         }
         let size = meta.len();
-        if size > MAX_FILE_BYTES {
-            return Err(RpcError::new("too_large", format!("files over {MAX_FILE_BYTES} bytes cannot be read remotely")));
+        if p.media_range && !media_mime(&path).is_some_and(|mime| mime.starts_with("video/") || mime.starts_with("audio/")) {
+            return Err(RpcError::invalid("mediaRange requires a supported audio or video file"));
+        }
+        let limit = if p.media_range { MAX_MEDIA_BYTES } else { MAX_FILE_BYTES };
+        if size > limit {
+            return Err(RpcError::new("too_large", format!("files over {limit} bytes cannot be read in this mode")));
         }
         if p.offset > size {
             return Err(RpcError::invalid("offset is past the end of the file"));
@@ -364,7 +375,7 @@ impl WorkspaceFiles {
         file.seek(SeekFrom::Start(p.offset)).map_err(RpcError::internal)?;
         let mut bytes = Vec::with_capacity(length.min(size as usize));
         file.take(length as u64).read_to_end(&mut bytes).map_err(RpcError::internal)?;
-        let etag = if p.offset == 0 {
+        let etag = if p.offset == 0 && !p.media_range {
             Some(if bytes.len() as u64 == size { etag(&bytes) } else { hash_file(&path).map_err(RpcError::internal)? })
         } else {
             None

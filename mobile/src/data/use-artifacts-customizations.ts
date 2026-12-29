@@ -1,3 +1,4 @@
+import { mediaCacheExists, removeMediaCache } from "./media-stream";
 /**
  * PRO-641: Non-UI data hooks and pure helpers for:
  * - Local & Team Artifacts browser / version switcher + CSP-safe HTML sandbox metadata guard
@@ -493,7 +494,25 @@ export function useArtifacts(options: UseArtifactsOptions) {
 
   const listGen = useRef(0);
   const contentGen = useRef(0);
+  const releaseContent = (content: ArtifactContent) => {
+    if (content.stream) void content.stream.close(true).catch(() => undefined);
+    else removeMediaCache(content.localUri);
+  };
+  const contentAbort = useRef<AbortController | null>(null);
+  const cachedContent = useRef(new Map<string, ArtifactContent>());
   const consumedInitialSlugRef = useRef<string | null>(null);
+  useEffect(() => {
+    setSelectedLocal(null);
+    setSelectedTeam(null);
+    setLoadingContent(false);
+    consumedInitialSlugRef.current = null;
+    return () => {
+      contentGen.current += 1;
+      contentAbort.current?.abort();
+      for (const content of cachedContent.current.values()) releaseContent(content);
+      cachedContent.current.clear();
+    };
+  }, [api, sessionId]);
 
   const chatItems = useMemo(
     () => mergeChatArtifactItems(hostChatItems, fallbackChatItems),
@@ -556,22 +575,66 @@ export function useArtifacts(options: UseArtifactsOptions) {
 
   const selectLocalArtifact = useCallback(
     async (slug: string, version?: number): Promise<ArtifactContent | null> => {
-      if (!api || !sessionId) return null;
       const gen = ++contentGen.current;
+      contentAbort.current?.abort();
+      for (const [key, content] of cachedContent.current) {
+        if (content.downloading) { releaseContent(content); cachedContent.current.delete(key); }
+      }
+      if (!api || !sessionId) return null;
+      const controller = new AbortController();
+      contentAbort.current = controller;
+      let cacheKey = `${slug}:pending`;
       setLoadingContent(true);
       setError(null);
       try {
+        // Refresh only the manifest for latest. Reuse bytes when its immutable version
+        // is unchanged, without keeping a permanent alias to an outdated latest file.
+        const resolvedVersion = version ?? (await api.artifactsList({ sessionId })).artifacts.find((item) => item.slug === slug)?.latestVersion;
+        if (gen !== contentGen.current || controller.signal.aborted) return null;
+        cacheKey = `${slug}:${resolvedVersion ?? "pending"}`;
+        const cached = resolvedVersion === undefined ? undefined : cachedContent.current.get(cacheKey);
+        if (cached && !cached.downloading && await mediaCacheExists(cached.localUri ?? "")) {
+          if (gen !== contentGen.current || controller.signal.aborted) return null;
+          setSelectedLocal(cached); setSelectedTeam(null); return cached;
+        }
+        if (gen !== contentGen.current || controller.signal.aborted) return null;
+        if (cached) { releaseContent(cached); cachedContent.current.delete(cacheKey); }
         const content = await api.artifactsGet({
           sessionId,
           slug,
-          ...(version !== undefined ? { version } : {}),
+          ...(resolvedVersion !== undefined ? { version: resolvedVersion } : {}),
+        }, {
+          signal: controller.signal,
+          onStream: (content) => {
+            if (gen !== contentGen.current || controller.signal.aborted) { void content.stream?.close(true); return; }
+            cachedContent.current.set(cacheKey, content);
+            setSelectedLocal(content); setSelectedTeam(null); setLoadingContent(false);
+          },
+          onProgress: (loadedBytes) => {
+            if (gen !== contentGen.current || controller.signal.aborted) return;
+            setSelectedLocal((current) => current?.stream ? { ...current, loadedBytes } : current);
+          },
         });
-        if (gen !== contentGen.current) return null;
+        if (gen !== contentGen.current || controller.signal.aborted) { releaseContent(content); return null; }
+        cachedContent.current.delete(cacheKey);
+        const completedKey = `${slug}:${content.version}`;
+        const previous = cachedContent.current.get(completedKey);
+        if (previous && previous !== content && (!previous.stream || previous.stream !== content.stream)) releaseContent(previous);
+        cachedContent.current.set(completedKey, content);
+        while (cachedContent.current.size > 4) {
+          const oldest = cachedContent.current.keys().next().value!;
+          releaseContent(cachedContent.current.get(oldest)!);
+          cachedContent.current.delete(oldest);
+        }
         setSelectedLocal(content);
         setSelectedTeam(null);
         return content;
       } catch (cause) {
-        if (gen === contentGen.current) {
+        if (gen === contentGen.current && !controller.signal.aborted) {
+          const failed = cachedContent.current.get(cacheKey);
+          if (failed) releaseContent(failed);
+          cachedContent.current.delete(cacheKey);
+          setSelectedLocal(null);
           setError(cause instanceof Error ? cause.message : "Could not load artifact version.");
         }
         return null;
@@ -599,8 +662,13 @@ export function useArtifacts(options: UseArtifactsOptions) {
 
   const selectTeamArtifact = useCallback(
     async (artifactId: string, version?: number): Promise<TeamArtifactContent | null> => {
-      if (!api) return null;
       const gen = ++contentGen.current;
+      contentAbort.current?.abort();
+      for (const [key, content] of cachedContent.current) {
+        if (content.downloading) { releaseContent(content); cachedContent.current.delete(key); }
+      }
+      setSelectedLocal((current) => current?.downloading ? null : current);
+      if (!api) return null;
       setLoadingContent(true);
       setError(null);
       try {
@@ -653,6 +721,14 @@ export function useArtifacts(options: UseArtifactsOptions) {
     selectArtifactBySlug,
     selectTeamArtifact,
     clearSelection: useCallback(() => {
+      contentGen.current += 1;
+      contentAbort.current?.abort();
+      contentAbort.current = null;
+      for (const [key, content] of cachedContent.current) {
+        if (content.downloading) { releaseContent(content); cachedContent.current.delete(key); }
+      }
+      setLoadingContent(false);
+      setError(null);
       setSelectedLocal(null);
       setSelectedTeam(null);
     }, []),

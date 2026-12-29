@@ -1,3 +1,4 @@
+import NativeDocumentActions from "./NativeDocumentActions";
 import { Buffer } from "buffer";
 import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
@@ -173,12 +174,14 @@ async function shareDocumentEntry(uri: string, fileName: string, textContent: st
 export function MediaPreviewProvider({ children, loader }: { children: ReactNode; loader: MediaPreviewLoader }) {
   const insets = useSafeAreaInsets();
   const [path, setPath] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const { load, supported, cancel } = loader;
   const loaderGetRef = useRef(loader.get);
   loaderGetRef.current = loader.get;
   const pendingForceRef = useRef(false);
   const openPreview = useCallback((nextPath: string) => {
     pendingForceRef.current = supported && loaderGetRef.current(nextPath).status === "error";
+    setShareError(null);
     setPath(nextPath);
   }, [supported]);
   useEffect(() => {
@@ -193,9 +196,10 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   }, [load, path, supported]);
   const entry = path && supported ? loader.get(path) : null;
   const close = () => {
-    if (path && entry?.status === "loading") {
+    if (path && (entry?.status === "loading" || (entry?.status === "loaded" && entry.downloading))) {
       cancel?.(path);
     }
+    setShareError(null);
     setPath(null);
   };
   const displayName = entry?.status === "loaded" ? fileBaseName(entry.path) : path ? fileBaseName(path) : "";
@@ -208,12 +212,20 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
           <View style={styles.lightboxBar}>
             <View style={styles.flex}>
               <Text numberOfLines={1} style={styles.lightboxTitle}>{displayName}</Text>
-              {entry.status === "loaded" && <Text style={styles.lightboxMeta}>{formatBytes(entry.sizeBytes)}</Text>}
+              {entry.status === "loaded" && <Text style={styles.lightboxMeta}>{entry.downloading ? `Downloading ${formatBytes(entry.loadedBytes ?? 0)} / ` : ""}{formatBytes(entry.sizeBytes)}</Text>}
             </View>
+            {entry.status === "loaded" && entry.uri.startsWith("file:") && !entry.downloading ? <Pressable accessibilityRole="button" accessibilityLabel="Share or save media" onPress={() => {
+              void import("../../../modules/tx-media").then(async ({ nativeMedia }) => {
+                const native = nativeMedia();
+                if (!native) throw new Error("Sharing files requires an updated TerminalX app build.");
+                await native.share(entry.uri, entry.mediaType);
+              }).catch(() => setShareError("Could not open Share. Try again."));
+            }}><Share2 size={20} color="white" /></Pressable> : null}
             <Pressable accessibilityRole="button" accessibilityLabel="Close media preview" hitSlop={10} onPress={close} style={styles.closeBtn}>
               <X size={20} color="#ffffff" />
             </Pressable>
           </View>
+          {shareError ? <Text style={styles.lightboxMeta}>{shareError}</Text> : null}
           <View style={styles.content}>
             <MediaContent key={path} entry={entry} retry={() => void load(path, { force: true })} />
           </View>
@@ -336,16 +348,7 @@ function DocumentLightboxView({ entry }: { entry: Extract<MediaPreviewEntry, { s
       <Text style={[styles.docSummaryMeta, { color: palette.muted }]}>
         {`${meta.description} · ${formatBytes(entry.sizeBytes)}`}
       </Text>
-      <Pressable
-        testID="document-share-button"
-        accessibilityRole="button"
-        accessibilityLabel={`Share ${fileName}`}
-        onPress={onShare}
-        style={[styles.sharePrimaryBtn, { backgroundColor: palette.accent }]}
-      >
-        <Share2 size={16} color={palette.accentInk} />
-        <Text style={[styles.sharePrimaryLabel, { color: palette.accentInk }]}>Share document</Text>
-      </Pressable>
+      <NativeDocumentActions uri={entry.uri} mediaType={entry.mediaType} name={fileName} />
     </View>
   );
 }
@@ -379,8 +382,8 @@ function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () =>
     return spinner;
   }
   const kind = classifyMediaEntry(entry.path, entry.mediaType);
-  if (kind === "video") {
-    return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} /></Suspense>;
+  if (kind === "video" || entry.mediaType.startsWith("audio/")) {
+    return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} stream={entry.stream} /></Suspense>;
   }
   if (kind === "document") {
     return <DocumentLightboxView entry={entry} />;
@@ -406,7 +409,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
       const kind = parsed?.kind ?? classifyMediaEntry(path);
       if (kind === "video") {
         // NEVER auto-download full 40-190 MB videos on mount just to render a chat thumbnail.
-        // Request a lightweight host-extracted poster frame instead; the full video downloads on tap.
+        // Request a lightweight host-extracted poster frame instead; playback and caching start on tap.
         void loadThumbnail?.(path);
       } else if (kind === "image") {
         void load(path);
@@ -441,7 +444,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
           const badge = ext ? ext.toUpperCase().slice(0, 5) : kind === "video" ? "VIDEO" : kind === "document" ? "DOC" : "IMG";
 
           // Video cards always render immediately (using lightweight host thumbnail or styled poster)
-          // and download the full MP4 on tap inside the lightbox.
+          // and start playback on tap inside the lightbox.
           if (kind === "video" && entry.status !== "oversized" && entry.status !== "forbidden") {
             const loadedFull = entry.status === "loaded" ? entry : null;
             const loadedThumb = thumbEntry?.status === "loaded" ? thumbEntry : null;
