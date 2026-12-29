@@ -36,11 +36,14 @@ export function conversationItems(turns: Turn[], notes: ChatNote[], tabId: strin
   });
 }
 
-/** Held messages stay at the latest edge as one unified bubble per message even as the active turn streams more work. */
-export function queuedRows(messages: readonly QueuedMessage[]): ConversationItem[] {
-  return messages.map(({ id, text }) => {
+/**
+ * Held messages stay at the latest edge as one unified bubble per message even as the active turn streams more work.
+ * One from a phone says what it waits for: the turn's end, or, while the agent is `asking`, the reader's answer.
+ */
+export function queuedRows(messages: readonly QueuedMessage[], asking = false): ConversationItem[] {
+  return messages.map(({ id, text, fromPhone }) => {
     const key = `held:${id}:0`;
-    return { key, kind: "turn", row: { key, kind: "prompt", text: text || "Attachment", startsTurn: true, delivery: "queued" } };
+    return { key, kind: "turn", row: { key, kind: "prompt", text: text || "Attachment", startsTurn: true, delivery: !fromPhone ? "queued" : asking ? "afterAnswer" : "afterTurn" } };
   });
 }
 

@@ -206,6 +206,65 @@ fn the_apps_own_continuation_after_a_limit_is_no_answer() {
     assert_eq!((asked.answers(), asked.by_person()), (answers, false));
 }
 
+/// A turn that lost its provider goes on by itself: only one its owner began, and none a person stopped.
+#[test]
+fn a_turn_that_lost_its_connection_goes_on_by_itself() {
+    let lost = |status: TurnStatus| Payload::TurnCompleted { status, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
+    let ended = |send: fn(&Asked), payload: Payload| {
+        let asked = Asked::new();
+        send(&asked);
+        asked.rig.up();
+        asked.takes(TEXT);
+        let rt = asked.rig.rt();
+        asked.rig.manager.apply(&mut rt.lock().unwrap(), payload, None);
+        asked
+    };
+    let owner: fn(&Asked) = |asked| drop(asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap());
+    let entry = |asked: &Asked| asked.rig.manager.auto_resume().get(SESSION, TAB);
+
+    let asked = ended(owner, lost(TurnStatus::Error));
+    asked.rig.wait("the timer", || entry(&asked).is_some());
+    let armed = entry(&asked).unwrap();
+    assert!(armed.status.is_pending() && armed.cut_off.is_some(), "{armed:?}");
+    assert_eq!(asked.rig.manager.auto_resume().process_due(armed.resume_at_ms), 1);
+    asked.rig.wait("the message", || asked.rig.said().iter().any(|line| line.starts_with("user: The connection was lost in the middle of your last turn")));
+    drop(asked);
+
+    let member: fn(&Asked) = |asked| relayed(asked, "member", false).unwrap();
+    for (what, send, payload) in [("a person stopped it", owner, lost(TurnStatus::Aborted)), ("somebody else's turn", member, lost(TurnStatus::Error))] {
+        let asked = ended(send, payload);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(entry(&asked), None, "{what}");
+    }
+}
+
+/// The runtime ended under a turn: the next one takes it up, once, and not one that ended or was stopped.
+#[test]
+fn a_turn_that_a_restart_cut_off_is_taken_up_once() {
+    let asked = Asked::new();
+    let manager = &asked.rig.manager;
+    manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    let resumes = manager.auto_resume();
+    let (kept, none) = (HashSet::from([(SESSION.to_string(), TAB.to_string())]), HashSet::new());
+    manager.continue_cut_off_turns(&kept, &none);
+    assert_eq!(resumes.get(SESSION, TAB), None, "handed over, it still runs");
+    // As the next runtime finds the tab: no agent in it, and no end in its transcript.
+    {
+        let rt = asked.rig.rt();
+        let mut rt = rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.turn_local_owner_generation = None;
+    }
+    manager.continue_cut_off_turns(&HashSet::new(), &none);
+    let armed = resumes.get(SESSION, TAB).expect("it goes on by itself");
+    assert!(armed.status.is_pending() && armed.cut_off.is_some_and(|cut_off| cut_off.cause == cut_off::Cause::Restarted));
+    resumes.cancel(SESSION, TAB, "user_cancelled").unwrap();
+    manager.continue_cut_off_turns(&HashSet::new(), &none);
+    assert!(!resumes.get(SESSION, TAB).unwrap().status.is_pending(), "once, and a person's no holds");
+}
+
 /// A person's send that goes nowhere leaves nothing for the next one to be taken for.
 #[test]
 fn a_persons_send_that_fails_lends_nothing_to_an_agents_after_it() {

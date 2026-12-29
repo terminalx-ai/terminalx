@@ -144,6 +144,7 @@ use sha2::{Digest, Sha256};
 
 use crate::events::*;
 use crate::recovery::{self, RecoveryKind};
+use crate::session_recovery::cut_off;
 use crate::harness::host::{Host, LiveChild, Sink, SpawnSpec};
 use crate::harness::settings::{self, Apply, Setting, Settings, Signal};
 use crate::harness::{acp, claude, codex, opencode, tui, Action, CliKind, HarnessId};
@@ -6465,6 +6466,36 @@ impl SessionManager {
                 .all(|k| k.starts_with(crate::structured_chat::acp::TOOL_ASK_REQUEST_PREFIX))
     }
 
+    /// Whether a phone's message has to wait: the agent is in a turn that takes
+    /// nothing more, or asks something. `confirmed` is one whose delivery the
+    /// sender waits to hear of.
+    fn phone_must_wait(&self, tab: &TabEntry, rt: &TabRuntime, confirmed: bool) -> bool {
+        if !rt.turn_open && rt.pending.is_empty() { return false; }
+        let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
+            && self.can_steer_structured_tab(&rt.session_id, &rt.tab_id, rt);
+        // PTY-backed Codex and Claude Code CLIs (such as automations and legacy
+        // PTY tabs) accept mid-turn keystrokes directly in `send_to_cli`, which
+        // enforces the mobile permit at the writer lock and lets the CLI absorb
+        // follow-ups (including replies to `request_user_input_async` + `sleep`)
+        // without deadlocking behind `mobile::Queue`.
+        let can_steer_cli = tab.transport == index::AgentTransport::Pty
+            && !confirmed
+            && pty_first(&tab.harness).is_some()
+            && matches!(&rt.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id))
+            && rt.pending.is_empty();
+        !can_steer_structured && !can_steer_cli
+    }
+
+    /// [`Self::phone_must_wait`] for a message in the phones' queue, asked
+    /// before it is tried: the turn's end lets it go, and until then trying
+    /// only fails. A tab that is not known here is left to the try to refuse.
+    pub(crate) fn phone_message_waits(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(rt) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        let rt = rt.lock().unwrap();
+        if !rt.turn_open && rt.pending.is_empty() { return false; }
+        index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned()).is_some_and(|tab| self.phone_must_wait(&tab, &rt, false))
+    }
+
     fn can_steer_structured_tab(&self, session_id: &str, tab_id: &str, rt: &TabRuntime) -> bool {
         (rt.pending.is_empty() && self.structured_chat.supports_steering(session_id, tab_id))
             || Self::only_synthetic_tool_ask_pending(rt)
@@ -10607,10 +10638,18 @@ impl SessionManager {
             if !is_local_owner_prompt {
                 rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
                 rt.turn_local_owner_generation = None;
+                self.auto_resume.forget_own_turn(session_id, tab_id, true);
             } else if non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev) {
                 rt.turn_local_owner_generation = None;
+                self.auto_resume.forget_own_turn(session_id, tab_id, true);
             } else if !outcome.queued && !was_turn_open {
                 rt.turn_local_owner_generation = Some(rt.turn_generation);
+                // A turn that is over by now, stopped as soon as it was sent, must not be noted as one that runs.
+                let runs = rt.turn_open || rt.status == TabStatus::InProgress;
+                let goes_on = self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed);
+                if let Some(event) = outcome.events.iter().find(|event| runs && goes_on && matches!(event.payload, Payload::UserMessage { .. })) {
+                    self.auto_resume.note_own_turn(session_id, tab_id, event.seq);
+                }
             }
         }
         // A held follow-up has no user_message yet: it is not an answer, and
@@ -10791,23 +10830,7 @@ impl SessionManager {
         if let Some(left) = self.left_the_terminal(&rt) {
             return Err(follow::Refusal(left).into());
         }
-        let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
-            && self.can_steer_structured_tab(session_id, tab_id, &rt);
-        // PTY-backed Codex and Claude Code CLIs (such as automations and legacy
-        // PTY tabs) accept mid-turn keystrokes directly in `send_to_cli`, which
-        // enforces the mobile permit at the writer lock and lets the CLI absorb
-        // follow-ups (including replies to `request_user_input_async` + `sleep`)
-        // without deadlocking behind `mobile::Queue`.
-        let can_steer_cli = tab.transport == index::AgentTransport::Pty
-            && receipt.is_none()
-            && pty_first(&tab.harness).is_some()
-            && matches!(&rt.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id))
-            && rt.pending.is_empty();
-        if prompt.mobile.is_some()
-            && !can_steer_structured
-            && !can_steer_cli
-            && (rt.turn_open || !rt.pending.is_empty())
-        {
+        if prompt.mobile.is_some() && self.phone_must_wait(&tab, &rt, receipt.is_some()) {
             return Err(crate::local_runtime::mobile::Busy.into());
         }
         let stop_rev_before = rt.stop_rev;
@@ -12579,6 +12602,8 @@ impl SessionManager {
                 self.auto_resume.on_turn_succeeded(&rt.session_id, &rt.tab_id);
                 return;
             }
+            Payload::TurnCompleted { .. } => self.auto_resume.on_turn_over(&rt.session_id, &rt.tab_id),
+            Payload::TurnStarted { .. } => self.auto_resume.on_turn_started(&rt.session_id, &rt.tab_id),
             _ => {}
         }
         // Only arm automatic usage-limit recovery on local desktop tabs owned by the
@@ -12594,7 +12619,10 @@ impl SessionManager {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
-        if let Some(reset) = crate::session_recovery::extract_rate_limit_reset(payload, now_ms) {
+        let reset = crate::session_recovery::extract_rate_limit_reset(payload, now_ms);
+        // A message that waits goes on with the work itself, once it is sent.
+        let lost = reset.is_none() && !rt.stopping && rt.held_queue.items.is_empty() && rt.queued.is_empty() && cut_off::connection_lost(payload);
+        if reset.is_some() || lost {
             let session_id = rt.session_id.clone();
             let tab_id = rt.tab_id.clone();
             let observed_gen = rt.turn_generation;
@@ -12606,47 +12634,80 @@ impl SessionManager {
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
-                if mgr
-                    .sharing
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .sessions
-                    .contains_key(&session_id)
-                {
-                    return;
-                }
-                if mgr.is_failover_handed_off(&session_id, &tab_id) {
-                    return;
-                }
+                let Some(req) = mgr.auto_resume_request(&session_id, &tab_id) else { return };
                 if let Ok(rt_arc) = mgr.runtime(&session_id, &tab_id) {
                     let rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
                     if rt.stopping || rt.turn_local_owner_generation != Some(observed_gen) {
                         return;
                     }
                 }
-                let swarm_member = mgr
-                    .swarm_host
-                    .get()
-                    .and_then(|host| host.manager().lookup_member_by_tab(&session_id, &tab_id));
-                let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
-                    Some((sid, name)) => (true, Some(sid), Some(name)),
-                    None => (false, None, None),
+                let armed = match reset {
+                    Some(reset) => mgr.auto_resume.arm_if_revision(
+                        crate::session_recovery::ArmAutoResumeRequest { resets_at_ms: reset.resets_at_ms, window: reset.window, ..req },
+                        expected_rev,
+                        now_ms,
+                    ),
+                    None => {
+                        let unfinished = mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true).map(|page| cut_off::unfinished(&page.events)).unwrap_or_default();
+                        mgr.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Disconnected, unfinished }, 0, expected_rev, now_ms)
+                    }
                 };
-                let _ = mgr.auto_resume.arm_if_revision(
-                    crate::session_recovery::ArmAutoResumeRequest {
-                        session_id,
-                        tab_id,
-                        resets_at_ms: reset.resets_at_ms,
-                        window: reset.window,
-                        is_swarm_worker,
-                        swarm_id,
-                        worker_name,
-                    },
-                    expected_rev,
-                    now_ms,
-                );
+                if let Err(error) = armed { log::warn!("a session was not set to go on by itself: {error}"); }
             });
         }
+    }
+
+    /// What a tab's timer is set with, its time aside. `None` for a session
+    /// that is shared with other people, and for a tab another agent took over.
+    fn auto_resume_request(&self, session_id: &str, tab_id: &str) -> Option<crate::session_recovery::ArmAutoResumeRequest> {
+        if self.sharing.lock().unwrap_or_else(|e| e.into_inner()).sessions.contains_key(session_id) || self.is_failover_handed_off(session_id, tab_id) { return None; }
+        let swarm_member = self.swarm_host.get().and_then(|host| host.manager().lookup_member_by_tab(session_id, tab_id));
+        let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
+            Some((sid, name)) => (true, Some(sid), Some(name)),
+            None => (false, None, None),
+        };
+        Some(crate::session_recovery::ArmAutoResumeRequest { session_id: session_id.into(), tab_id: tab_id.into(), resets_at_ms: 0, window: None, is_swarm_worker, swarm_id, worker_name })
+    }
+
+    /// After the runtime started: the turns that ran when the one before it
+    /// ended go on by themselves, where that is safe ([`cut_off`]). `kept` are
+    /// the tabs it handed over, whose turns never stopped, and `taken_up` the
+    /// sessions whose automation goes on with them itself.
+    pub fn continue_cut_off_turns(&self, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>) {
+        let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
+        let mut place = 0;
+        for (session_id, tab_id, seq) in turns {
+            if taken_up.contains(&session_id) { continue; }
+            match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
+                Ok(true) => place += 1,
+                Ok(false) => {}
+                Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+            }
+        }
+    }
+
+    fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, place: usize) -> Result<bool> {
+        // Before anything is read: whoever writes or stops meanwhile goes first.
+        let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
+        let Ok(entry) = index::get(session_id) else { return Ok(false) };
+        let Some(tab) = entry.tab(tab_id) else { return Ok(false) };
+        // An automation, a run and a bot's own duty say themselves what becomes of work that was cut off.
+        let others = entry.automation.is_some() || crate::orchestration::guard::limited(&entry) || crate::bots::builtins::of_session(&entry).is_some()
+            || crate::issue_pipeline::store::for_session(session_id)?.and_then(|run| run.role_of(session_id, tab_id)).is_some_and(|role| role != crate::issue_pipeline::Role::Author);
+        if entry.archived || entry.worktree_removed || tab.is_terminal() || tab.by_hand() || others || self.has_held_queue(session_id, tab_id)? { return Ok(false); }
+        let Some(req) = self.auto_resume_request(session_id, tab_id) else { return Ok(false) };
+        let now_ms = crate::session_recovery::AutoResumeWorker::now();
+        let page = self.load_events_tail(session_id, tab_id, None, Some(1), true)?;
+        let Some(unfinished) = cut_off::left_open(&page.events, seq, now_ms) else { return Ok(false) };
+        {
+            let rt_arc = self.runtime(session_id, tab_id)?;
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.stopping || rt.turn_open { return Ok(false); }
+            // The mark was the owner's turn, and this runtime has seen nobody else in the tab.
+            rt.turn_local_owner_generation = Some(rt.turn_generation);
+        }
+        let armed = self.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Restarted, unfinished }, place, expected_rev, now_ms).map_err(|error| anyhow!(error))?;
+        Ok(armed.is_some())
     }
 
     /// Kill the agent but keep resume state, so the next prompt resumes.
@@ -14846,6 +14907,7 @@ impl SessionManager {
     }
 
     pub(crate) fn begin_shutdown(&self) {
+        self.auto_resume.runtime_ends();
         self.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
         self.closing();
         // Mark every runtime stopping and detach CLI transcript tails BEFORE

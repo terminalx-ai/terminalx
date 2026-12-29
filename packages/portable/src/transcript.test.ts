@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, questionAnswers, questionsLabel, lateAnswer, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
 
 it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
   const turn = (seq: number): Turn => ({
@@ -1081,5 +1081,46 @@ describe("withoutStatusBlock", () => {
       ev(2, { type: "turn_completed", status: "ok", finalText: statusOnly, authFailed: false }),
     ], false).turns[0];
     expect(onlyBlock.work.filter((item) => item.kind === "text")).toEqual([]);
+  });
+});
+
+describe("a question the agent stopped waiting for", () => {
+  const questions: Question[] = [{ question: "Ship it?", header: "Release", multiSelect: false, freeText: true, options: [{ label: "Yes" }, { label: "No" }] }];
+  const event = (seq: number, payload: Payload): AgentEvent => ({ id: `e${seq}`, seq, sessionId: "s", tabId: "t", harness: "codex", ts: `2026-12-05T10:00:${String(seq).padStart(2, "0")}Z`, payload });
+  const asked = (label = "Lapsed", asks = questions) => [
+    event(1, { type: "user_message", text: "Release it", queued: false }),
+    event(2, { type: "questions_asked", requestId: "q1", toolUseId: "", questions: asks }),
+    event(3, { type: "permission_decided", requestId: "q1", allowed: false, label, automatic: true }),
+  ];
+  const late = (events: AgentEvent[]) => buildTranscript(events, true).lateQuestion;
+
+  it("can still be answered, also after the turn ended, until somebody writes", () => {
+    expect(buildTranscript(asked(), true).pendingAsks).toEqual([]);
+    expect(late(asked())).toMatchObject({ requestId: "q1", kind: "questions", questions });
+    const ended = [...asked(), event(4, { type: "turn_completed", status: "ok", authFailed: false })];
+    expect(late(ended)).toMatchObject({ requestId: "q1" });
+    expect(late([...ended, event(5, { type: "user_message", text: "Leave it for now", queued: false })])).toBeUndefined();
+    expect(late([...asked(), event(4, { type: "user_message", text: "Leave it for now", queued: true })])).toBeUndefined();
+  });
+
+  it("gives way to the question the agent asks next", () => {
+    const next = [...asked(), event(4, { type: "questions_asked", requestId: "q2", toolUseId: "", questions })];
+    expect(late(next)).toBeUndefined();
+    expect(late([...next, event(5, { type: "permission_decided", requestId: "q2", allowed: true, label: "Answered", automatic: false })])).toBeUndefined();
+  });
+
+  it("is never offered for a permission, a withdrawn question or one that asks for a secret", () => {
+    expect(late(asked("Cancelled"))).toBeUndefined();
+    expect(late(asked("Lapsed", [{ ...questions[0], secret: true }]))).toBeUndefined();
+    expect(late([
+      event(1, { type: "user_message", text: "Clean up", queued: false }),
+      event(2, { type: "permission_requested", requestId: "p1", toolUseId: "", toolName: "Bash", input: { command: "rm -rf build" }, options: [] }),
+      event(3, { type: "permission_decided", requestId: "p1", allowed: false, label: "Lapsed", automatic: true }),
+    ])).toBeUndefined();
+  });
+
+  it("is answered in a message that names the question", () => {
+    expect(lateAnswer({ "Ship it?": "Yes" })).toBe("My answer to your earlier question “Ship it?”: Yes");
+    expect(lateAnswer({ "Ship it?": "Yes", "Which branch?": "main" })).toBe("My answers to your earlier questions:\n- “Ship it?”: Yes\n- “Which branch?”: main");
   });
 });

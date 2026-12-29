@@ -186,6 +186,21 @@ fn new_work(cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Resul
     Ok(made(None)?.iter().any(|who| who == own.trim()))
 }
 
+/// [`engine::Host::only_visits`]: a session that reviews another one's pull
+/// request checks out that commit by itself. Those commits are on no branch
+/// here when they came by the pull request's number, so what tells them from
+/// the session's own is who wrote them down, and when.
+fn only_visits(cwd: &Path, branch: &str, since: &str) -> Result<bool> {
+    let since = chrono::DateTime::parse_from_rfc3339(since)?.timestamp();
+    let base = crate::git::default_branch(cwd).context("the default branch is not known")?;
+    let ahead = crate::git::run(cwd, &["rev-list", "--count", &format!("{}..refs/heads/{branch}", base_ref(cwd, &base)), "--"])?;
+    if ahead.trim() != "0" { return Ok(false); }
+    let own = crate::git::run(cwd, &["config", "user.email"]).unwrap_or_default();
+    let loose = crate::git::run(cwd, &["log", "--format=%ct %ce", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"])?;
+    // One whose time or author cannot be told is taken for the session's own.
+    Ok(loose.lines().all(|line| line.split_once(' ').is_some_and(|(at, who)| at.parse::<i64>().is_ok_and(|at| at < since) || (!own.trim().is_empty() && who != own.trim()))))
+}
+
 /// The base branch as this checkout can name it: the remote's, when it has
 /// been fetched, since that is what the pull request merges into.
 fn base_ref(cwd: &Path, base_branch: &str) -> String {
@@ -480,6 +495,10 @@ impl Host for LocalHost {
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
 
+    fn pause_for(&self, wait: std::time::Duration) {
+        std::thread::sleep(wait);
+    }
+
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()> {
         self.prepare_send(to)?;
         self.manager.send(&to.session_id, &to.tab_id, prompt.to_string(), Vec::new())?;
@@ -721,6 +740,10 @@ impl Host for LocalHost {
         workspace(cwd)
     }
 
+    fn only_visits(&self, cwd: &Path, branch: &str, since: &str) -> Result<bool> {
+        only_visits(cwd, branch, since)
+    }
+
     fn new_work(&self, cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Result<bool> {
         new_work(cwd, from, workspace, since)
     }
@@ -849,6 +872,43 @@ impl Host for LocalHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkout_on_no_branch_is_a_visit_until_the_session_commits_there() {
+        let checkout = repository();
+        let cwd = checkout.path();
+        let read = |args: &[&str]| crate::git::run(cwd, args).unwrap().trim().to_string();
+        let by = |who: &str, at: &str, message: &str| {
+            let status = std::process::Command::new("git").current_dir(cwd).args(["commit", "-q", "--allow-empty", "-m", message])
+                .env("GIT_COMMITTER_EMAIL", who).env("GIT_AUTHOR_EMAIL", who).env("GIT_COMMITTER_DATE", at).env("GIT_AUTHOR_DATE", at).status().unwrap();
+            assert!(status.success());
+        };
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.test"), ("commit.gpgsign", "false")] { git(cwd, &["config", key, value]); }
+        let base = crate::git::default_branch(cwd).unwrap();
+        let own = read(&["config", "user.email"]);
+        const SINCE: &str = "2026-12-26T07:00:00.000Z";
+        git(cwd, &["branch", "work"]);
+        git(cwd, &["checkout", "-q", "--detach", &base]);
+        assert!(only_visits(cwd, "work", SINCE).unwrap(), "the base itself");
+
+        // A pull request's head fetched by its number is on no branch here: others' commits, and the owner's own from before.
+        by("someone@example.com", "2026-12-26T09:00:00Z", "Theirs, pushed while it is read");
+        by(&own, "2026-12-20T09:00:00Z", "The owner's own pull request");
+        assert!(only_visits(cwd, "work", SINCE).unwrap());
+        // What the session commits on top of it is its work, and on no branch.
+        by(&own, "2026-12-26T09:30:00Z", "A fix");
+        assert!(!only_visits(cwd, "work", SINCE).unwrap());
+        // Held by a branch, it is not lost.
+        git(cwd, &["branch", "kept"]);
+        assert!(only_visits(cwd, "work", SINCE).unwrap());
+
+        // Work on the session's own branch is there to be carried, wherever the checkout is.
+        git(cwd, &["checkout", "-q", "work"]);
+        by(&own, "2026-12-26T09:40:00Z", "Its work");
+        git(cwd, &["checkout", "-q", "--detach", &base]);
+        assert!(!only_visits(cwd, "work", SINCE).unwrap());
+        assert!(only_visits(cwd, "no-such-branch", SINCE).is_err(), "what git cannot say is not taken for a visit");
+    }
 
     #[test]
     fn reservations_and_busy_folders_hold_validation_but_nested_worktrees_continue() {

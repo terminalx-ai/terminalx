@@ -241,6 +241,7 @@ mod tests {
             author_followed: false,
             standby: false,
             standby_from: None,
+            came_up_empty: false,
             told: Vec::new(),
             resolutions: 0,
             resolve_conflicts: false,
