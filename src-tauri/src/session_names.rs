@@ -21,10 +21,13 @@ const PREAMBLES: &[&str] = &[
     "you are", "you're", "you will be", "your role", "your job", "act as", "as the", "as a", "continue work from",
     "continue from", "continuing", "context", "background", "this is", "the goal", "goal", "why",
 ];
-/// Politeness and framing words dropped from the front of the clause.
+/// Politeness, conversational filler, and framing words dropped from the front of the clause.
 const LEADERS: &[&str] = &[
-    "please", "can you", "could you", "would you", "i want you to", "i need you to", "i'd like you to", "help me", "we need to",
-    "we should", "let's", "lets", "go ahead and", "now", "first", "then", "your task is to", "your task", "task",
+    "hey", "hi", "hello", "ok", "okay", "so", "well", "um", "uh", "actually", "basically",
+    "please", "can you", "could you", "would you", "i think", "i believe", "i want you to",
+    "i need you to", "i'd like you to", "help me", "we need to", "we should", "let's", "lets",
+    "go ahead and", "make sure to", "make sure", "now", "first", "then", "your task is to",
+    "your task", "task",
 ];
 const TRAILING_STOPWORDS: &[&str] = &["a", "an", "the", "of", "to", "and", "or", "for", "in", "on", "with", "by", "at", "from", "that", "so"];
 const CLAUSE_ENDS: &[char] = &[',', ';', ':', '—', '–', '('];

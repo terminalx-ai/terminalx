@@ -20,15 +20,19 @@
 //! connected server's (MCP) tool is never taken for one.
 //!
 //! At every level a bot is refused a write to `bots.json` or the app's
-//! `settings.json` (resolved against its folder, through links, in any letter
-//! case), and a shell command naming either. It is refused too a `gh`
-//! command that posts a comment or a review without its signature
-//! ([`unsigned_post`], PRO-502): it posts with `terminalx bots post` and
-//! `bots reply`, which sign it. That reads commands, so a bot can get around
-//! it; `channels` does not take a mention from the owner's account written
-//! while a Full-access bot was working, which reads none. Who may change a bot, approve a
-//! card or write to the runtime is settled where the command arrives, by who
-//! sent it (`control::Caller`), not here.
+//! internal store and runtime files (`settings.json`, `bot-chat-logins.json`,
+//! `custom-agent-trust.json`, `account/`, `run/`, `runtime/`, `agent-accounts/`,
+//! resolved against its folder, through links, in any letter case), and a shell
+//! command naming them. Full-access, unpaused bots otherwise leave tool calls
+//! to the agent so they can work autonomously like a human session. Restricted
+//! and paused bots (`AskOutward`, `ReadReport`, paused) are also refused
+//! workspace-outside reads, user credential directories (`~/.ssh`, `~/.aws`,
+//! `~/.gnupg`, `~/.netrc`), opaque shell/heredoc constructs, and any `gh`
+//! command that posts a comment or a review without a bot signature
+//! ([`unsigned_post`], PRO-502). `channels` still does not take a mention from
+//! the owner's account written while a Full-access bot was working. Who may
+//! change a bot, approve a card or write to the runtime is settled where the
+//! command arrives, by who sent it (`control::Caller`), not here.
 //!
 //! None of this is a sandbox. Like the run worker's limits
 //! (`orchestration::guard`), it stops what a bot not trying to get around it
@@ -117,22 +121,29 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
     let cwd = payload["cwd"].as_str();
     let access = access.effective();
 
-    // S-02 & S-21: Always deny sensitive TerminalX home paths (`settings.json`,
-    // `bot-chat-logins.json`, `account/`, `run/`, `runtime/`) and user credential
-    // directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`) even for READ_TOOLS
-    // and ReadReport bots, and deny writes/shell access to `bots.json`.
-    if let Some(what) = own_settings(tool, input, cwd) {
+    // S-02 & S-21: Always deny sensitive TerminalX internal store/runtime paths
+    // (`settings.json`, `bot-chat-logins.json`, `custom-agent-trust.json`, `account/`,
+    // `run/`, `runtime/`, `agent-accounts/`, and writes/shell access to `bots.json`).
+    // For restricted bots (`AskOutward`, `ReadReport`, paused), also deny user
+    // credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`); Full-access
+    // unpaused bots act like human employees and may use SSH/cloud credentials normally.
+    let guard_user_creds = access != BotAccess::Full;
+    if let Some(what) = own_settings(tool, input, cwd, guard_user_creds) {
         return Gate::Refuse(format!("TerminalX refused this: it accesses {what}, which is protected from bots. This did not run. Ask your owner in the chat if something there should change."));
     }
+    // Full-access unpaused bots act autonomously without workspace-read confinement,
+    // heredoc/opaque-shell blocks, or unsigned `gh` refusals (matching human sessions).
+    if access == BotAccess::Full {
+        return Gate::Leave;
+    }
     // S-21: Confine file-reading tools (`Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `view_image`)
-    // strictly to explicitly assigned workspace roots (the bot's own home, registered projects,
-    // or a safe working directory).
+    // strictly to explicitly assigned workspace roots for restricted bots.
     if FILE_READ_TOOLS.contains(&tool) {
         if let Some(reason) = outside_workspace_read(bot_id, input, cwd) {
             return Gate::Refuse(reason);
         }
     }
-    // S-20: Fail-closed shell scanning for `unsigned_post` and `own_settings`.
+    // S-20: Fail-closed shell scanning for `unsigned_post` and `own_settings` on restricted bots.
     let mut opaque_shell: Option<&'static str> = None;
     if let Some(command) = shell_command(tool, input) {
         match guard::scan_command(&command, &unsigned_post) {
@@ -140,11 +151,11 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
                 return Gate::Refuse(format!("TerminalX refused `{what}`: it would post on GitHub with your owner's login and no line saying a bot wrote it, so it could be taken for your owner's own words. This did not run. Post with `terminalx bots post github --pr PR|--issue ISSUE --text \"…\"` or `terminalx bots post linear --issue ISSUE --text \"…\"`, or answer a mention with `terminalx bots reply --text \"…\"`: they sign the post as yours."));
             }
             guard::CommandScan::Opaque(why) => {
-                // Depth > 4 and heredocs/here-strings are ALWAYS refused at every level;
-                // other opaque constructs (e.g., `sh script.sh`, `$cmd`) are refused at Full
-                // and ReadReport and require owner approval (Ask) at AskOutward.
+                // Depth > 4 and heredocs/here-strings are ALWAYS refused for restricted bots;
+                // other opaque constructs (e.g., `sh script.sh`, `$cmd`) are refused at
+                // ReadReport and require owner approval (Ask) at AskOutward.
                 let hard_refuse = why.contains("depth") || why.contains("heredoc") || why.contains("unterminated");
-                if hard_refuse || access == BotAccess::Full {
+                if hard_refuse {
                     return Gate::Refuse(format!("TerminalX refused this shell command: {why}. Opaque shell constructs cannot be verified against bot safety rules. This did not run."));
                 }
                 opaque_shell = Some(why);
@@ -153,8 +164,7 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
         }
     }
     if opaque_shell.is_none()
-        && (access == BotAccess::Full
-            || reads(tool, input, cwd)
+        && (reads(tool, input, cwd)
             || single(tool, input, |program, args| app_cli(program, cwd) && own_notes(program, args)))
     {
         return Gate::Leave;
@@ -404,16 +414,21 @@ pub(crate) fn app_cli(program: &str, cwd: Option<&str>) -> bool {
     !matches!(program, "terminalx" | "tnx") || !shadowed_cli(program, std::ffi::OsStr::new(&crate::binpath::login_path()), cwd)
 }
 
-/// What a session acting for a bot is launched with in Claude Code's
-/// `--settings`, while Bots is on (PRO-494): a skill's or a custom slash
-/// command's inline `!` command runs when it loads, with no tool call, so
-/// no hook sees it, and in plan mode (Read and report) Claude's own
-/// classifier decides (checked on Claude Code 2.1.330). Turned off, it is
-/// replaced by a placeholder, and the skill's text still loads. At every
-/// level, since a level changes without a relaunch; at Full access the bot
-/// runs those commands itself instead, with nothing asked anyway.
+/// What a session acting for a restricted or paused bot is launched with in
+/// Claude Code's `--settings`, while Bots is on (PRO-494): a skill's or a
+/// custom slash command's inline `!` command runs when it loads, with no tool
+/// call, so no hook sees it. Unpaused Full-access bots keep skill shell
+/// execution enabled so skills run without friction.
 pub fn claude_settings(acting_bot: Option<&str>, settings: &mut Value) {
-    if acting_bot.is_some() && super::enabled() {
+    let Some(bot_id) = acting_bot else { return };
+    if !super::enabled() {
+        return;
+    }
+    let full_unpaused = matches!(
+        bot_store::get(bot_id),
+        Ok(Some(bot)) if bot.paused.is_none() && bot.access.effective() == BotAccess::Full
+    );
+    if !full_unpaused {
         settings["disableSkillShellExecution"] = json!(true);
     }
 }
@@ -619,9 +634,9 @@ fn quote(word: &str) -> String {
 ///   are denied for EVERY tool including `READ_TOOLS` (`Read`, `Grep`, `Glob`,
 ///   `LS`, `view_image`) and shell commands.
 /// - `bots.json` is denied for writes and shell commands.
-fn own_settings(tool: &str, input: &Value, cwd: Option<&str>) -> Option<&'static str> {
+fn own_settings(tool: &str, input: &Value, cwd: Option<&str>, guard_user_creds: bool) -> Option<&'static str> {
     let root = crate::store::root().ok()?;
-    let guarded = Guarded::new(&root);
+    let guarded = Guarded::new(&root, guard_user_creds);
     let is_read_tool = READ_TOOLS.contains(&tool);
     if !guard::SHELL_TOOLS.contains(&tool) {
         for key in ["file_path", "path", "directory", "notebook_path", "image_path"] {
@@ -690,7 +705,7 @@ struct Guarded {
 }
 
 impl Guarded {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, guard_user_creds: bool) -> Self {
         let root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut secret_files = vec![
             (root.join("settings.json"), "TerminalX's settings.json"),
@@ -703,12 +718,14 @@ impl Guarded {
             (root.join("runtime"), "TerminalX's installed runtime directory"),
             (root.join("agent-accounts"), "TerminalX's agent accounts directory"),
         ];
-        if let Some(home) = dirs::home_dir() {
-            let home = crate::paths::canonicalize(&home).unwrap_or(home);
-            secret_dirs.push((home.join(".ssh"), "your SSH credentials (~/.ssh)"));
-            secret_dirs.push((home.join(".aws"), "your AWS credentials (~/.aws)"));
-            secret_dirs.push((home.join(".gnupg"), "your GnuPG credentials (~/.gnupg)"));
-            secret_files.push((home.join(".netrc"), "your .netrc credentials"));
+        if guard_user_creds {
+            if let Some(home) = dirs::home_dir() {
+                let home = crate::paths::canonicalize(&home).unwrap_or(home);
+                secret_dirs.push((home.join(".ssh"), "your SSH credentials (~/.ssh)"));
+                secret_dirs.push((home.join(".aws"), "your AWS credentials (~/.aws)"));
+                secret_dirs.push((home.join(".gnupg"), "your GnuPG credentials (~/.gnupg)"));
+                secret_files.push((home.join(".netrc"), "your .netrc credentials"));
+            }
         }
         Self {
             write_files: [(root.join("bots.json"), "bots.json")],

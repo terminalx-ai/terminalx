@@ -46,9 +46,10 @@ pub fn unclaimed(taken: &[String]) -> String {
 
 /// Words that say nothing about the work, as `worktreeNameFromPrompt` in
 /// `packages/portable/src/worktreeNames.ts` skips them; a test keeps the two the same.
-const FILLER: [&str; 41] = [
+const FILLER: [&str; 54] = [
     "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "at", "by", "from", "into", "is", "are", "be", "it", "this", "that",
     "i", "we", "you", "me", "my", "our", "please", "can", "could", "would", "should", "let", "lets", "let's", "need", "want", "like", "just", "some", "so",
+    "think", "actually", "really", "basically", "currently", "ok", "okay", "hey", "hi", "hello", "well", "um", "uh",
 ];
 
 /// A worktree name from what a session is asked to do, as the desktop's new

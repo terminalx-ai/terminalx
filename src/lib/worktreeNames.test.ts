@@ -16,6 +16,7 @@ describe("worktreeNameFromPrompt", () => {
   it("keeps the words that say what the work is", () => {
     expect(worktreeNameFromPrompt("Can you please fix the login redirect on Safari?")).toBe("fix-login-redirect-safari");
     expect(worktreeNameFromPrompt("Add dark mode to the settings page and the sidebar too")).toBe("add-dark-mode-settings-page");
+    expect(worktreeNameFromPrompt("I think our bots are not working properly")).toBe("bots-not-working-properly");
   });
   it("is empty for a prompt with nothing to name it by", () => {
     expect(worktreeNameFromPrompt("  ")).toBe("");

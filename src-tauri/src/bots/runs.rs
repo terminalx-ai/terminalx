@@ -49,7 +49,7 @@ use crate::store::index::{self, SessionEntry};
 use crate::worker_report::{self, Status};
 
 /// Runs one item may ask about; past it the oldest that ended goes first.
-pub const MAX_RUNS: usize = 10;
+pub const MAX_RUNS: usize = 30;
 /// Who the app's entries on an item are by: TerminalX, neither the owner nor the bot.
 pub const BY_TERMINALX: &str = "terminalx";
 /// A check-back that could not reach the bot's chat is tried again this much later.

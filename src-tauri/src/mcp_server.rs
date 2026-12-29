@@ -180,13 +180,46 @@ pub fn tool_count(session_tools: bool) -> u32 {
     )
 }
 
-/// Whether the session tools are offered: the setting is on, and the server
-/// runs with its tab's own scoped control token. Only that token holds a
-/// request to the tab's permission mode and orchestration role; a server that
-/// would fall back to the master token (`control::call`), for instance under an
-/// agent that does not pass the tab's variables on, offers none of them.
+/// Whether the session tools are offered: either the setting is on or the tab
+/// works for an unpaused full-access bot, and the server runs with its tab's
+/// own scoped control token. Only that token holds a request to the tab's
+/// permission mode and orchestration role; a server that would fall back to
+/// the master token (`control::call`), for instance under an agent that does
+/// not pass the tab's variables on, offers none of them.
 pub fn session_tools_offered(turned_on: bool, control_token: Option<&str>) -> bool {
     turned_on && control_token.is_some_and(crate::hooks::is_tab_token)
+}
+
+/// [`session_tools_offered`], also enabling session management tools for tabs
+/// acting for an unpaused full-access bot so autonomous bots can spawn, prompt,
+/// rename, and archive sessions via MCP out of the box.
+pub fn session_tools_offered_for_session(
+    turned_on: bool,
+    control_token: Option<&str>,
+    session_id: Option<&str>,
+) -> bool {
+    if !control_token.is_some_and(crate::hooks::is_tab_token) {
+        return false;
+    }
+    if turned_on {
+        return true;
+    }
+    let Some(session_id) = session_id.filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    if !crate::bots::enabled() {
+        return false;
+    }
+    let Ok(entry) = crate::store::index::get(session_id) else {
+        return false;
+    };
+    let Some(bot_id) = crate::bots::chat::acting_bot(&entry) else {
+        return false;
+    };
+    matches!(
+        crate::store::bots::get(&bot_id),
+        Ok(Some(bot)) if bot.paused.is_none() && bot.access.effective() == crate::bots::BotAccess::Full
+    )
 }
 
 fn is_session_tool(name: &str) -> bool {
@@ -2113,9 +2146,11 @@ pub fn run_mcp_cli() -> Option<i32> {
             // `experimental.portfolio` live (`None`) so turning Portfolio off
             // revokes them immediately even for running tabs.
             let experimental = crate::store::settings::load().experimental;
-            let session_tools = session_tools_offered(
+            let session_id = std::env::var("RACCOON_SESSION_ID").ok();
+            let session_tools = session_tools_offered_for_session(
                 experimental.agent_session_tools_mcp,
                 control_token.as_deref(),
+                session_id.as_deref(),
             );
             let stdin = io::stdin();
             let stdout = io::stdout();
@@ -2903,5 +2938,44 @@ mod tests {
         for tool in PORTFOLIO_TOOL_NAMES {
             assert!(on_names.iter().any(|n| n == tool), "offered when on: {tool}");
         }
+    }
+
+    #[test]
+    fn full_access_unpaused_bot_tabs_receive_mcp_session_tools_automatically() {
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::load();
+        settings.experimental.bots = true;
+        settings.experimental.agent_session_tools_mcp = false;
+        crate::store::settings::save(&settings).unwrap();
+
+        let sink = crate::sink::BroadcastSink::new(16);
+        let bot = crate::bots::chat::hire(&sink, "cto", "Atlas").unwrap();
+        let chat = crate::bots::chat::home_chat(&sink, &bot.id).unwrap();
+        let cap = crate::hooks::TabCapability {
+            session_id: chat.id.clone(),
+            tab_id: chat.tabs[0].id.clone(),
+            launch_id: "l1".into(),
+            permission_mode: "bypassPermissions".into(),
+            bot_id: Some(bot.id.clone()),
+            bot_access: Some("full".into()),
+            orchestration_role: "standard".into(),
+        };
+        let token = crate::hooks::mint_tab_token("master-secret", &cap);
+
+        assert!(session_tools_offered_for_session(false, Some(&token), Some(&chat.id)));
+        // Master token (non-tab) never receives session tools.
+        assert!(!session_tools_offered_for_session(false, Some("master-secret"), Some(&chat.id)));
+
+        // Paused or restricted bots do not receive automatic session tools while setting is off.
+        crate::bots::pause(&sink, &bot.id, crate::bots::OWNER).unwrap();
+        assert!(!session_tools_offered_for_session(false, Some(&token), Some(&chat.id)));
+        crate::bots::resume(&sink, &bot.id).unwrap();
+        crate::bots::update(
+            &sink,
+            &bot.id,
+            crate::bots::BotPatch { access: Some(crate::bots::BotAccess::ReadReport), ..Default::default() },
+        )
+        .unwrap();
+        assert!(!session_tools_offered_for_session(false, Some(&token), Some(&chat.id)));
     }
 }

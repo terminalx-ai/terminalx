@@ -172,6 +172,12 @@ fn a_full_access_bot_creates_prompts_and_resumes_a_cloud_session_in_bypass() {
     let careful = f.create(&who, Some("acceptEdits"));
     assert_eq!(f.window.mode(&careful), "acceptEdits");
 
+    // Full-access bots can also prompt existing cloud sessions they did not start (e.g. unblocking stuck work).
+    let owners = format!("{WORKSPACE}:owners-stuck");
+    f.window.agents.borrow_mut().insert(owners.clone(), "bypassPermissions".into());
+    let unblocked = f.cloud(&who, "send", json!({"target": owners, "text": "resume and fix tests"})).unwrap();
+    assert_eq!(unblocked["state"], "queued");
+
     // Through the whole dispatch the command is no longer refused for the bot: it reaches the step that needs the window.
     for (command, params) in [("cloud.sessions.create", json!({"project": PROJECT, "prompt": "p"})), ("cloud.send", json!({"target": session, "text": "t"})), ("cloud.resume", json!({"workspace": WORKSPACE}))] {
         let mut params = params;
@@ -316,7 +322,7 @@ fn lowering_a_bots_access_narrows_the_mode_its_cloud_session_resumes_in() {
     assert_eq!(f.window.mode(&session), "plan", "its owner widens it, in the window");
 }
 
-/// What stays refused, and what Bots being off leaves alone.
+/// What stays refused for restricted bots, what full-access bots can do, and what Bots being off leaves alone.
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn another_computer_and_an_issue_pipeline_stay_refused_and_bots_off_changes_nothing() {
@@ -324,9 +330,17 @@ fn another_computer_and_an_issue_pipeline_stay_refused_and_bots_off_changes_noth
     let (atlas, who) = f.hire("Atlas", BotAccess::Full);
     let claim = json!({"caller": who});
     let caller = Caller::of_process(&f.service.manager, &claim, None);
+    // Full-access bots can operate remote machines and start Autopilot pipelines.
     for command in ["machine.sessions.create", "machine.send", "pipelines.start"] {
-        assert_eq!(caller.gate(command, &claim).unwrap_err().code, "forbidden", "{command}");
+        assert!(caller.gate(command, &claim).is_ok(), "{command} allowed at full access");
     }
+    // Restricted bots remain refused on remote machines and Autopilot starts.
+    f.set_access(&atlas, BotAccess::AskOutward);
+    let restricted = Caller::of_process(&f.service.manager, &claim, None);
+    for command in ["machine.sessions.create", "machine.send", "pipelines.start"] {
+        assert_eq!(restricted.gate(command, &claim).unwrap_err().code, "forbidden", "{command} at askOutward");
+    }
+    f.set_access(&atlas, BotAccess::Full);
     let session = f.create(&who, None);
 
     // The owner's own session: nothing is added, and a hold written by the caller is dropped.

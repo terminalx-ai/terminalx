@@ -34,6 +34,7 @@ export function isPlaceholderBranch(branch: string): boolean {
 const FILLER = new Set([
   "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "at", "by", "from", "into", "is", "are", "be", "it", "this", "that",
   "i", "we", "you", "me", "my", "our", "please", "can", "could", "would", "should", "let", "lets", "let's", "need", "want", "like", "just", "some", "so",
+  "think", "actually", "really", "basically", "currently", "ok", "okay", "hey", "hi", "hello", "well", "um", "uh",
 ]);
 
 /**

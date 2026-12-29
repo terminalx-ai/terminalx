@@ -2464,11 +2464,30 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         let closed_tabs = closed_by_session.remove(&session.id).unwrap_or_default();
         // One only on by default carries nothing yet, and a phone from before it knew that would show the session as at work.
         let pipeline = pipelines.remove(&session.id).filter(|pipeline| !pipeline.standby).map(|pipeline| super::phase2_issues_pipeline::pipeline_summary(&pipeline, &session.cwd));
+        // Match desktop's `conversationTitle` rule (`src/lib/sessions.ts`): multi-tab
+        // sessions use `session.title`, while single-tab sessions prefer the tab's title
+        // when present so desktop and mobile always show the same session title.
+        let own_title = session.title.trim();
+        let display_title = if session.tabs.len() > 1 && !own_title.is_empty() {
+            own_title.to_string()
+        } else {
+            let active_tab = session
+                .active_tab
+                .as_deref()
+                .and_then(|id| session.tabs.iter().find(|tab| tab.id == id))
+                .or_else(|| session.tabs.first());
+            active_tab
+                .and_then(|tab| tab.title.as_deref())
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| session.title.clone())
+        };
         let mut row = json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
             "branch": branch,
-            "title": session.title,
+            "title": display_title,
             "manualStatus": session.manual_status,
             "archived": session.archived,
             "project": project,

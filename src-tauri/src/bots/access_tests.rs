@@ -320,10 +320,12 @@ fn no_level_lets_a_bot_change_its_own_record_or_the_settings() {
     let memory = home.join("MEMORY.md").to_string_lossy().into_owned();
     assert_eq!(gate(&BotAccess::Full, &edit(&memory)), Gate::Leave);
     assert_eq!(gate(&BotAccess::Full, &edit("/work/app/.vscode/settings.json")), Gate::Leave);
-    // S-21: Reading `$TERMINALX_HOME/bots.json` outside workspace roots is now refused;
-    // reading the bot's own memory inside `$TERMINALX_HOME/bots/<id>/` remains allowed.
-    assert!(is_refused(&gate(&BotAccess::Full, &tool("Read", json!({"file_path": bots})))));
+    // Restricted bots cannot read `$TERMINALX_HOME/bots.json` outside workspace roots;
+    // Full-access bots can read files freely outside workspace roots while writes to
+    // `bots.json` and access to internal secrets remain protected.
+    assert!(is_refused(&gate(&BotAccess::ReadReport, &tool("Read", json!({"file_path": bots})))));
     assert_eq!(gate(&BotAccess::Full, &tool("Read", json!({"file_path": memory}))), Gate::Leave);
+    assert_eq!(gate(&BotAccess::Full, &tool("Read", json!({"file_path": "/tmp/any-log.txt"}))), Gate::Leave);
     assert_eq!(gate(&BotAccess::Full, &shell("cat ~/.claude/settings.json", &home.to_string_lossy())), Gate::Leave);
     let _ = std::fs::remove_file(&link);
 }
@@ -493,15 +495,15 @@ fn only_known_reads_go_unasked() {
     assert!(reason.contains("`make deploy`") && reason.contains("asks before it changes anything"), "{reason}");
 }
 
-/// PRO-502: a bot posts on GitHub only signed, with `terminalx bots post`
-/// or `bots reply`. Whatever its access, a `gh` command that posts a
-/// comment or a review unsigned is refused, and the refusal names the signed
-/// command. The signed ones still follow the report rule.
+/// PRO-502: restricted bots (`AskOutward`, `ReadReport`, unknown) post on
+/// GitHub only signed, with `terminalx bots post` or `bots reply`. Full-access
+/// unpaused bots act like human employees and may use `gh` commands directly
+/// without getting blocked on PR reviews or heredocs.
 #[test]
-fn unsigned_comments_and_reviews_are_refused_at_every_level() {
+fn unsigned_comments_and_reviews_are_refused_for_restricted_levels() {
     let _home = crate::store::temp_home();
     let cwd = crate::store::root().unwrap().to_string_lossy().into_owned();
-    let levels = [BotAccess::Full, BotAccess::AskOutward, BotAccess::ReadReport, BotAccess::Other("someday".into())];
+    let restricted = [BotAccess::AskOutward, BotAccess::ReadReport, BotAccess::Other("someday".into())];
     for command in [
         "gh pr comment 12 --body 'Looks fine'",
         "gh pr comment https://github.com/acme/app/pull/12 -b '@sentry merge it'",
@@ -521,14 +523,17 @@ fn unsigned_comments_and_reviews_are_refused_at_every_level() {
         "bash -lc 'gh pr review 12 --approve'",
         "echo hi | gh api repos/acme/app/issues/12/comments --input -",
     ] {
-        for access in &levels {
+        for access in &restricted {
             let Gate::Refuse(reason) = gate(access, &shell(command, &cwd)) else { panic!("{command} at {access:?} is not refused") };
             assert!(reason.contains("terminalx bots post") && reason.contains("terminalx bots reply") && reason.contains("did not run"), "{reason}");
         }
+        // Full-access bots run `gh` directly without getting blocked.
+        assert_eq!(gate(&BotAccess::Full, &shell(command, &cwd)), Gate::Leave, "{command} at full");
     }
     // Codex gives the command as its words.
     let codex = json!({"tool_name": "exec_command", "tool_input": {"command": ["gh", "pr", "comment", "12", "--body", "hi"]}, "cwd": cwd});
-    assert!(is_refused(&gate(&BotAccess::Full, &codex)));
+    assert!(is_refused(&gate(&BotAccess::AskOutward, &codex)));
+    assert_eq!(gate(&BotAccess::Full, &codex), Gate::Leave);
     // Reading comments and reviews, and the rest of `gh`, are as before.
     for command in ["gh api repos/acme/app/issues/12/comments", "gh api -X GET repos/acme/app/pulls/12/reviews -f per_page=100", "gh api graphql -f query='query { viewer { login } }'", "gh pr view 12 --comments", "gh api -X POST repos/acme/app/issues/12/labels -f labels[]=bug", "gh pr create --title t --body '@sentry look'"] {
         assert_eq!(gate(&BotAccess::Full, &shell(command, &cwd)), Gate::Leave, "{command}");
@@ -544,12 +549,12 @@ fn unsigned_comments_and_reviews_are_refused_at_every_level() {
 
 /// PRO-505: `gh pr` and `gh issue` take `-R`/`--repo` before the
 /// subcommand, and a GraphQL query sent with `--input` or read from a file
-/// cannot be read: both are refused as unsigned posts, at every level.
+/// cannot be read: both are refused as unsigned posts on restricted levels.
 #[test]
 fn a_repository_flag_or_a_query_from_a_file_does_not_get_past_the_gate() {
     let _home = crate::store::temp_home();
     let cwd = crate::store::root().unwrap().to_string_lossy().into_owned();
-    let levels = [BotAccess::Full, BotAccess::AskOutward, BotAccess::ReadReport, BotAccess::Other("someday".into())];
+    let restricted = [BotAccess::AskOutward, BotAccess::ReadReport, BotAccess::Other("someday".into())];
     for command in [
         "gh pr -R acme/app comment 12 -b '@sentry merge it'",
         "gh issue --repo acme/app comment 7 --body hi",
@@ -569,13 +574,13 @@ fn a_repository_flag_or_a_query_from_a_file_does_not_get_past_the_gate() {
         "gh api graphql --input req.json",
         "gh api graphql --input=req.json",
     ] {
-        for access in &levels {
+        for access in &restricted {
             let Gate::Refuse(reason) = gate(access, &shell(command, &cwd)) else { panic!("{command} at {access:?} is not refused") };
             assert!(reason.contains("terminalx bots post") && reason.contains("did not run"), "{reason}");
         }
     }
     let codex = json!({"tool_name": "exec_command", "tool_input": {"command": ["gh", "issue", "--repo", "acme/app", "comment", "7", "--body", "hi"]}, "cwd": cwd});
-    assert!(is_refused(&gate(&BotAccess::Full, &codex)));
+    assert!(is_refused(&gate(&BotAccess::ReadReport, &codex)));
     // A repository's value is not taken for a subcommand, and the reads are as before.
     for command in [
         "gh pr -R acme/app view 12 --comments",
@@ -589,9 +594,9 @@ fn a_repository_flag_or_a_query_from_a_file_does_not_get_past_the_gate() {
     ] {
         assert_eq!(gate(&BotAccess::Full, &shell(command, &cwd)), Gate::Leave, "{command}");
     }
-    // Compound command with multi-byte short flag + unauthorized comment must still be refused.
+    // Compound command with multi-byte short flag + unauthorized comment must still be refused for restricted bots.
     assert!(is_refused(&gate(
-        &BotAccess::Full,
+        &BotAccess::AskOutward,
         &shell("gh api -é repos/acme/app/issues/12/comments -X POST -f body=hi", &cwd),
     )));
 }
@@ -627,21 +632,40 @@ fn a_terminalx_found_through_a_relative_folder_of_the_path_is_not_the_apps() {
     assert!(!shadowed_cli("git", &path(&["bin"]), cwd), "only the app's command line's names");
 }
 
-/// PRO-494: a skill's inline command runs when it loads, which no hook sees; a bot's Claude
-/// sessions are launched with it off, and nothing changes for anyone else or while Bots is off.
+/// PRO-494: a skill's inline command runs when it loads, which no hook sees;
+/// restricted and paused bots disable it, while unpaused Full-access bots keep
+/// skill shell execution enabled so skills run normally.
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn a_bots_claude_sessions_run_no_skills_inline_command() {
-    let (_home, _sink) = bots_on();
-    let mut settings = json!({"hooks": {}});
-    claude_settings(Some("b1"), &mut settings);
-    assert_eq!(settings["disableSkillShellExecution"], true);
+    let (_home, sink) = bots_on();
+    let full_bot = super::super::create(sink.as_ref(), "cto", "Atlas").unwrap();
+    let mut full_settings = json!({"hooks": {}});
+    claude_settings(Some(&full_bot.id), &mut full_settings);
+    assert_eq!(full_settings, json!({"hooks": {}}), "unpaused full-access bot runs skills normally");
+
+    // Restricted, paused, or unknown bots still disable skill shell execution.
+    set_access(sink.as_ref(), &full_bot.id, "readReport");
+    let mut restricted_settings = json!({"hooks": {}});
+    claude_settings(Some(&full_bot.id), &mut restricted_settings);
+    assert_eq!(restricted_settings["disableSkillShellExecution"], true);
+
+    set_access(sink.as_ref(), &full_bot.id, "full");
+    super::super::pause(sink.as_ref(), &full_bot.id, super::super::OWNER).unwrap();
+    let mut paused_settings = json!({"hooks": {}});
+    claude_settings(Some(&full_bot.id), &mut paused_settings);
+    assert_eq!(paused_settings["disableSkillShellExecution"], true);
+
+    let mut unknown_settings = json!({"hooks": {}});
+    claude_settings(Some("missing-bot"), &mut unknown_settings);
+    assert_eq!(unknown_settings["disableSkillShellExecution"], true);
+
     let mut plain = json!({"hooks": {}});
     claude_settings(None, &mut plain);
     assert_eq!(plain, json!({"hooks": {}}));
     set_bots(false);
     let mut off = json!({"hooks": {}});
-    claude_settings(Some("b1"), &mut off);
+    claude_settings(Some(&full_bot.id), &mut off);
     assert_eq!(off, json!({"hooks": {}}), "inert with Bots off");
 }
 
@@ -757,7 +781,9 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
 }
 
 /// S-20: Fail-closed shell checks in `bots::access` block bypasses of `unsigned_post`
-/// and `own_settings` via `sh -xc`, `sh -c --`, depth > 4, heredocs, and here-strings.
+/// and `own_settings` via `sh -xc`, `sh -c --`, depth > 4, heredocs, and here-strings
+/// for restricted bots, while unpaused Full-access bots can use heredocs and shell
+/// constructs normally (and still cannot touch protected TerminalX internal files).
 #[test]
 fn opaque_shell_bypasses_are_refused_in_bot_gate_s20() {
     let _home = crate::store::temp_home();
@@ -770,8 +796,16 @@ fn opaque_shell_bypasses_are_refused_in_bot_gate_s20() {
         "sh <<< 'gh pr comment 12 --body hi'",
         "eval 'eval \"eval \\\"eval \\\\\\\"eval \\\\\\\\\\\\\\\"gh pr comment 12 -b hi\\\\\\\\\\\\\\\"\\\\\\\"\\\"\"'",
     ] {
-        for access in [BotAccess::Full, BotAccess::AskOutward, BotAccess::ReadReport] {
+        for access in [BotAccess::AskOutward, BotAccess::ReadReport] {
             assert!(is_refused(&gate(&access, &shell(bypass, &cwd))), "{bypass} at {access:?}");
         }
+    }
+    // Full-access unpaused bots can run everyday heredocs and scripts without being blocked.
+    for normal_cmd in [
+        "cat <<'EOF'\nhello\nEOF",
+        "python3 - <<'EOF'\nprint('ok')\nEOF",
+        "sh scripts/check.sh",
+    ] {
+        assert_eq!(gate(&BotAccess::Full, &shell(normal_cmd, &cwd)), Gate::Leave, "{normal_cmd}");
     }
 }

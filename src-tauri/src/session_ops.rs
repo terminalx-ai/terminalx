@@ -1845,6 +1845,7 @@ pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
     title.is_empty()
         || title == "New session"
         || title == QUICK_CHAT_TITLE
+        || crate::names::is_worktree_name(title)
         || crate::bots::chat::is_default_chat_title(session)
 }
 
@@ -1864,13 +1865,22 @@ pub(crate) fn automatic_session_title(session: &SessionEntry, first_prompt: &str
 }
 
 /// Whether `title` is one the app made up: the untitled default, the opening
-/// prompt's first line (cut short), or the name generated from that prompt.
+/// prompt's first line (cut short, with or without an attribution envelope or
+/// leading slash command), or the name generated from that prompt.
 fn automatic_title(title: &str, first_prompt: &str) -> bool {
     let title = title.trim();
+    let stripped = crate::store::conversation_titles::title_request(first_prompt);
+    let prompt_body = crate::session_names::body(first_prompt);
+    let matches_opening_line = |source: &str| {
+        source.trim().lines().next().is_some_and(|line| line.trim().starts_with(title))
+    };
     title.is_empty()
         || title == "New session"
         || title == QUICK_CHAT_TITLE
-        || first_prompt.trim().lines().next().is_some_and(|line| line.trim().starts_with(title))
+        || matches_opening_line(first_prompt)
+        || matches_opening_line(prompt_body)
+        || matches_opening_line(&stripped)
+        || crate::store::conversation_titles::initial_title(first_prompt).is_some_and(|name| name == title)
         || crate::store::conversation_titles::request_title(first_prompt).is_some_and(|name| name == title)
         || crate::session_names::generated_name(first_prompt).is_some_and(|name| name == title)
 }
