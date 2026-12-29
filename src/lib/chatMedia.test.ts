@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { chatMediaKind, isSafeWorkspaceMediaPath, mediaMentions } from "./chatMedia";
 
 describe("the media a message names", () => {
+  it("recognizes Core Audio files shared from a phone as playable audio", () => {
+    expect(chatMediaKind("clips/recording.CAF")).toBe("audio");
+    expect(mediaMentions("Listen to `clips/recording.caf`.")).toEqual(["clips/recording.caf"]);
+  });
+
   it("finds workspace-confined pictures, videos and drawings, rejecting traversal and outside absolute paths", () => {
     const text = [
       "In-workspace absolute: [Open image](/repo/out/exec-1.png).",
