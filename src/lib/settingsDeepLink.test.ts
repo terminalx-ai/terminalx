@@ -56,6 +56,18 @@ describe("following a setting link", () => {
     ]);
   });
 
+  it("keeps which agent an old link to its program was about", async () => {
+    for (const id of ["advanced.claudeExecutable", "advanced.codexExecutable"]) {
+      const open = vi.fn();
+      await followSettingDeepLink({ id, enable: false }, open);
+      expect(open).toHaveBeenCalledExactlyOnceWith(id);
+      expect(getUnknownSettingLink()).toBeNull();
+    }
+    const open = vi.fn();
+    await followSettingDeepLink({ id: "account.github", enable: false }, open);
+    expect(open).toHaveBeenCalledExactlyOnceWith("integrations.github");
+  });
+
   it("opens Settings at its default page for an unknown id, changes nothing, and says no setting matches", async () => {
     for (const id of ["no.such.row", "general", "__proto__", "toString"]) {
       const open = vi.fn();

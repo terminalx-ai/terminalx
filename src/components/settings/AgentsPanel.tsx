@@ -103,13 +103,15 @@ const ROW_IN_DETAILS: Record<string, string | null> = { "agents.executable": nul
  * The agents TerminalX runs on this computer: one line each, with its state and account, that opens to its sign-in,
  * accounts and program (PRO-306). One is open at a time. Agents that are not here yet wait in a fold.
  */
-export function AgentsPanel({ harnesses, checkRun, busy, onRecheck, row = null, openRequest = 0 }: {
+export function AgentsPanel({ harnesses, checkRun, busy, onRecheck, row = null, rowAgent = null, openRequest = 0 }: {
   harnesses: HarnessInfo[];
   checkRun: number;
   busy: boolean;
   onRecheck: () => void;
   /** The setting a link asked for: one inside an agent's details opens that agent. */
   row?: string | null;
+  /** The agent that link was about, where it said one. */
+  rowAgent?: string | null;
   openRequest?: number;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
@@ -124,7 +126,7 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck, row = null, 
   const here = harnesses.filter((harness) => harness.available || isCustomAgent(harness.id));
   const elsewhere = harnesses.filter((harness) => !here.includes(harness));
 
-  const wanted = row !== null && Object.hasOwn(ROW_IN_DETAILS, row) ? ROW_IN_DETAILS[row] ?? here[0]?.id ?? harnesses[0]?.id ?? null : null;
+  const wanted = row !== null && Object.hasOwn(ROW_IN_DETAILS, row) ? ROW_IN_DETAILS[row] ?? harnesses.find((harness) => harness.id === rowAgent)?.id ?? here[0]?.id ?? harnesses[0]?.id ?? null : null;
   useEffect(() => { if (wanted) setSelected(wanted); }, [wanted, openRequest]);
 
   if (!harnesses.length) return <p className="text-xs text-faint">Looking for agents…</p>;

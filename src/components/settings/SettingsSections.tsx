@@ -291,7 +291,7 @@ const MODES: { value: Mode; label: string }[] = [
 ];
 
 /** The agents themselves first, each a line that opens; then what happens while they work, and what they know. */
-export function AgentsTab({ onOpenSkills, row, openRequest = 0, showIntroduction = true }: { onOpenSkills?: () => void; row?: string | null; openRequest?: number; showIntroduction?: boolean }) {
+export function AgentsTab({ onOpenSkills, row, rowAgent, openRequest = 0, showIntroduction = true }: { onOpenSkills?: () => void; row?: string | null; rowAgent?: string | null; openRequest?: number; showIntroduction?: boolean }) {
   const store = useSessionStore();
   const [busy, setBusy] = useState(false);
   const [checkRun, setCheckRun] = useState(0);
@@ -330,7 +330,7 @@ export function AgentsTab({ onOpenSkills, row, openRequest = 0, showIntroduction
       {showIntroduction && <p className="text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>}
       <AgentUpdatesSettings />
       <RegisteredSetting setting="agents.setup"><div>
-        <AgentsPanel harnesses={store.harnesses} checkRun={checkRun} busy={busy} onRecheck={() => void recheck()} row={row} openRequest={openRequest} />
+        <AgentsPanel harnesses={store.harnesses} checkRun={checkRun} busy={busy} onRecheck={() => void recheck()} row={row} rowAgent={rowAgent} openRequest={openRequest} />
         {recheckError && <p role="alert" className="mt-2 text-xs text-destructive">{recheckError}</p>}
       </div></RegisteredSetting>
       <SettingsCardGroup title="When agents wait or run out">

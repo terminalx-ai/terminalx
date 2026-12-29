@@ -1975,6 +1975,9 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
   "orchestrator.swarmMaxMembers": "swarm.maxMembers",
   "orchestrator.swarmDefaultTarget": "swarm.defaultTarget",
 };
+/** The agent an old link was about, where one row now stands for each agent's own. */
+const MOVED_ROW_AGENTS: Readonly<Record<string, string>> = { "advanced.claudeExecutable": "claude", "advanced.codexExecutable": "codex" };
+export function movedRowAgent(id: string): string | null { return Object.hasOwn(MOVED_ROW_AGENTS, id) ? MOVED_ROW_AGENTS[id] : null; }
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }
 /** Whether a section has rows that show a selected value badge (rows kept in the user file, drawn as rows). */

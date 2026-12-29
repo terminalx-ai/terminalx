@@ -37,6 +37,8 @@ interface SectionContext {
   /** The project page open in the sidebar (PRO-387). */
   projectPage?: ProjectPage;
   row?: string | null;
+  /** The agent the link to `row` was about. */
+  rowAgent?: string | null;
   openRequest?: number;
   onSelectRow?: (row: SettingId) => void;
   /** The organization, and its page, open in the menu (PRO-464); none: the list of organizations. */
@@ -60,7 +62,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   conversations: () => <ConversationsSettingsTab />,
   browser: ({ onOpenProjectPreview, onOpenPortForwarding }) => <BrowserSettingsTab onOpenProjectPreview={onOpenProjectPreview} onOpenPortForwarding={onOpenPortForwarding} />,
   organizations: ({ organizationId, organizationPage, onOpenOrganization }) => <OrganizationsTab organizationId={organizationId} page={organizationPage} onOpenOrganization={onOpenOrganization} />,
-  agents: ({ onOpenSkills, row, openRequest }) => <AgentsTab onOpenSkills={onOpenSkills} row={row} openRequest={openRequest} showIntroduction={false} />,
+  agents: ({ onOpenSkills, row, rowAgent, openRequest }) => <AgentsTab onOpenSkills={onOpenSkills} row={row} rowAgent={rowAgent} openRequest={openRequest} showIntroduction={false} />,
   defaultModels: () => <DefaultModelsSettings />,
   prompts: () => <PromptsSettings />,
   swarm: () => <SwarmTab />,

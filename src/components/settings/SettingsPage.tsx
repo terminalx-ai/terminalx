@@ -55,6 +55,7 @@ import { openBot, useSessionStore } from "@/lib/sessions";
 import { userFileKeys } from "@/lib/settingSources";
 import {
   isRowLink,
+  movedRowAgent,
   resolveSetting,
   settingById,
   SETTINGS_ROWS,
@@ -1388,6 +1389,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                             projectPath: project?.path,
                             projectPage: page,
                             row: target,
+                            rowAgent: target !== null && target === initial.target ? movedRowAgent(initialTab) : null,
                             openRequest,
                             onSelectRow: (row) => choose(section, { path: project?.path, row, organization: organization?.id }),
                             organizationId: organization?.id,

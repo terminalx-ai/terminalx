@@ -671,4 +671,13 @@ describe("Agents · custom ACP agents", () => {
     render(<AgentsPanel harnesses={[claude, codex]} checkRun={0} busy={false} onRecheck={() => {}} row="agents.executable" openRequest={1} />);
     expect(document.querySelector('[data-harness-row="claude"]')?.getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("opens the agent the link was about, and the first one when that agent is not there", () => {
+    render(<AgentsPanel harnesses={[claude, codex]} checkRun={0} busy={false} onRecheck={() => {}} row="agents.executable" rowAgent="codex" openRequest={1} />);
+    expect(document.querySelector('[data-harness-row="codex"]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector('[data-harness-row="claude"]')?.getAttribute("aria-expanded")).toBe("false");
+    cleanup();
+    render(<AgentsPanel harnesses={[claude]} checkRun={0} busy={false} onRecheck={() => {}} row="agents.executable" rowAgent="codex" openRequest={1} />);
+    expect(document.querySelector('[data-harness-row="claude"]')?.getAttribute("aria-expanded")).toBe("true");
+  });
 });

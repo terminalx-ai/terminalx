@@ -14,6 +14,7 @@ import { movePaletteSelection } from "@/lib/commandPalette";
 import { groupSettingsByPage, searchSettings, SETTINGS_SEARCH_LIMIT, settingsSearchSummary } from "@/lib/settingsSearch";
 import { isMac, useHotkey } from "@/lib/hotkeys";
 import { api, experimental } from "@/lib/api";
+import { refreshHarnesses } from "@/lib/sessions";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const settingsFile = vi.hoisted(() => ({ error: null as string | null }));
@@ -759,6 +760,20 @@ describe("Centered Settings modal and row links", () => {
     view.rerender(<SettingsPage initialTab="general.textSize" openRequest={2} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Appearance");
     expect(document.activeElement).toBe(row());
+  });
+
+  it("opens the agent an old link to its program was about", async () => {
+    const caps = { images: true, steer: false, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true };
+    const agent = (id: string, name: string) => ({ id, name, binary: id, available: true, installable: true, path: `/usr/local/bin/${id}`, installHint: "", installUrl: "https://example.com", caps });
+    vi.spyOn(api, "listHarnesses").mockResolvedValue([agent("claude", "Claude Code"), agent("codex", "Codex")]);
+    await refreshHarnesses();
+    const view = render(<SettingsPage initialTab={"advanced.codexExecutable" as SettingsTab} openRequest={1} onBack={vi.fn()} />);
+    const open = (id: string) => view.container.querySelector(`[data-harness-row="${id}"]`)?.getAttribute("aria-expanded");
+    await waitFor(() => expect(open("codex")).toBe("true"));
+    expect(open("claude")).toBe("false");
+    view.rerender(<SettingsPage initialTab={"advanced.claudeExecutable" as SettingsTab} openRequest={2} onBack={vi.fn()} />);
+    await waitFor(() => expect(open("claude")).toBe("true"));
+    expect(open("codex")).toBe("false");
   });
 
   it("keeps row controls connected to the original preference keys", () => {

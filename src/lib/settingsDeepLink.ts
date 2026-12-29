@@ -5,7 +5,7 @@
  * (`desktopLinks.ts`) with every other `terminalx://` route.
  */
 import { useSyncExternalStore } from "react";
-import { settingById, type SettingId } from "@/components/settings/settingsRegistry";
+import { movedRowAgent, settingById, type SettingId } from "@/components/settings/settingsRegistry";
 import { enableSetting } from "@/lib/settingsLinks";
 import { SETTING_TOAST_MS, showSettingEnabled, showSettingNotLinkable } from "@/lib/settingsToasts";
 
@@ -31,7 +31,8 @@ export async function followSettingDeepLink(link: SettingDeepLink, open: OpenSet
     showUnknownSettingLink();
     return;
   }
-  open(row.id as SettingId);
+  // The old id of a row that each agent had says which agent is meant, so it goes on as it came.
+  open((movedRowAgent(link.id) ? link.id : row.id) as SettingId);
   if (!link.enable) return;
   let result: Awaited<ReturnType<typeof enableSetting>>;
   try {
