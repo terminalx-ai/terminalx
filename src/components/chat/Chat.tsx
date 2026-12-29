@@ -1252,9 +1252,10 @@ export const Chat = memo(function Chat({
             aria-label={latestAriaLabel}
             title={latestAriaLabel}
             data-latest-state={latestState}
-            // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it.
+            // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it. The
+            // hover is a tint, so it is laid over that surface and does not take its place.
             className={cn(
-              "gap-1.5 rounded-[6px] border bg-popover px-3 shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground",
+              "gap-1.5 rounded-[6px] border bg-popover px-3 shadow-elevated transition-colors hover:bg-[linear-gradient(var(--surface-hover),var(--surface-hover))] hover:text-foreground",
               atBottom ? "pointer-events-none" : "pointer-events-auto",
               latestState === "pending"
                 ? "border-warning/45 text-foreground"
