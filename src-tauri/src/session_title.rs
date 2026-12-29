@@ -309,7 +309,7 @@ pub(crate) fn spawn(
                         &session.title,
                         &first_prompt,
                     ) {
-                        log::debug!("branch rename from title skipped for {session_id}: {error:#}");
+                        log::debug!("branch rename from title skipped: {error:#}");
                     }
                 }
             }
