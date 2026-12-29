@@ -1015,7 +1015,8 @@ export function ArtifactPreviewCard({
               centerContent
               contentContainerStyle={[styles.fullscreenImageScroll, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
             >
-              {Platform.OS === "android" && imageZoomed ? (
+              {/* A ScrollView scrolls one way: a picture wider than the screen needs one of its own for its sides. */}
+              {imageZoomed ? (
                 <ScrollView horizontal contentContainerStyle={styles.fullscreenImageScroll}>
                   <Image
                     source={{ uri: mediaUri }}
@@ -1029,7 +1030,7 @@ export function ArtifactPreviewCard({
                   source={{ uri: mediaUri }}
                   accessibilityLabel={displayTitle}
                   resizeMode="contain"
-                  style={imageZoomed ? styles.fullscreenImageZoomed : styles.fullscreenImage}
+                  style={styles.fullscreenImage}
                 />
               )}
             </ScrollView>

@@ -201,7 +201,7 @@ vi.mock("react-native", () => {
   );
   return {
     View,
-    ScrollView: View,
+    ScrollView: ({ children, testID, horizontal }: any) => <div data-testid={testID} data-horizontal={horizontal ? "true" : undefined}>{children}</div>,
     FlatList,
     ActivityIndicator: () => <span data-testid="spinner" />,
     RefreshControl: () => null,
@@ -1159,7 +1159,14 @@ describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
     await act(async () => {
       (container.querySelector("[data-testid='artifact-image-open-fullscreen']") as HTMLButtonElement).click();
     });
-    expect(container.querySelector("[data-testid='artifact-fullscreen-modal']")).not.toBeNull();
+    const fullscreen = container.querySelector("[data-testid='artifact-fullscreen-modal']")!;
+    expect(fullscreen).not.toBeNull();
+    expect(fullscreen.querySelector("[data-horizontal] img")).toBeNull();
+    // Zoomed, the picture is wider than the screen: its sides are reached by scrolling, on every system.
+    await act(async () => {
+      (container.querySelector("[data-testid='artifact-fullscreen-zoom-toggle']") as HTMLButtonElement).click();
+    });
+    expect(fullscreen.querySelector("[data-horizontal] img")).not.toBeNull();
     await act(async () => {
       (container.querySelector("[data-testid='artifact-fullscreen-close']") as HTMLButtonElement).click();
     });
