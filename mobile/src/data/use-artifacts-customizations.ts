@@ -1,3 +1,4 @@
+import { mediaCacheExists, removeMediaCache } from "./media-stream";
 /**
  * PRO-641: Non-UI data hooks and pure helpers for:
  * - Local & Team Artifacts browser / version switcher + CSP-safe HTML sandbox metadata guard
@@ -493,6 +494,19 @@ export function useArtifacts(options: UseArtifactsOptions) {
 
   const listGen = useRef(0);
   const contentGen = useRef(0);
+  const releaseContent = (content: ArtifactContent) => {
+    if (content.stream) void content.stream.close(true).catch(() => undefined);
+    else removeMediaCache(content.localUri);
+  };
+  const contentAbort = useRef<AbortController | null>(null);
+  const cachedContent = useRef(new Map<string, ArtifactContent>());
+  useEffect(() => () => {
+    contentGen.current += 1;
+    contentAbort.current?.abort();
+    for (const content of cachedContent.current.values()) releaseContent(content);
+    cachedContent.current.clear();
+  }, [api, sessionId]);
+
   const consumedInitialSlugRef = useRef<string | null>(null);
 
   const chatItems = useMemo(
@@ -557,7 +571,18 @@ export function useArtifacts(options: UseArtifactsOptions) {
   const selectLocalArtifact = useCallback(
     async (slug: string, version?: number): Promise<ArtifactContent | null> => {
       if (!api || !sessionId) return null;
+      contentAbort.current?.abort();
+      const controller = new AbortController();
+      contentAbort.current = controller;
       const gen = ++contentGen.current;
+      const cacheKey = `${slug}:${version ?? localArtifacts.find((artifact) => artifact.slug === slug)?.latestVersion ?? "latest"}`;
+      const cached = cachedContent.current.get(cacheKey);
+      if (cached && !cached.downloading && await mediaCacheExists(cached.localUri ?? "")) {
+        if (gen !== contentGen.current) return null;
+        setSelectedLocal(cached); setSelectedTeam(null); setLoadingContent(false); setError(null); return cached;
+      }
+      if (gen !== contentGen.current) return null;
+      if (cached) { releaseContent(cached); cachedContent.current.delete(cacheKey); }
       setLoadingContent(true);
       setError(null);
       try {
@@ -565,13 +590,32 @@ export function useArtifacts(options: UseArtifactsOptions) {
           sessionId,
           slug,
           ...(version !== undefined ? { version } : {}),
+        }, {
+          signal: controller.signal,
+          onStream: (content) => {
+            if (gen !== contentGen.current || controller.signal.aborted) { void content.stream?.close(true); return; }
+            cachedContent.current.set(cacheKey, content);
+            setSelectedLocal(content); setSelectedTeam(null); setLoadingContent(false);
+          },
+          onProgress: (loadedBytes) => {
+            if (gen !== contentGen.current || controller.signal.aborted) return;
+            setSelectedLocal((current) => current?.stream ? { ...current, loadedBytes } : current);
+          },
         });
-        if (gen !== contentGen.current) return null;
+        if (gen !== contentGen.current) { releaseContent(content); return null; }
+        cachedContent.current.set(cacheKey, content);
+        while (cachedContent.current.size > 4) {
+          const oldest = cachedContent.current.keys().next().value!;
+          releaseContent(cachedContent.current.get(oldest)!);
+          cachedContent.current.delete(oldest);
+        }
         setSelectedLocal(content);
         setSelectedTeam(null);
         return content;
       } catch (cause) {
         if (gen === contentGen.current) {
+          cachedContent.current.delete(cacheKey);
+          setSelectedLocal(null);
           setError(cause instanceof Error ? cause.message : "Could not load artifact version.");
         }
         return null;
@@ -579,7 +623,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
         if (gen === contentGen.current) setLoadingContent(false);
       }
     },
-    [api, sessionId],
+    [api, sessionId, localArtifacts],
   );
 
   const selectArtifactBySlug = useCallback(
@@ -600,6 +644,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
   const selectTeamArtifact = useCallback(
     async (artifactId: string, version?: number): Promise<TeamArtifactContent | null> => {
       if (!api) return null;
+      contentAbort.current?.abort();
       const gen = ++contentGen.current;
       setLoadingContent(true);
       setError(null);

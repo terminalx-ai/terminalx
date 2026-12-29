@@ -1,3 +1,4 @@
+import { mediaCacheExists, type MediaStream } from "./media-stream";
 /**
  * Data hooks and pure helpers for PRO-631 Transcript Tools & Checkpoints:
  * - In-chat search hit matcher & prev/next navigator (`buildTranscriptSearchHits`, `useChatFind`)
@@ -16,7 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AgentEvent } from "@terminalx/portable/events";
 import { withoutStatusBlock } from "@terminalx/portable/transcript";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { readRemoteFile, RemotePathError } from "@terminalx/portable/workspaceFiles";
+import { readRemoteFile, remoteFilePath, RemotePathError } from "@terminalx/portable/workspaceFiles";
 import type {
   ControlResult,
   DeviceScope,
@@ -996,7 +997,7 @@ export function isOversizedMediaCode(code?: string, message?: string): boolean {
 export type MediaPreviewEntry =
   | { status: "idle" }
   | { status: "loading"; loadedBytes?: number; totalBytes?: number }
-  | { status: "loaded"; path: string; mediaType: string; sizeBytes: number; uri: string }
+  | { status: "loaded"; path: string; mediaType: string; sizeBytes: number; uri: string; stream?: MediaStream; downloading?: boolean; loadedBytes?: number }
   | { status: "oversized"; message: string }
   | { status: "forbidden"; message: string }
   | { status: "error"; message: string; code?: string };
@@ -1018,6 +1019,7 @@ export interface MediaPreviewLoader {
 }
 
 function releaseCachedMediaUri(entry: MediaPreviewEntry | undefined) {
+  if (entry?.status === "loaded" && entry.stream) { void entry.stream.close(true).catch(() => undefined); return; }
   if (!entry || entry.status !== "loaded" || !entry.uri.startsWith("file:")) return;
   const uri = entry.uri;
   void import("expo-file-system")
@@ -1064,7 +1066,10 @@ function createConcurrencyLimiter(limit: number) {
       });
     },
     clearPending() {
-      queue.length = 0;
+      // Each task checks its aborted controller or generation before issuing an RPC.
+      // Let those checks settle the queued promises without occupying a network slot.
+      const pending = queue.splice(0);
+      for (const execute of pending) { active += 1; execute(); }
     },
   };
 }
@@ -1074,7 +1079,7 @@ export function useMediaPreviewLoader(
   sessionId: string | null,
   options: { maxEntries?: number } = {},
 ): MediaPreviewLoader {
-  const { maxEntries } = options;
+  const { maxEntries = 12 } = options;
   const { supported } = useTranscriptToolsCapability(api);
   const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
   const entriesRef = useRef(entries);
@@ -1140,7 +1145,8 @@ export function useMediaPreviewLoader(
         let changed = false;
         const next = new Map(prev);
         for (const [k, v] of next) {
-          if (v.status === "loading" || (dropErrors && v.status === "error")) {
+          if (v.status === "loading" || (v.status === "loaded" && v.downloading) || (dropErrors && v.status === "error")) {
+            releaseCachedMediaUri(v);
             next.delete(k);
             changed = true;
           }
@@ -1178,13 +1184,13 @@ export function useMediaPreviewLoader(
     (path: string, entry: MediaPreviewEntry) => {
       const current = entriesRef.current;
       const replaced = current.get(path);
-      if (replaced && replaced !== entry) releaseCachedMediaUri(replaced);
+      if (replaced && replaced !== entry && !(replaced.status === "loaded" && entry.status === "loaded" && replaced.stream && replaced.stream === entry.stream)) releaseCachedMediaUri(replaced);
       const next = new Map(current);
       next.delete(path);
       next.set(path, entry);
       if (maxEntries !== undefined) {
         while (next.size > maxEntries) {
-          const oldest = next.keys().next().value;
+          const oldest = [...next].find(([, value]) => value.status !== "loading" && !(value.status === "loaded" && value.downloading))?.[0];
           if (oldest === undefined) break;
           releaseCachedMediaUri(next.get(oldest));
           next.delete(oldest);
@@ -1226,7 +1232,8 @@ export function useMediaPreviewLoader(
     }
     inFlightRef.current.delete(path);
     const current = entriesRef.current.get(path);
-    if (current?.status === "loading") {
+    if (current?.status === "loading" || (current?.status === "loaded" && current.downloading)) {
+      releaseCachedMediaUri(current);
       const next = new Map(entriesRef.current);
       next.delete(path);
       entriesRef.current = next;
@@ -1324,7 +1331,10 @@ export function useMediaPreviewLoader(
           cached.status === "forbidden" ||
           cached.status === "oversized")
       ) {
-        return cached;
+        const generation = inFlightRef.current;
+        const available = cached.status !== "loaded" || await mediaCacheExists(cached.uri);
+        if (generation !== inFlightRef.current) return { status: "idle" };
+        if (available) return cached;
       }
 
       const requests = inFlightRef.current;
@@ -1347,13 +1357,20 @@ export function useMediaPreviewLoader(
             const now = Date.now();
             if (now - lastProgressEmit >= 180 || loadedBytes >= totalBytes) {
               lastProgressEmit = now;
-              setEntry(path, { status: "loading", loadedBytes, totalBytes });
+              const current = entriesRef.current.get(path);
+              setEntry(path, current?.status === "loaded" && current.stream
+                ? { ...current, loadedBytes } : { status: "loading", loadedBytes, totalBytes });
             }
           };
+          const onStream = (preview: { path: string; mediaType: string; sizeBytes: number; uri: string; stream: MediaStream }) => {
+            if (controller.signal.aborted || requests !== inFlightRef.current) { void preview.stream.close(true); return; }
+            setEntry(path, { status: "loaded", ...preview, downloading: true, loadedBytes: 0 });
+          };
           const res: MediaPreviewResult = allowDocuments
-            ? await api.mediaPreview(sessionId, path, { allowDocuments: true, onProgress, signal: controller.signal })
-            : await api.mediaPreview(sessionId, path, { onProgress, signal: controller.signal });
+            ? await api.mediaPreview(sessionId, path, { allowDocuments: true, onProgress, onStream, signal: controller.signal })
+            : await api.mediaPreview(sessionId, path, { onProgress, onStream, signal: controller.signal });
           if (controller.signal.aborted || res.ok === false && res.code === "cancelled") {
+            if (res.ok) releaseCachedMediaUri({ status: "loaded", ...res });
             return { status: "idle" };
           }
           let nextEntry: MediaPreviewEntry;
@@ -1364,6 +1381,7 @@ export function useMediaPreviewLoader(
               mediaType: res.mediaType,
               sizeBytes: res.sizeBytes,
               uri: res.uri,
+              ...(res.stream ? { stream: res.stream, downloading: false, loadedBytes: res.sizeBytes } : {}),
             };
           } else if (isOversizedMediaCode(res.code, res.message)) {
             nextEntry = { status: "oversized", message: res.message };
@@ -1387,7 +1405,7 @@ export function useMediaPreviewLoader(
           if (controllersRef.current.get(path) === controller) {
             controllersRef.current.delete(path);
           }
-          requests.delete(path);
+          if (requests.get(path) === task) requests.delete(path);
         }
       }, loadOptions.priority === true);
 
@@ -1440,6 +1458,18 @@ function inferMediaTypeFromPath(path: string): string {
     case "mp4": case "m4v": return "video/mp4";
     case "mov": return "video/quicktime";
     case "webm": return "video/webm";
+    case "mp3": return "audio/mpeg";
+    case "m4a": return "audio/mp4";
+    case "aac": return "audio/aac";
+    case "wav": return "audio/wav";
+    case "ogg": return "audio/ogg";
+    case "flac": return "audio/flac";
+    case "aiff": return "audio/aiff";
+    case "caf": return "audio/x-caf";
+    case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case "usdz": return "model/vnd.usdz+zip";
     case "pdf": return "application/pdf";
     case "md": case "markdown": return "text/markdown";
     case "html": case "htm": return "text/html";
@@ -1462,6 +1492,10 @@ function cacheExtForMediaType(mediaType: string): string {
     case "image/jpeg": return "jpg";
     case "image/gif": return "gif";
     case "image/webp": return "webp";
+    case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "docx";
+    case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "pptx";
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "xlsx";
+    case "model/vnd.usdz+zip": return "usdz";
     case "application/pdf": return "pdf";
     case "text/markdown": return "md";
     case "text/html": return "html";
@@ -1527,7 +1561,7 @@ export function useCloudMediaPreviewLoader(
   workspaceClient?: WorkspaceRpcClient | null,
   options: { maxEntries?: number; supported?: boolean } = {},
 ): MediaPreviewLoader {
-  const { maxEntries, supported: supportedOverride } = options;
+  const { maxEntries = 12, supported: supportedOverride } = options;
   const client = workspaceClient ?? session?.client ?? null;
   const subscribe = session?.subscribe ?? NOOP_SUBSCRIBE;
   const getLiveFs = useCallback((): boolean => {
@@ -1542,14 +1576,18 @@ export function useCloudMediaPreviewLoader(
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
+  const controllers = useRef(new Map<string, AbortController>());
 
   const releaseAllEntries = useCallback(() => {
+    for (const controller of controllers.current.values()) controller.abort();
+    controllers.current.clear();
     for (const entry of entriesRef.current.values()) releaseCachedMediaUri(entry);
   }, []);
 
   useEffect(() => {
     inFlightRef.current = new Map();
     releaseAllEntries();
+    entriesRef.current = new Map();
     setEntries(new Map());
   }, [client, releaseAllEntries]);
 
@@ -1561,13 +1599,13 @@ export function useCloudMediaPreviewLoader(
     (path: string, entry: MediaPreviewEntry) => {
       const current = entriesRef.current;
       const replaced = current.get(path);
-      if (replaced && replaced !== entry) releaseCachedMediaUri(replaced);
+      if (replaced && replaced !== entry && !(replaced.status === "loaded" && entry.status === "loaded" && replaced.stream && replaced.stream === entry.stream)) releaseCachedMediaUri(replaced);
       const next = new Map(current);
       next.delete(path);
       next.set(path, entry);
       if (maxEntries !== undefined) {
         while (next.size > maxEntries) {
-          const oldest = next.keys().next().value;
+          const oldest = [...next].find(([, value]) => value.status !== "loading" && !(value.status === "loaded" && value.downloading))?.[0];
           if (oldest === undefined) break;
           releaseCachedMediaUri(next.get(oldest));
           next.delete(oldest);
@@ -1612,18 +1650,55 @@ export function useCloudMediaPreviewLoader(
           cached.status === "forbidden" ||
           cached.status === "oversized")
       ) {
-        return cached;
+        const generation = inFlightRef.current;
+        const available = cached.status !== "loaded" || await mediaCacheExists(cached.uri);
+        if (generation !== inFlightRef.current) return { status: "idle" };
+        if (available) return cached;
       }
 
       const requests = inFlightRef.current;
       const existing = requests.get(path);
       if (existing) return existing;
 
+      const controller = new AbortController();
+      controllers.current.set(path, controller);
       setEntry(path, { status: "loading" });
 
       const task = (async (): Promise<MediaPreviewEntry> => {
+        await Promise.resolve();
         try {
           const normalized = path.replace(/\\/g, "/");
+          const native = (await import("../../modules/tx-media")).nativeMedia();
+          if (!native && /^(video|audio)\//.test(inferMediaTypeFromPath(normalized))) throw new Error("Streaming workspace media requires an updated TerminalX app build.");
+          if (native && /^(video|audio)\//.test(inferMediaTypeFromPath(normalized))) {
+            type Part = { dataB64?: string; text?: string; offset: number; size: number; version: string; mediaType?: string };
+            let remote = remoteFilePath(normalized.startsWith("/workspace/") ? normalized.slice(11) : normalized, normalized.startsWith("/"));
+            const read = (offset: number, length: number, version?: string) => client.call<Part>("fs.read", { path: remote, offset, length, ...(version ? { version } : {}) });
+            let first: Part;
+            try { first = await read(0, 256 * 1024); }
+            catch (error) {
+              if (!normalized.startsWith("/workspace/")) throw error;
+              remote = remoteFilePath(normalized, true);
+              first = await read(0, 256 * 1024);
+            }
+            const convert = (part: Part) => ({ data: part.dataB64 ?? Buffer.from(part.text ?? "").toString("base64"), offset: part.offset, sizeBytes: part.size, mediaVersion: part.version, mediaType: part.mediaType || inferMediaTypeFromPath(normalized) });
+            const { startMediaStream } = await import("./media-stream");
+            const stream = await startMediaStream(native, convert(first), async (offset, length) => convert(await read(offset, length, first.version)), {
+              signal: controller.signal,
+              onProgress: (loadedBytes) => {
+                const entry = entriesRef.current.get(path);
+                if (requests === inFlightRef.current && !controller.signal.aborted && entry?.status === "loaded") setEntry(path, { ...entry, loadedBytes });
+              },
+            });
+            const entry: MediaPreviewEntry = { status: "loaded", path: normalized, mediaType: convert(first).mediaType, sizeBytes: first.size, uri: stream.uri, stream, downloading: true };
+            if (requests === inFlightRef.current && !controller.signal.aborted) setEntry(path, entry);
+            else { await stream.close(true); return { status: "idle" }; }
+            await stream.done;
+            const completed = { ...entry, uri: stream.fileUri, downloading: false, loadedBytes: first.size };
+            if (requests === inFlightRef.current && !controller.signal.aborted) setEntry(path, completed);
+            else releaseCachedMediaUri(completed);
+            return completed;
+          }
           let file;
           if (normalized.startsWith("/")) {
             if (normalized.startsWith("/workspace/")) {
@@ -1640,6 +1715,7 @@ export function useCloudMediaPreviewLoader(
             file = await readRemoteFile(client, normalized);
           }
 
+          if (controller.signal.aborted) return { status: "idle" };
           const mediaType = file.mediaType || inferMediaTypeFromPath(file.path || normalized);
           let uri: string | null = null;
           if (mediaType.startsWith("video/") || file.bytes.byteLength > 512 * 1024) {
@@ -1655,10 +1731,11 @@ export function useCloudMediaPreviewLoader(
             sizeBytes: file.size ?? file.bytes.byteLength,
             uri,
           };
-          if (requests === inFlightRef.current) setEntry(path, loaded);
+          if (requests === inFlightRef.current && !controller.signal.aborted) setEntry(path, loaded);
           else releaseCachedMediaUri(loaded);
           return loaded;
         } catch (cause) {
+          if (controller.signal.aborted) return { status: "idle" };
           const code = cause instanceof RemotePathError
             ? cause.code
             : (cause && typeof cause === "object" && "code" in cause && typeof (cause as { code?: unknown }).code === "string"
@@ -1676,7 +1753,10 @@ export function useCloudMediaPreviewLoader(
           if (requests === inFlightRef.current) setEntry(path, nextEntry);
           return nextEntry;
         } finally {
-          requests.delete(path);
+          if (controllers.current.get(path) === controller) {
+            controllers.current.delete(path);
+            requests.delete(path);
+          }
         }
       })();
 
@@ -1693,5 +1773,13 @@ export function useCloudMediaPreviewLoader(
     setEntries(new Map());
   }, [releaseAllEntries]);
 
-  return { supported, get, load, clear };
+  const cancel = useCallback((path: string) => {
+    controllers.current.get(path)?.abort();
+    controllers.current.delete(path);
+    inFlightRef.current.delete(path);
+    const entry = entriesRef.current.get(path);
+    if (entry?.status === "loading" || (entry?.status === "loaded" && entry.downloading)) setEntry(path, { status: "idle" });
+  }, [setEntry]);
+
+  return { supported, get, load, clear, cancel };
 }

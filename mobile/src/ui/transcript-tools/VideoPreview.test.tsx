@@ -75,3 +75,14 @@ it("renders a paused muted VideoThumbnail for local file URIs and falls back cle
   expect(container.querySelector("video")).toBeNull();
   await act(async () => root.unmount());
 });
+
+it("keeps the active stream on cache completion and changes source when a different file opens", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<VideoPreview uri="http://127.0.0.1:1234/clip" mediaType="video/mp4" cacheUri="file:///cache/clip.mp4" />));
+  await act(async () => root.render(<VideoPreview uri="file:///cache/clip.mp4" mediaType="video/mp4" cacheUri="file:///cache/clip.mp4" />));
+  expect(container.querySelector("video")?.getAttribute("src")).toBe("http://127.0.0.1:1234/clip");
+  await act(async () => root.render(<VideoPreview uri="file:///cache/other.mp4" mediaType="video/mp4" cacheUri="file:///cache/other.mp4" />));
+  expect(container.querySelector("video")?.getAttribute("src")).toBe("file:///cache/other.mp4");
+  await act(async () => root.unmount());
+});

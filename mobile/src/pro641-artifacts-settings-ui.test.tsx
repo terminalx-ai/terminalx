@@ -1146,7 +1146,7 @@ describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
         sessionId: "sess-1",
         slug: "architecture-spec",
         version: 2,
-      });
+      }, expect.objectContaining({ onStream: expect.any(Function), signal: expect.any(AbortSignal) }));
     });
 
     // Image preview & fullscreen zoom modal

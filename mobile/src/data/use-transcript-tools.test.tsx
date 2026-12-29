@@ -18,10 +18,20 @@ import {
   useTurnCheckpoints,
   type ChatFindController,
   type MediaPreviewLoader,
+  type MediaPreviewEntry,
   type SideQuestionController,
   type TurnCheckpointsController,
 } from "./use-transcript-tools";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+
+const mediaNative = vi.hoisted(() => ({
+  enabled: false,
+  create: vi.fn(async () => ({ id: "cloud", uri: "http://127.0.0.1:1234/cloud", fileUri: "file:///cache/cloud.mp4" })),
+  write: vi.fn(async () => {}), complete: vi.fn(async () => {}), close: vi.fn(async () => {}),
+  addListener: vi.fn(() => ({ remove: vi.fn() })),
+}));
+vi.mock("../../modules/tx-media", () => ({ nativeMedia: () => mediaNative.enabled ? mediaNative : null }));
+beforeEach(() => { mediaNative.enabled = false; });
 
 vi.mock("expo-crypto", () => {
   let n = 0;
@@ -412,7 +422,37 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
     });
   });
 
+  it("keeps streaming progress playable, cancels incomplete media, and reuses the completed file", async () => {
+    mediaNative.enabled = true;
+    const block = 256 * 1024;
+    let release!: () => void;
+    let gate = new Promise<void>((resolve) => { release = resolve; });
+    const { api, request } = makeApi(async (method, params) => {
+      if (method === "sync.capabilities") return { ok: true, value: { transcriptTools: 1 } };
+      const offset = Number(params?.offset ?? 0);
+      if (offset > 0) await gate;
+      return { ok: true, value: { path: "clip.mp4", mediaType: "video/mp4", sizeBytes: block * 2,
+        data: Buffer.alloc(block).toString("base64"), offset, nextOffset: offset + block, hasMore: offset === 0 } };
+    });
+    let latest!: MediaPreviewLoader;
+    function Harness() { latest = useMediaPreviewLoader(api, "s1"); return null; }
+    await act(async () => root.render(<Harness />));
+    let pending!: Promise<MediaPreviewEntry>;
+    await act(async () => { pending = latest.load("clip.mp4"); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(latest.get("clip.mp4")).toMatchObject({ status: "loaded", downloading: true, uri: "http://127.0.0.1:1234/cloud" });
+    await act(async () => { latest.cancel?.("clip.mp4"); release(); await pending; });
+    expect(latest.get("clip.mp4").status).toBe("idle");
+    expect(mediaNative.close).toHaveBeenCalledWith("cloud", true);
+    gate = Promise.resolve();
+    await act(async () => { await latest.load("clip.mp4"); });
+    expect(latest.get("clip.mp4")).toMatchObject({ status: "loaded", downloading: false, uri: "file:///cache/cloud.mp4" });
+    const requests = request.mock.calls.length;
+    await act(async () => { await latest.load("clip.mp4"); });
+    expect(request).toHaveBeenCalledTimes(requests);
+  });
+
   it("streams images, videos, and documents for cloud workspaces via useCloudMediaPreviewLoader", async () => {
+    mediaNative.enabled = true;
     const call = vi.fn(async (method: string, params: Record<string, unknown>) => {
       if (method === "fs.read" && params.path === "out/demo.mp4") {
         return {
@@ -461,12 +501,13 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
       const bad = await latest.load("../secret.png");
       expect(bad.status).toBe("forbidden");
       const video = await latest.load("out/demo.mp4");
-      expect(video).toEqual({
+      expect(video).toMatchObject({
         status: "loaded",
         path: "out/demo.mp4",
         mediaType: "video/mp4",
         sizeBytes: 3,
-        uri: "data:video/mp4;base64,QUJD",
+        uri: "file:///cache/cloud.mp4",
+        downloading: false,
       });
       const doc = await latest.load("docs/summary.md");
       expect(doc).toEqual({

@@ -204,6 +204,9 @@ function buildChatItemPreviewArtifact(
     dataBase64: null,
     sandboxCsp: item.kind === "html" ? null : null,
     localUri: loaded?.uri ?? null,
+    stream: loaded?.stream,
+    downloading: loaded?.downloading,
+    loadedBytes: loaded?.loadedBytes,
   };
 }
 

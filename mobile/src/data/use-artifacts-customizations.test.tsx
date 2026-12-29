@@ -414,7 +414,7 @@ describe("PRO-641 hooks: useArtifacts, useCustomizations & useHostAdmin", () => 
     });
     await flush();
 
-    expect(api.artifactsGet).toHaveBeenCalledWith({ sessionId: "s1", slug: "e2e-recording" });
+    expect(api.artifactsGet).toHaveBeenCalledWith({ sessionId: "s1", slug: "e2e-recording" }, expect.objectContaining({ onStream: expect.any(Function), signal: expect.any(AbortSignal) }));
     expect(state.selectedLocal?.localUri).toBe("file:///cache/e2e-recording.mp4");
     expect(state.chatItems).toHaveLength(1);
     expect(state.chatItems[0]?.filename).toBe("sim-video.mp4");
