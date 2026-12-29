@@ -124,6 +124,20 @@ try {
      await viewer.getByRole('button',{name:'Download table'}).hover();
      await page.getByRole('tooltip',{name:'Download table'}).waitFor();
      await page.keyboard.press('Escape');
+     await viewer.waitFor({state:'detached'});
+     // Nor may the tooltip that follows another at once, from one button to its neighbour.
+     await page.mouse.move(4,100);
+     await expand.click();
+     await viewer.waitFor();
+     await viewer.getByRole('button',{name:'Copy table'}).hover();
+     await page.getByRole('tooltip',{name:'Copy table'}).waitFor();
+     // In steps, as a hand moves: a pointer that jumps once counts as still on its way to the first tooltip.
+     const next = await viewer.getByRole('button',{name:'Download table'}).boundingBox();
+     await page.mouse.move(next.x+next.width/2,next.y+4*zoom,{steps:8});
+     await page.mouse.move(next.x+next.width/2,next.y+3*zoom,{steps:2});
+     await page.getByRole('tooltip',{name:'Download table'}).waitFor();
+     assert.equal(await page.locator('[data-state="instant-open"][data-side]').count(),1,`${label}: the second tooltip opened at once`);
+     await page.keyboard.press('Escape');
     }
     await viewer.waitFor({state:'detached'});
     assert.ok(await expand.evaluate(el=>window.__until(()=>el===document.activeElement)),`${label}: focus restored`);

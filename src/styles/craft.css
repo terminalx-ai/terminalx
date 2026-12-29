@@ -90,11 +90,6 @@
   transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-context-menu-content-transform-origin, var(--radix-popover-content-transform-origin, top)));
   animation: tx-menu-in var(--duration-menu) var(--ease-out-strong) both;
 }
-/* The first tooltip fades in. The next one, a moment later on a neighbour, is simply there. */
-[data-state="instant-open"].animate-fade-in {
-  animation: none;
-}
-
 /* What you open in the chat unfolds in place instead of appearing whole. */
 @keyframes tx-unfold {
   from { opacity: 0; transform: translateY(-4px); }

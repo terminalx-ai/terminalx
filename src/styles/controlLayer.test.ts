@@ -11,3 +11,7 @@ it("keeps the material of a control in a layer, so that a focus ring and a fill 
     expect(craft.replace(layered, "")).not.toContain(rule);
   }
 });
+
+it("has no rule for a tooltip's state here: one that animates while it closes takes the Escape of the dialog under it", () => {
+  expect(craft).not.toContain("instant-open");
+});
