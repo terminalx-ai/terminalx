@@ -20,6 +20,10 @@ pub struct Queue {
     /// Item id whose send was interrupted before confirmation; never auto-replayed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncertain: Option<String>,
+    /// Paused only because the agent's terminal asks something: sent by itself
+    /// once that is answered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_answer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +55,16 @@ pub enum Change {
     Move { id: String, before_id: Option<String> },
     Pause { paused: bool },
     SendNow { id: String },
+}
+
+/// A session whose message waits until a person answers what its agent's
+/// terminal asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldStart {
+    pub session_id: String,
+    pub tab_id: String,
+    /// The question in one line; `None` when its words could not be read.
+    pub question: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +100,10 @@ impl Queue {
 
     pub fn restore(path: &Path) -> Result<Self> {
         let mut queue = Self::replay(&store::read_lines(path)?);
+        // The terminal that asked went with the app.
+        if std::mem::take(&mut queue.awaits_answer) {
+            queue.error = Some("The app closed before the agent's question was answered. Use Resume to start the agent again and send this message.".into());
+        }
         let interrupted_id = queue.sending.take();
         if queue.next.take().is_some() || interrupted_id.is_some() {
             queue.paused = true;
@@ -194,6 +212,7 @@ impl SessionManager {
         }
         rt.seq = event.seq;
         rt.held_queue = queue;
+        self.note_held_start(rt);
         rt.unsaved_held_event = None;
         self.sink.emit("agent_event", &event);
         Ok(event)
@@ -218,6 +237,7 @@ impl SessionManager {
         let event = Self::held_event(rt, queue.clone());
         rt.seq = event.seq;
         rt.held_queue = queue;
+        self.note_held_start(rt);
         rt.unsaved_held_event = Some(event.clone());
         self.sink.emit("agent_event", &event);
         event
@@ -264,6 +284,10 @@ impl SessionManager {
             }
             return self.enqueue_held(session, tab, &rt_arc, rt, text, images, files, send_now, by_person);
         }
+        // Sent now it would only meet the same question, and be held again.
+        if pressed {
+            if let Some(asks) = self.terminal_question(&rt) { bail!("{asks}. Answer that first, then this message can be sent."); }
+        }
         let mut queue = rt.held_queue.clone();
         let mut interrupt = false;
         let mut deliver = false;
@@ -287,6 +311,7 @@ impl SessionManager {
                 }
                 if queue.items.is_empty() {
                     queue.paused = false;
+                    queue.awaits_answer = false;
                     queue.error = None;
                     queue.resume_token = None;
                 }
@@ -302,6 +327,7 @@ impl SessionManager {
             }
             Change::Pause { paused } => {
                 queue.paused = paused;
+                queue.awaits_answer = false;
                 queue.error = None;
                 if paused {
                     queue.next = None;
@@ -322,6 +348,7 @@ impl SessionManager {
                     queue.error = None;
                 }
                 queue.resume_token = None;
+                queue.awaits_answer = false;
                 queue.next = Some(id);
                 interrupt = rt.turn_open;
                 deliver = true;
@@ -400,6 +427,50 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Every session held at a terminal question now. Waits for no tab.
+    #[allow(dead_code)]
+    pub(crate) fn held_starts_now(&self) -> Vec<HeldStart> {
+        self.held_starts.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Keep [`Self::held_starts_now`] in step with the tab's queue.
+    pub(super) fn note_held_start(&self, rt: &TabRuntime) {
+        let mut starts = self.held_starts.lock().unwrap();
+        if !rt.held_queue.awaits_answer { starts.remove(&rt.key()); return; }
+        let question = match &rt.engine {
+            Engine::Cli(p) => p.input.prompt.shown.as_ref().and_then(|prompt| prompt.asks()).map(str::to_owned),
+            _ => None,
+        };
+        starts.insert(rt.key(), HeldStart { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), question });
+    }
+
+    /// The agent went without its question being answered: no answer can come,
+    /// and what waits for one is a person's to send.
+    pub(super) fn nobody_asks_any_more(&self, rt: &mut TabRuntime) {
+        if !rt.held_queue.awaits_answer { return; }
+        let mut queue = rt.held_queue.clone();
+        queue.awaits_answer = false;
+        queue.error = Some("The agent closed before its question was answered. Use Resume to start it again and send this message.".into());
+        if let Err(error) = self.save_held(rt, queue) {
+            log::warn!("note that nothing asks any more in {}: {error:#}", rt.key());
+        }
+    }
+
+    /// The question that held the queue is answered and the agent's input box
+    /// is back: what waited goes in now.
+    pub(super) fn send_what_awaited_an_answer(&self, rt: &mut TabRuntime) {
+        if !rt.held_queue.awaits_answer || rt.stopping || rt.recovery.is_some() || !rt.pending.is_empty() { return; }
+        let mut queue = rt.held_queue.clone();
+        queue.awaits_answer = false;
+        queue.paused = false;
+        queue.error = None;
+        if let Err(error) = self.save_held(rt, queue) {
+            log::warn!("send what waited for an answer in {}: {error:#}", rt.key());
+            return;
+        }
+        self.schedule_held(rt);
+    }
+
     pub(super) fn schedule_held(&self, rt: &TabRuntime) {
         if !rt.held_queue.enabled() || (rt.turn_open_for_prompts() && rt.recovery.is_none()) { return; }
         if matches!(rt.held_queue.blocked(rt), Some(Block::WaitingForCli)) { return; }
@@ -417,6 +488,8 @@ impl SessionManager {
         if rt.held_queue.items.is_empty() { return; }
         let mut queue = rt.held_queue.clone();
         queue.paused = true;
+        // What asked goes with the agent.
+        if std::mem::take(&mut queue.awaits_answer) { queue.error = None; }
         queue.next = None;
         if let Err(error) = self.save_held(rt, queue.clone()) {
             // A full disk must not prevent Stop. Keep the in-memory fence.

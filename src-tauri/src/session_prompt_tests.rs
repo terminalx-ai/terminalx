@@ -2847,6 +2847,113 @@ sleep 600
     rig.chat_says("typed: hello");
 }
 
+/// A session that a bot or another agent started has nobody at its terminal.
+/// Recorded from codex-cli 0.180.0: in a new folder it asks whether to trust
+/// it, before it takes the first message.
+///
+/// The message is kept, the chat shows the question in its own words, whoever
+/// started the session is told once, and no key is typed. Resume says what is
+/// in the way instead of running into it again. Once a person has answered in
+/// the chat, the message goes in by itself.
+#[cfg(unix)]
+#[test]
+fn a_message_held_at_codexs_folder_question_goes_in_by_itself_once_a_person_has_answered() {
+    struct ResetTimeout;
+    impl Drop for ResetTimeout {
+        fn drop(&mut self) {
+            INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let rig = Rig::of(CliKind::Codex, "");
+    // Only now: the rig is what keeps the other tests that set it waiting.
+    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(1_500, std::sync::atomic::Ordering::SeqCst);
+    let _reset = ResetTimeout;
+    let session = |id: &str, tab: &str, parent: serde_json::Value| -> index::SessionEntry {
+        serde_json::from_value(json!({
+            "id": id, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": id, "created": index::now(), "modified": index::now(), "parent": parent,
+            "tabs": [{ "id": tab, "harness": "codex", "permissionMode": "default", "created": index::now() }],
+        })).unwrap()
+    };
+    let mut held_one = session(SESSION, TAB, json!({ "sessionId": "the-starter", "tabId": "its-tab" }));
+    // The rig's pane is this tab's: a send finds its agent running.
+    held_one.tabs[0].follow.pane = Some(rig.pane.clone());
+    index::save(&[session("the-starter", "its-tab", json!(null)), held_one]).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/codex/fixtures");
+    rig.run_in_pane_sized(
+        &format!(
+            r#"stty raw -echo
+printf '\033]0;CLI-IS-UP\007'
+cat '{question}'
+printf '\033]0;ASKED\007'
+key=$(dd bs=65536 count=1 2>/dev/null | od -An -c | tr -d ' \n')
+if [ "$key" != '\r' ]; then printf '\033]0;TYPED-INTO-QUESTION\007'; sleep 600; fi
+printf '\033[2J\033[H'
+cat '{idle}'
+printf '\033]0;ANSWERED\007'
+got=''
+while :; do
+  got="$got$(dd bs=65536 count=1 2>/dev/null | od -An -c | tr -d ' \n')"
+  case "$got" in *'[201~'*'\r'*) break ;; esac
+done
+printf '\033]0;PROMPT-SUBMITTED\007'
+sleep 600
+"#,
+            question = fixtures.join("trust_question.bin").display(),
+            idle = fixtures.join("composer_idle.bin").display(),
+        ),
+        120,
+        40,
+    );
+    rig.pane_says(&["ASKED"]);
+    assert!(!rig.compose("do the work", 0), "sent while idle");
+    let seq = rig.type_composed("do the work");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let held = || rig.observer.held.lock().unwrap().clone();
+    let told = || STARTERS_TOLD.lock().unwrap().iter().filter(|(session, ..)| session == "the-starter").cloned().collect::<Vec<_>>();
+    while told().is_empty() {
+        assert!(Instant::now() < deadline, "the starter was never told: {:?}", rig.said());
+        std::thread::sleep(MOMENT);
+    }
+    assert_eq!(held(), ["Its terminal asks \"Trust this folder?\""]);
+    let (_, tab, text) = told().remove(0);
+    assert_eq!(tab, "its-tab");
+    assert!(text.contains(SESSION) && text.contains("Trust this folder?") && text.contains("Do not answer it for them"), "{text}");
+
+    let queue = || rig.rt.lock().unwrap().held_queue.clone();
+    assert!(queue().paused && queue().awaits_answer, "{:?}", queue());
+    assert_eq!((queue().items.len(), queue().items[0].replaces), (1, Some(seq)));
+    assert!(queue().error.unwrap().contains("Trust this folder?"));
+    let look = || rig.manager.watch_screen_prompt(&mut rig.rt.lock().unwrap(), Some(Instant::now()), Some(Duration::from_secs(5)));
+    look();
+    assert_eq!(rig.rt.lock().unwrap().status, TabStatus::Waiting, "it needs a person");
+    let shown = rig.events().into_iter().rev().find_map(|event| match event.payload { Payload::TerminalPrompt { prompt } => Some(prompt), _ => None }).flatten().expect("the question is in the chat");
+    assert_eq!((shown.title.as_deref(), shown.options.len()), (Some("Folder access"), 2));
+
+    let starts = || rig.manager.held_starts_now();
+    assert_eq!(starts(), [crate::session::held::HeldStart { session_id: SESSION.into(), tab_id: TAB.into(), question: Some("Trust this folder?".into()) }]);
+
+    // Tried again it would only wait and be held again.
+    let refused = rig.manager.change_held(SESSION, TAB, crate::session::held::Change::Pause { paused: false }).unwrap_err().to_string();
+    assert!(refused.contains("Trust this folder?"), "{refused}");
+    assert!(queue().awaits_answer && queue().paused && !rig.pane_has_said("TYPED-INTO-QUESTION"));
+
+    // The person answers in the chat.
+    rig.manager.answer_terminal_prompt(SESSION, TAB, &shown.id, Some(0)).unwrap();
+    assert_eq!(rig.pane_says(&["ANSWERED", "TYPED-INTO-QUESTION"]), "ANSWERED");
+    while !rig.pane_has_said("PROMPT-SUBMITTED") {
+        assert!(Instant::now() < deadline, "the message never went in: {:?} {:?} {}", queue(), rig.said(), rig.delivery_stages().1);
+        look();
+        std::thread::sleep(MOMENT);
+    }
+    while !queue().items.is_empty() {
+        assert!(Instant::now() < deadline, "{:?}", queue());
+        std::thread::sleep(MOMENT);
+    }
+    assert!(!queue().paused && !queue().awaits_answer && starts().is_empty());
+    assert_eq!(told().len(), 1, "told once");
+    assert!(!store::configuration::is_agent_trusted(rig._dir.path()), "their answer to Codex is not kept as ours");
+}
+
 #[cfg(unix)]
 #[test]
 fn permanently_occupied_input_box_times_out_and_moves_prompt_to_held_queue() {
@@ -2856,10 +2963,10 @@ fn permanently_occupied_input_box_times_out_and_moves_prompt_to_held_queue() {
             INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
         }
     }
+    let rig = Rig::of(CliKind::Codex, "");
+    // Only now: the rig is what keeps the other tests that set it waiting.
     INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(1_500, std::sync::atomic::Ordering::SeqCst);
     let _reset = ResetTimeout;
-
-    let rig = Rig::of(CliKind::Codex, "");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/codex/fixtures");
     rig.run_in_pane_sized(
         &format!(
@@ -2869,9 +2976,9 @@ cat '{question}'
 printf '\033]0;STUCK\007'
 sleep 600
 "#,
-            question = fixtures.join("resume_cwd_question.bin").display(),
+            question = fixtures.join("composer_holding.bin").display(),
         ),
-        300,
+        110,
         40,
     );
     rig.pane_says(&["STUCK"]);
@@ -2893,17 +3000,18 @@ sleep 600
         None,
         "moving an untyped prompt to the paused held queue must not stack a contradictory DeliveryUnconfirmed banner"
     );
-    assert_eq!(rt.status, TabStatus::Idle, "withdrawn prompt settles idle rather than locking the composer in waiting");
+    assert_eq!(rt.status, TabStatus::Idle, "withdrawn prompt settles idle rather than locking the composer in waiting: {:?}", rt.held_queue);
     assert!(rt.held_queue.paused, "fallback held queue must be paused");
-    assert!(rt.held_queue.error.as_deref().is_some_and(|e| e.contains("waited on a terminal prompt")));
+    assert!(rt.held_queue.error.as_deref().is_some_and(|e| e.contains("input box stayed occupied")));
     assert_eq!(rt.held_queue.items.len(), 1);
     assert_eq!(rt.held_queue.items[0].text, "bounded prompt");
     assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
+    assert!(!rt.held_queue.awaits_answer, "the text is a person's to send or clear");
     drop(rt);
     // Whoever waits for the turn this message was for is told, once the tab is let go.
     let held = || rig.observer.held.lock().unwrap().clone();
     while held().is_empty() && Instant::now() < deadline { std::thread::sleep(MOMENT); }
-    assert_eq!(held(), ["Its terminal waits for an answer"]);
+    assert_eq!(held(), ["Its terminal's input box holds other text"]);
 
     // Deleting the last paused/errored held item clears the stale error and pause state.
     let item_id = rig.rt.lock().unwrap().held_queue.items[0].id.clone();
@@ -2945,13 +3053,13 @@ fn a_first_screen_that_is_no_list_of_choices_gets_no_key_and_holds_a_tickets_mes
             INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
         }
     }
-    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
-    let _reset = ResetTimeout;
     for (kind, screen, held) in [
         (CliKind::Claude, "Select login method:\\r\\n", &["the ticket"][..]),
         (CliKind::Codex, "> 1. Sign in with ChatGPT\\r\\n  2. Sign in with Device Code\\r\\n  3. Provide your own API key\\r\\n\\r\\n  Press enter to continue\\r\\n", &[][..]),
     ] {
         let rig = Rig::of(kind, "");
+        INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
+        let _reset = ResetTimeout;
         rig.run_in_pane(&format!("stty raw -echo\nprintf 'CLI-IS-UP\\r\\n{screen}'\ndd bs=1 count=1 >/dev/null 2>&1\nprintf 'A-KEY-CAME'\nsleep 600\n"));
         let send = |text: &str| {
             assert!(!rig.compose(text, 0));
@@ -3031,10 +3139,10 @@ fn a_tickets_message_is_not_typed_into_a_first_screen_nobody_knows() {
             INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
         }
     }
-    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
-    let _reset = ResetTimeout;
     for in_the_cloud in [true, false] {
         let rig = Rig::of(CliKind::Claude, "");
+        INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
+        let _reset = ResetTimeout;
         if in_the_cloud { on_a_ticket() } else { on_a_ticket_of_this_computer(&rig._dir.path().canonicalize().unwrap()) }
         rig.run_in_pane("stty raw -echo\nprintf 'CLI-IS-UP\\r\\nOur terms have changed. Press Enter to accept them.\\r\\n'\ndd bs=1 count=1 >/dev/null 2>&1\nprintf 'A-KEY-CAME'\nsleep 600\n");
         assert!(!rig.compose("the ticket", 0));

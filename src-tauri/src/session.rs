@@ -1819,6 +1819,9 @@ struct CliLaunch {
     /// What starting afresh cost, when the conversation had no file to
     /// resume (#663).
     restart: Option<unsent::Restart>,
+    /// Codex: our home it starts in, and what its command says of the
+    /// project's folder. It must still hold when the pane is started.
+    said_of_project: Option<(PathBuf, codex::project::Word)>,
 }
 
 /// The agent account a launch resolved to (#980), from its grant.
@@ -3510,6 +3513,10 @@ pub struct SessionManager {
     /// (PRO-460), by `key_of`: kept apart from the CLI, so a stop, an exit or
     /// a restart that drops the CLI still takes the card down.
     screen_prompts: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Tabs whose message waits for a person to answer the terminal's
+    /// question, by `key_of`: kept apart from the tabs, to be read without
+    /// waiting for one ([`Self::held_starts_now`]).
+    held_starts: Arc<Mutex<std::collections::BTreeMap<String, held::HeldStart>>>,
     /// Cached VT100 screen scan results per tab `key_of`, keyed by the pane's
     /// `last_output` instant so idle panes skip redundant 5s screen scans (P-82).
     screen_prompt_scans: Arc<Mutex<HashMap<String, ScreenPromptScan>>>,
@@ -3894,7 +3901,7 @@ fn pending_memory() -> std::time::Duration {
 /// those of a first screen that is no list of choices.
 fn held_by_terminal(rt: &TabRuntime, choice: bool, words: Option<&str>) -> String {
     let asked = match &rt.engine {
-        Engine::Cli(p) => p.input.prompt.shown.as_ref().and_then(|prompt| prompt.title.as_deref()).map(str::trim).filter(|title| !title.is_empty()),
+        Engine::Cli(p) => p.input.prompt.shown.as_ref().and_then(tui::ScreenPrompt::asks),
         _ => None,
     }
     .or(words);
@@ -3904,6 +3911,30 @@ fn held_by_terminal(rt: &TabRuntime, choice: bool, words: Option<&str>) -> Strin
         (false, _) => "Its terminal's input box holds other text".into(),
     }
 }
+
+/// What a Codex that starts now in a terminal is told of `cwd`. `home` is ours
+/// for terminals, which does not have what the reader told Codex of their
+/// projects: `theirs` is asked too.
+fn codex_terminal_word(cwd: &Path, theirs: Option<&Path>, home: &Path) -> codex::project::Word {
+    use codex::project;
+    match project::word(cwd, theirs) {
+        project::Word::Theirs => project::Word::Theirs,
+        _ => project::word(cwd, Some(home)),
+    }
+}
+
+/// What Codex's screen holds, and the question on it when it is one: with
+/// nothing but that it asks, where its words cannot be read.
+fn codex_screen(screen: &vt100::Screen) -> (tui::Composer, Option<tui::ScreenPrompt>) {
+    let composer = codex::pty::composer(screen);
+    let prompt = (composer == tui::Composer::Choice).then(|| codex::pty::terminal_prompt(screen).unwrap_or_else(tui::ScreenPrompt::unread));
+    (composer, prompt)
+}
+
+/// What the session that started a stuck one was told, in tests: there is no
+/// agent there to tell.
+#[cfg(test)]
+pub(crate) static STARTERS_TOLD: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 static INPUT_OCCUPIED_TIMEOUT_FOR_TESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -6573,6 +6604,7 @@ impl SessionManager {
             follow: Arc::default(),
             first_starts: Arc::default(),
             screen_prompts: Arc::default(),
+            held_starts: Arc::default(),
             screen_prompt_scans: Arc::default(),
             account_switch: Arc::default(),
             agent_failover: Arc::default(),
@@ -7081,9 +7113,12 @@ impl SessionManager {
     /// A CLI that is no longer there to ask (stopped, exited, left the
     /// terminal, starting again) asks nothing: a question shown is taken down.
     fn watch_screen_prompt(&self, rt: &mut TabRuntime, drawn: Option<Instant>, quiet: Option<Duration>) {
-        let (pane, ready_marked) = match &rt.engine {
-            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => (Some(p.pane_id.clone()), p.ready.marked()),
-            _ => (None, false),
+        // Codex says by its hooks what it asks in a turn. Its own screens are
+        // looked at only while a message waits on one of them.
+        let (pane, ready_marked, kind) = match &rt.engine {
+            Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => (Some(p.pane_id.clone()), p.ready.marked(), p.harness),
+            Engine::Cli(p) if p.harness == CliKind::Codex && p.by_hand.is_none() && (p.input.waiting || p.input.prompt.shown.is_some() || rt.held_queue.awaits_answer) => (Some(p.pane_id.clone()), false, p.harness),
+            _ => (None, false, CliKind::Claude),
         };
         let live = pane.as_ref().is_some_and(|pane| self.terminals.is_running(pane))
             && self.left_the_terminal(rt).is_none();
@@ -7091,6 +7126,7 @@ impl SessionManager {
         let (Some(pane), true) = (pane, live) else {
             self.screen_prompt_scans.lock().unwrap().remove(&key);
             self.screen_prompt_is(rt, None);
+            self.nobody_asks_any_more(rt);
             return;
         };
         if !rt.pending.is_empty() {
@@ -7107,7 +7143,13 @@ impl SessionManager {
         let (read, composer, in_place) = match cached {
             Some(seen) => seen,
             None => {
-                let Some(seen) = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), claude::pty::composer(screen), claude::pty::in_place_of_the_box(screen))) else { return };
+                let Some(seen) = self.terminals.screen(&pane, |screen| match kind {
+                    CliKind::Claude => (claude::pty::terminal_prompt(screen), claude::pty::composer(screen), claude::pty::in_place_of_the_box(screen)),
+                    CliKind::Codex => {
+                        let (composer, prompt) = codex_screen(screen);
+                        (prompt, composer, claude::pty::InPlace::Unknown)
+                    }
+                }) else { return };
                 self.screen_prompt_scans.lock().unwrap().insert(key, (drawn, seen.0.clone(), seen.1.clone(), seen.2.clone()));
                 seen
             }
@@ -7158,7 +7200,49 @@ impl SessionManager {
         if let Engine::Cli(p) = &mut rt.engine {
             p.input.prompt.candidate = None;
         }
+        let answered = found.is_none() && composer == tui::Composer::Empty;
         self.screen_prompt_is(rt, found);
+        if answered { self.send_what_awaited_an_answer(rt); }
+    }
+
+    /// The question the tab's terminal is stopped on now, in one line. Looked
+    /// at now: the chat may have heard of it seconds ago.
+    fn terminal_question(&self, rt: &TabRuntime) -> Option<String> {
+        let Engine::Cli(p) = &rt.engine else { return None };
+        if p.by_hand.is_some() || !self.terminals.is_running(&p.pane_id) { return None; }
+        let prompt = self.terminals.screen(&p.pane_id, |screen| match p.harness {
+            CliKind::Claude => claude::pty::terminal_prompt(screen),
+            CliKind::Codex => codex_screen(screen).1,
+        }).flatten()?;
+        Some(match prompt.asks() {
+            Some(asks) => format!("Its terminal asks \"{asks}\""),
+            None => "Its terminal waits for an answer".into(),
+        })
+    }
+
+    /// Tell the session that started this one that it is stopped on a question
+    /// only a person can answer: it would wait for a reply that cannot come.
+    fn tell_starter(&self, session_id: &str, why: &str) {
+        let Ok(entry) = index::get(session_id) else { return };
+        let Some(parent) = &entry.parent else { return };
+        let Ok(starter) = index::get(&parent.session_id) else { return };
+        // A paused bot starts no work, and this would start a turn of its.
+        let paused = crate::bots::chat::acting_bot(&starter).is_some_and(|bot| !matches!(crate::store::bots::get(&bot), Ok(Some(bot)) if bot.paused.is_none()));
+        if starter.archived || paused { return; }
+        let tab = parent.tab_id.as_deref().and_then(|tab| starter.tab(tab)).filter(|tab| !tab.is_terminal()).or_else(|| starter.tabs.iter().find(|tab| !tab.is_terminal()));
+        let Some(tab) = tab else { return };
+        let text = format!(
+            "The session \"{}\" ({}) that you started is stopped. {why}, and only a person can answer that, in that session. The message for it is held and is sent by itself after the answer. Tell the person. Do not answer it for them, and do not start the work again.",
+            entry.title, entry.id,
+        );
+        #[cfg(test)]
+        STARTERS_TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((starter.id.clone(), tab.id.clone(), text));
+        #[cfg(not(test))]
+        let author = crate::local_sharing::Person { user_id: crate::bots::runs::BY_TERMINALX.into(), display_name: "TerminalX".into(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
+        #[cfg(not(test))]
+        if let Err(error) = self.send_from_bot(&starter.id, &tab.id, text, author, None) {
+            log::warn!("tell {} that {session_id} waits for a person: {error:#}", starter.id);
+        }
     }
 
     /// The question the CLI's screen shows now, if any: told to the chat when
@@ -7224,12 +7308,9 @@ impl SessionManager {
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
-        let (pane, writer, was_ready) = {
+        let (pane, writer, was_ready, kind) = {
             let rt = rt_arc.lock().unwrap();
             let Engine::Cli(p) = &rt.engine else { bail!("This agent does not ask questions in its terminal.") };
-            if p.harness != CliKind::Claude {
-                bail!("This agent does not ask questions in its terminal.");
-            }
             if self.left_the_terminal(&rt).is_some() || !self.terminals.is_running(&p.pane_id) {
                 bail!("The agent is no longer running.");
             }
@@ -7238,10 +7319,13 @@ impl SessionManager {
             if !rt.pending.is_empty() {
                 bail!("The agent is asking something else first. Answer that request, then this question.");
             }
-            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned(), p.ready.marked())
+            (p.pane_id.clone(), self.writers.lock().unwrap().get(&p.pane_id).cloned(), p.ready.marked(), p.harness)
         };
         let still_up = |what: &str| -> Result<(tui::ScreenPrompt, bool)> {
-            let read = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), screen.application_cursor()));
+            let read = self.terminals.screen(&pane, |screen| (match kind {
+                CliKind::Claude => claude::pty::terminal_prompt(screen),
+                CliKind::Codex => codex::pty::terminal_prompt(screen),
+            }, screen.application_cursor()));
             match read {
                 Some((Some(prompt), application)) if prompt.id == prompt_id => Ok((prompt, application)),
                 Some((Some(_), _)) => bail!("The question in the agent's terminal has changed. Look at it again before {what}."),
@@ -7257,7 +7341,8 @@ impl SessionManager {
                 None => None,
             };
             let (prompt, application) = still_up("answering")?;
-            let trust_approved = claude::pty::is_trust_approval(&prompt, choice);
+            // Only Claude Code's question is one about our own record of trust.
+            let trust_approved = kind == CliKind::Claude && claude::pty::is_trust_approval(&prompt, choice);
             match choice {
                 None => {
                     if prompt.dismiss.is_none() {
@@ -13113,6 +13198,7 @@ impl SessionManager {
             return self.stop_by_hand(&rt_arc);
         }
         let own_pane = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(TabEntry::pane_id)).unwrap_or_else(|| Self::pane_id(tab_id));
+        let closes;
         let (panes, pid, had_structured) = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stop_in_flight { bail!("Stop is already in progress."); }
@@ -13120,6 +13206,11 @@ impl SessionManager {
             rt.stop_in_flight = true;
             rt.stopping = true;
             let had_structured = matches!(rt.engine, Engine::StructuredStdio(_));
+            // Stopping what does not run closes nothing, and says nothing.
+            closes = !matches!(rt.engine, Engine::None) || rt.turn_open || rt.recovery.is_some() || !rt.pending.is_empty()
+                || rt.child.is_some() || rt.child_pid.is_some() || rt.stopping_pid.is_some()
+                || self.host.is_live(&key) || self.stopping_ptys.lock().unwrap().contains_key(&key)
+                || self.structured_chat.is_alive(session_id, tab_id);
             rt.queued.clear();
             self.with_provider_state(&rt, |state| state.queue.clear());
             // Only an agent's own process: the shell of a tab that is a
@@ -13202,7 +13293,9 @@ impl SessionManager {
         rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
         rt.stopping_pid = None;
-        self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
+        if closes || pid.is_some() {
+            self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
+        }
         Ok(())
     }
 
@@ -13271,6 +13364,7 @@ impl SessionManager {
         }
         self.stopping_ptys.lock().unwrap().remove(&key);
         self.screen_prompts.lock().unwrap().remove(&key);
+        self.held_starts.lock().unwrap().remove(&key);
         self.provider_states.lock().unwrap().remove(&key);
         LAST_PENDING.lock().unwrap().remove(&key);
     }
@@ -13307,6 +13401,7 @@ impl SessionManager {
         self.writers.lock().unwrap().retain(|pane, _| !tab_panes.contains(pane) && !pane.starts_with(&shell_prefix));
         self.stopping_ptys.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
         self.screen_prompts.lock().unwrap().retain(|key| !key.starts_with(&prefix));
+        self.held_starts.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
         self.provider_states.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
         self.session_stop_pids.lock().unwrap().retain(|key, _| key != session_id && !key.starts_with(&shell_prefix));
         LAST_PENDING.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
@@ -15350,6 +15445,9 @@ impl SessionManager {
             }
         }
         let spec = pty::PaneSpec { cwd: tab_cwd, cols: CLI_PANE_SIZE.0, rows: CLI_PANE_SIZE.1, command: Some(&spawned), env: &env };
+        if let Some((home, said)) = &launch.said_of_project {
+            anyhow::ensure!(codex_terminal_word(Path::new(tab_cwd), codex::home::user_root().as_deref(), home) == *said, "{}", crate::outside_work::PROJECT_CHANGED);
+        }
         #[cfg(test)]
         let refused = crate::bots::items::FAIL_LAUNCHES_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
@@ -15647,6 +15745,7 @@ impl SessionManager {
             transcript_root,
             conversation: Some(conversation),
             restart,
+            said_of_project: None,
         })
     }
 
@@ -15780,16 +15879,25 @@ impl SessionManager {
         // The route's model provider, as user-level overrides.
         let route_args = route.map(|route| route.codex_args.as_str()).unwrap_or_default();
         let mut command = format!("{command}{route_args}");
-        if crate::outside_work::own_tools_only(entry, tab) {
-            use codex::project;
-            // Our home for terminals does not have what the reader told Codex of their projects: theirs is asked too.
-            let word = || match project::word(Path::new(tab_cwd), codex::home::user_root().as_deref()) {
-                project::Word::Theirs => project::Word::Theirs,
-                _ => project::word(Path::new(tab_cwd), Some(&home)),
-            };
-            let now = word();
+        // In a terminal Codex asks about a folder with a repository that it was
+        // told nothing of, before it takes the first message, and nobody may be
+        // at that terminal: every start says the word, as the app server's do.
+        use codex::project;
+        let word = || codex_terminal_word(Path::new(tab_cwd), codex::home::user_root().as_deref(), &home);
+        let now = word();
+        let outside = crate::outside_work::own_tools_only(entry, tab);
+        // Settings nobody approved, in a cloud workspace: there is no window to
+        // approve them in, so Codex's own question stays the way to say yes.
+        let left_to_codex = !outside && now == project::Word::Untrusted && codex_stdio::in_workspace();
+        let said = if left_to_codex { Vec::new() } else {
             self.say_codex_project(rt, now, Path::new(tab_cwd));
-            let said = project::arguments(Path::new(tab_cwd), Some(&home), now);
+            project::arguments(Path::new(tab_cwd), Some(&home), now)
+        };
+        if !outside {
+            for arg in &said {
+                command.push_str(&format!(" {}", crate::container_vm::shell_quote(arg)));
+            }
+        } else {
             let given = [crate::outside_work::codex_configuration(&codex_stdio::shell_words(route_args)), said.clone()].concat();
             let held = crate::outside_work::codex_args(launcher.program(), Path::new(tab_cwd), Some(&home), &given)?;
             anyhow::ensure!(word() == now, "{}", crate::outside_work::PROJECT_CHANGED);
@@ -15810,6 +15918,7 @@ impl SessionManager {
             transcript_root: home.join("sessions"),
             conversation: None,
             restart,
+            said_of_project: Some((home, now)),
         })
     }
 
@@ -17223,6 +17332,14 @@ impl SessionManager {
                     return;
                 }
                 InputWait::TimedOut { choice } => {
+                    let (session, tab) = {
+                        let rt = rt_arc.lock().unwrap();
+                        (rt.session_id.clone(), rt.tab_id.clone())
+                    };
+                    // A pipeline or an automation decides itself what becomes of a
+                    // message that was held, and hears of it below.
+                    let led = crate::issue_pipeline::store::takes_part(&session, &tab)
+                        || index::get(&session).is_ok_and(|entry| entry.automation.is_some());
                     let mut rt = rt_arc.lock().unwrap();
                     match seq {
                         Some(seq) => {
@@ -17232,10 +17349,15 @@ impl SessionManager {
                             // were written to the PTY, so do not also raise DeliveryUnconfirmed
                             // once the prompt is safely held in the queue.
                             let mut moved_to_held = false;
+                            let mut awaited = false;
                             if shared.is_none() && mobile.is_none() && portfolio_manager.is_none() && !tui::is_slash_command(&text) {
                                 let (held_text, held_images, held_files) = held_fallback
                                     .unwrap_or_else(|| (text.clone(), Vec::new(), Vec::new()));
                                 let mut queue = rt.held_queue.clone();
+                                // Sent by itself once the question is answered. Not a
+                                // queue a person paused, or one stopped on something else.
+                                awaited = queue.awaits_answer;
+                                queue.awaits_answer = choice && !led && (queue.awaits_answer || queue.items.is_empty());
                                 queue.items.push(crate::session::held::Item {
                                     id: uuid::Uuid::now_v7().to_string(),
                                     text: held_text,
@@ -17246,7 +17368,9 @@ impl SessionManager {
                                 });
                                 queue.paused = true;
                                 queue.next = None;
-                                queue.error = Some(if choice {
+                                queue.error = Some(if queue.awaits_answer {
+                                    format!("{}. Once that is answered, this message is sent by itself.", held_by_terminal(&rt, choice, None))
+                                } else if choice {
                                     "The agent waited on a terminal prompt for 20s, so this message was moved to the held queue. Answer it in the terminal, then click Resume or Send now.".into()
                                 } else {
                                     "The agent's input box stayed occupied for 20s, so this message was moved to the held queue. Clear or send the text in the terminal, then click Resume or Send now.".into()
@@ -17260,9 +17384,19 @@ impl SessionManager {
                                 let first_screen = matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude && !p.ready.marked());
                                 let words = first_screen.then(|| manager.terminals.read_output(&pane)).flatten().and_then(|output| claude::pty::blocking_words(&output));
                                 let why = held_by_terminal(&rt, choice, words);
-                                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                                // The turn is over, the question is not: the tab goes on
+                                // waiting for a person, with the question's words.
+                                let shown = match &rt.engine { Engine::Cli(p) => p.input.prompt.shown.clone(), _ => None };
+                                if choice && shown.is_some() { manager.screen_prompt_is(&mut rt, shown); }
+                                let newly = rt.held_queue.awaits_answer && !awaited;
                                 drop(rt);
                                 manager.observer.message_held(&session, &tab, &why);
+                                // Not from here: this thread keeps its place in the pane's
+                                // line until it ends, and a send may take its time.
+                                if newly {
+                                    let manager = manager.clone();
+                                    std::thread::spawn(move || manager.tell_starter(&session, &why));
+                                }
                             }
                         }
                         None => manager.command_not_typed(&mut rt, &text),
@@ -17702,7 +17836,22 @@ impl SessionManager {
                         composer
                     }
                 }
-                CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
+                CliKind::Codex => {
+                    let (composer, prompt) = self.terminals.screen(pane, codex_screen).unwrap_or((tui::Composer::Unseen, None));
+                    // Its words in the chat at once, as Claude Code's above, and
+                    // gone from there once the box is back.
+                    if prompt.is_some() || composer == tui::Composer::Empty {
+                        if prompt.is_some() { *held = None; }
+                        let mut rt = rt_arc.lock().unwrap();
+                        let up = matches!(&rt.engine, Engine::Cli(p) if p.input.prompt.shown.is_some());
+                        if (prompt.is_some() || up) && rt.pending.is_empty()
+                            && matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready) && p.by_hand.is_none())
+                        {
+                            self.screen_prompt_is(&mut rt, prompt);
+                        }
+                    }
+                    composer
+                }
             };
             if matches!(screen_state, tui::Composer::Empty | tui::Composer::Holds(_)) {
                 // The first command of a turn may stop on something before the

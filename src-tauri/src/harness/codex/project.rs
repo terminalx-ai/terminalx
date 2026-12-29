@@ -125,6 +125,23 @@ fn folders_above(cwd: &Path, looks_further: bool) -> Vec<(PathBuf, String)> {
     above.chain(within).collect()
 }
 
+/// Whether `path` is the rules file TerminalX itself puts in the checkout of
+/// a run's worker (`orchestration::guard`), exactly as it writes it, or the
+/// rules folder with nothing else in it. It takes from the worker and gives
+/// nothing, and it is not the project's: counted as such, it would have the
+/// worker started without it, and asked about a folder nobody else is.
+fn only_ours(path: &Path, name: &str) -> bool {
+    use crate::orchestration::guard::{codex_rules, CODEX_RULES_FILE};
+    let ours = |file: &Path| std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()) && std::fs::read(file).is_ok_and(|bytes| bytes == codex_rules().as_bytes());
+    let named = |what: &str| name == what || name.ends_with(&format!("/{what}"));
+    if named(CODEX_RULES_FILE) { return ours(path); }
+    let Some((folder, file)) = CODEX_RULES_FILE.rsplit_once('/') else { return false };
+    named(folder)
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        && std::fs::read_dir(path).is_ok_and(|entries| entries.map(|entry| entry.ok().map(|entry| entry.file_name())).collect::<Vec<_>>() == [Some(file.into())])
+        && ours(&path.join(file))
+}
+
 struct Reader { hasher: Sha256, files: Vec<String>, entries: usize, bytes: u64, whole: bool }
 
 impl Reader {
@@ -136,7 +153,7 @@ impl Reader {
 
     /// `path`, called `name`, through links: what is read is what counts.
     fn take(&mut self, path: &Path, name: &str, depth: usize) {
-        if !self.whole { return; }
+        if !self.whole || only_ours(path, name) { return; }
         // Folders and links count as well as files.
         self.entries += 1;
         if depth > DEEPEST || self.entries > MOST_ENTRIES { self.whole = false; return; }
