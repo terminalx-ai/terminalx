@@ -54,3 +54,14 @@ it("shows native errors and permits another open attempt", async () => {
   expect(container.textContent).not.toContain("Try again");
   await act(async () => root.unmount());
 });
+
+it("waits for a user action when a document is selected automatically", async () => {
+  native.preview.mockResolvedValue(true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<NativeDocumentActions autoOpen={false} uri="file:///cache/report.pdf" mediaType="application/pdf" name="report.pdf" />));
+  expect(native.preview).not.toHaveBeenCalled();
+  await act(async () => (container.querySelector('[aria-label="Open report.pdf"]') as HTMLElement).click());
+  expect(native.preview).toHaveBeenCalledWith("file:///cache/report.pdf", "application/pdf");
+  await act(async () => root.unmount());
+});

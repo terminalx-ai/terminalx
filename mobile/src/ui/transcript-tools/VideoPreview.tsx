@@ -7,8 +7,8 @@ import { useVideoPlayer, VideoView } from "expo-video";
 
 /** Native players read the loopback range cache while the paired connection fills it. */
 export default function VideoPreview({ uri, mediaType, cacheUri }: { uri: string; mediaType: string; cacheUri?: string }) {
-  if (cacheUri) return <StreamPlayer key={cacheUri} initialUri={uri} />;
-  if (uri.startsWith("data:")) return <InlineVideo uri={uri} mediaType={mediaType} />;
+  if (cacheUri && (uri === cacheUri || !uri.startsWith("file:"))) return <StreamPlayer key={cacheUri} initialUri={uri} />;
+  if (uri.startsWith("data:")) return <InlineVideo key={uri} uri={uri} mediaType={mediaType} />;
   return <Player source={uri} />;
 }
 
@@ -25,7 +25,8 @@ function InlineVideo({ uri, mediaType }: { uri: string; mediaType: string }) {
     setError(false);
     setSource(null);
     const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    const ext = mime === "video/quicktime" ? "mov" : mime === "video/webm" ? "webm" : "mp4";
+    const extensions: Record<string, string> = { "video/quicktime": "mov", "video/webm": "webm", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/wav": "wav", "audio/ogg": "ogg", "audio/flac": "flac", "audio/aiff": "aiff", "audio/x-caf": "caf" };
+    const ext = extensions[mime] ?? "mp4";
     const file = new File(Paths.cache, `preview-${randomUUID()}.${ext}`);
     let active = true;
     const write = file.write(uri.slice(uri.indexOf(",") + 1), { encoding: "base64" });
@@ -36,7 +37,7 @@ function InlineVideo({ uri, mediaType }: { uri: string; mediaType: string }) {
       void write.then(remove, remove).catch(() => { /* The OS also purges cache files. */ });
     };
   }, [uri, mediaType]);
-  if (error) return <Text style={styles.message}>Could not save this video for playback.</Text>;
+  if (error) return <Text style={styles.message}>Could not save this media for playback.</Text>;
   return source ? <Player source={source} /> : <ActivityIndicator color="white" />;
 }
 

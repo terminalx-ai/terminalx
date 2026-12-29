@@ -60,3 +60,41 @@ it("streams artifacts through pinned version ranges instead of fetching the payl
   expect(request).toHaveBeenLastCalledWith("artifacts.get", expect.objectContaining({ version: 7, offset: B, maxBytes: B }));
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it.each(["complete", "cancel", "incomplete"])("downloads a PDF to native storage and handles %s without exposing partial files", async (outcome) => {
+  const writes: Uint8Array[] = [];
+  const remove = vi.fn();
+  vi.doMock("expo-file-system", () => ({ Paths: { cache: "file:///cache" }, File: class {
+    exists = true;
+    uri: string;
+    constructor(_dir: string, name: string) { this.uri = `file:///cache/${name}`; }
+    create() {}
+    open() { return { writeBytes: (bytes: Uint8Array) => { writes.push(bytes); }, close: vi.fn() }; }
+    delete = remove;
+  } }));
+  const controller = new AbortController();
+  const request = vi.fn(async (_method: string, params: { offset?: number; version?: number }) => {
+    const offset = params.offset ?? 0;
+    if (offset > 0) {
+      expect(params.version).toBe(2);
+      if (outcome === "cancel") controller.abort();
+    }
+    return { ok: true, value: { sessionId: "session", slug: "document", filename: "document.pdf", kind: "pdf", contentType: "application/pdf", version: 2,
+      sizeBytes: 6, offset, nextOffset: offset + 3, hasMore: offset === 0,
+      dataBase64: outcome === "incomplete" && offset > 0 ? "RA==" : offset === 0 ? "QUJD" : "REVG", text: null, truncated: false } };
+  });
+  const api = new HostApi({ request, onEvent: () => () => {} } as unknown as HostConnection);
+  const onStream = vi.fn();
+  try {
+    const result = api.artifactsGet({ sessionId: "session", slug: "document" }, { signal: controller.signal, onStream });
+    if (outcome === "complete") {
+      await expect(result).resolves.toMatchObject({ localUri: "file:///cache/media-fixture-id.pdf", truncated: false });
+      expect(Buffer.concat(writes).toString()).toBe("ABCDEF");
+      expect(remove).not.toHaveBeenCalled();
+    } else {
+      await expect(result).rejects.toThrow(outcome === "cancel" ? "cancelled" : "incomplete");
+      expect(remove).toHaveBeenCalledOnce();
+    }
+    expect(onStream).not.toHaveBeenCalled();
+  } finally { vi.doUnmock("expo-file-system"); }
+});

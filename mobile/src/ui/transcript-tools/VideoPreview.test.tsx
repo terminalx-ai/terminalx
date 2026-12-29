@@ -109,3 +109,21 @@ it("identifies an active download by its cache file across transport changes", a
     await act(async () => root.unmount());
   }
 });
+
+it("uses an audio extension and provides native playback controls for inline audio", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<VideoPreview uri="data:audio/mpeg;base64,QUJD" mediaType="audio/mpeg" />));
+  expect(container.querySelector("video")?.getAttribute("src")).toMatch(/\.mp3$/);
+  expect(container.querySelector("video")?.getAttribute("data-controls")).toBe("true");
+  await act(async () => root.unmount());
+});
+
+it("does not retain a loopback URL when a different file arrives with stale cache metadata", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<VideoPreview uri="http://127.0.0.1:1234/old" mediaType="video/mp4" cacheUri="file:///cache/old.mp4" />));
+  await act(async () => root.render(<VideoPreview uri="file:///cache/new.mp4" mediaType="video/mp4" cacheUri="file:///cache/old.mp4" />));
+  expect(container.querySelector("video")?.getAttribute("src")).toBe("file:///cache/new.mp4");
+  await act(async () => root.unmount());
+});

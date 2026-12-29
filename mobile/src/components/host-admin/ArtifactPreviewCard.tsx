@@ -460,6 +460,11 @@ export function ArtifactPreviewCard({
       return (
         <View style={styles.bodyStack} testID="artifact-video-preview">
           {"downloading" in artifact && artifact.downloading ? <Text style={[styles.metaText, { color: palette.muted }]}>{`Downloading ${formatBytes(artifact.loadedBytes ?? 0)} / ${formatBytes(artifact.sizeBytes)}`}</Text> : null}
+          {"downloading" in artifact && artifact.downloading && onCancelLoad ? (
+            <Pressable testID="artifact-preview-cancel-load" accessibilityRole="button" accessibilityLabel="Cancel download" onPress={onCancelLoad}>
+              <Text style={[styles.metaText, { color: palette.accent }]}>Cancel download</Text>
+            </Pressable>
+          ) : null}
           <View
             style={[
               styles.videoFrame,
@@ -480,6 +485,7 @@ export function ArtifactPreviewCard({
                 }
               >
                 <VideoPreview
+                  key={`${artifact.id}:${artifact.version}`}
                   uri={mediaUri}
                   cacheUri={"stream" in artifact ? artifact.stream?.fileUri : undefined}
                   mediaType={artifact.contentType || "video/mp4"}
@@ -541,7 +547,7 @@ export function ArtifactPreviewCard({
     if (artifact.kind === "pdf") {
       return (
         <View style={styles.bodyStack} testID="artifact-pdf-preview">
-          {mediaUri ? <NativeDocumentActions key={mediaUri} uri={mediaUri} mediaType={artifact.contentType} name={artifact.filename} /> : null}
+          {mediaUri ? <NativeDocumentActions autoOpen={false} key={mediaUri} uri={mediaUri} mediaType={artifact.contentType} name={artifact.filename} /> : null}
           <View
             style={[
               styles.pdfCard,
@@ -609,7 +615,7 @@ export function ArtifactPreviewCard({
     if (artifact.kind === "document" && (!artifact.text || !artifact.text.trim())) {
       return (
         <View style={styles.bodyStack} testID="artifact-document-preview">
-          {mediaUri ? <NativeDocumentActions key={mediaUri} uri={mediaUri} mediaType={artifact.contentType} name={artifact.filename} /> : null}
+          {mediaUri ? <NativeDocumentActions autoOpen={false} key={mediaUri} uri={mediaUri} mediaType={artifact.contentType} name={artifact.filename} /> : null}
           <View
             style={[
               styles.pdfCard,
@@ -1033,6 +1039,7 @@ export function ArtifactPreviewCard({
             <View style={[styles.fullscreenVideoWrap, { paddingBottom: Math.max(insets.bottom, 16) }]}>
               <Suspense fallback={<ActivityIndicator color="#ffffff" />}>
                 <VideoPreview
+                  key={`${artifact.id}:${artifact.version}`}
                   uri={mediaUri}
                   cacheUri={"stream" in artifact ? artifact.stream?.fileUri : undefined}
                   mediaType={artifact.contentType || "video/mp4"}

@@ -486,14 +486,14 @@ function ArtifactsBrowserScreen() {
     setPublishedThumbUris((prev) => (prev[selected.slug] === uri ? prev : { ...prev, [selected.slug]: uri }));
   }, [artifacts.selectedLocal]);
 
-  // Ensure the active non-video chat item loads its media/document payload via MediaPreviewLoader.
-  // Videos load on explicit user tap (never automatically on mount) so opening the tab never
+  // Ensure the active non-playback chat item loads its media/document payload via MediaPreviewLoader.
+  // Video and audio load on explicit user tap (never automatically on mount) so opening the tab never
   // triggers a surprise 100+ MB download.
   const mediaLoad = mediaLoader.load;
   const mediaSupported = mediaLoader.supported;
   useEffect(() => {
     if (!selectedChatItem || !mediaSupported) return;
-    if (selectedChatItem.kind === "video") return;
+    if (selectedChatItem.kind === "video" || selectedChatItem.contentType.startsWith("audio/")) return;
     void mediaLoad(selectedChatItem.previewPath, { priority: true });
   }, [mediaLoad, mediaSupported, selectedChatItem]);
 
@@ -518,19 +518,25 @@ function ArtifactsBrowserScreen() {
 
   const canDrive = deviceScope === "driver";
 
-  // Auto-select the first artifact or chat media item in the active scope when nothing is selected yet.
+  const autoSelectedScopes = useRef(new Set<string>());
+  // Try the initial selection once per scope. Failure or cancellation needs an explicit retry.
   useEffect(() => {
     if (!artifacts.supported || artifacts.loading || artifacts.loadingContent) return;
+    const selectionKey = `${sessionId}:${artifacts.scope}`;
+    if (autoSelectedScopes.current.has(selectionKey)) return;
     if (artifacts.scope === "local") {
       if (initialSlug && !artifacts.selectedLocal) return;
       if (!artifacts.selectedLocal && !selectedChatItem) {
         if (artifacts.localArtifacts.length > 0) {
+          autoSelectedScopes.current.add(selectionKey);
           void artifacts.selectLocalArtifact(artifacts.localArtifacts[0]!.slug);
         } else if (artifacts.chatItems.length > 0) {
+          autoSelectedScopes.current.add(selectionKey);
           setSelectedChatItem(artifacts.chatItems[0]!);
         }
       }
     } else if (!artifacts.selectedTeam && artifacts.teamArtifacts.length > 0) {
+      autoSelectedScopes.current.add(selectionKey);
       void artifacts.selectTeamArtifact(artifacts.teamArtifacts[0]!.id);
     }
   }, [
@@ -546,6 +552,7 @@ function ArtifactsBrowserScreen() {
     artifacts.supported,
     artifacts.teamArtifacts,
     initialSlug,
+    sessionId,
     selectedChatItem,
   ]);
 
@@ -662,7 +669,7 @@ function ArtifactsBrowserScreen() {
       }
       artifacts.clearSelection();
       setSelectedChatItem(item);
-      if (item.kind === "video") {
+      if (item.kind === "video" || item.contentType.startsWith("audio/")) {
         activeVideoPathRef.current = item.previewPath;
       }
       if (mediaLoader.supported) {
@@ -818,11 +825,9 @@ function ArtifactsBrowserScreen() {
     selectedChatItem && (selectedChatEntry.status === "error" || selectedChatEntry.status === "forbidden")
       ? selectedChatEntry.message || "Could not load this file from the host."
       : null;
-  const selectedChatDownloadProgress =
-    selectedChatItem &&
-    selectedChatEntry.status === "loading" &&
-    selectedChatEntry.totalBytes &&
-    selectedChatEntry.totalBytes > 0
+  const selectedChatDownloadProgress = selectedChatItem && selectedChatEntry.status === "loaded" && selectedChatEntry.downloading
+    ? { loadedBytes: selectedChatEntry.loadedBytes ?? 0, totalBytes: selectedChatEntry.sizeBytes }
+    : selectedChatItem && selectedChatEntry.status === "loading" && selectedChatEntry.totalBytes
       ? { loadedBytes: selectedChatEntry.loadedBytes ?? 0, totalBytes: selectedChatEntry.totalBytes }
       : null;
 
@@ -1005,7 +1010,7 @@ function ArtifactsBrowserScreen() {
             onRetryLoad={
               selectedChatItem && mediaLoader.supported
                 ? () => {
-                    if (selectedChatItem.kind === "video") {
+                    if (selectedChatItem.kind === "video" || selectedChatItem.contentType.startsWith("audio/")) {
                       activeVideoPathRef.current = selectedChatItem.previewPath;
                     }
                     void mediaLoader.load(selectedChatItem.previewPath, { force: true, priority: true });
@@ -1013,7 +1018,7 @@ function ArtifactsBrowserScreen() {
                 : undefined
             }
             onRequestLoad={
-              selectedChatItem && selectedChatItem.kind === "video" && mediaLoader.supported
+              selectedChatItem && (selectedChatItem.kind === "video" || selectedChatItem.contentType.startsWith("audio/")) && mediaLoader.supported
                 ? () => {
                     activeVideoPathRef.current = selectedChatItem.previewPath;
                     void mediaLoader.load(selectedChatItem.previewPath, { priority: true });
@@ -1021,14 +1026,14 @@ function ArtifactsBrowserScreen() {
                 : undefined
             }
             onCancelLoad={
-              selectedChatItem && selectedChatEntry.status === "loading"
+              selectedChatItem && (selectedChatEntry.status === "loading" || (selectedChatEntry.status === "loaded" && selectedChatEntry.downloading))
                 ? () => {
                     mediaLoader.cancel?.(selectedChatItem.previewPath);
                     if (activeVideoPathRef.current === selectedChatItem.previewPath) {
                       activeVideoPathRef.current = null;
                     }
                   }
-                : undefined
+                : !selectedChatItem && artifacts.selectedLocal?.downloading ? artifacts.clearSelection : undefined
             }
             canDrive={canDrive}
             hideVersionSwitcher={Boolean(selectedChatItem)}

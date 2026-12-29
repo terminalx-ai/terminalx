@@ -108,7 +108,7 @@ export async function mediaCacheExists(uri: string): Promise<boolean> {
   try {
     const { File } = await import("expo-file-system");
     return new File(uri).exists;
-  } catch { return true; }
+  } catch { return false; }
 }
 
 export function removeMediaCache(uri: string | null | undefined): void {

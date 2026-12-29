@@ -1673,7 +1673,7 @@ export function useCloudMediaPreviewLoader(
           if (native && /^(video|audio)\//.test(inferMediaTypeFromPath(normalized))) {
             type Part = { dataB64?: string; text?: string; offset: number; size: number; version: string; mediaType?: string };
             let remote = remoteFilePath(normalized.startsWith("/workspace/") ? normalized.slice(11) : normalized, normalized.startsWith("/"));
-            const read = (offset: number, length: number, version?: string) => client.call<Part>("fs.read", { path: remote, offset, length, ...(version ? { version } : {}) });
+            const read = (offset: number, length: number, version?: string) => client.call<Part>("fs.read", { path: remote, offset, length, mediaRange: true, ...(version ? { version } : {}) });
             let first: Part;
             try { first = await read(0, 256 * 1024); }
             catch (error) {

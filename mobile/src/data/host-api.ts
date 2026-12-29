@@ -3511,6 +3511,8 @@ export class HostApi {
   }
 
   async artifactsGet(params: ArtifactsGetParams, options?: { signal?: AbortSignal; onStream?: (content: ArtifactContent) => void; onProgress?: (loaded: number, total: number) => void }): Promise<ArtifactContent> {
+    const checkCancelled = () => { if (options?.signal?.aborted) throw new Error("Download cancelled."); };
+    checkCancelled();
     const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
     if (native) params = { ...params, chunked: true, offset: 0, maxBytes: 256 * 1024 };
     type ArtifactChunkPayload = ArtifactContent & {
@@ -3555,6 +3557,7 @@ export class HostApi {
       }
     }
 
+    checkCancelled();
     if (!first || typeof first !== "object") {
       return first;
     }
@@ -3597,11 +3600,16 @@ export class HostApi {
     }
 
     const fetchNext = async (offset: number): Promise<ArtifactChunkPayload> => {
+      checkCancelled();
       const nextRes = await this.connection.request<ArtifactChunkPayload>(
         "artifacts.get",
-        compactParams({ ...baseParams, chunked: true, offset, maxBytes: params.maxBytes }),
+        compactParams({ ...baseParams, version: first.version, chunked: true, offset, maxBytes: params.maxBytes }),
       );
+      checkCancelled();
       if (!nextRes.ok) throw new HostRefusal(nextRes.refusal.message, nextRes.refusal.code);
+      if (nextRes.value.version !== first.version || nextRes.value.sizeBytes !== first.sizeBytes || nextRes.value.offset !== offset) {
+        throw new Error("The artifact changed or returned an invalid range. Retry to reload it.");
+      }
       return nextRes.value;
     };
 
@@ -3638,8 +3646,11 @@ export class HostApi {
 
     const appendBase64 = async (chunkBase64: string) => {
       const decoded = Buffer.from(chunkBase64, "base64");
+      checkCancelled();
       totalBytes += decoded.length;
+      if (totalBytes > first.sizeBytes) throw new Error("The artifact grew during download. Retry to reload it.");
       if (writer) await writer.write(decoded);
+      options?.onProgress?.(totalBytes, first.sizeBytes);
       if (keepInlineBuffer && totalBytes <= inlineLimit) {
         parts.push(decoded);
       } else if (!writer) {
@@ -3665,6 +3676,8 @@ export class HostApi {
         }
         offset = chunk.nextOffset;
       }
+      checkCancelled();
+      if (totalBytes !== first.sizeBytes) throw new Error("The artifact download is incomplete. Retry to reload it.");
       if (writer) {
         writer.close();
         const inlineData = keepInlineBuffer && totalBytes <= inlineLimit
