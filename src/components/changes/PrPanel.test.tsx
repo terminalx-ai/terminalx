@@ -7,7 +7,7 @@ import { closeWorkspaceRemove, useDialogs } from "@/lib/dialogs";
 import { showPanelTab } from "@/lib/panelTab";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
@@ -1212,5 +1212,95 @@ describe("a GitLab project", () => {
 
     // Single PR is not a stack.
     expect(buildPrStackFromPrs([basePr], 10)).toBeNull();
+  });
+});
+
+describe("a merge that is being confirmed while the panel reads GitHub again", () => {
+  const shas = { old: "1".repeat(40), new: "2".repeat(40), other: "3".repeat(40) };
+  const merges = () => mocks.invoke.mock.calls.filter(([command]) => command === "pr_merge" || command === "pr_merge_stack");
+  const dialog = () => within(screen.getByTestId("merge-dialog"));
+  // The panel remembers the method used last in a repository, across tests too.
+  beforeEach(() => localStorage.clear());
+  /** Draws the panel; the function it gives has it read GitHub again, as it does by itself every half minute. */
+  const show = (inline: boolean) => {
+    let busy = false;
+    const ui = () => <PrPanel cwd={cwd} branch={followup.head} active busy={busy} inline={inline} />;
+    const view = render(ui());
+    return () => { busy = !busy; view.rerender(ui()); };
+  };
+  /** What GitHub answers; `hold` keeps the next read waiting until `release`. */
+  function github(first: PullRequest, stack?: () => unknown) {
+    const state = { pr: first, wait: null as Promise<void> | null, release: () => {} };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "gh_available") return true;
+      if (command === "gh_connection_status") return { state: "connected", details: null };
+      if (command === "git_has_remote") return true;
+      if (command === "work_status") return workStatus(followup.head, 1);
+      if (command === "pr_list") { await state.wait; return [state.pr]; }
+      if (command === "pr_stack") return stack?.() ?? null;
+      if (command === "pr_merge") return;
+      if (command === "pr_merge_stack") return { merged: [78, 79], retargeted: [], failed: null };
+      throw Error(command);
+    });
+    return Object.assign(state, { hold: () => { state.wait = new Promise((resolve) => { state.release = () => { state.wait = null; resolve(); }; }); } });
+  }
+
+  it.each([false, true])("keeps the question open over a look that finds nothing new (inline=%s)", async (inline) => {
+    const hub = github({ ...openPr, headSha: shas.old });
+    const refresh = show(inline);
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    fireEvent.click(dialog().getByRole("radio", { name: /Rebase/ }));
+    hub.hold();
+    refresh();
+    await dialog().findByText("Reading GitHub again…");
+    fireEvent.click(dialog().getByRole("button", { name: "Rebase and merge" }));
+    expect(merges()).toEqual([]);
+    await act(async () => { hub.release(); });
+    await waitFor(() => expect(dialog().queryByText("Reading GitHub again…")).toBeNull());
+    fireEvent.click(dialog().getByRole("button", { name: "Rebase and merge" }));
+    await waitFor(() => expect(merges()).toEqual([["pr_merge", { cwd, number: followup.number, method: "rebase", headSha: shas.old }]]));
+  });
+
+  it.each([false, true])("merges a commit pushed meanwhile only after saying so (inline=%s)", async (inline) => {
+    const hub = github({ ...openPr, headSha: shas.old });
+    const refresh = show(inline);
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    // GitHub has not worked out yet whether the new commit can be merged, so the panel offers no merge at all.
+    hub.pr = { ...openPr, headSha: shas.new, mergeState: "UNKNOWN", mergeable: "UNKNOWN" };
+    refresh();
+    await dialog().findByText(/New commits were pushed/);
+    fireEvent.click(dialog().getByRole("button", { name: "Squash and merge" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Show how it is now" }));
+    await dialog().findByText("It can’t be merged now: Checking mergeability.");
+    fireEvent.click(dialog().getByRole("button", { name: "Squash and merge" }));
+    expect(merges()).toEqual([]);
+
+    hub.pr = { ...openPr, headSha: shas.new };
+    refresh();
+    await waitFor(() => expect(dialog().queryByText(/can’t be merged now|Reading GitHub/)).toBeNull());
+    fireEvent.click(dialog().getByRole("button", { name: "Squash and merge" }));
+    await waitFor(() => expect(merges()).toEqual([["pr_merge", { cwd, number: followup.number, method: "squash", headSha: shas.new }]]));
+  });
+
+  it("merges the stack that was shown, with the commits that were shown", async () => {
+    const item = (number: number, headSha: string, position: number) => ({ number, title: `#${number}`, url: `https://example.test/pull/${number}`, state: "OPEN", isDraft: false, base: "main", head: `b${number}`, headSha, isCurrent: number === followup.number, needsRebase: false, position });
+    const upper = followup.number + 1;
+    let top = shas.other;
+    const stack = () => ({ rootBase: "main", items: [item(followup.number, shas.old, 0), item(upper, top, 1)], openCount: 2, currentNumber: followup.number, source: "github" });
+    github({ ...openPr, headSha: shas.old }, stack);
+    const refresh = show(false);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("pr_stack", expect.anything()));
+    fireEvent.click(await screen.findByRole("button", { name: "Merge" }));
+    await dialog().findByTestId("merge-stack-item");
+    top = shas.new;
+    refresh();
+    await dialog().findByText(`New commits were pushed to #${upper}.`);
+    fireEvent.click(dialog().getByTestId("merge-stack-item"));
+    expect(merges()).toEqual([]);
+    await waitFor(() => expect(dialog().queryByText("Reading GitHub again…")).toBeNull());
+    fireEvent.click(dialog().getByRole("button", { name: "Show how it is now" }));
+    await waitFor(() => expect(dialog().getByTestId("merge-stack-item").getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(dialog().getByTestId("merge-stack-item"));
+    await waitFor(() => expect(merges()).toEqual([["pr_merge_stack", { cwd, rootBase: "main", method: "squash", entries: [{ number: followup.number, headSha: shas.old }, { number: upper, headSha: shas.new }] }]]));
   });
 });

@@ -35,7 +35,7 @@ import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChec
 import type { PrCheck } from "@/lib/api";
 import { NextLine } from "./NextStep";
 import { PrConversation, useDocumentVisible } from "./PrConversation";
-import { MergeButton, type MergeChoices } from "./MergeDialog";
+import { MergeButton, type MergeChoices, type MergeStackOffer } from "./MergeDialog";
 import { MergedWorkspaceStep } from "./MergedWorkspaceStep";
 import { ReviewThreads } from "./ReviewThreads";
 import { noteSessionPrs } from "@/lib/reviewThreads";
@@ -294,6 +294,8 @@ export function PrPanel({
   const [working, setWorking] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [prStack, setPrStack] = useState<PrStack | null>(null);
+  // The pull request whose Merge question is open. Its place in the panel is kept until it is answered, whatever a refresh says.
+  const [mergeAsked, setMergeAsked] = useState<string | null>(null);
   const [graphiteState, setGraphiteState] = useState<GraphiteState | null>(null);
   const experimentalSettings = useExperimentalSettings(!source.cloud);
   const graphiteEnabled = !source.cloud && !gitlab && experimentalSettings?.graphiteStacks === true;
@@ -585,10 +587,11 @@ export function PrPanel({
   };
 
   /** Merged from here: where workspaces are removed once merged, this one is looked at now rather than at the next pass. */
-  const merge = (row: SessionPr, method: "merge" | "squash" | "rebase" | "queue", choices?: MergeChoices) =>
+  // `asked` is what the dialog showed and the person agreed to. This panel's own row can be newer by then, so the commit is never read from it.
+  const merge = (row: SessionPr, method: "merge" | "squash" | "rebase" | "queue", choices?: MergeChoices, asked?: { number: number; headSha: string | undefined }) =>
     void act("merge", async () => {
-      const head = method === "queue" ? undefined : row.pr?.headSha || undefined;
-      await (row.association && source.prAccess ? source.prAccess(row.association).merge(method, head) : source.mergePr(row.pr!.number, method, head));
+      const head = method === "queue" ? undefined : asked?.headSha;
+      await (row.association && source.prAccess ? source.prAccess(row.association).merge(method, head) : source.mergePr(asked?.number ?? row.pr!.number, method, head));
       if (method === "queue") return;
       noteMerge(row.pr!.url, method);
       if (choices?.deleteBranch && source.deleteMergedBranch) {
@@ -609,13 +612,10 @@ export function PrPanel({
       if (next === "hold") await holdMergedWorkspace(LOCAL_HOST, cwd, true).catch(() => {});
       else if (next === "archive") workspace.onDelete();
     });
-  const mergeStack = (method: "merge" | "squash" | "rebase") =>
+  const mergeStack = (method: "merge" | "squash" | "rebase", asked: MergeStackOffer) =>
     void act("merge", async () => {
-      if (!source.mergeStack || !prStack) throw new Error("Merge stack is unavailable here.");
-      const entries = prStack.items
-        .filter((item) => item.state === "OPEN")
-        .map((item) => ({ number: item.number, headSha: item.headSha }));
-      const result = await source.mergeStack(entries, prStack.rootBase, method);
+      if (!source.mergeStack) throw new Error("Merge stack is unavailable here.");
+      const result = await source.mergeStack(asked.entries, asked.rootBase, method);
       if (result.failed) {
         const mergedNote = result.merged.length > 0 ? `Merged ${result.merged.map((n) => `#${n}`).join(", ")}. ` : "";
         throw new Error(`${mergedNote}Stopped at #${result.failed.number}: ${result.failed.reason}`);
@@ -632,17 +632,19 @@ export function PrPanel({
       return next ? `Automerge enabled for #${row.pr.number}.` : `Automerge disabled for #${row.pr.number}.`;
     });
   const archiveDefault = (row: SessionPr) => workspace && cwd && row.current ? mergedCleanupOn(cleanup.settings, workspace.projectPath) : null;
-  const mergeMenu = (row: SessionPr, size: "xs" | "sm", disabled: boolean) => {
+  const mergeMenu = (row: SessionPr, size: "xs" | "sm", ready: ReturnType<typeof mergeReadiness>, offered: boolean) => {
     const pr = row.pr!;
     const read = conversations[row.identity];
     const openInStack = prStack && source.mergeStack && prStack.items.some((item) => item.number === pr.number)
-      ? prStack.items.filter((item) => item.state === "OPEN").map((item) => item.number)
+      ? prStack.items.filter((item) => item.state === "OPEN")
       : [];
-    const stackProp = openInStack.length >= 2 ? { openNumbers: openInStack, onMergeStack: mergeStack } : null;
-    return <MergeButton number={pr.number} url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size} disabled={disabled} working={working === "merge"}
+    const stackProp = prStack && openInStack.length >= 2 ? { rootBase: prStack.rootBase, entries: openInStack, onMergeStack: mergeStack } : null;
+    return <MergeButton number={pr.number} url={pr.url} base={pr.base} headSha={pr.headSha} methods={read?.mergeMethods ?? pr.mergeMethods} commits={read?.commits} size={size}
+      disabled={!!working || loading || !fresh || !ready.ok} blocked={!ready.ok ? ready.label : offered ? null : "it goes through a merge queue"} working={working === "merge"} offered={offered}
+      onAsking={(asking) => setMergeAsked((was) => asking ? row.identity : was === row.identity ? null : was)}
       archive={archiveDefault(row)} canDeleteBranch={!!source.deleteMergedBranch && !source.cloud && !gitlab} shortcutMethod={row.current ? shortcutMethod : null}
       stack={stackProp}
-      onMerge={(method, choices) => merge(row, method, choices)} />;
+      onMerge={(method, choices, asked) => merge(row, method, choices, asked)} />;
   };
 
   if (connection && connection.state !== "connected" && gitlab) {
@@ -911,9 +913,9 @@ export function PrPanel({
             onPublished={() => setConversationRefresh((value) => value + 1)}
           />
         ) : null;
-        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} openPrTarget={prefs.openPrIn} forge={forge} pr={pr} ready={ready} held={held} checks={isMerged ? null : checks}
+        if (inline) return <div key={row.identity}><InlinePr linked={row.association?.linked} onUnlink={onUnlink} unlinkDisabled={!!working} reviews={reviews} onOpen={openInTab ? () => openInTab(row) : undefined} onOpenExternal={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} openPrTarget={prefs.openPrIn} forge={forge} pr={pr} ready={ready} held={held && mergeAsked !== row.identity} checks={isMerged ? null : checks}
           verifyOpen={verifyOpen} onToggleVerify={toggleVerify} verifyCard={verifyCard}
-          commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && ((pr.isDraft && !gitlab) || queueable(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge) && (
+          commits={row.current && status?.branch === pr.head ? status.aheadOfBase : null} summary={summaries[row.identity]} actions={pr.state === "OPEN" && source.canWrite && ((pr.isDraft && !gitlab) || queueable(pr) || (ready.ok && !pr.mergeQueueEnabled) || showAutomerge || mergeAsked === row.identity) && (
           <>
             {pr.isDraft && !gitlab && (
               <Button size="sm" variant="secondary" disabled={!!working || loading || !fresh} onClick={() => void act("ready", () => row.association && source.prAccess ? source.prAccess(row.association).ready() : source.readyPr(pr.number))}>
@@ -922,7 +924,7 @@ export function PrPanel({
             )}
             {queueable(pr) && <Button size="xs" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
             {automergeButton}
-            {ready.ok && !pr.mergeQueueEnabled && mergeMenu(row, "xs", !!working || loading || !fresh)}
+            {((ready.ok && !pr.mergeQueueEnabled) || mergeAsked === row.identity) && mergeMenu(row, "xs", ready, ready.ok && !pr.mergeQueueEnabled)}
           </>
         )} /><div className="px-3 pt-2 pb-3">{conversation}</div>{isMerged && checks}</div>;
         return (
@@ -967,7 +969,7 @@ export function PrPanel({
                   )}
                   {source.canWrite && queueable(pr) && <Button size="sm" disabled={!!working || loading || !fresh} onClick={() => merge(row, "queue")}>Add to merge queue</Button>}
                   {automergeButton}
-                  {source.canWrite && !pr.mergeQueueEnabled && mergeMenu(row, "sm", !!working || loading || !fresh || !ready.ok)}
+                  {source.canWrite && (!pr.mergeQueueEnabled || mergeAsked === row.identity) && mergeMenu(row, "sm", ready, !pr.mergeQueueEnabled)}
                 </div>
               </div>
             )}
