@@ -115,6 +115,11 @@ pub fn gate(access: &BotAccess, payload: &Value) -> Gate {
     gate_for_bot(None, access, payload)
 }
 
+/// Why an unsigned post on GitHub did not run, and what to use for it.
+fn unsigned_post_refusal(what: &str) -> String {
+    format!("TerminalX refused `{what}`: it would post on GitHub with your owner's login and no line saying a bot wrote it, so it could be taken for your owner's own words. This did not run. Post with `terminalx bots post github --pr PR|--issue ISSUE --text \"…\"` or `terminalx bots post linear --issue ISSUE --text \"…\"`, or answer a mention with `terminalx bots reply --text \"…\"`: they sign the post as yours.")
+}
+
 fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Gate {
     let tool = payload["tool_name"].as_str().unwrap_or_default();
     let input = &payload["tool_input"];
@@ -124,18 +129,25 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
     // S-02 & S-21: Always deny sensitive TerminalX internal store/runtime paths
     // (`bots.json`, `settings.json`, `bot-chat-logins.json`, `custom-agent-trust.json`,
     // `account/`, `run/`, `runtime/`, `agent-accounts/`).
-    // For restricted bots (`AskOutward`, `ReadReport`, paused), also deny user
-    // credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`); Full-access
-    // unpaused bots may use SSH/cloud credentials normally, while opaque shell
-    // constructs still fail closed against `own_settings` (allowing only pure
-    // literal single-quoted heredocs that do not reference protected paths).
-    let guard_user_creds = access != BotAccess::Full;
-    if let Some(what) = own_settings(tool, input, cwd, guard_user_creds, access == BotAccess::Full) {
+    // At every level, the owner's own credential files too (`~/.ssh`, `~/.aws`,
+    // `~/.gnupg`, `~/.netrc`): a bot reads issues, comments, pages and logs
+    // that strangers wrote, and one of them asking for a key must get none.
+    // `ssh`, `git` and a cloud tool still use those credentials themselves;
+    // what is refused is a call that names the files. Opaque shell constructs
+    // fail closed (a Full-access bot may use a pure literal single-quoted
+    // heredoc that names no protected path).
+    if let Some(what) = own_settings(tool, input, cwd, access == BotAccess::Full) {
         return Gate::Refuse(format!("TerminalX refused this: it accesses {what}, which is protected from bots. This did not run. Ask your owner in the chat if something there should change."));
     }
-    // Full-access unpaused bots act autonomously without workspace-read confinement
-    // or unsigned `gh` refusals (matching human sessions).
+    // Full-access unpaused bots act autonomously, with no workspace-read
+    // confinement. One thing they do not do: post on GitHub as the owner with
+    // no line saying a bot wrote it (PRO-502). Their signed post needs no asking.
     if access == BotAccess::Full {
+        if let Some(command) = shell_command(tool, input) {
+            if let guard::CommandScan::Matched(what) = guard::scan_command(&command, &unsigned_post) {
+                return Gate::Refuse(unsigned_post_refusal(&what));
+            }
+        }
         return Gate::Leave;
     }
     // S-21: Confine file-reading tools (`Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `view_image`)
@@ -150,7 +162,7 @@ fn gate_for_bot(bot_id: Option<&str>, access: &BotAccess, payload: &Value) -> Ga
     if let Some(command) = shell_command(tool, input) {
         match guard::scan_command(&command, &unsigned_post) {
             guard::CommandScan::Matched(what) => {
-                return Gate::Refuse(format!("TerminalX refused `{what}`: it would post on GitHub with your owner's login and no line saying a bot wrote it, so it could be taken for your owner's own words. This did not run. Post with `terminalx bots post github --pr PR|--issue ISSUE --text \"…\"` or `terminalx bots post linear --issue ISSUE --text \"…\"`, or answer a mention with `terminalx bots reply --text \"…\"`: they sign the post as yours."));
+                return Gate::Refuse(unsigned_post_refusal(&what));
             }
             guard::CommandScan::Opaque(why) => {
                 // Depth > 4 and heredocs/here-strings are ALWAYS refused for restricted bots;
@@ -636,11 +648,10 @@ fn own_settings(
     tool: &str,
     input: &Value,
     cwd: Option<&str>,
-    guard_user_creds: bool,
     allow_literal_heredoc: bool,
 ) -> Option<&'static str> {
     let root = crate::store::root().ok()?;
-    let guarded = Guarded::new(&root, guard_user_creds);
+    let guarded = Guarded::new(&root);
     let is_read_tool = READ_TOOLS.contains(&tool);
     if !guard::SHELL_TOOLS.contains(&tool) {
         for key in ["file_path", "path", "directory", "notebook_path", "image_path"] {
@@ -739,6 +750,11 @@ fn is_safe_literal_heredoc(command: &str, why: &str, guarded: &Guarded, cwd: Opt
     let Some(first_line) = lines.next() else {
         return false;
     };
+    // A trailing backslash continues line 1 into what would be read as the
+    // heredoc's body: the command is then more than the one line vetted here.
+    if first_line.trim_end().ends_with('\\') {
+        return false;
+    }
     // Require exactly one `<<` on line 1 with a single-quoted delimiter (`<<'TAG'` or `<<-'TAG'`).
     let Some((before_op, after_op)) = first_line.split_once("<<") else {
         return false;
@@ -841,7 +857,7 @@ struct Guarded {
 }
 
 impl Guarded {
-    fn new(root: &Path, guard_user_creds: bool) -> Self {
+    fn new(root: &Path) -> Self {
         let root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut secret_files = vec![
             (root.join("bots.json"), "bots.json"),
@@ -870,12 +886,11 @@ impl Guarded {
                 secret_dirs.push((default_store.join("runtime"), "TerminalX's installed runtime directory"));
                 secret_dirs.push((default_store.join("agent-accounts"), "TerminalX's agent accounts directory"));
             }
-            if guard_user_creds {
-                secret_dirs.push((home.join(".ssh"), "your SSH credentials (~/.ssh)"));
-                secret_dirs.push((home.join(".aws"), "your AWS credentials (~/.aws)"));
-                secret_dirs.push((home.join(".gnupg"), "your GnuPG credentials (~/.gnupg)"));
-                secret_files.push((home.join(".netrc"), "your .netrc credentials"));
-            }
+            // The owner's own credentials, at every access level.
+            secret_dirs.push((home.join(".ssh"), "your SSH credentials (~/.ssh)"));
+            secret_dirs.push((home.join(".aws"), "your AWS credentials (~/.aws)"));
+            secret_dirs.push((home.join(".gnupg"), "your GnuPG credentials (~/.gnupg)"));
+            secret_files.push((home.join(".netrc"), "your .netrc credentials"));
         }
         Self {
             secret_files,
@@ -924,8 +939,15 @@ impl Guarded {
         {
             return Some("TerminalX's protected home directory");
         }
+        // A file a program is told to send: `curl -d @file`, `-F name=@file`, `-F name=<file`,
+        // with or without what follows a `;` (`;type=text/plain`).
+        let sent = |value: &str| {
+            let file = value.strip_prefix(['@', '<'])?;
+            self.names(file, cwd, false).or_else(|| file.split_once(';').and_then(|(file, _)| self.names(file, cwd, false)))
+        };
         self.names(word, cwd, false)
-            .or_else(|| word.split_once('=').and_then(|(_, value)| self.names(value, cwd, false)))
+            .or_else(|| sent(word))
+            .or_else(|| word.split_once('=').and_then(|(_, value)| self.names(value, cwd, false).or_else(|| sent(value))))
     }
 }
 

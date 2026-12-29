@@ -407,6 +407,13 @@ impl Host for FakeHost {
         Ok(crate::github::checks::FailedLogs { text: world.ci.log.clone(), missing: world.ci.missing.clone(), ..Default::default() })
     }
 
+    fn check_annotations(&self, _pr_url: &str, _head_sha: &str, checks: &[PrCheck]) -> Result<crate::github::checks::CheckAnnotations> {
+        let mut world = self.world();
+        world.ci.annotations_asked.push(checks.iter().map(|check| check.name.clone()).collect());
+        if let Some(error) = &world.ci.annotations_error { bail!("{error}"); }
+        Ok(world.ci.annotations.clone())
+    }
+
     fn save_check_log(&self, _session_id: &str, log: &str) -> Result<std::path::PathBuf> {
         self.world().ci.saved.push(log.to_string());
         Ok("/store/check-failures.log".into())
@@ -2169,7 +2176,7 @@ fn a_pipeline_is_stored_in_the_shape_the_issue_page_reads() {
     let produced = serde_json::to_value(run.reviewer(&reviewed_with(C1, "changes", findings, "flagged"))).unwrap();
     let keys = |value: &serde_json::Value| value.as_object().map(|object| object.keys().cloned().collect::<std::collections::BTreeSet<_>>()).unwrap_or_default();
     // The two are in different states, so only what both always carry is compared at the top.
-    let optional = ["reason", "note", "summary", "reviewCommit", "reviewRequestedAt", "verdict", "reviewer", "pr", "waitingSince", "mergeRequested", "mergeRefused", "merged"];
+    let optional = ["reason", "note", "summary", "reviewCommit", "reviewRequestedAt", "verdict", "reviewer", "pr", "waitingSince", "mergeRequested", "mergeRefused", "merged", "fixChecks"];
     let always = |value: &serde_json::Value| keys(value).into_iter().filter(|key| !optional.contains(&key.as_str())).collect::<Vec<_>>();
     assert_eq!(always(&produced), always(&fixture));
     for part in ["issue", "author", "reviewer", "pr", "verdict"] {
@@ -3294,7 +3301,19 @@ fn quiet(never: &[&str], on_branch_only: &[&str]) -> Option<crate::github::Quiet
 
 /// Reviewed clean, with these suites on the head beside a CI that passed.
 fn reviewed_beside(suites: Vec<PrCheck>, apps: Option<crate::github::QuietApps>, change: impl FnOnce(&mut World)) -> (Run, Pipeline) {
-    let run = Run::start(&github_issue(), true);
+    reviewed_beside_in(FakeHost::new(&github_issue()), suites, apps, change)
+}
+
+/// A project that said it fixes no failed checks by itself: a failed check
+/// stops its runs for a person, as the merge gate alone decides.
+fn no_ci_fixing() -> FakeHost {
+    let host = FakeHost::new(&github_issue());
+    host.world().settings.fix_checks = Some(crate::store::projects::FixChecks { enabled: false, ..Default::default() });
+    host
+}
+
+fn reviewed_beside_in(host: FakeHost, suites: Vec<PrCheck>, apps: Option<crate::github::QuietApps>, change: impl FnOnce(&mut World)) -> (Run, Pipeline) {
+    let run = Run::start_in(host, true);
     run.to_review();
     {
         let mut world = run.host.world();
@@ -3336,9 +3355,13 @@ fn an_app_that_checked_something_here_lately_is_waited_for() {
 #[test]
 fn beside_a_check_that_is_running_or_red_no_app_is_asked_about() {
     for (state, expected) in [("in_progress", State::Waiting), ("failure", State::NeedsYou)] {
-        let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| world.pr.as_mut().unwrap().checks = vec![check("build", state)]);
+        let (run, end) = reviewed_beside_in(no_ci_fixing(), vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| world.pr.as_mut().unwrap().checks = vec![check("build", state)]);
         assert_eq!((end.state, run.merges().len(), run.host.world().quiet_apps_asked), (expected, 0, 0), "{state}: {:?}", end.note);
     }
+    // Where failed checks are fixed, as by default, the red one waits for the rest before its fix: no app is asked about either.
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| world.pr.as_mut().unwrap().checks = vec![check("build", "failure")]);
+    assert_eq!((end.state, run.merges().len(), run.host.world().quiet_apps_asked), (State::Waiting, 0, 0), "{:?}", end.note);
+    assert!(end.fix_checks && end.ci_fix.as_ref().is_some_and(|fix| fix.is("settling")), "{:?}", end.ci_fix);
 }
 
 /// Reviewed clean, beside a suite that `branch-ci` began so many minutes before the first look.
@@ -3370,13 +3393,15 @@ fn an_app_that_checked_the_branch_and_no_pull_request_is_waited_for_ten_minutes(
 fn a_check_that_begins_in_the_ninth_minute_and_fails_stops_the_merge() {
     let (run, end) = beside_a_ci_of_the_branch(Some(0));
     assert_eq!((end.state, run.look_after(8).state), (State::Waiting, State::Waiting));
+    // With no fix by itself, the failure is a person's at once.
+    engine::set_fix_checks_by(&run.host, &run.id, false, super::SwitchActor::Person).unwrap();
     run.host.world().pr.as_mut().unwrap().checks = vec![check("ios", "failure")];
     assert_eq!((run.look_after(4).state, run.merges().len()), (State::NeedsYou, 0));
 }
 
 #[test]
 fn a_check_that_begins_while_the_apps_are_asked_about_is_seen_before_the_merge() {
-    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| {
+    let (run, end) = reviewed_beside_in(no_ci_fixing(), vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| {
         world.during_quiet_apps = Some(|pr| pr.checks = vec![check("scan", "failure")]);
     });
     assert_eq!((end.state, run.merges().len(), left_out(&end).len()), (State::NeedsYou, 0, 0), "{:?}", end.note);
@@ -4271,7 +4296,7 @@ fn conflicts_answered_by_a_person_are_left_to_the_authors_turn_not_put_back_by_t
     drop(run);
 
     // A merge made elsewhere while the author works on an answer is still noticed.
-    let run = Run::start(&github_issue(), false);
+    let run = Run::start_in(no_ci_fixing(), false);
     run.to_review();
     run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "failure")];
     let failed = run.reviewer(&reviewed(C1, "merge", "[]"));
@@ -4344,8 +4369,13 @@ fn an_answered_turn_cut_short_or_lost_to_a_restart_is_a_persons_again() {
 
 /// Reviewed clean at C1, stopped on its failed `test` check, and a person has
 /// just sent the author the failure. What is pushed next passes its checks.
+/// The project fixes no failed checks by itself: the fix is the person's.
 fn fixing_ci(host: FakeHost) -> Run {
-    host.world().checks = vec![check("build", "success"), check("test", "failure")];
+    {
+        let mut world = host.world();
+        world.settings.fix_checks = Some(crate::store::projects::FixChecks { enabled: false, ..Default::default() });
+        world.checks = vec![check("build", "success"), check("test", "failure")];
+    }
     let run = Run::start_in(host, false);
     let stopped = run.to_gate();
     assert_eq!((stopped.stage, stopped.state, stopped.reason.clone()), (Stage::Merge, State::NeedsYou, Some(test_failed())));

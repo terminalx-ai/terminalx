@@ -82,6 +82,8 @@ export interface CiFixStop {
   commit?: string | null;
   /** What a person can do about it, the main thing first. */
   actions?: string[];
+  /** What the checks themselves blame where it is nothing in the code: billing, an outage, a rate limit. */
+  cause?: string | null;
 }
 
 /** One fix of a failed check: what it was for, and what came of it. */
