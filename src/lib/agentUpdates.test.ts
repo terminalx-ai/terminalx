@@ -176,6 +176,30 @@ it("goes on when the card is closed, and brings it back for a failure only", asy
   expect(running).toHaveLength(3);
 });
 
+it.each([
+  ["no longer starts", []],
+  ["was updated by hand", [release("claude", { installed: "1.1.0", behind: false, offer: null })]],
+])("tries a failed update again though the agent %s since", async (_, now) => {
+  releases = [release("claude")];
+  const updates = await load();
+  await updates.checkAgentUpdates();
+  updates.updateAgents(["claude"]);
+  await flush();
+  running[0].end({ ok: false, version: null, reason: "It did not start.", output: "" });
+  await flush();
+  releases = now;
+  await updates.checkAgentUpdates();
+  expect(updates.availableUpdates()).toEqual([]);
+
+  const failed = updates.getAgentUpdates().runs[0];
+  updates.retryAgentUpdate(failed.release);
+  await flush();
+  expect(running).toHaveLength(2);
+  running[1].end({});
+  await flush();
+  expect(phases(updates)).toEqual(["claude:done"]);
+});
+
 it("reads the releases again when an update finished during the look-up", async () => {
   const updates = await load();
   await updates.checkAgentUpdates();

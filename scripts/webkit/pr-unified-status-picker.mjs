@@ -1126,7 +1126,8 @@ try {
         await page.waitForTimeout(500);
         await shot(page, "10", `toasts-short-window-${height}`, theme);
         const facts = await page.evaluate(() => {
-          const toasts = [...document.querySelectorAll("[data-error-toast]")].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0);
+          // The front card: the ones behind it peek out above, smaller.
+          const toasts = [...document.querySelectorAll('[data-error-toast][data-notice-depth="0"]')].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0);
           return { toasts: toasts.map((r) => ({ top: r.top, fromBottom: innerHeight - r.bottom, fromRight: innerWidth - r.right })) };
         });
         const cornered = (t) => t.fromBottom >= 0 && t.fromBottom <= 40 && t.fromRight >= 0 && t.fromRight <= 24;

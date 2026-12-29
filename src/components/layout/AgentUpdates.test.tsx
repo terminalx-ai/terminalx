@@ -94,7 +94,16 @@ it("says which agent was not updated and why, and shows what its updater printed
   expect(row("claude").textContent).toContain("1.1.0");
   expect(within(row("codex")).getByRole("alert").textContent).toBe("Still on 1.0.0. The disk is full.");
   await press(card(), "Show output");
-  expect(within(screen.getByTestId("agent-update-dialog")).getByText("npm error ENOSPC")).toBeTruthy();
+  const output = screen.getByTestId("agent-update-dialog");
+  expect(within(output).getByText("npm error ENOSPC")).toBeTruthy();
+
+  // Try again works from here also when the agent has dropped out of the list meanwhile.
+  outcomes.codex = { ok: true, version: "1.1.0", reason: null, output: "" };
+  const known = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (command: string, args: { harness: string }) => command === "agent_updates_check" ? [] : known(command, args));
+  await act(() => checkAgentUpdates());
+  await press(output, "Try again");
+  await vi.waitFor(() => expect(card().textContent).toContain("2 agents updated"));
 });
 
 it("counts the open tabs that still run the old version", async () => {

@@ -180,11 +180,27 @@ export function waitsForTabs(run: AgentUpdateRun): number {
  * under a working tab waits for it and lets the others go first.
  */
 export function updateAgents(harnesses: readonly string[]): void {
+  const available = availableUpdates();
+  // One that failed counts too, also when it has dropped out of the list since.
+  const failed = snapshot.runs.filter((run) => run.phase === "failed" && !available.some((update) => update.harness === run.release.harness)).map((run) => run.release);
+  start([...available, ...failed].filter((update) => harnesses.includes(update.harness)));
+}
+
+/**
+ * Try a failed update again, by the release the failure was about: an agent
+ * that no longer starts, or was updated by hand since, is not among the
+ * available ones, and the reader still gets an answer.
+ */
+export function retryAgentUpdate(release: AgentRelease): void {
+  start([release]);
+}
+
+function start(updates: readonly AgentRelease[]) {
   if (privacyEnabled()) return;
   hidden = false;
   timers.clear("done");
-  for (const update of availableUpdates()) {
-    if (!harnesses.includes(update.harness) || update.offer.action !== "run") continue;
+  for (const update of updates) {
+    if (update.offer?.action !== "run") continue;
     if (snapshot.runs.some((run) => run.release.harness === update.harness && active(run))) continue;
     putRun(update.harness, { phase: "queued", release: update, now: false });
   }

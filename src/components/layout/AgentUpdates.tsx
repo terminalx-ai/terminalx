@@ -12,6 +12,7 @@ import {
   closeAgentUpdateDialog,
   dismissAgentUpdates,
   openAgentUpdateDialog,
+  retryAgentUpdate,
   updateAgentInTerminal,
   updateAgentNow,
   updateAgents,
@@ -93,7 +94,7 @@ function Row({ item: { release, run }, className }: { item: Item; className?: st
   if (run?.phase === "done") {
     end = <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground"><Check aria-hidden className="size-3.5 text-add" /><span className="sr-only">Updated to</span>{run.version}</span>;
   } else if (run?.phase === "failed") {
-    end = <Button size="xs" variant="outline" aria-label={`Try updating ${name} again`} onClick={() => updateAgents([harness])}>Try again</Button>;
+    end = <Button size="xs" variant="outline" aria-label={`Try updating ${name} again`} onClick={() => retryAgentUpdate(release)}>Try again</Button>;
     note = <p role="alert" className="break-words">{run.reason}</p>;
   } else if (run?.phase === "running") {
     end = <>
@@ -301,7 +302,7 @@ function UpdateOutput({ harness }: { harness: string }) {
     <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-terminal p-3 font-mono text-2xs hairline scrollbar-thin" tabIndex={0} aria-label="What the updater printed">{output}</pre>
     <div className="mt-4 flex flex-wrap justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={() => void copyText(output).catch((error) => showError("Couldn’t copy the output", error))}><Copy /> Copy output</Button>
-      <Button size="sm" onClick={() => { closeAgentUpdateDialog(); updateAgents([harness]); }}>Try again</Button>
+      <Button size="sm" onClick={() => { closeAgentUpdateDialog(); retryAgentUpdate(release); }}>Try again</Button>
     </div>
   </>;
 }
