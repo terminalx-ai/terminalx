@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.88
+
+- Autonomous full-access bots & session branch/title parity: enabled unpaused full-access bots to operate across sessions, worktrees, projects, and allowlisted browser/simulator/VM/SSH/cloud tools with strict default-deny RPC gating, org isolation, protected store files, and server-verified MCP session tool tokens; upgraded unpushed auto-generated session branches from AI titles across desktop and headless runtimes, defaulted `preferences.nameBranchesFromFirstMessage` to true, and aligned desktop and mobile session titles (#2200).
+- Mobile UI polish: resolved Cloud VM and Settings inner-tab UI issues (#2201) and fixed modal keyboard, safe-area, scroll, and status-bar translucency issues (#2196).
+- Build hygiene: allowed `update_user_preferences` in non-desktop Rust tests so `local-ui` builds compile cleanly (#2204).
+- Mobile release: bumped mobile to `0.1.22` (build `26`), aligned across Android APK and iOS TestFlight.
+
 ## 0.2.87
 
 - Grok Build Cloud Agents: added Grok Build Cloud Agents provider connection, model listing, launch, and detail views across desktop and mobile, hardened URL validation, auth fences, SSE timeout/504 retry handling, error cleanup, and mobile organization switching (#2192), and gated `ProviderPromptError` arms in `grok_build_connect` so Linux builds compile cleanly (#2197).
