@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { SessionChangesModal } from "./components/SessionChangesModal";
 import { parseAnsiLine } from "./components/pr/CheckLogModal";
+import { MergePrSheet } from "./components/pr/MergePrSheet";
+import type { PrSyncController } from "./data/use-pr-sync";
 import type { HostApi } from "./data/host-api";
 import type {
   GitConflictsResult,
@@ -373,7 +375,8 @@ function makeMockHostApi(options: {
     hasFsWrite: vi.fn(async () => false),
     canDrive: vi.fn(async () => canDrive),
     onFeaturesChanged: vi.fn(() => () => undefined),
-    prInfo: vi.fn(async () => prInfoResult),
+    // A new object every time, as an answer from the computer is.
+    prInfo: vi.fn(async () => structuredClone(prInfoResult)),
     prChecks: vi.fn(async () => prChecksResult),
     prStack: vi.fn(async () => stackResult),
     gitConflicts: vi.fn(async () => conflicts),
@@ -778,6 +781,38 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
     expect(openHost.prMerge).toHaveBeenCalledWith(
       expect.objectContaining({ number: 417, strategy: "rebase" }),
     );
+  });
+
+  it("merges only the commit and the method that were on the sheet when it was confirmed", async () => {
+    const mergePr = vi.fn(async () => ({ ok: true as const, value: { merged: true } }));
+    const prSync = { busy: false, error: null, mergePr } as unknown as PrSyncController;
+    const show = (pr: PullRequest) => act(async () => root.render(<MergePrSheet visible pr={pr} prSync={prSync} onClose={vi.fn()} />));
+    const confirm = () => button("Confirm rebase & merge") as HTMLButtonElement;
+
+    await show(makeSamplePr());
+    expect(container.textContent).toContain("4a91c2f");
+    await act(async () => button("Rebase and merge")!.click());
+
+    // Someone pushes while the sheet is open.
+    await show(makeSamplePr({ headSha: "bbbbbbb9999" }));
+    expect(container.textContent).toContain("changed while this was open");
+    expect(container.textContent).not.toContain("bbbbbbb");
+    expect(confirm().disabled).toBe(true);
+    await act(async () => confirm().click());
+    expect(mergePr).not.toHaveBeenCalled();
+
+    // The new commit is merged once the person has asked for it, by the method they chose.
+    await act(async () => button("Use the latest")!.click());
+    expect(container.textContent).toContain("bbbbbbb");
+    await act(async () => confirm().click());
+    expect(mergePr).toHaveBeenCalledExactlyOnceWith(417, "rebase", { url: "https://github.com/terminalx/app/pull/417", headSha: "bbbbbbb9999" });
+
+    // The repository stops allowing the chosen method.
+    mergePr.mockClear();
+    await show(makeSamplePr({ headSha: "bbbbbbb9999", mergeMethods: { default: "squash", merge: true, squash: true, rebase: false } }));
+    expect(confirm().disabled).toBe(true);
+    await act(async () => confirm().click());
+    expect(mergePr).not.toHaveBeenCalled();
   });
 
   it("enforces Viewer read-only gating across PR, CI, Git sync, and ConflictBanner", async () => {

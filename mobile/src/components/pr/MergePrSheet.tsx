@@ -52,15 +52,23 @@ export interface MergePrSheetProps {
   onClose: () => void;
 }
 
+/**
+ * What is merged is what the sheet showed when it opened: the same commit, onto the same branch. The pull request is
+ * read again behind it, also by switching on Autopilot here, and that neither swaps the commit nor the chosen method.
+ */
 export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePrSheetProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const [strategy, setStrategy] = useState<PrMergeStrategy>("squash");
   const [autopilot, setAutopilot] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  /** The pull request as the person sees it here, until they ask for the latest. */
+  const [asked, setAsked] = useState<PullRequest | null>(null);
+  const url = pr?.url;
 
   useEffect(() => {
-    if (!visible || !pr) return;
+    if (!visible || !pr) return setAsked(null);
+    setAsked(pr);
     const def = pr.mergeMethods?.default?.toLowerCase();
     if (def === "merge" || def === "squash" || def === "rebase") {
       setStrategy(def);
@@ -73,14 +81,19 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
     }
     setAutopilot(Boolean(pr.autoMergeEnabled));
     setLocalError(null);
-  }, [visible, pr]);
+    // Only as the sheet opens, or for another pull request: a later read of this one must not undo what was chosen.
+  }, [visible, url]);
 
-  if (!visible || !pr) return null;
+  if (!visible || !pr || !asked) return null;
+
+  const changed = pr.number !== asked.number || pr.headSha !== asked.headSha || pr.base !== asked.base;
 
   const isAllowed = (id: PrMergeStrategy): boolean => {
     if (!pr.mergeMethods) return true;
     return pr.mergeMethods[id] !== false;
   };
+
+  const blocked = prSync.busy || changed || pr.isDraft || pr.state !== "OPEN" || !isAllowed(strategy);
 
   const activeStrategy = STRATEGY_OPTIONS.find((s) => s.id === strategy) ?? STRATEGY_OPTIONS[0];
 
@@ -96,10 +109,11 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
   };
 
   const handleConfirmMerge = async () => {
+    if (blocked) return;
     setLocalError(null);
-    const res = await prSync.mergePr(pr.number, strategy, {
-      url: pr.url,
-      headSha: pr.headSha || undefined,
+    const res = await prSync.mergePr(asked.number, strategy, {
+      url: asked.url,
+      headSha: asked.headSha || undefined,
     });
     if (res.ok) {
       onMerged?.();
@@ -123,7 +137,7 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
           <View style={styles.headerMeta}>
             <Text style={[styles.title, { color: palette.ink }]}>Merge pull request #{pr.number}</Text>
             <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
-              {pr.base} ← {pr.head}
+              {asked.base} ← {asked.head}{asked.headSha ? ` · ${asked.headSha.slice(0, 7)}` : ""}
             </Text>
           </View>
           <Pressable hitSlop={5}
@@ -137,6 +151,24 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
         </View>
 
         <ScrollView contentContainerStyle={styles.content} style={styles.body}>
+          {changed ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.warningCard,
+                { backgroundColor: tint(palette.warning, "20"), borderColor: tint(palette.warning, "58") },
+              ]}
+            >
+              <AlertTriangle size={15} color={palette.warning} />
+              <Text style={[styles.warningText, { color: palette.ink }]}>
+                The pull request changed while this was open. Nothing is merged until you look at it again.
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Use the latest" hitSlop={12} onPress={() => setAsked(pr)}>
+                <Text style={[styles.strategyTitle, { color: palette.link }]}>Use the latest</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           {pr.mergeBlockedBy ? (
             <View
               accessibilityRole="alert"
@@ -256,13 +288,13 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={activeStrategy.confirmLabel}
-            disabled={prSync.busy || pr.isDraft || pr.state !== "OPEN"}
+            disabled={blocked}
             onPress={() => void handleConfirmMerge()}
             style={[
               styles.confirmBtn,
               {
                 backgroundColor: palette.accent,
-                opacity: prSync.busy || pr.isDraft || pr.state !== "OPEN" ? 0.5 : 1,
+                opacity: blocked ? 0.5 : 1,
               },
             ]}
           >
