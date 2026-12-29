@@ -1154,6 +1154,7 @@ function SessionsScreen() {
               ? (
                 <WaitingRow
                   row={item}
+                  active={layout.isSplit && selectedSession?.sessionId === item.session.id}
                   waiting={asks.askOf(item)}
                   busy={asks.answering === item.key}
                   disabled={!connected || asks.answering !== null}

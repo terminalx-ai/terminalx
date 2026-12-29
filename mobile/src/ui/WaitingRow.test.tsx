@@ -13,7 +13,7 @@ vi.mock("lucide-react-native", async () => (await import("@mobile/ui/testing/kit
 const page = stage();
 
 const row = (id: string, over: Partial<ChatRow> = {}) => ({
-  key: id, session: { id }, tabId: `${id}-tab`, title: `Session ${id}`, needsYou: true, archived: false, time: 1,
+  key: id, session: { id }, tabId: `${id}-tab`, title: `Session ${id}`, needsYou: true, archived: false, time: 1, tabs: [],
   status: { status: { id: "needs_permission" }, words: "Needs approval" }, ...over,
 }) as unknown as ChatRow;
 const event = (id: string, payload: Record<string, unknown>) => ({ id, sessionId: id, tabId: `${id}-tab`, harness: "claude", seq: 1, ts: 1, payload });
@@ -25,9 +25,9 @@ const question = (id: string, count = 2) => ({ events: [event(id, {
   type: "questions_asked", requestId: `ask-${id}`, toolUseId: "t", questions: [{ question: "Where?", header: "Where", multiSelect: false, options: Array.from({ length: count }, (_, index) => ({ label: `Place ${index}`, description: "" })) }],
 })] });
 
-function List({ api, rows }: { api: unknown; rows: ChatRow[] }) {
+function List({ api, rows, active }: { api: unknown; rows: ChatRow[]; active?: string }) {
   const asks = useWaitingAsks({ api: api as HostApi, hostId: "h", connected: true, rows });
-  return <>{rows.map((item, index) => <WaitingRow key={item.key} row={item} waiting={asks.askOf(item)} busy={asks.answering === item.key} disabled={!!asks.answering && asks.answering !== item.key} error={asks.errors[item.key]} first={index === 0} last={index === rows.length - 1} onOpen={() => undefined} onRespond={(id) => asks.respond(item, id)} onAnswer={(answers) => asks.answer(item, answers)} />)}</>;
+  return <>{rows.map((item, index) => <WaitingRow key={item.key} active={item.key === active} row={item} waiting={asks.askOf(item)} busy={asks.answering === item.key} disabled={!!asks.answering && asks.answering !== item.key} error={asks.errors[item.key]} first={index === 0} last={index === rows.length - 1} onOpen={() => undefined} onRespond={(id) => asks.respond(item, id)} onAnswer={(answers) => asks.answer(item, answers)} />)}</>;
 }
 const host = (over: Record<string, unknown> = {}) => ({
   tail: vi.fn(async (id: string) => permission(id)), canDrive: vi.fn(async () => true), features: vi.fn(async () => ({ questions: 1 })),
@@ -235,4 +235,14 @@ it("asks again whether this phone may answer, when that could not be read", asyn
     await vi.advanceTimersByTimeAsync(3_100);
     await vi.waitFor(() => expect(page.byId("allow-a")).not.toBeNull());
   } finally { vi.useRealTimers(); }
+});
+
+it("says how many tabs a waiting session has, and marks the one that is open beside the list", async () => {
+  const tabs = [{ id: "1" }, { id: "2" }, { id: "3" }] as unknown as ChatRow["tabs"];
+  await page.show(<List api={host()} rows={[row("a", { tabs }), row("b", { tabs: tabs.slice(0, 1) })]} active="a" />);
+  expect(page.byId("session-row-a")!.textContent).toContain("3 tabs");
+  expect(page.byId("session-row-a")!.getAttribute("aria-label")).toContain("3 tabs");
+  expect(page.byId("session-row-b")!.textContent).not.toContain("tab");
+  expect(page.byId("session-row-active-bar-a")).not.toBeNull();
+  expect(page.byId("session-row-active-bar-b")).toBeNull();
 });

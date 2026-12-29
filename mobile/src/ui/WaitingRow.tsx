@@ -41,7 +41,7 @@ const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
  * Allow is one of them only while the whole request can be read on the row: nobody approves what they cannot see.
  * Until its question has been read, or where this phone may not answer, it says what it waits for and opens.
  */
-export function WaitingRow({ row, waiting, busy, disabled, error, first, last, actions = [], onLongPressSheet, onOpen, onRespond, onAnswer }: {
+export function WaitingRow({ row, waiting, busy, disabled, error, first, last, active = false, actions = [], onLongPressSheet, onOpen, onRespond, onAnswer }: {
   row: ChatRow;
   waiting: WaitingAsk | null;
   busy: boolean;
@@ -49,6 +49,8 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
   error?: string;
   first: boolean;
   last: boolean;
+  /** The session open beside the list, on a tablet. */
+  active?: boolean;
   actions?: RowAction[];
   onLongPressSheet?: () => void;
   onOpen(): void;
@@ -67,13 +69,17 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
   const meant = offered.map(({ label, description }) => [label, description].filter(Boolean).join("\n")).join("\n");
   const answers = fits(question) && fits(meant, ANSWERS_LENGTH) ? offered : [];
   const off = busy || disabled;
-  return <View testID={`waiting-row-${row.session.id}`} style={[styles.card, { borderColor: `${palette.warning}66` }, first && styles.top, last && styles.bottom]}>
+  // The others are in the session's own tab strip; a press opens the one that waits.
+  const tabs = row.tabs.length > 1 ? `${row.tabs.length} tabs` : "";
+  return <View testID={`waiting-row-${row.session.id}`} style={[styles.card, { borderColor: `${palette.warning}66` }, first && styles.top, last && styles.bottom, active && { backgroundColor: palette.selected }]}>
     {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}
+    {active ? <View testID={`session-row-active-bar-${row.session.id}`} style={[styles.activeBar, { backgroundColor: palette.accent }]} /> : null}
     <Pressable
       testID={`session-row-${row.session.id}`}
       accessibilityRole="button"
-      accessibilityLabel={[row.title, row.status.words, words || answers.length ? question : "", words?.subject, words && ask?.reason, spokenTime(row.time)].filter(Boolean).join(", ")}
+      accessibilityLabel={[row.title, row.status.words, tabs, words || answers.length ? question : "", words?.subject, words && ask?.reason, spokenTime(row.time)].filter(Boolean).join(", ")}
       accessibilityHint="Opens the conversation"
+      accessibilityState={active ? { selected: true } : undefined}
       {...rowActionProps(row.title, actions)}
       {...(onLongPressSheet ? { onLongPress: onLongPressSheet } : {})}
       onPress={onOpen}
@@ -82,6 +88,7 @@ export function WaitingRow({ row, waiting, busy, disabled, error, first, last, a
       <View style={styles.from}>
         <View style={[styles.dot, { backgroundColor: palette.warning }]} />
         <Text numberOfLines={1} style={[styles.name, { color: palette.muted }]}>{row.title}</Text>
+        {tabs ? <Text style={[styles.time, { color: palette.faint }]}>{tabs}</Text> : null}
         <Text style={[styles.time, { color: palette.faint }]}>{shortTime(row.time)}</Text>
       </View>
       <Text numberOfLines={(words && whole) || answers.length ? undefined : 3} style={[styles.question, { color: palette.ink }]}>{question}</Text>
@@ -112,6 +119,7 @@ const styles = StyleSheet.create({
   card: { marginHorizontal: 16, borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   top: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 14, borderTopRightRadius: 14 },
   bottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 14, borderBottomRightRadius: 14 },
+  activeBar: { position: "absolute", left: 0, top: 8, bottom: 8, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3, zIndex: 2 },
   divider: { height: StyleSheet.hairlineWidth },
   body: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, gap: 3 },
   alone: { minHeight: 64 },
