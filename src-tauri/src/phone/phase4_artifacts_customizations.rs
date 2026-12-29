@@ -32,9 +32,10 @@ use crate::store::{self, index, projects};
 use super::rpc::{
     allowed_agent_media_roots, canonical_session_root, collect_log_path_hints_from_json,
     is_forbidden_external_document_path, is_forbidden_external_media_path,
-    is_strictly_relative_path, is_windows_drive_path, normalize_media_path_input, parse_params,
-    resolve_session_relative_media_path, session_tab_roots, strip_prefix_cross_platform,
-    MobileConnection, MobileRuntime, PhoneRpcError, RelativeMediaResolution,
+    is_raster_or_video_path, is_strictly_relative_path, is_windows_drive_path,
+    normalize_media_path_input, parse_params, resolve_session_relative_media_path,
+    session_tab_roots, strip_prefix_cross_platform, MobileConnection, MobileRuntime,
+    PhoneRpcError, RelativeMediaResolution,
 };
 
 /// Maximum inline payload size (UTF-8 text or base64 binary) returned over Relay.
@@ -919,7 +920,7 @@ struct ChatFileResolver {
     tab_roots: Vec<(String, String, PathBuf)>,
     agent_roots: Vec<(PathBuf, PathBuf)>,
     log_hints: HashMap<String, Vec<(String, String)>>,
-    cache: HashMap<(String, String, bool), Option<ResolvedChatFile>>,
+    cache: HashMap<(String, String), Option<ResolvedChatFile>>,
 }
 
 impl ChatFileResolver {
@@ -954,11 +955,13 @@ impl ChatFileResolver {
         let mut hints = Vec::new();
         collect_log_path_hints_from_json(event, &mut hints);
         for hint in hints {
-            if let Some(basename) = path_basename(&hint) {
-                self.log_hints
-                    .entry(basename.to_ascii_lowercase())
-                    .or_default()
-                    .push((tab_id.to_string(), hint));
+            if let Some(norm) = normalize_media_path_input(&hint) {
+                if let Some(basename) = path_basename(&norm) {
+                    self.log_hints
+                        .entry(basename.to_ascii_lowercase())
+                        .or_default()
+                        .push((tab_id.to_string(), hint));
+                }
             }
         }
     }
@@ -966,19 +969,18 @@ impl ChatFileResolver {
     fn resolve(
         &mut self,
         session: &index::SessionEntry,
+        raw_path: &str,
         normalized: &str,
         tab_id: Option<&str>,
-        is_raster_or_video: bool,
     ) -> Option<ResolvedChatFile> {
         let key = (
-            normalized.to_string(),
+            raw_path.to_string(),
             tab_id.unwrap_or("").to_string(),
-            is_raster_or_video,
         );
         if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
-        let resolved = self.resolve_uncached(session, normalized, tab_id, is_raster_or_video);
+        let resolved = self.resolve_uncached(session, raw_path, normalized, tab_id);
         self.cache.insert(key, resolved.clone());
         resolved
     }
@@ -986,9 +988,9 @@ impl ChatFileResolver {
     fn resolve_uncached(
         &self,
         session: &index::SessionEntry,
+        raw_path: &str,
         normalized: &str,
         tab_id: Option<&str>,
-        is_raster_or_video: bool,
     ) -> Option<ResolvedChatFile> {
         if normalized.contains('*') || normalized.contains('?') {
             return None;
@@ -1033,6 +1035,7 @@ impl ChatFileResolver {
         if path.is_absolute() || is_windows_drive_path(normalized) {
             let ws = self.ws_root.as_ref()?;
             let ws_s = ws.to_string_lossy();
+            let mut require_canonical_media = false;
             let (root, relative, preserve_raw_cache) = if let Some(rel) =
                 strip_prefix_cross_platform(normalized, &ws_s)
                     .or_else(|| strip_prefix_cross_platform(normalized, &self.session_cwd))
@@ -1045,7 +1048,7 @@ impl ChatFileResolver {
                 Some((canon_root.clone(), PathBuf::from(rel)))
             }) {
                 (tab_root, rel, false)
-            } else if is_raster_or_video
+            } else if is_raster_or_video_path(path)
                 && self.agent_roots.iter().any(|(raw_r, canon_r)| {
                     let rs = raw_r.to_string_lossy();
                     let cs = canon_r.to_string_lossy();
@@ -1060,10 +1063,14 @@ impl ChatFileResolver {
                         .or_else(|| strip_prefix_cross_platform(normalized, &rs))?;
                     Some((canon_r.clone(), PathBuf::from(rel)))
                 })?;
+                require_canonical_media = true;
                 (agent_root, rel, false)
             } else {
                 let canon = crate::paths::canonicalize(path).ok()?;
-                let forbidden_ext = if is_raster_or_video {
+                // Re-classify on the canonical target so a `.png` symlink pointing into
+                // `~/.claude` or `~/.codex` cannot bypass document path restrictions.
+                let canon_is_media = is_raster_or_video_path(&canon);
+                let forbidden_ext = if canon_is_media {
                     is_forbidden_external_media_path(&canon)
                 } else {
                     is_forbidden_external_document_path(&canon)
@@ -1086,6 +1093,7 @@ impl ChatFileResolver {
             }
             let canonical = crate::paths::canonicalize(root.join(&relative)).ok()?;
             if !canonical.starts_with(&root)
+                || (require_canonical_media && !is_raster_or_video_path(&canonical))
                 || canonical
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -1096,7 +1104,8 @@ impl ChatFileResolver {
             let meta = std::fs::metadata(&canonical).ok()?;
             let canon_buf = canonical.to_path_buf();
             let cache_value = if preserve_raw_cache {
-                normalized.to_string()
+                // Preserve raw percent-encoded `file:///` spelling so warm previews match transcript logs.
+                raw_path.trim().to_string()
             } else {
                 canon_buf.to_string_lossy().into_owned()
             };
@@ -1122,7 +1131,6 @@ impl ChatFileResolver {
             &self.agent_roots,
             tab_id,
             rel,
-            is_raster_or_video,
             Some(&self.log_hints),
         ) {
             RelativeMediaResolution::Found { canonical, cache_value, .. } => {
@@ -1326,14 +1334,11 @@ fn scan_session_logs(session: &index::SessionEntry) -> SessionLogScan {
     // so the Artifacts tab never lists dead entries that fail with "Media file not found.".
     let mut raw_chat_items: Vec<(String, String, PhoneChatArtifactItem)> = Vec::new();
     for pending in pending_items {
-        let is_raster_or_video = (pending.item.kind == "image"
-            && pending.item.content_type != "image/svg+xml")
-            || pending.item.kind == "video";
         let Some(resolved) = file_resolver.resolve(
             session,
+            &pending.item.raw_path,
             &pending.item.normalized_path,
             Some(&pending.tab_id),
-            is_raster_or_video,
         ) else {
             continue;
         };

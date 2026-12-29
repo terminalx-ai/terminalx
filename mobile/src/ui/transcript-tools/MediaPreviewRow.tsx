@@ -176,18 +176,20 @@ export function MediaPreviewProvider({ children, loader }: { children: ReactNode
   const { load, supported, cancel } = loader;
   const loaderGetRef = useRef(loader.get);
   loaderGetRef.current = loader.get;
+  const pendingForceRef = useRef(false);
   const openPreview = useCallback((nextPath: string) => {
+    pendingForceRef.current = supported && loaderGetRef.current(nextPath).status === "error";
     setPath(nextPath);
-    if (!supported) return;
-    const current = loaderGetRef.current(nextPath);
-    if (current.status === "error") {
-      void load(nextPath, { priority: true, force: true });
-    } else {
-      void load(nextPath, { priority: true });
-    }
-  }, [load, supported]);
+  }, [supported]);
   useEffect(() => {
-    if (path && supported) void load(path, { priority: true });
+    if (!path || !supported) return;
+    const force = pendingForceRef.current;
+    pendingForceRef.current = false;
+    if (force) {
+      void load(path, { priority: true, force: true });
+    } else {
+      void load(path);
+    }
   }, [load, path, supported]);
   const entry = path && supported ? loader.get(path) : null;
   const close = () => {

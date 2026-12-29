@@ -5794,7 +5794,9 @@ pub(super) fn extract_log_path_hints_from_str(text: &str, out: &mut Vec<String>)
             continue;
         }
         if preview_mime_for_path(Path::new(&norm), true).is_some() {
-            out.push(norm);
+            // Preserve the raw log spelling (including percent-encoded `file:///` URLs)
+            // so warm transcript verification matches verbatim.
+            out.push(tok.to_string());
         }
     }
 }
@@ -5858,6 +5860,10 @@ fn check_direct_under_root(root: &Path, rel: &str) -> RelativeMediaResolution {
     }
 }
 
+pub(super) fn is_raster_or_video_path(path: &Path) -> bool {
+    preview_mime_for_path(path, false).is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_log_hint_candidate(
     hint: &str,
@@ -5868,7 +5874,6 @@ fn validate_log_hint_candidate(
     attachment_raw: Option<&Path>,
     attachment_canon: Option<&Path>,
     agent_roots: &[(std::path::PathBuf, std::path::PathBuf)],
-    is_raster_or_video: bool,
     allow_external: bool,
 ) -> Option<(std::path::PathBuf, std::path::PathBuf, String)> {
     let normalized = normalize_media_path_input(hint)?;
@@ -5924,7 +5929,7 @@ fn validate_log_hint_candidate(
                 return None;
             }
         }
-        if is_raster_or_video {
+        if is_raster_or_video_path(path) {
             for (raw_agent, canon_agent) in agent_roots {
                 let raw_s = raw_agent.to_string_lossy();
                 let canon_s = canon_agent.to_string_lossy();
@@ -5934,7 +5939,12 @@ fn validate_log_hint_candidate(
                     if let RelativeMediaResolution::Found { root, canonical, cache_value } =
                         check_direct_under_root(canon_agent, &rel)
                     {
-                        return Some((root, canonical, cache_value));
+                        // Re-verify media-only classification on the canonical target so a
+                        // symlink like `~/.claude/shot.png -> ~/.claude/settings.json` cannot
+                        // bypass document restrictions on `~/.claude` or `~/.codex`.
+                        if is_raster_or_video_path(&canonical) {
+                            return Some((root, canonical, cache_value));
+                        }
                     }
                     return None;
                 }
@@ -5944,7 +5954,8 @@ fn validate_log_hint_candidate(
             return None;
         }
         let canonical = crate::paths::canonicalize(path).ok()?;
-        let forbidden_ext = if is_raster_or_video {
+        let canon_is_raster_or_video = is_raster_or_video_path(&canonical);
+        let forbidden_ext = if canon_is_raster_or_video {
             is_forbidden_external_media_path(&canonical)
         } else {
             is_forbidden_external_document_path(&canonical)
@@ -5962,8 +5973,9 @@ fn validate_log_hint_candidate(
         if !canonical.starts_with(&parent) {
             return None;
         }
-        // Preserve the original log spelling so `session_transcript_mentions_path` matches across symlinks.
-        return Some((parent, canonical.to_path_buf(), normalized));
+        // Preserve the raw log spelling (including percent-encoded `file:///` URLs)
+        // so `session_transcript_mentions_path` matches verbatim on warm previews.
+        return Some((parent, canonical.to_path_buf(), hint.trim().to_string()));
     }
 
     let rel = normalized.replace('\\', "/");
@@ -5971,19 +5983,21 @@ fn validate_log_hint_candidate(
     if !is_strictly_relative_path(rel_clean) {
         return None;
     }
-    if let RelativeMediaResolution::Found { root, canonical, cache_value } =
-        check_direct_under_root(ws_root, rel_clean)
-    {
-        return Some((root, canonical, cache_value));
-    }
+    // Check the hint's owning tab cwd before `session.cwd` so multi-repo worker tabs
+    // resolve their own `CLAUDE.md`/`README.md` rather than being shadowed by root.
     for (tid, _, canon_tab_root) in tab_roots {
-        if tid == hint_tab_id {
+        if tid == hint_tab_id && canon_tab_root.as_path() != ws_root {
             if let RelativeMediaResolution::Found { root, canonical, cache_value } =
                 check_direct_under_root(canon_tab_root, rel_clean)
             {
                 return Some((root, canonical, cache_value));
             }
         }
+    }
+    if let RelativeMediaResolution::Found { root, canonical, cache_value } =
+        check_direct_under_root(ws_root, rel_clean)
+    {
+        return Some((root, canonical, cache_value));
     }
     None
 }
@@ -6006,6 +6020,7 @@ fn collect_on_demand_log_hints_for_rel(
             tab_ids.push(&tab.id);
         }
     }
+    let encoded_basename = basename.replace(' ', "%20");
     let mut collected: Vec<(String, String)> = Vec::new();
     for tid in tab_ids {
         let Ok(log_path) = store::log_path(&session.id, tid) else {
@@ -6017,7 +6032,11 @@ fn collect_on_demand_log_hints_for_rel(
         let reader = std::io::BufReader::new(file);
         let mut line_hints: Vec<String> = Vec::new();
         for line in std::io::BufRead::lines(reader).map_while(Result::ok) {
-            if line.trim().is_empty() || !contains_ascii_case_insensitive(&line, basename) {
+            if line.trim().is_empty()
+                || (!contains_ascii_case_insensitive(&line, basename)
+                    && (encoded_basename == basename
+                        || !contains_ascii_case_insensitive(&line, &encoded_basename)))
+            {
                 continue;
             }
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
@@ -6026,7 +6045,10 @@ fn collect_on_demand_log_hints_for_rel(
             line_hints.clear();
             collect_log_path_hints_from_json(&event, &mut line_hints);
             for h in &line_hints {
-                let h_lower = h.replace('\\', "/").to_ascii_lowercase();
+                let Some(h_norm) = normalize_media_path_input(h) else {
+                    continue;
+                };
+                let h_lower = h_norm.replace('\\', "/").to_ascii_lowercase();
                 if h_lower == rel_lower || h_lower.ends_with(suffix) {
                     collected.push((tid.to_string(), h.clone()));
                 }
@@ -6037,8 +6059,8 @@ fn collect_on_demand_log_hints_for_rel(
 }
 
 /// Resolve a strictly-relative media/document path within `session` across:
-/// 1. Direct `ws_root/<rel>`
-/// 2. Direct `<preferred_tab.cwd>/<rel>` (when the owning tab has its own cwd)
+/// 1. Direct `<preferred_tab.cwd>/<rel>` (when the owning tab has its own cwd)
+/// 2. Direct `ws_root/<rel>`
 /// 3. Session tab log path hints (longer paths ending with `/<rel>` recorded in chat or tool logs)
 /// 4. Unique direct match across other session tabs' `cwd`s
 /// 5. Bounded breadth-first unique match inside `ws_root` (and `preferred_tab.cwd`)
@@ -6052,20 +6074,14 @@ pub(super) fn resolve_session_relative_media_path(
     agent_roots: &[(std::path::PathBuf, std::path::PathBuf)],
     preferred_tab_id: Option<&str>,
     rel: &str,
-    is_raster_or_video: bool,
     indexed_log_hints: Option<&HashMap<String, Vec<(String, String)>>>,
 ) -> RelativeMediaResolution {
     if rel.contains('*') || rel.contains('?') {
         return RelativeMediaResolution::NotFound;
     }
 
-    // 1. Direct path inside `session.cwd`.
-    match check_direct_under_root(ws_root, rel) {
-        RelativeMediaResolution::NotFound => {}
-        other => return other,
-    }
-
-    // 2. Direct path inside the owning tab's `cwd` (multi-repo / worker tabs).
+    // 1. Direct path inside the owning tab's `cwd` first so multi-repo worker tabs
+    // resolve their own files before `session.cwd`.
     let preferred_tab_root = preferred_tab_id.and_then(|pref| {
         tab_roots
             .iter()
@@ -6077,6 +6093,12 @@ pub(super) fn resolve_session_relative_media_path(
             RelativeMediaResolution::NotFound => {}
             other => return other,
         }
+    }
+
+    // 2. Direct path inside `session.cwd`.
+    match check_direct_under_root(ws_root, rel) {
+        RelativeMediaResolution::NotFound => {}
+        other => return other,
     }
 
     let basename = match Path::new(rel).file_name().and_then(|n| n.to_str()) {
@@ -6115,7 +6137,10 @@ pub(super) fn resolve_session_relative_media_path(
                     if own_tab_only != is_own {
                         continue;
                     }
-                    let h_lower = hint_path.replace('\\', "/").to_ascii_lowercase();
+                    let Some(h_norm) = normalize_media_path_input(hint_path) else {
+                        continue;
+                    };
+                    let h_lower = h_norm.replace('\\', "/").to_ascii_lowercase();
                     if h_lower != rel_lower && !h_lower.ends_with(&suffix) {
                         continue;
                     }
@@ -6128,7 +6153,6 @@ pub(super) fn resolve_session_relative_media_path(
                         attachment_raw,
                         attachment_canon,
                         agent_roots,
-                        is_raster_or_video,
                         allow_external,
                     ) {
                         return RelativeMediaResolution::Found {
@@ -6461,30 +6485,30 @@ fn read_session_media_preview_chunk_inner(
         .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
 
     // Resolve opaque `chat-media:<tab_id>:<seq>:<index>` tokens against the session's own tab
-    // logs (cached per connection so multi-chunk video reads do not re-scan the log file on
-    // every chunk), then run the exact same root/transcript/forbidden checks on the resolved path.
+    // logs (cached per connection AFTER full resolution & validation so a failed call never
+    // poisons the cache with a tab-less unresolved relative path).
     let is_chat_token = trimmed.starts_with(super::phase4_artifacts_customizations::CHAT_MEDIA_TOKEN_PREFIX);
     let mut preferred_tab_id: Option<String> = None;
+    let mut token_from_cache = false;
     let raw_target = if is_chat_token {
         let cached = connection
             .and_then(|c| c.cached_chat_media_token(session_id, trimmed))
             .filter(|cached_path| {
-                // Self-heal stale cache entries if the target file moved or was recreated.
-                let p = Path::new(cached_path);
-                if p.is_absolute() || is_windows_drive_path(cached_path) {
-                    if p.is_file() {
-                        true
-                    } else {
-                        if let Some(conn) = connection {
-                            conn.evict_chat_media_token(session_id, trimmed);
-                        }
-                        false
+                // Self-heal stale cache entries (including percent-encoded `file:///` URLs)
+                // if the target file moved, was deleted, or is not an absolute resolved path.
+                let valid = normalize_media_path_input(cached_path).is_some_and(|norm| {
+                    let p = Path::new(&norm);
+                    (p.is_absolute() || is_windows_drive_path(&norm)) && p.is_file()
+                });
+                if !valid {
+                    if let Some(conn) = connection {
+                        conn.evict_chat_media_token(session_id, trimmed);
                     }
-                } else {
-                    true
                 }
+                valid
             });
         if let Some(cached) = cached {
+            token_from_cache = true;
             cached
         } else {
             let (resolved, tab_id) =
@@ -6493,9 +6517,6 @@ fn read_session_media_preview_chunk_inner(
                         "Chat media item not found.",
                     ))))?;
             preferred_tab_id = Some(tab_id);
-            if let Some(conn) = connection {
-                conn.cache_chat_media_token(session_id, trimmed, resolved.clone());
-            }
             resolved
         }
     } else {
@@ -6505,7 +6526,7 @@ fn read_session_media_preview_chunk_inner(
     let normalized = normalize_media_path_input(&raw_target).ok_or_else(forbidden)?;
     let path = Path::new(&normalized);
     let is_abs_path = path.is_absolute() || is_windows_drive_path(&normalized);
-    let is_raster_or_video = preview_mime_for_path(path, false).is_some();
+    let is_raster_or_video = is_raster_or_video_path(path);
 
     // Enforce secret filename denial across every branch (workspace, attachments, agent roots,
     // and transcript-mentioned external files) before opening or probing any path.
@@ -6525,6 +6546,8 @@ fn read_session_media_preview_chunk_inner(
     let attachment_root = crate::paths::canonicalize(&attachments)?;
     let att_canon_str = attachment_root.to_string_lossy();
     let att_raw_str = attachments.to_string_lossy();
+    let mut require_canonical_media = false;
+    let mut resolved_cache_target: Option<(String, String)> = None;
     let (root, relative, pre_resolved_canonical) = if let Ok(relative) = path.strip_prefix(&attachment_root)
         .or_else(|_| path.strip_prefix(&attachments))
     {
@@ -6566,6 +6589,8 @@ fn read_session_media_preview_chunk_inner(
                 let canon_root = crate::paths::canonicalize(&root).ok()?;
                 Some((canon_root.to_path_buf(), rel))
             }) {
+                // Agent media roots (`~/.claude`, `~/.codex`, etc.) only permit canonical raster/video files.
+                require_canonical_media = true;
                 (artifact_root, rel, None)
             } else {
                 // Allow an absolute media file outside the workspace only when the session's
@@ -6574,7 +6599,15 @@ fn read_session_media_preview_chunk_inner(
                     return Err(forbidden());
                 }
                 let canonical_target = crate::paths::canonicalize(path).map_err(|_| forbidden())?;
-                if is_forbidden_external_media_path(&canonical_target)
+                // Re-classify on the canonical target so a `.png` symlink pointing into
+                // `~/.claude/settings.json` is judged under document restrictions.
+                let canon_is_media = is_raster_or_video_path(&canonical_target);
+                let is_forbidden_ext = if canon_is_media {
+                    is_forbidden_external_media_path(&canonical_target)
+                } else {
+                    is_forbidden_external_document_path(&canonical_target)
+                };
+                if is_forbidden_ext
                     || canonical_target
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -6590,6 +6623,9 @@ fn read_session_media_preview_chunk_inner(
                     return Err(forbidden());
                 };
                 let parent_root = crate::paths::canonicalize(parent).map_err(|_| forbidden())?;
+                if is_chat_token && !token_from_cache {
+                    resolved_cache_target = Some((trimmed.to_string(), raw_target.clone()));
+                }
                 (parent_root.to_path_buf(), file_name, None)
             }
         } else {
@@ -6616,6 +6652,9 @@ fn read_session_media_preview_chunk_inner(
                 return Err(forbidden());
             };
             let parent_root = crate::paths::canonicalize(parent).map_err(|_| forbidden())?;
+            if is_chat_token && !token_from_cache {
+                resolved_cache_target = Some((trimmed.to_string(), raw_target.clone()));
+            }
             (parent_root.to_path_buf(), file_name, None)
         }
     } else {
@@ -6668,7 +6707,6 @@ fn read_session_media_preview_chunk_inner(
                         Some(&attachments),
                         Some(&attachment_root),
                         &agent_roots,
-                        is_raster_or_video,
                         true,
                     );
                     if hit.is_none() {
@@ -6698,7 +6736,6 @@ fn read_session_media_preview_chunk_inner(
                 &agent_roots,
                 preferred_tab_id.as_deref(),
                 &normalized_rel,
-                is_raster_or_video,
                 None,
             ) {
                 RelativeMediaResolution::Found {
@@ -6706,9 +6743,7 @@ fn read_session_media_preview_chunk_inner(
                     canonical: resolved_canon,
                     cache_value,
                 } => {
-                    if let Some(conn) = connection {
-                        conn.cache_chat_media_token(session_id, &rel_cache_key, cache_value);
-                    }
+                    resolved_cache_target = Some((rel_cache_key, cache_value));
                     let rel_in_root = resolved_canon
                         .strip_prefix(&resolved_root)
                         .map_err(|_| forbidden())?
@@ -6742,6 +6777,9 @@ fn read_session_media_preview_chunk_inner(
             .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("Media file not found."))))?
             .to_path_buf()
     };
+    if require_canonical_media && !is_raster_or_video_path(&canonical) {
+        return Err(forbidden());
+    }
     if canonical
         .file_name()
         .and_then(|n| n.to_str())
@@ -6761,6 +6799,15 @@ fn read_session_media_preview_chunk_inner(
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("Target is not a regular file."))));
+    }
+    // Cache resolved targets only after validation and safe open succeed so failed
+    // calls (e.g. missing `allowDocuments` or transient errors) never poison the cache.
+    if let Some(conn) = connection {
+        if let Some((cache_key, cache_value)) = resolved_cache_target {
+            conn.cache_chat_media_token(session_id, &cache_key, cache_value);
+        } else if is_chat_token && !token_from_cache {
+            conn.cache_chat_media_token(session_id, trimmed, canonical.to_string_lossy().into_owned());
+        }
     }
     let total_size = meta.len();
     // Thumbnail mode: for videos, return a small host-extracted JPEG/PNG poster frame
@@ -12791,10 +12838,12 @@ mod tests {
         let summary_md = ws.join("e2e-runs/run-1/SUMMARY-REPORT.md");
         let hive_status = ws.join("hive/status.md");
         let old_status = ws.join("archive/old/status.md");
+        let root_claude = ws.join("CLAUDE.md");
         let server_claude = app_server.join("CLAUDE.md");
         let ios_claude = app_ios.join("CLAUDE.md");
         let server_contract = app_server.join("contract/README.md");
         let secret_file = ws.join("e2e-runs/run-2/credentials.json");
+        let external_spaced_mp4 = outside.join("my clip.mp4");
 
         std::fs::write(&nav_mp4, b"\x00\x00\x00\x14ftypqt  nav-bytes").unwrap();
         std::fs::write(&auto_mp4, b"\x00\x00\x00\x14ftypqt  auto-bytes").unwrap();
@@ -12802,15 +12851,40 @@ mod tests {
         std::fs::write(&summary_md, b"# Summary Report\n").unwrap();
         std::fs::write(&hive_status, b"# Hive Status\n").unwrap();
         std::fs::write(&old_status, b"# Old Status\n").unwrap();
+        // Root workspace ALSO has a CLAUDE.md so we verify tab.cwd_override() takes precedence over session.cwd.
+        std::fs::write(&root_claude, b"# Root Guide\n").unwrap();
         std::fs::write(&server_claude, b"# Server Guide\n").unwrap();
         std::fs::write(&ios_claude, b"# iOS Guide\n").unwrap();
         std::fs::write(&server_contract, b"# Contract Readme\n").unwrap();
         std::fs::write(&secret_file, b"{\"secret\":true}").unwrap();
+        std::fs::write(&external_spaced_mp4, b"\x00\x00\x00\x14ftypqt  space-clip").unwrap();
 
         let outside_img = outside.join("leak.png");
         std::fs::write(&outside_img, b"\x89PNG\r\n\x1a\nleak").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside_img, ws.join("out/escape.png")).unwrap();
+
+        // Security: symlink with a `.png` extension pointing to a non-secret `.json` inside
+        // `~/.claude` or `~/.codex` (if one exists on this machine) or to a secret file.
+        #[cfg(unix)]
+        let disguised_secret_png = {
+            let link = outside.join("disguised-secret.png");
+            std::os::unix::fs::symlink(&secret_file, &link).unwrap();
+            link
+        };
+        #[cfg(unix)]
+        let disguised_agent_doc_png: Option<std::path::PathBuf> = dirs::home_dir().and_then(|home| {
+            let target = [
+                home.join(".claude").join("settings.json"),
+                home.join(".codex").join("config.toml"),
+                home.join(".codex").join("auth.json"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())?;
+            let link = outside.join("disguised-agent-doc.png");
+            std::os::unix::fs::symlink(&target, &link).ok()?;
+            Some(link)
+        });
 
         let session_id = "sess-demo-scenarios";
         let mut entry = session_entry(session_id, "tab-main", &ws, None, None);
@@ -12837,10 +12911,25 @@ mod tests {
             std::fs::write(p, format!("{content}\n")).unwrap();
         };
 
+        let external_spaced_url = format!(
+            "file://{}",
+            external_spaced_mp4.to_string_lossy().replace(' ', "%20")
+        );
+        #[cfg(unix)]
+        let disguised_mentions = {
+            let mut s = format!(" [DisguisedSecret](file://{})", disguised_secret_png.display());
+            if let Some(ref agent_link) = disguised_agent_doc_png {
+                s.push_str(&format!(" [DisguisedAgent](file://{})", agent_link.display()));
+            }
+            s
+        };
+        #[cfg(not(unix))]
+        let disguised_mentions = String::new();
+
         // Main tab mirrors Demo scenarios testing: bare filenames before/after file:// links,
         // tool output containing full video path followed by bare filename in assistant_text,
         // BFS-only bare filename, ambiguous `status.md` disambiguated by `hive/status.md`,
-        // glob wildcard, nonexistent file, and secret filename.
+        // percent-encoded external file:// URL, glob wildcard, nonexistent file, and secret filename.
         write_log(
             "tab-main",
             &[
@@ -12858,9 +12947,11 @@ mod tests {
                     "payload": {
                         "type": "assistant_text",
                         "text": format!(
-                            "Full link: [01-navigation.mp4](file://{}) and [SUMMARY-REPORT.md](file://{}). Checked `hive/status.md`.",
+                            "Full link: [01-navigation.mp4](file://{}) and [SUMMARY-REPORT.md](file://{}) and [Spaced Clip]({}). Checked `hive/status.md`.{}",
                             nav_mp4.display(),
-                            summary_md.display()
+                            summary_md.display(),
+                            external_spaced_url,
+                            disguised_mentions
                         )
                     }
                 }),
@@ -12934,10 +13025,13 @@ mod tests {
         assert!(names.contains(&"status.md"), "status.md must appear; got {names:?}");
         assert!(names.contains(&"CLAUDE.md"), "subrepo tab CLAUDE.md must appear; got {names:?}");
         assert!(names.contains(&"README.md"), "subrepo contract/README.md must appear; got {names:?}");
+        assert!(names.contains(&"my clip.mp4"), "percent-encoded external file:// clip must appear; got {names:?}");
         assert!(!names.contains(&"recheck-*.png"), "glob wildcard must never appear in chatItems");
         assert!(!names.contains(&"missing-key.txt"), "missing file must never appear in chatItems");
         assert!(!names.contains(&"deleted-video.mp4"), "missing video must never appear in chatItems");
         assert!(!names.contains(&"credentials.json"), "secret file must never appear in chatItems");
+        assert!(!names.contains(&"disguised-secret.png"), "symlink to secret file must never appear in chatItems");
+        assert!(!names.contains(&"disguised-agent-doc.png"), "symlink to ~/.claude/.codex doc must never appear in chatItems");
 
         // Every single item in `artifacts.list` must preview cleanly BOTH on the warm connection
         // AND on a brand-new cold connection (without relying on `artifacts.list` pre-caching).
@@ -12962,24 +13056,80 @@ mod tests {
             }
         }
 
-        // Verify tab-server's CLAUDE.md token served app-server/CLAUDE.md (not app-ios/CLAUDE.md).
+        // Verify tab-server's CLAUDE.md token served app-server/CLAUDE.md (not root ws/CLAUDE.md or app-ios/CLAUDE.md),
+        // AND verify that a failed cold preview (e.g. allowDocuments: false) does NOT poison the token cache with
+        // a tab-less relative path on subsequent retry with allowDocuments: true.
         let claude_item = chat_items.iter().find(|i| i["filename"] == "CLAUDE.md").unwrap();
-        let claude_cold = dispatch_req(
-            &host_cold,
-            &conn_cold,
-            &viewer_cold,
+        let claude_token = claude_item["previewPath"].as_str().unwrap();
+        let (host_retry, conn_retry, viewer_retry) = test_phone_connection(DeviceScope::Viewer);
+        let first_fail = dispatch_req(
+            &host_retry,
+            &conn_retry,
+            &viewer_retry,
             "session.mediaPreview",
             json!({
                 "sessionId": session_id,
-                "path": claude_item["previewPath"].as_str().unwrap(),
+                "path": claude_token,
+                "allowDocuments": false
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(super::super::error_response("1", &first_fail)["error"]["code"], "invalid_params");
+        assert!(
+            conn_retry.cached_chat_media_token(session_id, claude_token).is_none(),
+            "failed cold chat-media preview must not cache an unresolved tab-less path"
+        );
+        let claude_retry = dispatch_req(
+            &host_retry,
+            &conn_retry,
+            &viewer_retry,
+            "session.mediaPreview",
+            json!({
+                "sessionId": session_id,
+                "path": claude_token,
                 "allowDocuments": true
             }),
         )
         .unwrap();
         assert_eq!(
-            general_purpose::STANDARD.decode(claude_cold["data"].as_str().unwrap()).unwrap(),
+            general_purpose::STANDARD.decode(claude_retry["data"].as_str().unwrap()).unwrap(),
             b"# Server Guide\n"
         );
+        // Warm cache from `artifacts.list` must also serve app-server/CLAUDE.md (not root CLAUDE.md).
+        let claude_warm = dispatch_req(
+            &host,
+            &conn,
+            &viewer,
+            "session.mediaPreview",
+            json!({
+                "sessionId": session_id,
+                "path": claude_token,
+                "allowDocuments": true
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            general_purpose::STANDARD.decode(claude_warm["data"].as_str().unwrap()).unwrap(),
+            b"# Server Guide\n"
+        );
+
+        // Verify percent-encoded external `file://` URL works on BOTH warm (`artifacts.list` cache) and cold connections.
+        let spaced_item = chat_items.iter().find(|i| i["filename"] == "my clip.mp4").unwrap();
+        let spaced_token = spaced_item["previewPath"].as_str().unwrap();
+        for (label, h, c, v) in [("warm", &host, &conn, &viewer), ("cold", &host_cold, &conn_cold, &viewer_cold)] {
+            let reply = dispatch_req(
+                h,
+                c,
+                v,
+                "session.mediaPreview",
+                json!({ "sessionId": session_id, "path": spaced_token }),
+            )
+            .unwrap_or_else(|e| panic!("{label} preview failed for percent-encoded external clip: {e}"));
+            assert_eq!(
+                general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap(),
+                b"\x00\x00\x00\x14ftypqt  space-clip"
+            );
+        }
 
         // Chat thumbnail & tap path (direct relative / bare filenames, no chat-media token):
         for (raw_path, allow_docs, expected) in [
@@ -13036,7 +13186,8 @@ mod tests {
             );
         }
 
-        // Security: escaping symlink and secret filename remain `path_forbidden`.
+        // Security: escaping symlink, symlink extension confusion (`.png` -> secret or `~/.claude`/`.codex`),
+        // and secret filename remain `path_forbidden`.
         #[cfg(unix)]
         {
             let err = dispatch_req(
@@ -13048,6 +13199,36 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
+
+            let secret_link_err = dispatch_req(
+                &host_cold,
+                &conn_cold,
+                &viewer_cold,
+                "session.mediaPreview",
+                json!({
+                    "sessionId": session_id,
+                    "path": disguised_secret_png.to_string_lossy(),
+                    "allowDocuments": true
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(super::super::error_response("1", &secret_link_err)["error"]["code"], "path_forbidden");
+
+            if let Some(ref agent_link) = disguised_agent_doc_png {
+                let agent_doc_err = dispatch_req(
+                    &host_cold,
+                    &conn_cold,
+                    &viewer_cold,
+                    "session.mediaPreview",
+                    json!({
+                        "sessionId": session_id,
+                        "path": agent_link.to_string_lossy(),
+                        "allowDocuments": true
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(super::super::error_response("1", &agent_doc_err)["error"]["code"], "path_forbidden");
+            }
         }
         let secret_err = dispatch_req(
             &host_cold,

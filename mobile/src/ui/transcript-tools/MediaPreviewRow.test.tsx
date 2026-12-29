@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
+import { MediaLinkContext } from "../mediaLink";
 import { ArtifactPublishedCard, TranscriptRow, TranscriptToolsContext } from "../transcript";
 import { MediaPreviewProvider, MediaPreviewRow } from "./MediaPreviewRow";
 
@@ -265,6 +266,39 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     expect(container.querySelector('[data-testid="media-image-card-ok.png"]')).not.toBeNull();
     expect(container.textContent).toContain("transient.png");
     expect(container.textContent).toContain("Tap to retry");
+
+    // Tapping a link to a stale-errored path via MediaLinkContext calls loader.load ONCE
+    // with `{ priority: true, force: true }`.
+    load.mockClear();
+    let openViaLink: ((path: string) => void) | null = null;
+    function LinkConsumer() {
+      const open = useContext(MediaLinkContext);
+      openViaLink = open;
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <MediaPreviewProvider loader={loader}>
+          <LinkConsumer />
+        </MediaPreviewProvider>,
+      );
+    });
+    await act(async () => {
+      openViaLink?.("transient.png");
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith("transient.png", { priority: true, force: true });
+
+    // Opening a non-errored path calls loader.load ONCE without forcing.
+    load.mockClear();
+    await act(async () => {
+      (document.querySelector('[aria-label="Close media preview"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      openViaLink?.("ok.png");
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith("ok.png");
 
     // When all paths are confirmed not_found, MediaPreviewRow renders nothing at all.
     await act(async () => {

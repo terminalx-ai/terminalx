@@ -640,14 +640,25 @@ fn sniff_text_file(root: &Path, path: &Path, metadata: &std::fs::Metadata) -> bo
 
 /// Bounded breadth-first search under `search_roots` for a unique non-secret regular file
 /// whose root-relative path equals `rel_lower` or ends with `suffix` (`/<rel_lower>`).
-/// Never follows symlinks and returns `None` when zero or multiple files match.
+/// Never follows symlinks and returns `None` when zero, multiple, or truncated results occur.
 pub(crate) fn bounded_workspace_unique_search(
     search_roots: &[&Path],
     rel_lower: &str,
     suffix: &str,
 ) -> Option<(PathBuf, PathBuf)> {
-    const MAX_DEPTH: usize = 6;
     const MAX_VISITED: usize = 10_000;
+    let deadline = Instant::now() + Duration::from_millis(150);
+    bounded_workspace_unique_search_with_limits(search_roots, rel_lower, suffix, MAX_VISITED, deadline)
+}
+
+fn bounded_workspace_unique_search_with_limits(
+    search_roots: &[&Path],
+    rel_lower: &str,
+    suffix: &str,
+    max_visited: usize,
+    deadline: Instant,
+) -> Option<(PathBuf, PathBuf)> {
+    const MAX_DEPTH: usize = 6;
     const SKIP_DIRS: &[&str] = &[
         ".git",
         "node_modules",
@@ -671,15 +682,19 @@ pub(crate) fn bounded_workspace_unique_search(
         ".cargo",
     ];
 
-    let deadline = Instant::now() + Duration::from_millis(150);
     let mut visited = 0usize;
     let mut matched: Option<(PathBuf, PathBuf)> = None;
+    let mut truncated = false;
 
     for &root in search_roots {
+        if truncated {
+            break;
+        }
         let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
         queue.push_back((root.to_path_buf(), 0));
         while let Some((dir, depth)) = queue.pop_front() {
-            if visited >= MAX_VISITED || Instant::now() >= deadline {
+            if visited >= max_visited || Instant::now() >= deadline {
+                truncated = true;
                 break;
             }
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -687,7 +702,8 @@ pub(crate) fn bounded_workspace_unique_search(
             };
             for entry in entries.flatten() {
                 visited += 1;
-                if visited >= MAX_VISITED || Instant::now() >= deadline {
+                if visited >= max_visited || Instant::now() >= deadline {
+                    truncated = true;
                     break;
                 }
                 let Ok(ft) = entry.file_type() else {
@@ -741,10 +757,17 @@ pub(crate) fn bounded_workspace_unique_search(
                     matched = Some((root.to_path_buf(), canon_buf));
                 }
             }
+            if truncated {
+                break;
+            }
         }
     }
 
-    matched
+    if truncated {
+        None
+    } else {
+        matched
+    }
 }
 
 fn inspect_local_path_impl(
@@ -2661,5 +2684,18 @@ mod tree_tests {
         assert!(inspect_local_path(dir.path(), Path::new("dup.mp4")).is_err());
         assert!(inspect_local_path(dir.path(), Path::new("credentials.json")).is_err());
         assert!(inspect_local_path(dir.path(), Path::new("unique-*.mp4")).is_err());
+
+        // Truncated search (cap hit before finishing the walk) must return None rather than an unverified match.
+        let canonical_root = crate::paths::canonicalize(dir.path()).unwrap();
+        assert!(
+            bounded_workspace_unique_search_with_limits(
+                &[canonical_root.as_path()],
+                "unique-demo.mp4",
+                "/unique-demo.mp4",
+                1,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .is_none()
+        );
     }
 }
