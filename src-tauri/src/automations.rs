@@ -1814,10 +1814,13 @@ impl Landing {
     }
 
     fn told(pipeline: &crate::issue_pipeline::Pipeline, merged: bool) -> Self {
+        // A branch that went on after its merge: the first one carried the issue.
+        let first = pipeline.earlier.first();
+        let (pr, summary) = first.map_or((pipeline.pr.as_ref(), &pipeline.summary), |first| (Some(&first.pr), &first.summary));
         Self {
             merged,
-            pr_url: pipeline.pr.as_ref().map(|pr| pr.url.clone()),
-            summary: pipeline.summary.clone().filter(|summary| !summary.trim().is_empty()),
+            pr_url: pr.map(|pr| pr.url.clone()),
+            summary: summary.clone().filter(|summary| !summary.trim().is_empty()),
         }
     }
 
@@ -4353,6 +4356,18 @@ mod tests {
         assert_eq!(found[0].1, merged);
         assert_eq!(found[0].2, Landing { merged: true, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Tasks have a due date.".into()) });
         assert!(landed().unwrap().is_empty(), "each is given once");
+        // Its branch went on before anyone looked: the issue has the merge it had, whatever becomes of the next pull request.
+        let first = serde_json::json!([{ "pr": { "number": 7, "url": "https://github.com/acme/widgets/pull/7", "base": "main" }, "merged": { "commit": "c1", "at": "2026-12-24T10:00:00Z", "by": "pipeline" }, "summary": "Tasks have a due date." }]);
+        for state in [serde_json::json!({ "state": "working", "stage": "review" }), serde_json::json!({ "state": "stopped", "stopped": true }), serde_json::json!({ "state": "needsYou", "reason": { "kind": "pullRequestClosed" } })] {
+            let mut next = state;
+            next["earlier"] = first.clone();
+            next["summary"] = serde_json::Value::Null;
+            next["pr"] = serde_json::json!({ "number": 8, "url": "https://github.com/acme/widgets/pull/8", "base": "main" });
+            becomes("merges", next);
+            track_carried(&worker.id, &merged);
+            let again = landed().unwrap();
+            assert_eq!((again.len(), &again[0].2), (1, &found[0].2));
+        }
 
         // Its report is the ticket's last change until somebody makes another.
         automation_store::replace_run(&worker.id, &merged, |run| {

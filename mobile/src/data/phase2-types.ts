@@ -1058,6 +1058,8 @@ export interface SanitizedPipeline {
   summary?: string;
   checks?: PipelineChecks;
   merged?: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" };
+  /** The pull requests of this branch merged before `pr`: the run went on with another one. */
+  earlier?: { pr: PipelinePrLink; merged: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" }; rounds: number }[];
   events: PipelineEvent[];
   created: string;
   modified: string;

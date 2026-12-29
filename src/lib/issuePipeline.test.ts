@@ -727,6 +727,24 @@ describe("Trial", () => {
       .toBe("5 runs so far: it would have merged 4 and waited for you on 1. Of the 4 it would have merged: 1 merged unchanged, 1 merged after more changes, 1 closed.");
   });
 
+  it("counts a run that went on after its merge by the pull request it last decided on", async () => {
+    const { trialSummary, trialOutcome } = await load();
+    const earlier = [{ pr: { number: 7, url: "https://github.com/acme/widgets/pull/7", base: "main" }, merged: { commit: "1".repeat(40), at: at(3), by: "person" as const }, rounds: 1, trialDecisions: [merge(2, "merged")] }];
+    expect(trialSummary([run("a", [], { earlier })], "/repo")).toBe("1 run so far: it would have merged 1. Of the 1 it would have merged: 1 merged unchanged.");
+    expect(trialSummary([run("a", [wait(5)], { earlier })], "/repo")).toBe("1 run so far: it would have waited for you on 1.");
+    // What became of the first pull request is not said of the next one.
+    expect(trialOutcome(run("a", [], { earlier }))).toBeNull();
+  });
+
+  it("shows the pull request a run went on with, and not the one it merged before", async () => {
+    const { pipelineSteps, pipelineSummary } = await load();
+    const next = pipeline({ stage: "review", state: "working", round: 1, pr: { number: 8, url: "https://github.com/acme/widgets/pull/8", base: "main" }, merged: null, earlier: [{ pr: { number: 7, url: "https://github.com/acme/widgets/pull/7", base: "main" }, merged: { commit: "1".repeat(40), at: "2026-12-29T10:00:00Z", by: "pipeline" }, rounds: 2 }] });
+    expect(pipelineSummary(next).pr).toEqual({ number: 8, url: "https://github.com/acme/widgets/pull/8", state: "open" });
+    const steps = pipelineSteps(next);
+    expect(steps.find(({ stage }) => stage === "pullRequest")?.detail).toBe("#8");
+    expect(steps.find(({ stage }) => stage === "merge")).toMatchObject({ status: "pending", detail: null });
+  });
+
   it("reads a project's mode, and starts sessions in Trial with automatic merge off", async () => {
     const { pipelineLaunchDefaults, pipelineMode, pipelineSettings } = await load();
     const settings = (patch: object) => pipelineSettings({ issuePipeline: { ...pipelineSettings(null), ...patch } });

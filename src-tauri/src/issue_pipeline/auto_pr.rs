@@ -153,7 +153,7 @@ fn view_of(session: &SessionEntry, project: Option<&projects::Project>, run: Opt
     let settings = settings_of(project);
     if let Some(run) = run {
         return View {
-            unavailable: (run.state == State::Merged).then(|| "This branch's pull request was merged. Start new work in a new session.".into()),
+            unavailable: (run.state == State::Merged).then(|| "This branch's pull request was merged. Autopilot goes on once another one is open from new commits here.".into()),
             on: !run.stopped, resolve_conflicts: run.resolve_conflicts, auto_merge: run.auto_merge,
             merge_locked: merge_locked(&settings, super::trial::in_trial(run)), running: true, note: run.note.clone(),
         };

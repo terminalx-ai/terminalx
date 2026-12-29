@@ -302,6 +302,8 @@ mod tests {
             merge_requested: None,
             merge_refused: None,
             merged: None,
+            earlier: Vec::new(),
+            rests: false,
             releasing: Vec::new(),
             events: Vec::new(),
             created: "2026-10-18T00:00:00Z".into(),

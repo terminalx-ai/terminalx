@@ -503,7 +503,11 @@ export const TRIAL_RUN_HELD = "This run is in Trial. Leave Trial first.";
 
 /** What Auto would last have done with a run in Trial; null while nothing it understands is recorded. */
 function trialDecision(pipeline: IssuePipeline): PipelineTrialDecision | null {
-  const known = (pipeline.trial?.decisions ?? []).filter(({ would }) => would === "merge" || would === "wait");
+  return lastDecision(pipeline.trial?.decisions);
+}
+
+function lastDecision(decisions: readonly PipelineTrialDecision[] | undefined): PipelineTrialDecision | null {
+  const known = (decisions ?? []).filter(({ would }) => would === "merge" || would === "wait");
   return known.reduce<PipelineTrialDecision | null>((last, value) => (!last || Date.parse(value.at) >= Date.parse(last.at) ? value : last), null);
 }
 
@@ -538,7 +542,9 @@ export function trialOutcome(pipeline: IssuePipeline): string | null {
  * the decisions were is the reader's to judge.
  */
 export function trialSummary(pipelines: readonly IssuePipeline[], projectPath: string): string {
-  const last = pipelines.filter((value) => value.projectPath === projectPath).flatMap((value) => trialDecision(value) ?? []);
+  const last = pipelines.filter((value) => value.projectPath === projectPath).flatMap((value) =>
+    // One that went on with another pull request counts by its last one that has a decision.
+    trialDecision(value) ?? lastDecision(value.earlier?.flatMap((earlier) => earlier.trialDecisions ?? [])) ?? []);
   if (!last.length) return "No run has got as far as a merge yet.";
   const merge = last.filter(({ would }) => would === "merge");
   const ended = (outcome: string) => merge.filter((value) => value.outcome === outcome).length;

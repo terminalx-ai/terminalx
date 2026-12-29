@@ -183,11 +183,25 @@ export interface IssuePipeline {
   /** The checks the merge waits on or stopped on, as last read; absent when it is neither or they could not be read (#881). */
   checks?: PipelineChecks | null;
   merged?: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" } | null;
+  /** The pull requests of this branch merged before `pr`, the oldest first: the run went on with another one. Everything else here is about `pr`. */
+  earlier?: EarlierPullRequest[];
   /** Conversations told the pipeline ended while in a turn; each one's agent is stopped when that turn ends. */
   releasing?: PipelineSessionRef[];
   events: PipelineEvent[];
   created: string;
   modified: string;
+}
+
+/** A pull request the run carried to its merge before its branch went on with another one. */
+export interface EarlierPullRequest {
+  pr: NonNullable<IssuePipeline["pr"]>;
+  merged: NonNullable<IssuePipeline["merged"]>;
+  rounds: number;
+  verdict?: PipelineVerdict | null;
+  summary?: string | null;
+  followUp?: IssuePipeline["followUp"];
+  /** What Auto would have done with it, for a run in Trial. */
+  trialDecisions?: PipelineTrialDecision[];
 }
 
 /** The checks on a pull request's head while its merge waits on them, or after one failed or they ran out of time. */

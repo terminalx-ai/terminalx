@@ -15,6 +15,9 @@
 //!    condition holds for the pull request's current head. A run in
 //!    [`trial`] stops there too, and records what the switch would have done.
 //!
+//! A merge is the end of it, unless the branch goes on: new commits with
+//! another open pull request are carried by the same run, from the review on.
+//!
 //! The pipeline never acts on what a session seems to mean. The author says
 //! "done" in a status block and the reviewer gives its verdict in a review
 //! block ([`verdict`]); a reply without one is asked for it once and then left
@@ -158,7 +161,8 @@ pub struct Event {
     /// `resolutionRequested`, `resolutionPending` (a resolver waiting on work
     /// it left running), `resolved`, `resolutionStopped`, `mergeAborted`
     /// (a resolver's unfinished merge undone), `mergeLeft` (one left as it
-    /// is, and why), `note`.
+    /// is, and why), `nextPullRequest` (a merged run going on with another
+    /// pull request of its branch), `note`.
     pub kind: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +368,14 @@ pub struct Pipeline {
     pub merge_refused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<MergeRecord>,
+    /// The pull requests of this branch that were merged before `pr`, the
+    /// oldest first. Everything else in the record is about `pr`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierPullRequest>,
+    /// A person continued the merged run's session with everything switched
+    /// off: it goes on with another pull request only when it is asked to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
     /// Conversations told that the pipeline ended while they were in a turn.
     /// Each one's agent is stopped when that turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -372,6 +384,28 @@ pub struct Pipeline {
     pub events: Vec<Event>,
     pub created: String,
     pub modified: String,
+}
+
+/// A pull request this run carried to its merge before its branch went on
+/// with another one: what is worth reading of it later. Nothing here decides
+/// anything about the one the run is on now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierPullRequest {
+    pub pr: PrLink,
+    pub merged: MergeRecord,
+    /// How many reviews it took, and the last one's verdict.
+    #[serde(default)]
+    pub rounds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUp>,
+    /// What automatic merge would have done with it, for a run in Trial.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trial_decisions: Vec<trial::Decision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
