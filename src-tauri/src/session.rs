@@ -2382,8 +2382,8 @@ enum Nudged {
 /// What an agent is called in a sentence the reader is shown.
 fn agent_name(harness: &str) -> &'static str {
     match HarnessId::parse(harness) {
-        HarnessId::Claude => "Claude Code",
-        HarnessId::Codex => "Codex",
+        HarnessId::Claude | HarnessId::ClaudeCloud => "Claude Code",
+        HarnessId::Codex | HarnessId::CodexCloud => "Codex",
         HarnessId::Acp(_) => "Cursor",
         HarnessId::OpenCode => "OpenCode",
         HarnessId::Custom(_) | HarnessId::Other(_) => "The agent",
@@ -4897,14 +4897,14 @@ impl SessionManager {
             self.structured_event_callback_for_token(rt_arc, &session_id, &tab_id, Some(cb_token));
 
         let resolved_binary = match &provider {
-            ProviderKind::Claude => Self::resolve_claude_binary(),
-            ProviderKind::Codex | ProviderKind::Pi => {
+            ProviderKind::Claude | ProviderKind::ClaudeCloud => Self::resolve_claude_binary(),
+            ProviderKind::Codex | ProviderKind::CodexCloud | ProviderKind::Pi => {
                 crate::binpath::resolve(provider.default_binary())
             }
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
         let tab_cwd = tab.effective_cwd(&entry.cwd);
-        if provider == ProviderKind::Claude {
+        if matches!(provider, ProviderKind::Claude | ProviderKind::ClaudeCloud) {
             if let Err(err) = crate::harness::claude::trust::prepare(tab_cwd) {
                 log::warn!("prepare the Claude Code config for {}: {err:#}", tab_cwd);
             }
@@ -4931,8 +4931,10 @@ impl SessionManager {
         // and `session_codex_stdio`.
         let launch_key = format!("{session_id}/{tab_id}");
         let asked = crate::session_ops::tab_account(tab);
+        let grant_provider = crate::structured_chat::vendor_cloud::local_harness_for_cloud(provider.as_str())
+            .unwrap_or_else(|| provider.as_str());
         let grant = crate::agent_keys::launch_grant_on(
-            provider.as_str(),
+            grant_provider,
             Path::new(tab_cwd),
             crate::agent_keys::Choice {
                 account: asked,
@@ -5062,7 +5064,7 @@ impl SessionManager {
                         }
                     }
                 }
-                ProviderKind::Pi => {}
+                ProviderKind::Pi | ProviderKind::ClaudeCloud | ProviderKind::CodexCloud => {}
                 _ => {
                     match crate::mcp_gateway::prepare_acp_for_launch(
                         &loaded_settings.mcp_gateway,
@@ -6573,7 +6575,8 @@ impl SessionManager {
         if tab.transport == index::AgentTransport::Pty
             && matches!(rt.engine, Engine::None)
             && rt.child.is_none()
-            && crate::session_ops::should_upgrade_legacy_antigravity_tab(&tab.harness)
+            && (crate::session_ops::should_upgrade_legacy_antigravity_tab(&tab.harness)
+                || crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness))
         {
             tab.transport = index::AgentTransport::StructuredStdio;
             let _ = index::update_tab(session_id, tab_id, |t| {
@@ -11201,6 +11204,7 @@ impl SessionManager {
         if rt.child.is_none() {
             match HarnessId::parse(&tab.harness) {
                 HarnessId::Claude | HarnessId::Codex => bail!("that agent runs its own CLI"),
+                HarnessId::ClaudeCloud | HarnessId::CodexCloud => bail!("cloud chats run on structured stdio"),
                 HarnessId::Acp(_) | HarnessId::Custom(_) => self.start_acp(&mut rt, &rt_arc, &entry, &tab, tab_cwd)?,
                 HarnessId::OpenCode => self.start_opencode(&mut rt, &rt_arc, &entry, &tab, tab_cwd)?,
                 HarnessId::Other(name) => bail!("The {name} agent is not wired up yet."),
@@ -19717,6 +19721,7 @@ impl SessionManager {
         }
         let command = match HarnessId::parse(&tab.harness) {
             HarnessId::Claude | HarnessId::Codex => bail!("That agent already runs its own CLI; use the terminal view."),
+            HarnessId::ClaudeCloud | HarnessId::CodexCloud => bail!("Cloud chats have no local terminal view. Switch to Local to open a terminal."),
             HarnessId::Acp(binary) => binary,
             HarnessId::OpenCode => "opencode".into(),
             HarnessId::Custom(_) => bail!("This agent has no terminal form."),

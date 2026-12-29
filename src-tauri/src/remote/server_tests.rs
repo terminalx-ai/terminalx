@@ -2186,8 +2186,93 @@ async fn runtime_agents_lists_installed_agents_with_models_efforts_and_modes() {
     assert_eq!(opus["isDefault"], true);
     assert!(opus["efforts"].as_array().unwrap().iter().any(|effort| effort == "high"));
     assert!(!agents[1]["models"].as_array().unwrap().is_empty(), "codex models come from its list");
+    assert_eq!(claude.get("vendorCloud"), Some(&json!(true)), "Unix runtimes advertise Claude Cloud");
+    assert_eq!(agents[1].get("vendorCloud"), Some(&json!(true)), "Unix runtimes advertise Codex Cloud");
     // A path on the VM never leaves it.
     assert!(!listed.to_string().contains("/home/vm"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_runtime_accepts_vendor_cloud_tabs_when_backing_cli_is_installed() {
+    let _home = crate::store::temp_home();
+    let f = fixture();
+    let mut offered = installed_agents();
+    // Keep claude available and mark codex unavailable to verify backing-CLI gating.
+    for agent in &mut offered {
+        if agent.id == "codex" {
+            agent.available = false;
+        }
+    }
+    f.rpc.set_offered_for_tests(offered.clone());
+    let session = seed_session(&f.root, "Cloud delegation", None);
+    let (manager, _events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+
+    let added = call(
+        &f.rpc,
+        &manager,
+        "session.addTab",
+        json!({ "sessionId": session.id, "agent": "claude-cloud", "clientRequestId": "request-vc-1" }),
+    )
+    .await
+    .unwrap();
+    let claude_tab = index::get(&session.id)
+        .unwrap()
+        .tab(added["tabId"].as_str().unwrap())
+        .unwrap()
+        .clone();
+    assert_eq!(claude_tab.harness, "claude-cloud");
+    assert_eq!(claude_tab.transport, index::AgentTransport::StructuredStdio);
+
+    // Backing CLI missing: codex-cloud must be refused as unavailable.
+    assert_eq!(
+        code(
+            call(
+                &f.rpc,
+                &manager,
+                "session.addTab",
+                json!({ "sessionId": session.id, "agent": "codex-cloud", "clientRequestId": "request-vc-2" }),
+            )
+            .await
+        ),
+        "unavailable"
+    );
+
+    // Claude Cloud owns its own model, so session.setModel refuses model changes.
+    assert_eq!(
+        code(
+            call(
+                &f.rpc,
+                &manager,
+                "session.setModel",
+                json!({ "sessionId": session.id, "tabId": claude_tab.id, "model": "opus" }),
+            )
+            .await
+        ),
+        "invalid_params"
+    );
+
+    // Once codex is installed, codex-cloud is accepted and always uses StructuredStdio even with nativeCodex.
+    for agent in &mut offered {
+        if agent.id == "codex" {
+            agent.available = true;
+        }
+    }
+    f.rpc.set_offered_for_tests(offered);
+    let added_codex = call(
+        &f.rpc,
+        &manager,
+        "session.addTab",
+        json!({ "sessionId": session.id, "agent": "codex-cloud", "model": "gpt-5.4", "effort": "high", "nativeCodex": true, "clientRequestId": "request-vc-3" }),
+    )
+    .await
+    .unwrap();
+    let codex_tab = index::get(&session.id)
+        .unwrap()
+        .tab(added_codex["tabId"].as_str().unwrap())
+        .unwrap()
+        .clone();
+    assert_eq!(codex_tab.harness, "codex-cloud");
+    assert_eq!(codex_tab.transport, index::AgentTransport::StructuredStdio);
 }
 
 #[tokio::test(flavor = "multi_thread")]

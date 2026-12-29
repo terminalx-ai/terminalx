@@ -32,6 +32,14 @@ import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDi
 import { ComposerAiEditor } from "@/components/chat/ComposerAiEditor";
 import { insertNewLine } from "@/components/chat/Composer";
 import { ComposerPermissionMenu } from "@/components/chat/ComposerPermissionMenu";
+import { RunLocationPicker } from "@/components/chat/RunLocationPicker";
+import {
+  CLAUDE_CLOUD_HARNESS,
+  cloudHarnessForLocal,
+  isVendorCloudHarness,
+  runtimeSupportsVendorCloud,
+  vendorCloudSupportedOnHost,
+} from "@/lib/vendorCloud";
 import { LaunchAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { draftAiEditor } from "@/lib/aiEdit";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
@@ -58,7 +66,7 @@ import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
-import { useCloudModelClient, useRuntimeModels } from "@/lib/cloudModels";
+import { rememberedRuntimeReading, useCloudModelClient, useRuntimeModels } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { chooseMode } from "@/lib/dialogs";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
@@ -86,7 +94,7 @@ import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
 import { createSwarm, type SwarmRpcClient, type SwarmSnapshot } from "@/lib/swarmClient";
-import { parseCloudWorkspaceKey } from "@/types/target";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 import {
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
@@ -806,6 +814,26 @@ export function NewSessionView({
   }, [pickedReady, setupPick]); // eslint-disable-line react-hooks/exhaustive-deps
   // Picking an agent that can start drops the setup pick: a later sign-in elsewhere never overrides that choice.
   const menuSelection = setupPick ? { ...agentSelection, selectHarness: (id: string) => { setSetupPick(null); agentSelection.selectHarness(id); } } : agentSelection;
+  const [vendorCloudRun, setVendorCloudRun] = useState(false);
+  const cloudWorkspaceIdKey =
+    defaultCloudPlan && defaultCloudPlan.kind !== "create"
+      ? cloudWorkspaceKey(defaultCloudPlan.node.item.workspace.orgId, defaultCloudPlan.node.item.workspace.id)
+      : null;
+  const cloudRuntimeAgents = cloudRuntime?.agents ?? rememberedRuntimeReading(cloudWorkspaceIdKey)?.agents ?? null;
+  const vendorCloudAllowed =
+    !projectless &&
+    !!harness &&
+    available &&
+    (machine
+      ? runtimeSupportsVendorCloud(machine.agents, harness.id)
+      : cloud
+        ? cloudPlan?.kind !== "create" && runtimeSupportsVendorCloud(cloudRuntimeAgents, harness.id)
+        : vendorCloudSupportedOnHost());
+  const vendorCloudChoice = vendorCloudAllowed ? cloudHarnessForLocal(harness.id) : null;
+  const vendorCloudActive = vendorCloudRun && !!vendorCloudChoice;
+  useEffect(() => {
+    if (!vendorCloudChoice && vendorCloudRun) setVendorCloudRun(false);
+  }, [vendorCloudChoice, vendorCloudRun]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1131,17 +1159,20 @@ export function NewSessionView({
     [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
-  const cloudRequest = (promptOverride?: string): CloudSessionRequest => ({
-    agent: harness!.id,
-    model: modelId,
-    effort,
-    mode,
-    // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
-    prompt: promptOverride ?? text,
-    useWorktree,
-    ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
-    ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
-  });
+  const cloudRequest = (promptOverride?: string): CloudSessionRequest => {
+    const effectiveAgent = vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness!.id;
+    return {
+      agent: effectiveAgent,
+      model: effectiveAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId,
+      effort: effectiveAgent === CLAUDE_CLOUD_HARNESS ? null : effort,
+      mode,
+      // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
+      prompt: promptOverride ?? text,
+      useWorktree,
+      ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
+      ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
+    };
+  };
 
   /**
    * A cloud start's error. At the running limit (the server's code, or the
@@ -1334,8 +1365,11 @@ export function NewSessionView({
     const client = machine.client;
     const projectId = machine.project.projectId;
     const baseRef = useWorktree ? machineBase : null;
+    const effectiveAgent = vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id;
+    const effectiveModel = effectiveAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId;
+    const effectiveEffort = effectiveAgent === CLAUDE_CLOUD_HARNESS ? null : effort;
     // The id follows what the person asked for, not the prompt read below: an issue's comments may change between tries.
-    const id = machineAttempt.idFor({ machine: machine.machineId, projectId, agent: harness.id, model: modelId, effort, mode, text: draftText, issue: issue?.id ?? null, baseRef, useWorktree });
+    const id = machineAttempt.idFor({ machine: machine.machineId, projectId, agent: effectiveAgent, model: effectiveModel, effort: effectiveEffort, mode, text: draftText, issue: issue?.id ?? null, baseRef, useWorktree });
     setBusy(true);
     setError(null);
     try {
@@ -1362,9 +1396,9 @@ export function NewSessionView({
         prompt = bootstrapped.prompt;
         title = bootstrapped.title;
       }
-      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
-      const launchModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
-      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
+      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || effectiveAgent;
+      const launchModel = parsedSwarm?.coordinatorModel?.trim() || effectiveModel;
+      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effectiveEffort;
       const nativeCodex = (await experimental.nativeCodexFor(launchAgent)) || undefined;
       const made = await createMachineSession(client, {
         machineId: machine.machineId,
@@ -1473,9 +1507,9 @@ export function NewSessionView({
         tabs: [
           {
             id: optTabId,
-            harness: harness.id,
-            model: modelId,
-            effort,
+            harness: vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id,
+            model: vendorCloudActive && vendorCloudChoice === CLAUDE_CLOUD_HARNESS ? "" : modelId,
+            effort: vendorCloudActive && vendorCloudChoice === CLAUDE_CLOUD_HARNESS ? null : effort,
             permissionMode: mode,
             status: "in_progress",
             created: nowIso,
@@ -1688,9 +1722,9 @@ export function NewSessionView({
         tabs: [
           {
             id: optTabId,
-            harness: harness.id,
-            model: modelId,
-            effort,
+            harness: vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id,
+            model: vendorCloudActive && vendorCloudChoice === CLAUDE_CLOUD_HARNESS ? "" : modelId,
+            effort: vendorCloudActive && vendorCloudChoice === CLAUDE_CLOUD_HARNESS ? null : effort,
             permissionMode: mode,
             status: "in_progress",
             created: nowIso,
@@ -1726,13 +1760,20 @@ export function NewSessionView({
         };
         optimisticHost.rollback(optId, rollback);
       };
-      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
-      const launchModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
-      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
-      const launchHarnessObj = harnesses.find((h) => h.id === launchAgent) ?? harness;
+      const launchAgent =
+        parsedSwarm?.coordinatorAgent?.trim() ||
+        (vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id);
+      const launchModel =
+        parsedSwarm?.coordinatorModel?.trim() ||
+        (launchAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId);
+      const launchEffort =
+        parsedSwarm?.coordinatorEffort?.trim() ||
+        (launchAgent === CLAUDE_CLOUD_HARNESS ? null : effort);
+      const readinessAgent = isVendorCloudHarness(launchAgent) ? harness.id : launchAgent;
+      const launchHarnessObj = harnesses.find((h) => h.id === readinessAgent) ?? harness;
       let s: SessionEntry;
       try {
-        const checked = await readiness.refreshAgent(launchAgent);
+        const checked = await readiness.refreshAgent(readinessAgent);
         const blocked = checked && readinessBlock(launchHarnessObj.name, checked);
         if (blocked) {
           rollBack(blocked);
@@ -1817,11 +1858,18 @@ export function NewSessionView({
     setBusy(true);
     setError(null);
     try {
-      const launchAgent = parsedSwarm?.coordinatorAgent?.trim() || harness.id;
-      const launchModel = parsedSwarm?.coordinatorModel?.trim() || modelId;
-      const launchEffort = parsedSwarm?.coordinatorEffort?.trim() || effort;
-      const launchHarnessObj = harnesses.find((h) => h.id === launchAgent) ?? harness;
-      const checked = await readiness.refreshAgent(launchAgent);
+      const launchAgent =
+        parsedSwarm?.coordinatorAgent?.trim() ||
+        (vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id);
+      const launchModel =
+        parsedSwarm?.coordinatorModel?.trim() ||
+        (launchAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId);
+      const launchEffort =
+        parsedSwarm?.coordinatorEffort?.trim() ||
+        (launchAgent === CLAUDE_CLOUD_HARNESS ? null : effort);
+      const readinessAgent = isVendorCloudHarness(launchAgent) ? harness.id : launchAgent;
+      const launchHarnessObj = harnesses.find((h) => h.id === readinessAgent) ?? harness;
+      const checked = await readiness.refreshAgent(readinessAgent);
       const blocked = checked && readinessBlock(launchHarnessObj.name, checked);
       if (blocked) { setError(blocked); return; }
       const s = await api.createSession({
@@ -2536,6 +2584,15 @@ export function NewSessionView({
                   </ComposerModelMenuContent>
                 </DropdownMenu>
 
+                {vendorCloudChoice && harness && (
+                  <RunLocationPicker
+                    harness={vendorCloudActive ? vendorCloudChoice : harness.id}
+                    disabled={busy}
+                    onChange={(next) => setVendorCloudRun(isVendorCloudHarness(next))}
+                    testId="new-session-run-location"
+                  />
+                )}
+
                 {!remote && harness && !available && (
                   <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
                     {harness.name} isn't installed
@@ -2545,16 +2602,18 @@ export function NewSessionView({
                 {!machine && !projectless && !compact && <LaunchAutoPrMenu launch={pipelineLaunch} project={cloud ? undefined : project ?? undefined} disabled={busy} />}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <ComposerPermissionMenu
-                    picked={permission?.id ?? null}
-                    reported={menuSelection.mode}
-                    label={modeText}
-                    disabled={busy}
-                    heading="What it may do without asking"
-                    settingsMode={prefs.lastMode}
-                    onChoose={menuSelection.selectMode}
-                    testId="new-session-permission-mode"
-                  />
+                  {!vendorCloudActive && (
+                    <ComposerPermissionMenu
+                      picked={permission?.id ?? null}
+                      reported={menuSelection.mode}
+                      label={modeText}
+                      disabled={busy}
+                      heading="What it may do without asking"
+                      settingsMode={prefs.lastMode}
+                      onChoose={menuSelection.selectMode}
+                      testId="new-session-permission-mode"
+                    />
+                  )}
                   {/* It edits what is written, so it comes with the first words. */}
                   {prefs.aiEditor && (aiEditorOpen || !!text.trim()) && (
                     <ComposerAiEditor

@@ -116,6 +116,14 @@ import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
 import { connectedCloudClient, retainCloudConnection, waitCloudConnected } from "@/lib/cloudConnections";
 import { getMachineConnections } from "@/lib/machineConnections";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
+import {
+  baseLocalHarness,
+  CLAUDE_CLOUD_HARNESS,
+  cloudHarnessForLocal,
+  isVendorCloudHarness,
+  runtimeSupportsVendorCloud,
+  vendorCloudSupportedOnHost,
+} from "@/lib/vendorCloud";
 import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -441,7 +449,7 @@ export function TabView({
   const runtimeModels = runtimeModelsState.reading ?? runtimeModelsState.remembered;
   const runtimeAgents = runtimeModels?.agents ?? null;
   const antigravityStatus = useCloudAntigravityStatus(local ? null : backend.modelClient);
-  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => candidate.harness), [session.tabs]);
+  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => baseLocalHarness(candidate.harness)), [session.tabs]);
   const unifiedModels = useMemo(() => {
     const availableHarnesses = local
       ? harnesses.filter((h) => h.available).map((h) => h.id)
@@ -1305,16 +1313,17 @@ export function TabView({
   // A model or effort picked in a local chat is remembered for new chats.
   const rememberLocalLaunch = useCallback((agent: string, patch: { model?: string; effort?: string | null }) => {
     if (!local) return;
+    const savedAgent = baseLocalHarness(agent);
     const currentPrefs = getPrefs();
     const nextEffort = { ...currentPrefs.lastEffort };
     if ("effort" in patch) {
-      if (patch.effort) nextEffort[agent] = patch.effort;
-      else delete nextEffort[agent];
+      if (patch.effort) nextEffort[savedAgent] = patch.effort;
+      else delete nextEffort[savedAgent];
     }
     setPrefs({
-      lastAgent: agent,
+      lastAgent: savedAgent,
       lastAgentChosen: true,
-      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [agent]: patch.model } } : {}),
+      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [savedAgent]: patch.model } } : {}),
       ...("effort" in patch ? { lastEffort: nextEffort } : {}),
     });
   }, [local]);
@@ -1363,7 +1372,8 @@ export function TabView({
           const ctx = await agentApi.prepareContinuation(session.id, tab.id);
           // Full wherever the history can be read in full; a session's history is read in full either way.
           const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
-          prompt = continuationPrompt(ctx, effectiveMode);
+          const crossesVendorCloud = isVendorCloudHarness(tab.harness) || isVendorCloudHarness(target.provider);
+          prompt = continuationPrompt(ctx, effectiveMode, undefined, crossesVendorCloud ? { vendorCloud: true } : undefined);
         }
         // The switch opens the new agent's tab and waits: the history goes with the reader's next message,
         // in one turn, so nothing runs (or is spent) before they ask.
@@ -1384,7 +1394,8 @@ export function TabView({
           const ctx = await handoff.context(tab.id);
           // Full wherever the history can be read in full; a session's history is read in full either way.
           const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
-          prompt = continuationPrompt(ctx, effectiveMode);
+          const crossesVendorCloud = isVendorCloudHarness(tab.harness) || isVendorCloudHarness(target.provider);
+          prompt = continuationPrompt(ctx, effectiveMode, undefined, crossesVendorCloud ? { vendorCloud: true } : undefined);
         }
         const addedTabId = await openRemoteAgentTab({
           agent: target.provider,
@@ -1418,7 +1429,7 @@ export function TabView({
     } catch (e) {
       return errorMessage(e);
     }
-  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, openRemoteAgentTab, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
+  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, openRemoteAgentTab, rememberLocalLaunch, session.id, setError, tab.harness, tab.id, tab.permissionMode]);
 
   /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
   const continueCrossAgentDirect = useCallback(async () => {
@@ -1568,13 +1579,26 @@ export function TabView({
       }
 
       if (local) {
-        if (!harnesses.some((h) => h.id.trim().toLowerCase() === provider && h.available)) {
-          setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
+        const lookupProvider = baseLocalHarness(provider);
+        if (isVendorCloudHarness(provider) && !vendorCloudSupportedOnHost()) {
+          setError("Cloud chats are currently available on macOS and Linux.");
+          return;
+        }
+        if (!harnesses.some((h) => h.id.trim().toLowerCase() === lookupProvider && h.available)) {
+          setError(`${providerDisplayName(lookupProvider)} is not installed or available on this computer.`);
           return;
         }
       } else if (runtimeAgents !== null && runtimeAgents.length > 0) {
-        if (!runtimeAgents.some((a) => a.id.trim().toLowerCase() === provider)) {
-          const why = `${providerDisplayName(provider)} is not installed or available on this workspace.`;
+        const lookupProvider = baseLocalHarness(provider);
+        const agentEntry = runtimeAgents.find((a) => a.id.trim().toLowerCase() === lookupProvider);
+        if (!agentEntry) {
+          const why = `${providerDisplayName(lookupProvider)} is not installed or available on this workspace.`;
+          setError(why);
+          refuseSwitch(req, why);
+          return;
+        }
+        if (isVendorCloudHarness(provider) && !agentEntry.vendorCloud) {
+          const why = "Cloud chats require an updated macOS or Linux runtime on this host.";
           setError(why);
           refuseSwitch(req, why);
           return;
@@ -1582,13 +1606,18 @@ export function TabView({
       }
 
       const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
-      const providerModels = catalog.filter((m) => m.harness?.trim().toLowerCase() === provider);
+      const modelLookupProvider = provider === CLAUDE_CLOUD_HARNESS ? "" : baseLocalHarness(provider);
+      const providerModels = modelLookupProvider
+        ? catalog.filter((m) => m.harness?.trim().toLowerCase() === modelLookupProvider)
+        : [];
       const targetModelInfo = req.model
         ? providerModels.find((m) => m.id === req.model)
         : (providerModels.find((m) => m.isDefault) ?? providerModels[0]);
-      const targetModel = req.model || targetModelInfo?.id || "";
+      const targetModel = provider === CLAUDE_CLOUD_HARNESS ? "" : (req.model || targetModelInfo?.id || "");
       const targetEffort =
-        targetModelInfo && targetModelInfo.efforts.length === 0 ? null : (req.effort ?? null);
+        provider === CLAUDE_CLOUD_HARNESS || (targetModelInfo && targetModelInfo.efforts.length === 0)
+          ? null
+          : (req.effort ?? null);
 
       const target = {
         provider,
@@ -3063,8 +3092,25 @@ export function TabView({
             onSetFastMode: tab.harness === "claude" && backend.setFastMode ? handleSetFastMode : undefined,
             onDismissFastModeNotice: backend.dismissFastModeNotice ? handleDismissFastModeNotice : undefined,
             // Only an agent that takes permission modes enforces Plan (G23).
-            planMode: harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
+            planMode: !isVendorCloudHarness(tab.harness) && harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
             onSwitchModel: local || canConfigureTab ? handleSwitchModel : undefined,
+            onSwitchRunLocation:
+              cloudHarnessForLocal(baseLocalHarness(tab.harness)) &&
+              (local
+                ? vendorCloudSupportedOnHost() &&
+                  harnesses.some((h) => h.id === baseLocalHarness(tab.harness) && h.available)
+                : canConfigureTab &&
+                  (isVendorCloudHarness(tab.harness) || runtimeSupportsVendorCloud(runtimeAgents, tab.harness)))
+                ? (targetHarness) => {
+                    void switchModel({
+                      provider: targetHarness,
+                      model: targetHarness === CLAUDE_CLOUD_HARNESS ? "" : (tab.model ?? ""),
+                      effort: targetHarness === CLAUDE_CLOUD_HARNESS ? null : (tab.effort ?? null),
+                      source: "agent",
+                    });
+                  }
+                : undefined,
+            runLocationLock: crossAgentBusy ? "Switching where this chat runs…" : null,
             unifiedModels,
             reportedModel: transcript.model,
             turns: transcript.turns,

@@ -1095,11 +1095,16 @@ pub struct ManagerStarter {
 
 impl Starter for ManagerStarter {
     fn available(&self, agent: &str) -> bool {
+        if let Some(local_agent) = crate::structured_chat::vendor_cloud::local_harness_for_cloud(agent) {
+            return crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host()
+                && crate::harness::offered().into_iter().any(|harness| harness.id == local_agent && harness.available);
+        }
         crate::harness::offered().into_iter().any(|harness| harness.id == agent && harness.available)
     }
 
     fn sign_in_required(&self, agent: &str) -> bool {
-        crate::cloud_grants::sign_in_required_at_launch(agent).is_some()
+        let lookup = crate::structured_chat::vendor_cloud::local_harness_for_cloud(agent).unwrap_or(agent);
+        crate::cloud_grants::sign_in_required_at_launch(lookup).is_some()
     }
 
     fn start(&self, cwd: &Path, claim: &Claim, title: &str) -> Result<(String, String), StartError> {
