@@ -112,6 +112,15 @@ it.each([
   expect(api.respondPermission).toHaveBeenCalledExactlyOnceWith("a", "a-tab", "ask-a", "no");
 });
 
+it("does not offer Allow for a call that sent nothing but a title", async () => {
+  const asked = permission("a");
+  const tail = async () => ({ events: asked.events.map((entry) => ({ ...entry, payload: { ...entry.payload, title: "Tidy the folder", input: {} } })) });
+  await page.show(<List api={host({ tail })} rows={[row("a")]} />);
+  expect(page.container.textContent).toContain("Tidy the folder");
+  expect(page.byId("review-a")).not.toBeNull();
+  expect(page.byId("allow-a")).toBeNull();
+});
+
 it("cuts off nothing of a request it offers Allow for", async () => {
   const text = "git push origin feature/orders --force-with-lease --set-upstream && gh pr create --fill --base main --label ready";
   await page.show(<List api={host({ tail: async (id: string) => command(id, { command: text, description: "Push the branch" }) })} rows={[row("a")]} />);

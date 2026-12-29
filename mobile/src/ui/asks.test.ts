@@ -20,3 +20,15 @@ it("names a server's tool in words, and uses the agent's own title for a tool it
 it("still asks when the request says nothing about itself", () => {
   expect(askWords({ toolName: "", input: null })).toEqual({ question: "Permission request", subject: null, rest: null });
 });
+
+it("names every file of a call that only gives its locations, and keeps the locations", () => {
+  const input = { locations: [{ path: "a.ts" }, { path: "b.ts", line: 2 }] };
+  expect(askWords({ toolName: "edit", title: "Edit two files", input })).toEqual({ question: "Change this file?", subject: "a.ts\nb.ts", rest: input });
+});
+
+it("leaves out of the rest only the words shown as the agent's", () => {
+  expect(askWords({ toolName: "Bash", input: { command: "ls", description: "List" } }).rest).toBeNull();
+  expect(askWords({ toolName: "Bash", input: { command: "ls", description: "List", justification: "To look" } }).rest).toEqual({ description: "List", justification: "To look" });
+  expect(askWords({ toolName: "Bash", input: { command: "ls", description: ["List"] } }).rest).toEqual({ description: ["List"] });
+  expect(askWords({ toolName: "mcp__jira__create_issue", input: { description: "Body" } }).rest).toEqual({ description: "Body" });
+});

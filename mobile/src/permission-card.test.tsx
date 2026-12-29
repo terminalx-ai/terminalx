@@ -61,6 +61,68 @@ it("says on the phone's card that Claude's safety check asked, apart from the ag
   expect(container.textContent).not.toContain("safety check");
 });
 
+const asking = (over: Partial<PendingAsk>): PendingAsk => ({ ...ask, title: undefined, description: undefined, reason: undefined, ...over });
+const card = (over: Partial<PendingAsk>) => draw(<PermissionCard ask={asking(over)} connected answering={false} onRespond={vi.fn()} />);
+const shown = () => container.textContent ?? "";
+const button = (start: string) => [...container.querySelectorAll("button")].find((entry) => entry.textContent?.startsWith(start));
+
+it("names the file of an ACP edit that only gives its title and locations", () => {
+  card({ toolName: "edit", title: "Write hello.txt", input: { locations: [{ path: "src/hello.txt", line: 4 }] } });
+  expect(shown()).toContain("Change this file?");
+  expect(byTestId("permission-subject")?.textContent).toBe("src/hello.txt");
+  expect(shown()).toContain('"line": 4');
+});
+
+it("shows the title of a request whose call names nothing", () => {
+  card({ toolName: "edit", title: "Write hello.txt", input: { locations: null } });
+  expect(byTestId("permission-subject")?.textContent).toBe("Write hello.txt");
+});
+
+it.each([
+  ["what an edit writes", "Edit", { file_path: "a.ts", old_string: "before", new_string: "after" }, ["a.ts", "before", "after"]],
+  ["the files of a patch", "apply_patch", { changes: { "/work/gone.rs": { type: "delete" } } }, ["/work/gone.rs", "delete"]],
+  ["an edit that says filePath", "edit", { filePath: "src/charge.ts", newString: "free()" }, ["src/charge.ts", "free()"]],
+  ["what a server's tool is sent", "mcp__jira__create_issue", { summary: "Late invoice" }, ["Late invoice"]],
+])("shows %s before anything is pressed", (_what, toolName, input, parts) => {
+  card({ toolName, title: toolName, input });
+  for (const part of parts) expect(shown()).toContain(part);
+  expect(button("Show")).toBeUndefined();
+});
+
+it("shows a description that is not text", () => {
+  card({ toolName: "mcp__jira__create_issue", input: { summary: "Late invoice", description: { type: "doc", content: ["Refund the customer"] } } });
+  expect(shown()).toContain("Refund the customer");
+});
+
+it("shows the description of a call that also gives a justification", () => {
+  card({ toolName: "mcp__jira__create_issue", input: { summary: "Late invoice", description: "Refund the customer", justification: "You asked for it" } });
+  expect(shown()).toContain("Refund the customer");
+  expect(shown()).toContain("Agent: You asked for it");
+});
+
+it("does not pass off what a tool is sent as the agent's own words", () => {
+  card({ toolName: "mcp__jira__create_issue", input: { summary: "Late invoice", description: "Refund the customer" } });
+  expect(shown()).toContain("Refund the customer");
+  expect(byTestId("permission-agent-note")).toBeNull();
+});
+
+it("says how much of a long request is left, and shows it when asked", () => {
+  card({ toolName: "Write", input: { file_path: "a.txt", content: `${"x".repeat(5_000)}THE END` } });
+  expect(shown()).not.toContain("THE END");
+  const more = button("Show the rest");
+  expect(more?.textContent).toMatch(/[\d,]+ more characters/);
+  act(() => more!.click());
+  expect(shown()).toContain("THE END");
+  expect(button("Show")).toBeUndefined();
+});
+
+it("keeps what a command carries beside it one press away", () => {
+  card({ toolName: "Bash", input: { command: "ls", timeout: 9 } });
+  expect(shown()).not.toContain("timeout");
+  act(() => button("Show everything it sends")!.click());
+  expect(shown()).toContain("timeout");
+});
+
 it("says on the phone's tool row which of Claude's checks held the call (#775)", () => {
   const turn = (safetyCheck?: string): Turn => ({
     key: "t", seq: 1, ts: "2026-11-06T00:00:00Z", toolCount: 1, editedFiles: 0, live: false,

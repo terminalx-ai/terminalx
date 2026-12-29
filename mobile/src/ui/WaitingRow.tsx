@@ -22,7 +22,10 @@ const UNSEEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F
 /** Whether everything the request would do is on this row: named, not cut off, and nothing more that the call carries. */
 function showsAll(ask: PendingAsk, { question, subject, rest }: AskWords): boolean {
   if (!subject?.trim() || rest || !isPlainTool(ask.toolName)) return false;
-  const note = ask.input && typeof ask.input === "object" ? (ask.input as Record<string, unknown>).description : undefined;
+  const input = ask.input && typeof ask.input === "object" ? ask.input as Record<string, unknown> : null;
+  // An empty call says nothing of what it does; its title alone is no reason to allow it from here.
+  if (input && !Object.keys(input).length) return false;
+  const note = input?.description;
   if (note !== undefined && !isCommandTool(ask.toolName)) return false;
   if (ask.description?.trim() && ask.description !== note) return false;
   return fits([question, subject, ask.reason].filter(Boolean).join("\n"));

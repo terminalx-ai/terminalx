@@ -1,13 +1,13 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Check, CheckCheck, FileCode2, FileText, Film, Image as ImageIcon } from "lucide-react-native";
-import { askAgentNote, COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
+import { COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
 import type { PendingAsk, QuestionChoices, ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
 import type { TurnCheckpointSummary } from "../data/host-api";
 import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
 import { useTranscriptReveal } from "./TranscriptList";
-import { askWords } from "./asks";
+import { agentNoteOf, askWords, isPlainTool } from "./asks";
 import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
@@ -64,16 +64,24 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
 // How a conversation is drawn: the same cards for a session on a paired Mac
 // and for a tab of a cloud workspace.
 
+/** The most of a call that is drawn before the person asks for all of it: a whole file can be very long. */
+const SENT_AT_ONCE = 2_000;
+
 /**
  * An agent waiting for approval, as a question: what it wants to do, the command or file it is about, and the
- * answers in one row a thumb reaches, Allow last. What the call carries beyond that is one tap away, never left out.
+ * answers in one row a thumb reaches, Allow last. What else the call carries is never left out: beside a command or
+ * something to read it is one tap away; for a change, or a tool only the agent knows, it is what is being approved
+ * and shows at once. A long one says how much of it is still to be read.
  */
 export function PermissionCard({ ask, connected, answering, error, onRespond }: { ask: PendingAsk; connected: boolean; answering: boolean; error?: string; onRespond(optionId: string): void }) {
   const { palette } = useTheme();
   const [all, setAll] = useState(false);
   const options = ask.kind === "permission" ? ask.options ?? [] : [];
-  const agentNote = askAgentNote(ask);
+  const agentNote = agentNoteOf(ask);
   const words = askWords(ask);
+  const sent = words.rest ? JSON.stringify(words.rest, null, 2) : "";
+  const open = all || !words.subject || !isPlainTool(ask.toolName);
+  const left = all ? 0 : Math.max(0, sent.length - SENT_AT_ONCE);
   const allow = options.find((option) => option.kind === "allow_once") ?? null;
   const deny = options.find((option) => option.kind === "deny") ?? null;
   const others = options.filter((option) => option !== allow && option !== deny);
@@ -81,14 +89,13 @@ export function PermissionCard({ ask, connected, answering, error, onRespond }: 
   return <Card style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
     <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>Needs your approval</Text></View>
     <Text accessibilityRole="header" style={[styles.cardTitle, { color: palette.ink }]}>{linkedText(words.question)}</Text>
-    {words.subject ? <View style={[styles.askSubject, { borderColor: palette.border }]}><LinkedText style={[styles.monoSmall, { color: palette.ink }]}>{words.subject}</LinkedText></View> : null}
+    {words.subject ? <View testID="permission-subject" style={[styles.askSubject, { borderColor: palette.border }]}><LinkedText style={[styles.monoSmall, { color: palette.ink }]}>{words.subject}</LinkedText></View> : null}
     {/* Why the card is up, in the desktop card's words (#775), apart from what the agent says of the call. */}
     {ask.reason ? <Text testID="permission-reason" style={[styles.askNote, { color: palette.ink }]}>{ask.reason}</Text> : null}
     {agentNote ? <Text testID="permission-agent-note" selectable style={[styles.askNote, { color: palette.muted }]}><Text style={styles.agentLabel}>Agent: </Text>{linkedText(agentNote)}</Text>
       : ask.description ? <LinkedText style={[styles.askNote, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
-    {words.rest ? all
-      ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{safeJson(words.rest)}</LinkedText>
-      : <Pressable accessibilityRole="button" hitSlop={12} onPress={() => setAll(true)} style={styles.askMore}><Text style={[styles.askNote, { color: palette.link }]}>Show everything it sends</Text></Pressable> : null}
+    {sent && open ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{left ? `${sent.slice(0, SENT_AT_ONCE)}…` : sent}</LinkedText> : null}
+    {sent && (!open || left) ? <Pressable accessibilityRole="button" hitSlop={12} onPress={() => setAll(true)} style={styles.askMore}><Text style={[styles.askNote, { color: palette.link }]}>{open ? `Show the rest, ${left.toLocaleString("en-US")} more characters` : "Show everything it sends"}</Text></Pressable> : null}
     {options.length ? <View style={styles.answers}>
       {allow || deny ? <View style={styles.permissionActions}>
         {deny ? <Button label={deny.label} kind="secondary" disabled={off} onPress={() => onRespond(deny.id)} style={styles.permissionAction} /> : null}
@@ -401,7 +408,6 @@ const MessageTime = memo(function MessageTime({ ts, align = "left" }: { ts?: str
   </View>;
 });
 
-function safeJson(value: unknown) { try { return JSON.stringify(value, null, 2).slice(0, 2_000); } catch { return "Input unavailable"; } }
 
 const styles = StyleSheet.create({
   row: { paddingTop: 8 },
