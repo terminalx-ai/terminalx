@@ -88,7 +88,8 @@ import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
 import { bootStatus, useStatusSelector } from "@/lib/status";
 import { scheduleIdle } from "@/lib/idle";
 import { stableSessionKey } from "@/lib/optimisticSession";
-import { preloadChatChunks } from "@/lib/preloadChunks";
+import { lazyView } from "@/lib/lazyView";
+import { NewSessionDialog, preloadChatChunks, RightPanel, SessionView } from "@/lib/preloadChunks";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
 import { bootAutomations } from "@/lib/automations";
 import { bootBots, pauseAllBots, shutBots, useBotStore } from "@/lib/bots";
@@ -146,15 +147,12 @@ const PortfolioView = lazy(() => import("@/components/portfolio/PortfolioView"))
 const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((module) => ({ default: module.SkillsView })));
 const AutomationsView = lazy(() => import("@/components/automations/AutomationsView").then((module) => ({ default: module.AutomationsView })));
 const BotsView = lazy(() => import("@/components/bots/BotsView").then((module) => ({ default: module.BotsView })));
-const BotView = lazy(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
+const BotView = lazyView(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
 const NewBotModal = lazy(() => import("@/components/bots/NewBotModal").then((module) => ({ default: module.NewBotModal })));
 const CommandPalette = lazy(() => import("@/components/command/CommandPalette").then((module) => ({ default: module.CommandPalette })));
 const ShortcutCheatSheet = lazy(() => import("@/components/shortcuts/ShortcutCheatSheet").then((module) => ({ default: module.ShortcutCheatSheet })));
-const SessionView = lazy(() => import("@/components/session/SessionView").then((module) => ({ default: module.SessionView })));
 const MachineSessionHost = lazy(() => import("@/components/machines/MachineSessionHost").then((module) => ({ default: module.MachineSessionHost })));
 const CloudSessionHost = lazy(() => import("@/components/session/CloudSessionHost").then((module) => ({ default: module.CloudSessionHost })));
-const NewSessionDialog = lazy(() => import("@/components/session/NewSessionDialog").then((module) => ({ default: module.NewSessionDialog })));
-const RightPanel = lazy(() => import("@/components/layout/RightPanel").then((module) => ({ default: module.RightPanel })));
 const SimulatorFloatingDock = lazy(() =>
   import("@/components/simulator/SimulatorFloatingDock").then((module) => ({
     default: module.SimulatorFloatingDock,
@@ -487,6 +485,8 @@ export function AppShell() {
   useEffect(() => {
     if (botsOn) {
       void bootBots();
+      // Its code at hand before a bot is first opened; a failure is met again, and shown, then.
+      BotView.preload().catch(() => {});
       void bootBotItems();
       void bootBotPause();
     } else {
