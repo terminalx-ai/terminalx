@@ -56,7 +56,6 @@ impl AntigravityAuthMethod {
         }
     }
 
-    #[allow(dead_code)]
     pub fn uses_browser(self) -> bool {
         matches!(self, Self::OauthPersonal | Self::OauthBusiness)
     }

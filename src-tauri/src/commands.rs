@@ -4898,9 +4898,9 @@ pub async fn tab_status(state: State<'_, AppState>, session_id: String, tab_id: 
     tauri::async_runtime::spawn_blocking(move || m.status_of(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }
 
-/// The picker's list. Claude and Codex depend on the signed-in account and
-/// on the CLI installed here, so both are read from their CLIs and cached; the
-/// rest is static. `refresh` is what the picker sends when it opens, so a
+/// The picker's list. Claude, Codex and Antigravity depend on the signed-in
+/// account and on the CLI installed here, so they are read from their CLIs and
+/// cached; the rest is static. `refresh` is what the picker sends when it opens, so a
 /// model added (or retired) mid-session shows up without a restart. Ordering
 /// and the hidden-harness filter both live in `models::offered`.
 #[tauri::command]
@@ -4910,7 +4910,9 @@ pub async fn list_models(state: State<'_, AppState>, refresh: Option<bool>) -> C
     // Each asks its own CLI; neither waits on the other.
     let claude = tauri::async_runtime::spawn_blocking(move || crate::harness::claude::models::get(refresh));
     let codex = tauri::async_runtime::spawn_blocking(move || cache.get(refresh));
+    let antigravity = tauri::async_runtime::spawn_blocking(crate::structured_chat::acp::read_for_pickers);
     let (claude, codex) = (claude.await.map_err(err)?, codex.await.map_err(err)?);
+    antigravity.await.map_err(err)?;
     // Reads settings and OpenCode's files (whose key file is retried while
     // OpenCode rewrites it), so off the async workers too.
     tauri::async_runtime::spawn_blocking(move || crate::models::offered(claude, codex)).await.map_err(err)
@@ -9466,18 +9468,9 @@ pub async fn structured_chat_discover_models(
 ) -> CmdResult<Vec<crate::structured_chat::provider::DiscoveredModel>> {
     tauri::async_runtime::spawn_blocking(move || {
         let kind = crate::structured_chat::provider::ProviderKind::from_harness(&harness);
-        let auth_cfg = if kind == crate::structured_chat::provider::ProviderKind::Antigravity {
-            Some(crate::agent_accounts::antigravity_login::load_auth_config(
-                account_key.as_deref().unwrap_or("local"),
-            ))
-        } else {
-            None
-        };
         crate::structured_chat::acp::discover_acp_models(
             &kind,
             account_key.as_deref(),
-            auth_cfg.as_ref().map(|c| c.auth_method.as_str()),
-            None,
             force_refresh.unwrap_or(false),
         )
         .map_err(err)

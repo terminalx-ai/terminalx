@@ -287,6 +287,35 @@ try {
       check(errors.length === 0, `page errors: ${errors.map((e) => e.message).join("; ")}`);
     } finally { if (!page.isClosed()) await page.close(); }
   });
+  // The side used to follow the menu's height: it opened up in one window, down in the next, and
+  // jumped across the button when an agent with more models was picked.
+  await scene("05", "new-session-side", async ({ theme, widthName, width }) => {
+    const { page, errors } = await openScene("newSession", theme, width, { seed: LEGACY_FAVOURITES });
+    try {
+      const button = page.getByTestId("agent-menu");
+      await need(button, "the new-session model button");
+      const side = async (when) => {
+        await page.waitForTimeout(150);
+        const [menu, anchor] = await Promise.all([page.locator('[role="menu"]').boundingBox(), button.boundingBox()]);
+        check(menu && anchor && menu.y + menu.height <= anchor.y, `${when}: the menu is above its button (menu ends at ${Math.round(menu?.y + menu?.height)}, button starts at ${Math.round(anchor?.y)})`);
+        check(menu.y >= 0 && menu.x >= 0 && menu.x + menu.width <= width, `${when}: the menu is inside the window`);
+      };
+      for (const height of [680, 820, 1100]) {
+        await page.setViewportSize({ width, height });
+        await button.click();
+        await need(page.locator('[role="menu"]'), "the open menu");
+        await side(`${height} high`);
+        for (const agent of ["antigravity", "codex", "claude"]) {
+          await page.getByTestId(`model-picker-agent-${agent}`).click();
+          await side(`${height} high, ${agent}`);
+        }
+        if (height === 820) await shot(page, "05", "new-session-side", widthName, theme);
+        await page.keyboard.press("Escape");
+        await page.locator('[role="menu"]').waitFor({ state: "detached" });
+      }
+      check(errors.length === 0, `page errors: ${errors.map((e) => e.message).join("; ")}`);
+    } finally { await page.close(); }
+  });
 } finally {
   await browser?.close();
   await server.close();
