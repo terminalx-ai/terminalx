@@ -1270,14 +1270,14 @@ describe("the archive (#718)", () => {
     expect(footer.className).not.toContain("@container/sidebar-footer");
     expect(footer.parentElement!.className).toContain("@container/sidebar-footer");
     expect(footer.className).toContain("overflow-hidden");
-    expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
+    expect(footer.className).toContain("@max-[260px]/sidebar-footer:px-1.5");
     expect(footer.className).toContain("flex-nowrap");
     for (const id of ["sidebar-footer-settings"]) {
       const btn = screen.getByTestId(id);
       expect(btn.className).toContain("shrink-0");
       expect(btn.className).toContain("focus-visible:ring-inset");
       // Shrinks with the footer's container query, never with hover or focus.
-      expect(btn.className).toContain("@max-[220px]/sidebar-footer:size-6");
+      expect(btn.className).toContain("@max-[260px]/sidebar-footer:size-6");
       // A square icon: no text-button padding left over to widen it past its size.
       expect(btn.className).not.toMatch(/(^|\s)px-\d/);
       expect(btn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?)-/);

@@ -397,6 +397,72 @@ try {
     }, { atRest, narrow, statusBarUsage, footerUsage, errors });
     await page.close();
   }
+
+  // Everything the footer can hold at once: a repository, usage at its widest, running agents, a Mac kept awake, updates of
+  // agents and of the app. In a narrow sidebar the agent count gives way; every button stays whole and the account last.
+  for (const accountRow of [false, true]) {
+    const everything = ({ accountRow }) => {
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = (run, delay, ...rest) => later(run, delay === 15000 || delay === 20000 ? 50 : delay, ...rest);
+      if (accountRow) localStorage.setItem("terminalx.sidebar.visibility", JSON.stringify({ showAccountFooter: true }));
+      const { answers } = window.__PW_STUB__;
+      const now = Date.now();
+      answers.list_harnesses = [{ id: "claude", name: "Claude", available: true }];
+      answers.status_bar_settings = () => ({ visible: true, usage: true, resources: true, percent: "used", usageMode: "detailed", usageRefreshMinutes: 5 });
+      answers.status_usage_snapshot = () => ({
+        revision: 1,
+        claude: { retryAt: null, revalidateAt: null, error: null, lastSuccessAt: now },
+        windows: [{ agent: "claude", key: "five_hour", label: "5h", usedPercent: 100, resetsAt: now + 2 * 60 * 60_000, windowMinutes: 300, updatedAt: now, stale: false }],
+      });
+      answers.status_usage_refresh = () => answers.status_usage_snapshot();
+      answers.status_resource_overview = { agentCount: 12, orphanCount: 0, rssBytes: 1_000_000_000, pressure: null };
+      answers.app_update_check = { id: "synthetic-update", version: "99.0.0" };
+      answers.agent_updates_check = [{ harness: "claude", name: "Claude Code", installed: "2.1.341", latest: "2.1.358", behind: true, offer: { action: "run", command: "claude update", installedWith: null, inPlace: false } }];
+    };
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple" })});(${everything})(${JSON.stringify({ accountRow })});`, colorScheme: "light" });
+    page.setDefaultTimeout(30_000);
+    const rail = await sidebar(page);
+    const footer = rail.getByTestId(accountRow ? "sidebar-account-row" : "sidebar-footer");
+    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    await page.getByTestId("agent-updates-card").getByRole("button", { name: "Later" }).click();
+    for (const id of ["sidebar-footer-usage", "sidebar-update", "sidebar-agent-updates"]) await footer.getByTestId(id).waitFor();
+    const agents = footer.getByRole("button", { name: /^12 live agents/ });
+    await agents.waitFor({ state: "attached" });
+    const widths = {};
+    for (const width of [200, 219, 220, 229, 230, 259, 260, 280, 340]) {
+      widths[width] = await footer.evaluate(async (node, width) => {
+        const column = node.parentElement.parentElement;
+        column.style.width = `${width}px`;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const row = node.getBoundingClientRect();
+        const drawn = [...node.querySelectorAll("button")].map((button) => {
+          const box = button.getBoundingClientRect();
+          // What shows of it: its own box, cut by the row and by the room its group has.
+          const room = [row, ...(button.closest(".overflow-hidden") ? [button.parentElement.closest(".overflow-hidden").getBoundingClientRect()] : [])];
+          const shown = [Math.max(box.left, ...room.map((r) => r.left)), Math.max(box.top, ...room.map((r) => r.top)), Math.min(box.right, ...room.map((r) => r.right)), Math.min(box.bottom, ...room.map((r) => r.bottom))];
+          const seen = shown[2] - shown[0] > 0.5 && shown[3] - shown[1] > 0.5;
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return { label: button.getAttribute("aria-label") ?? button.textContent.trim(), left: box.left - row.left, right: box.right - row.left, middle: box.top + box.height / 2 - row.top, seen, whole: shown[0] - box.left < 0.6 && box.right - shown[2] < 0.6 && shown[1] - box.top < 0.6 && box.bottom - shown[3] < 0.6, pressable: button.contains(hit) };
+        }).filter((button) => button.seen);
+        return { row: row.width, overflow: node.scrollWidth > node.clientWidth + 1, drawn };
+      }, width);
+    }
+    // The keyboard still reaches what gave way, and shows it.
+    await footer.evaluate((node) => { node.parentElement.parentElement.style.width = "200px"; });
+    await agents.focus();
+    const reached = await agents.evaluate((button) => button.contains(document.elementFromPoint(button.getBoundingClientRect().left + 4, button.getBoundingClientRect().top + 8)));
+    // At 340 the column lies under the page beside it, so there only what it shows is read.
+    const rows = Object.entries(widths).filter(([width]) => Number(width) <= 280).map(([, row]) => row);
+    const whole = (row) => !row.overflow && row.drawn.every((button) => button.whole && button.pressable) && Math.max(...row.drawn.map((button) => button.middle)) - Math.min(...row.drawn.map((button) => button.middle)) < 1;
+    const has = (row, name) => row.drawn.some((button) => name.test(button.label));
+    failed += report(`footer, everything at once${accountRow ? ", account row" : ""}`, {
+      "every button that shows is whole, in line and can be pressed, from 200 to 280px": rows.every(whole),
+      "usage, both updates, Settings and the account show at every width": rows.every((row) => [/^Claude 5h 100% used/, /agent update/, /^(Install TerminalX|Update)/, /^Settings$/, accountRow ? /^A$/ : /^Account$/].every((name) => has(row, name))),
+      "the agent count shows where it fits, and gives way at 200px": !has(widths[200], /live agents/) && has(widths[340], /live agents/),
+      "the keyboard still reaches the agent count at 200px": reached,
+    }, { widths, reached });
+    await page.close();
+  }
 } finally {
   await browser.close();
   server.close();

@@ -1380,7 +1380,14 @@ export function ArchivedSidebarView({
 
 /** Shared look of the footer's icon buttons: square, calm, inset focus ring; narrower only through the footer's container query. */
 const FOOTER_ICON =
-  "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:size-6";
+  "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[260px]/sidebar-footer:size-6";
+
+/**
+ * Usage, agents and the runtime, in the room the footer's buttons leave. What does not fit goes to a second line that
+ * is cut off, the last first, so nothing is shown in half and the account at the far end is always there to press. In
+ * the narrowest sidebar usage is its number alone.
+ */
+const FOOTER_STATUS = "flex h-7 min-w-0 flex-wrap items-center gap-x-1 gap-y-7 overflow-hidden before:-me-1 before:h-7 before:content-[''] @max-[230px]/sidebar-footer:[&_[data-testid=sidebar-footer-usage]>svg]:hidden @max-[260px]/sidebar-footer:gap-x-0.5 @max-[260px]/sidebar-footer:before:-me-0.5";
 
 /**
  * The sidebar's footer: one quiet row. Settings leads, then Pull requests where there are any, then usage; Update and the
@@ -1402,16 +1409,16 @@ export function SidebarFooter({
     return (
       // The same container name as the icon row, so usage and resources tighten the same way in either.
       <div className="@container/sidebar-footer shrink-0 border-t border-hairline">
-      <div className="flex items-center gap-1 overflow-hidden px-2.5 py-2" data-testid="sidebar-account-row">
+      <div className="flex items-center gap-1 overflow-hidden px-2.5 py-2 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-8 flex-1">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
         </div>
-        {status}
-        <AgentUpdatesButton className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground" />
-        <UpdateButton />
+        {status && <div className={FOOTER_STATUS}>{status}</div>}
+        <AgentUpdatesButton className={FOOTER_ICON} />
+        <UpdateButton compact />
         <WithTooltip label="Settings" shortcut="app.settings" side="top">
-          <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" aria-label="Settings" onClick={() => onOpenSettings()}>
+          <Button variant="ghost" size="icon-sm" className={FOOTER_ICON} aria-label="Settings" onClick={() => onOpenSettings()}>
             <Settings />
           </Button>
         </WithTooltip>
@@ -1446,7 +1453,7 @@ function SidebarIconFooter({
     // The frame is the container, so the row inside it can tighten its own padding and gap at narrow widths.
     <div className="@container/sidebar-footer shrink-0 border-t border-hairline" data-sidebar-footer-frame>
     <div
-      className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
+      className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5"
       data-testid="sidebar-footer"
     >
       <WithTooltip label="Settings" shortcut="app.settings" side="top">
@@ -1470,13 +1477,13 @@ function SidebarIconFooter({
           </Button>
         </WithTooltip>
       )}
-      {status}
+      {status && <div className={FOOTER_STATUS}>{status}</div>}
       <span aria-hidden className="min-w-0 flex-1" data-testid="sidebar-footer-spacer" />
       <AgentUpdatesButton className={FOOTER_ICON} />
       <UpdateButton compact />
       {/* The account menu (who is signed in, Log out), or Sign in, as one quiet icon at the far end. */}
       {/* Its wrapper is a flex box, so no line box makes it taller than the icon and lifts it off the row's centre. */}
-      <div className="contents @max-[220px]/sidebar-footer:[&_button]:size-6 [&>div]:flex [&>div]:items-center">
+      <div className="contents @max-[260px]/sidebar-footer:[&_button]:size-6 [&>div]:flex [&>div]:items-center">
         <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
       </div>
     </div>
