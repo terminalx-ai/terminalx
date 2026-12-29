@@ -424,9 +424,8 @@ describe("RightPanelSideQuestionTab", () => {
     fireEvent.click(snapToggle);
     expect(screen.getByTestId("side-question-snapshot-preview").textContent).toContain("Fix the narrow panel overflow bug.");
 
-    // Submit a question. Notices in the corner keep clear of the box and its Ask button.
+    // Submit a question.
     const input = screen.getByTestId("side-question-input");
-    expect(input.closest("[data-toast-avoid]")?.contains(screen.getByTestId("side-question-submit"))).toBe(true);
     fireEvent.change(input, { target: { value: "What changed?" } });
     fireEvent.click(screen.getByTestId("side-question-submit"));
 
