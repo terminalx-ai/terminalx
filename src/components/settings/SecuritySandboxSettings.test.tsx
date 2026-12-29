@@ -224,6 +224,31 @@ describe("SecuritySandboxSettings", () => {
     );
   });
 
+  it("says of each check what it stops, only logs, or leaves out, under every strictness", async () => {
+    const shown = async (enforcementOverride: SecurityProfilesSettings["enforcementOverride"]) => {
+      mocks.getSettings.mockResolvedValue({ ...structuredClone(defaultSettings), enforcementOverride });
+      const { container } = render(<SecuritySandboxSettings />);
+      await screen.findByText("macOS Seatbelt · Ready");
+      openFold("Exact rules");
+      const text = container.textContent!;
+      cleanup();
+      return text;
+    };
+    const enforced = await shown("enforce");
+    expect(enforced).toContain("An agent can still push from its own shell.");
+    expect(enforced).toContain("Servers you added, or in an agent’s own settings, are not checked.");
+    const warned = await shown("warn");
+    expect(warned.match(/Nothing is stopped\./g)).toHaveLength(2);
+    expect(warned).not.toMatch(/Stops a push|Refuses a server/);
+    const off = await shown("off");
+    expect(off.match(/Not checked while How strictly is Off\./g)).toHaveLength(2);
+    for (const text of [enforced, warned, off]) {
+      expect(text).not.toMatch(/No git push|Agents cannot push|just the ones you name|nowhere else/);
+      expect(text).toContain("in this project and in temporary folders");
+      expect(text).toContain("temporary folders and tool caches");
+    }
+  });
+
   it("adds and removes writable paths, denied paths, network domains, and toggles guards with validation", async () => {
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
@@ -277,7 +302,7 @@ describe("SecuritySandboxSettings", () => {
     await waitFor(() => expect(screen.getByText("crates.io")).toBeTruthy());
 
     // Toggle Git Push Guard and MCP Server Allowlist
-    fireEvent.click(screen.getByRole("switch", { name: "No git push" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Check for git push" }));
     await waitFor(() =>
       expect(mocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -286,7 +311,7 @@ describe("SecuritySandboxSettings", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("switch", { name: "Only some MCP servers" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Check MCP servers agents add" }));
     await screen.findByRole("button", { name: "Allow server" });
 
     // Reset to preset defaults

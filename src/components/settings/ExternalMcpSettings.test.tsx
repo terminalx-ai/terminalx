@@ -164,6 +164,31 @@ describe("ExternalMcpSettings", () => {
     expect(pinEl.textContent).toBe("482 910");
   });
 
+  it("says who can reach it with and without a public address, and that the token works as well as a code", async () => {
+    const said = () => document.querySelector('[data-testid="external-mcp"]')!.textContent!;
+    const local = "Only this computer can reach it, until it has a public address.";
+    const open = "Anyone who has the public address can try to connect while this is on.";
+    render(<ExternalMcpSettings />);
+    openFolds();
+    fireEvent.click((await screen.findAllByRole("switch"))[0]);
+    await screen.findByText("On at 127.0.0.1:7742");
+    expect(said()).toContain(local);
+    expect(said()).toContain("a one-time code from this window the first time, or the token.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Get a public address" }));
+    await waitFor(() => expect(said()).toContain(open));
+    expect(said()).not.toContain(local);
+    expect(said()).toContain("a one-time code from this window the first time, or the token.");
+    cleanup();
+
+    // An address of the person's own, without the tunnel.
+    currentStatus = makeStatus({ running: true, effectiveUrl: "https://mcp.example.com/mcp", settings: { ...makeStatus().settings, enabled: true, publicUrl: "https://mcp.example.com" } });
+    render(<ExternalMcpSettings />);
+    openFolds();
+    await waitFor(() => expect(said()).toContain(open));
+    expect(said()).not.toContain(local);
+  });
+
   it("displays authorized clients and revokes them on click", async () => {
     currentStatus = makeStatus({
       running: true,

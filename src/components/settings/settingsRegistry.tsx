@@ -726,7 +726,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "securitySandbox.profile", section: "securitySandbox", title: "What agents can reach",
-    description: "Only their project, their project and the internet, or everything you can reach.",
+    description: "Where agents may change files, and whether they have internet.",
     searchTerms: ["security profile", "restrict", "folder access", "security", "sandbox", "profile", "preset", "workspace strict", "workspace network", "unrestricted", "isolation", "permissions", "yolo", "allow"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.defaultProfile" }, layout: "content", hideDescription: true,
   }),
@@ -738,13 +738,13 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "securitySandbox.policy", section: "securitySandbox", title: "Exact rules",
-    description: "Folders agents may change or never open, which sites they may reach, git push, and which MCP servers they may use.",
+    description: "Folders agents may change or never open, the sites they may reach, and checks on git push and on MCP servers agents add.",
     searchTerms: ["declarative policy rules", "security", "sandbox", "writable paths", "denied paths", "ssh", "aws", "network", "egress", "allowlist", "domains", "git push guard", "mcp allowlist"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.profiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
     id: "mcp.externalServer", section: "mcp", title: "Let other apps use TerminalX",
-    description: "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer. Each asks you first.",
+    description: "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer, with a one-time code or a token from here.",
     searchTerms: ["enable external mcp server", "connect chatgpt", "mcp", "external", "server", "http", "oauth", "chatgpt", "grok", "groq", "muse", "cursor", "claude", "tunnel", "pin"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.enabled" },
   }),

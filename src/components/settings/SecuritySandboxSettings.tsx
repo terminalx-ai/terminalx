@@ -66,7 +66,7 @@ const PRESET_CARDS: readonly PresetCardMeta[] = [
     id: PRESET_WORKSPACE_STRICT,
     title: "Project only, offline",
     description:
-      "Agents can change files in this project and nowhere else. No internet.",
+      "Agents can change files in this project and in temporary folders. No internet.",
     footerLeft: "Files: this project",
     footerRight: "Internet: off",
     icon: Lock,
@@ -76,7 +76,7 @@ const PRESET_CARDS: readonly PresetCardMeta[] = [
     id: PRESET_WORKSPACE_NETWORK,
     title: "Project only, online",
     description:
-      "Agents can change files in this project, and use the internet.",
+      "Agents can change files in this project, temporary folders and tool caches, and use the internet.",
     footerLeft: "Files: this project",
     footerRight: "Internet: on",
     icon: ShieldCheck,
@@ -124,6 +124,23 @@ function enforcementDescription(profile: SecurityProfile, status: OsSandboxStatu
   // Under Warn the system keeps the same limits; only limits it cannot keep let work go on.
   return mode === "enforce" ? "Chats cannot cross the folder and internet limits." : "Chats are held to the same limits, but where one cannot be kept, work goes on anyway.";
 }
+
+/**
+ * What the two checks really do. They see what passes through TerminalX and nothing else, so each says what it leaves
+ * out: a person must not count on a limit that is not kept.
+ */
+const GUARD_NOTES: Record<"gitPush" | "mcpServers", Record<SandboxEnforcement, string>> = {
+  gitPush: {
+    enforce: "Stops a push in a command TerminalX runs itself, like an automation’s first check. An agent can still push from its own shell.",
+    warn: "Only logs a push in a command TerminalX runs itself, like an automation’s first check. Nothing is stopped.",
+    off: "Not checked while How strictly is Off.",
+  },
+  mcpServers: {
+    enforce: "Refuses a server an agent asks to add, unless you name it here. Servers you added, or in an agent’s own settings, are not checked.",
+    warn: "Only logs when an agent adds a server you did not name here. Nothing is stopped.",
+    off: "Not checked while How strictly is Off.",
+  },
+};
 
 function runtimeDescription(status: OsSandboxStatus): string {
   if (!status.available) {
@@ -1037,14 +1054,14 @@ export function SecuritySandboxSettings() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                       <GitBranch aria-hidden className="size-3.5 text-muted-foreground" />
-                      <span>No git push</span>
+                      <span>Check for git push</span>
                     </div>
                     <p className="mt-0.5 text-xs text-faint">
-                      Agents cannot push or change the remote
+                      {GUARD_NOTES.gitPush[effectiveEnforcement]}
                     </p>
                   </div>
                   <Switch
-                    aria-label="No git push"
+                    aria-label="Check for git push"
                     checked={activeProfile.blockGitPush}
                     disabled={busy}
                     onCheckedChange={(checked) =>
@@ -1060,14 +1077,14 @@ export function SecuritySandboxSettings() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                       <Server aria-hidden className="size-3.5 text-muted-foreground" />
-                      <span>Only some MCP servers</span>
+                      <span>Check MCP servers agents add</span>
                     </div>
                     <p className="mt-0.5 text-xs text-faint">
-                      Agents can use just the ones you name
+                      {GUARD_NOTES.mcpServers[effectiveEnforcement]}
                     </p>
                   </div>
                   <Switch
-                    aria-label="Only some MCP servers"
+                    aria-label="Check MCP servers agents add"
                     checked={mcpAllowlistEnabled}
                     disabled={busy}
                     onCheckedChange={(checked) =>
@@ -1083,7 +1100,7 @@ export function SecuritySandboxSettings() {
               {mcpAllowlistEnabled && (
                 <div className="flex flex-col gap-2 border-t border-hairline pt-2.5 sm:flex-row sm:items-center">
                   <span className="shrink-0 text-xs font-semibold text-faint">
-                    They may use
+                    Agents may add
                   </span>
                   <ChipListEditor
                     items={mcpAllowedServers}

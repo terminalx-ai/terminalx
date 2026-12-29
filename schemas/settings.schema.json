@@ -482,7 +482,7 @@
           "type": "boolean"
         },
         "enabled": {
-          "description": "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer. Each asks you first.",
+          "description": "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer, with a one-time code or a token from here.",
           "type": "boolean"
         },
         "port": {
@@ -1678,7 +1678,7 @@
       "additionalProperties": false,
       "properties": {
         "defaultProfile": {
-          "description": "Only their project, their project and the internet, or everything you can reach.",
+          "description": "Where agents may change files, and whether they have internet.",
           "type": "string"
         },
         "enforcementOverride": {
@@ -1695,7 +1695,7 @@
           ]
         },
         "profiles": {
-          "description": "Folders agents may change or never open, which sites they may reach, git push, and which MCP servers they may use.",
+          "description": "Folders agents may change or never open, the sites they may reach, and checks on git push and on MCP servers agents add.",
           "items": {
             "additionalProperties": false,
             "properties": {

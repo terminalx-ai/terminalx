@@ -364,6 +364,7 @@ export function ExternalMcpSettings() {
     status?.activePin && status.activePin.expiresAt > nowSecs ? status.activePin : null;
   const effectiveUrl = status?.effectiveUrl ?? `http://127.0.0.1:${cfg?.port ?? DEFAULT_EXTERNAL_MCP_PORT}/mcp`;
   const isHttps = effectiveUrl.startsWith("https://");
+  const isPublic = !!status?.tunnelRunning || !!cfg?.publicUrl || isHttps;
 
   return (
     <SettingsFold title="Let other apps use TerminalX" note={status?.running ? "On" : "Off · for ChatGPT, Cursor, Claude Desktop and others"} data-testid="external-mcp">
@@ -372,7 +373,7 @@ export function ExternalMcpSettings() {
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <StateWord tone={status?.running ? "done" : "neutral"}>{status?.running ? `On at 127.0.0.1:${cfg?.port ?? DEFAULT_EXTERNAL_MCP_PORT}` : "Off"}</StateWord>
           {status?.tunnelRunning && <StateWord tone="done">Public address on</StateWord>}
-          <span>Only this computer can reach it. An app gets in with a one-time code from this window.</span>
+          <span>{isPublic ? "Anyone who has the public address can try to connect while this is on." : "Only this computer can reach it, until it has a public address."} At the address, an app needs a one-time code from this window the first time, or the token.</span>
         </p>
         <Button size="xs" variant="ghost" busy={busy} disabled={tunnelBusy} onClick={() => void refresh()}><RefreshCw aria-hidden />Refresh</Button>
       </div>
