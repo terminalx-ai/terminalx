@@ -40,7 +40,7 @@ const HARNESS_OPTIONS = [
 
 const ACCESS_OPTIONS = [
   { key: "full", label: "Full access", detail: "Acts without asking first" },
-  { key: "askOutward", label: "Ask outward", detail: "Asks before outward messages or PRs" },
+  { key: "askOutward", label: "Ask outward", detail: "Asks before anything but a read, an edit too" },
   { key: "readReport", label: "Read & report", detail: "Inspects and reports findings only" },
 ] as const;
 

@@ -242,6 +242,13 @@ describe("BotDetailSettings — Organizations & Connectors health/activity", () 
     });
   });
 
+  it("says that the middle access level asks before anything but a read", () => {
+    const bot = makeBot();
+    mockGetBotStore.mockReturnValue({ bots: [bot] });
+    render(<BotDetailSettings bot={bot} part="permissions" onBack={vi.fn()} />);
+    expect(screen.getByRole("button", { name: /^Asks before acting outside/ }).textContent).toContain("Asks before anything else: an edit, a push, a message or opening a web page.");
+  });
+
   it("routes non-email Linear blocked mentions to Who can ask instead of one-click Allow and surfaces mutation errors in Connectors", async () => {
     const bot = makeBot();
     mockGetBotStore.mockReturnValue({ bots: [bot] });

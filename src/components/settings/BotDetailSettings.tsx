@@ -33,7 +33,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { ChatAppDialog, chatAppRow } from "@/components/bots/BotChatApps";
 import { BOT_AVATARS, BotMascotAvatar, setBotAvatarId, useBotAvatarId } from "@/components/bots/BotMascotAvatar";
-import { ACCESS_NAMES, accessLabel } from "@/components/bots/botLabels";
+import { ACCESS_NAMES, ASKS_OUTWARD_NOTE, accessLabel } from "@/components/bots/botLabels";
 import { usePlaceName } from "@/components/bots/useBotPlace";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
@@ -178,7 +178,7 @@ const STALE_OPTIONS = [
 
 const ACCESS_CHOICES: { value: BotAccess; label: string; note: string }[] = [
   { value: "full", label: ACCESS_NAMES.full, note: "Runs commands, edits files, and opens PRs without asking." },
-  { value: "askOutward", label: ACCESS_NAMES.askOutward, note: "Works locally; asks before pushing, commenting, or messaging." },
+  { value: "askOutward", label: ACCESS_NAMES.askOutward, note: ASKS_OUTWARD_NOTE },
   { value: "readReport", label: ACCESS_NAMES.readReport, note: "Reads code and writes reports only." },
 ];
 

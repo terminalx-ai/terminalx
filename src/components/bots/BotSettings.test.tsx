@@ -187,6 +187,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     const page = await open([bot("b1", "Sentry")], "b1");
     for (const level of ["askOutward", "readReport", "full"] as const) {
       expect(page.getByTestId(`bot-access-${level}`).textContent).toContain(accessLabel(level));
+      if (level === "askOutward") expect(page.getByTestId(`bot-access-${level}`).textContent).toContain("Asks before anything else: an edit, a push, a message or opening a web page.");
       fireEvent.click(page.getByTestId(`bot-access-${level}`));
       await waitFor(() => expect(lastPatch()).toEqual({ access: level }));
       await waitFor(() => expect(page.getByTestId(`bot-access-${level}`).getAttribute("aria-checked")).toBe("true"));

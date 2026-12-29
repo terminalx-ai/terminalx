@@ -951,6 +951,8 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     await clickTestId("wizard-next-runtime");
 
     // Step 3: configure access + quiet hours + hire
+    // The computer asks about an edit too, not only about messages and pull requests.
+    expect(byTestId("hire-access-askOutward")?.textContent).toContain("Asks before anything but a read, an edit too");
     await clickTestId("hire-access-readReport");
     await clickTestId("hire-quiet-toggle");
     await typeTestId("hire-quiet-from", "22:00");

@@ -22,7 +22,7 @@ import { openSettingRow } from "@/lib/settingsLinks";
 import { relativeTime } from "@/lib/time";
 import type { BotMention, BotPost } from "@/types/botChannels";
 import { effectiveAccess, runsOnPlace, type Bot, type BotAccess, type BotAsker, type BotAskerMay, type BotPatch } from "@/types/bots";
-import { ACCESS_NAMES } from "./botLabels";
+import { ACCESS_NAMES, ASKS_OUTWARD_NOTE } from "./botLabels";
 import { BOT_IDLE_SUSPEND_MINUTES, bringBotBack, moveBot, type MoveStep } from "@/lib/botMove";
 import { useCloudChoices, useMachineChoices, usePlaceName, type PlaceChoice } from "./useBotPlace";
 import { BotAvatar } from "./BotAvatar";
@@ -291,7 +291,7 @@ function MoveDialog({ bot, kind, onClose, onMove }: { bot: Bot; kind: "cloud" | 
 
 const ACCESS: { value: BotAccess; icon: ComponentType<{ className?: string }>; title: string; note: string }[] = [
   { value: "full", icon: ShieldOff, title: ACCESS_NAMES.full, note: "Runs without asking, like your sessions. May push, merge and post." },
-  { value: "askOutward", icon: ShieldAlert, title: ACCESS_NAMES.askOutward, note: "Reads, searches the web and runs commands that read. Asks before anything else, opening a web page too." },
+  { value: "askOutward", icon: ShieldAlert, title: ACCESS_NAMES.askOutward, note: ASKS_OUTWARD_NOTE },
   { value: "readReport", icon: Eye, title: ACCESS_NAMES.readReport, note: "Reads, searches the web and runs only commands that read. Asks before a comment, a message or opening a web page. Changes nothing." },
 ];
 

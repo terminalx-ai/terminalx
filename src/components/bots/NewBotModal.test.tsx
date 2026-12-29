@@ -431,6 +431,8 @@ describe("NewBotModal menus and functionality", () => {
   it("names each access level as the bot's own page does", () => {
     render(<NewBotModal open onClose={vi.fn()} />);
     for (const level of ["full", "askOutward", "readReport"] as const) expect(screen.getByTestId(`bots-hire-access-${level}`).textContent).toContain(accessLabel(level));
+    // The runtime asks about an edit too, not only about what leaves the computer (src-tauri/src/bots/access.rs).
+    expect(screen.getByTestId("bots-hire-access-askOutward").textContent).toContain("Asks before anything else: an edit, a push, a message or opening a web page.");
   });
 
   it("a suggestion never changes a name or an access level the person set", () => {

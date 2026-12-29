@@ -59,6 +59,9 @@ export function botSlugPreview(name: string, maxChars = 40): string {
 /** What a bot may do without asking, in the one set of words every page uses for it. */
 export const ACCESS_NAMES = { full: "Full access", askOutward: "Asks before acting outside", readReport: "Read and report" } as const;
 
+/** What the middle level lets through, as the runtime holds it (src-tauri/src/bots/access.rs): only a read goes unasked. */
+export const ASKS_OUTWARD_NOTE = "Reads, searches the web and runs commands that read. Asks before anything else: an edit, a push, a message or opening a web page.";
+
 /** The access level as the page names it. A level a newer app wrote is shown as itself, and acted on as read and report. */
 export function accessLabel(access: BotAccess): string {
   const known = effectiveAccess(access);

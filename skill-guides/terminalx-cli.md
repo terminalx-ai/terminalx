@@ -2191,9 +2191,10 @@ terminalx bots reply --text "<answer>" --json
   not accepted (who edited it is not known): mention the bot again in a new comment.
 - `reply` answers, in its thread, the newest mention that reached the chat it runs in (or the
   chat that started its session). On GitHub it names the person who asked.
-- A post is a report to the access gate: Full access posts, Ask before outward actions and Read
-  and report ask the owner first, and a paused bot posts nothing (`bot_paused`). At most 20
-  posts per bot an hour; at most 10 mentions reach one bot an hour, and the rest wait.
+- A post is a report to the access gate: a bot with Full access posts, one that Asks before
+  acting outside or may only Read and report asks the owner first, and a paused bot posts
+  nothing (`bot_paused`). At most 20 posts per bot an hour; at most 10 mentions reach one bot
+  an hour, and the rest wait.
 - The channels are read every two minutes while Bots is on; only what is written after a
   source is first read counts. Kept in `$TERMINALX_HOME/bot-channels.json`.
 
