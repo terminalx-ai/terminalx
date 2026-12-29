@@ -1,3 +1,4 @@
+import { audioMediaTypeForExtension, mediaExtensionForMime } from "./media-types";
 import { MEDIA_BLOCK_BYTES, mediaCacheExists, startMediaStream, type MediaStream } from "./media-stream";
 /**
  * Data hooks and pure helpers for PRO-631 Transcript Tools & Checkpoints:
@@ -1014,6 +1015,8 @@ export interface MediaPreviewLoader {
   loadThumbnail?(path: string, options?: { force?: boolean }): Promise<MediaPreviewEntry>;
   /** Cancel an in-flight download for `path` (e.g. when closing a video player or switching videos). */
   cancel?(path: string): void;
+  /** Keep a selected preview alive until the viewer releases it, independent of URI changes. */
+  retain?(path: string): () => void;
   /** Evict cached previews (e.g. on session switch). */
   clear(): void;
 }
@@ -1030,6 +1033,50 @@ function releaseCachedMediaUri(entry: MediaPreviewEntry | undefined) {
       if (file.exists) file.delete?.();
     })
     .catch(() => { /* The OS also purges cache files. */ });
+}
+
+/** Pending loads and open viewers do not consume the bounded inactive cache. */
+function useMediaPreviewCache(maxEntries: number) {
+  const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
+  const entriesRef = useRef(entries);
+  const retained = useRef(new Map<string, number>());
+
+  const trim = useCallback((next: Map<string, MediaPreviewEntry>) => {
+    const inactive = [...next].filter(([path, entry]) => !retained.current.has(path)
+      && entry.status !== "loading" && !(entry.status === "loaded" && entry.downloading));
+    for (const [path, entry] of inactive.slice(0, Math.max(0, inactive.length - maxEntries))) {
+      releaseCachedMediaUri(entry);
+      next.delete(path);
+    }
+    entriesRef.current = next;
+    setEntries(next);
+  }, [maxEntries]);
+
+  const setEntry = useCallback((path: string, entry: MediaPreviewEntry) => {
+    const current = entriesRef.current;
+    const replaced = current.get(path);
+    if (replaced && replaced !== entry && !(replaced.status === "loaded" && entry.status === "loaded" && replaced.stream && replaced.stream === entry.stream)) releaseCachedMediaUri(replaced);
+    const next = new Map(current);
+    next.delete(path);
+    next.set(path, entry);
+    trim(next);
+  }, [trim]);
+
+  const retain = useCallback((rawPath: string) => {
+    const path = rawPath.trim();
+    retained.current.set(path, (retained.current.get(path) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const count = retained.current.get(path) ?? 0;
+      if (count > 1) retained.current.set(path, count - 1);
+      else retained.current.delete(path);
+      trim(new Map(entriesRef.current));
+    };
+  }, [trim]);
+
+  return { entries, entriesRef, setEntries, setEntry, retain };
 }
 
 /** Bounded FIFO/priority concurrency queue so opening a session with 100+ items never floods the host RPC queue. */
@@ -1081,9 +1128,7 @@ export function useMediaPreviewLoader(
 ): MediaPreviewLoader {
   const { maxEntries = 12 } = options;
   const { supported } = useTranscriptToolsCapability(api);
-  const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
-  const entriesRef = useRef(entries);
-  entriesRef.current = entries;
+  const { entries, entriesRef, setEntries, setEntry, retain } = useMediaPreviewCache(maxEntries);
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const loadLimiterRef = useRef(createConcurrencyLimiter(MAX_CONCURRENT_MEDIA_LOADS));
@@ -1179,28 +1224,6 @@ export function useMediaPreviewLoader(
     abortAllInFlight();
     releaseAllEntries();
   }, [abortAllInFlight, releaseAllEntries]);
-
-  const setEntry = useCallback(
-    (path: string, entry: MediaPreviewEntry) => {
-      const current = entriesRef.current;
-      const replaced = current.get(path);
-      if (replaced && replaced !== entry && !(replaced.status === "loaded" && entry.status === "loaded" && replaced.stream && replaced.stream === entry.stream)) releaseCachedMediaUri(replaced);
-      const next = new Map(current);
-      next.delete(path);
-      next.set(path, entry);
-      if (maxEntries !== undefined) {
-        while (next.size > maxEntries) {
-          const oldest = [...next].find(([, value]) => value.status !== "loading" && !(value.status === "loaded" && value.downloading))?.[0];
-          if (oldest === undefined) break;
-          releaseCachedMediaUri(next.get(oldest));
-          next.delete(oldest);
-        }
-      }
-      entriesRef.current = next;
-      setEntries(next);
-    },
-    [maxEntries],
-  );
 
   const setThumbEntry = useCallback((path: string, entry: MediaPreviewEntry) => {
     const next = new Map(thumbnailsRef.current);
@@ -1424,7 +1447,7 @@ export function useMediaPreviewLoader(
     setThumbnails(new Map());
   }, [abortAllInFlight, releaseAllEntries]);
 
-  return { supported, get, load, getThumbnail, loadThumbnail, cancel, clear };
+  return { supported, get, load, getThumbnail, loadThumbnail, cancel, clear, retain };
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,6 +1467,8 @@ export interface CloudMediaSessionLike {
 
 function inferMediaTypeFromPath(path: string): string {
   const ext = path.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase() ?? "";
+  const audioType = audioMediaTypeForExtension(ext);
+  if (audioType) return audioType;
   switch (ext) {
     case "png": case "apng": return "image/png";
     case "jpg": case "jpeg": case "jfif": return "image/jpeg";
@@ -1458,14 +1483,6 @@ function inferMediaTypeFromPath(path: string): string {
     case "mp4": case "m4v": return "video/mp4";
     case "mov": return "video/quicktime";
     case "webm": return "video/webm";
-    case "mp3": return "audio/mpeg";
-    case "m4a": return "audio/mp4";
-    case "aac": return "audio/aac";
-    case "wav": return "audio/wav";
-    case "ogg": return "audio/ogg";
-    case "flac": return "audio/flac";
-    case "aiff": return "audio/aiff";
-    case "caf": return "audio/x-caf";
     case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -1482,31 +1499,6 @@ function inferMediaTypeFromPath(path: string): string {
   }
 }
 
-function cacheExtForMediaType(mediaType: string): string {
-  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  switch (mime) {
-    case "video/mp4": return "mp4";
-    case "video/quicktime": return "mov";
-    case "video/webm": return "webm";
-    case "image/png": return "png";
-    case "image/jpeg": return "jpg";
-    case "image/gif": return "gif";
-    case "image/webp": return "webp";
-    case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "docx";
-    case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "pptx";
-    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "xlsx";
-    case "model/vnd.usdz+zip": return "usdz";
-    case "application/pdf": return "pdf";
-    case "text/markdown": return "md";
-    case "text/html": return "html";
-    case "text/plain": return "txt";
-    case "application/json": return "json";
-    case "text/csv": return "csv";
-    case "image/svg+xml": return "svg";
-    default: return "bin";
-  }
-}
-
 async function writeBytesToCacheUri(bytes: Uint8Array, mediaType: string): Promise<string | null> {
   try {
     const fsMod = (await import("expo-file-system")) as {
@@ -1520,7 +1512,7 @@ async function writeBytesToCacheUri(bytes: Uint8Array, mediaType: string): Promi
       Paths?: { cache?: unknown };
     };
     if (!fsMod.File || !fsMod.Paths?.cache) return null;
-    const ext = cacheExtForMediaType(mediaType);
+    const ext = mediaExtensionForMime(mediaType);
     const file = new fsMod.File(fsMod.Paths.cache, `cloud-media-${Crypto.randomUUID()}.${ext}`);
     if (typeof file.open !== "function" || typeof file.uri !== "string" || !file.uri) return null;
     file.create?.({ overwrite: true });
@@ -1572,9 +1564,7 @@ export function useCloudMediaPreviewLoader(
   const hasLiveFs = useSyncExternalStore(subscribe, getLiveFs, getLiveFs);
   const supported = supportedOverride !== undefined ? (supportedOverride && Boolean(client)) : (Boolean(client) && hasLiveFs);
 
-  const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
-  const entriesRef = useRef(entries);
-  entriesRef.current = entries;
+  const { entries, entriesRef, setEntries, setEntry, retain } = useMediaPreviewCache(maxEntries);
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
   const controllers = useRef(new Map<string, AbortController>());
 
@@ -1594,28 +1584,6 @@ export function useCloudMediaPreviewLoader(
   useEffect(() => () => {
     releaseAllEntries();
   }, [releaseAllEntries]);
-
-  const setEntry = useCallback(
-    (path: string, entry: MediaPreviewEntry) => {
-      const current = entriesRef.current;
-      const replaced = current.get(path);
-      if (replaced && replaced !== entry && !(replaced.status === "loaded" && entry.status === "loaded" && replaced.stream && replaced.stream === entry.stream)) releaseCachedMediaUri(replaced);
-      const next = new Map(current);
-      next.delete(path);
-      next.set(path, entry);
-      if (maxEntries !== undefined) {
-        while (next.size > maxEntries) {
-          const oldest = [...next].find(([, value]) => value.status !== "loading" && !(value.status === "loaded" && value.downloading))?.[0];
-          if (oldest === undefined) break;
-          releaseCachedMediaUri(next.get(oldest));
-          next.delete(oldest);
-        }
-      }
-      entriesRef.current = next;
-      setEntries(next);
-    },
-    [maxEntries],
-  );
 
   const get = useCallback((path: string): MediaPreviewEntry => {
     return entries.get(path) ?? { status: "idle" };
@@ -1667,17 +1635,23 @@ export function useCloudMediaPreviewLoader(
       const task = (async (): Promise<MediaPreviewEntry> => {
         await Promise.resolve();
         try {
+          if (controller.signal.aborted) return { status: "idle" };
           const normalized = path.replace(/\\/g, "/");
           const native = (await import("../../modules/tx-media")).nativeMedia();
           if (!native && /^(video|audio)\//.test(inferMediaTypeFromPath(normalized))) throw new Error("Streaming workspace media requires an updated TerminalX app build.");
           if (native && /^(video|audio)\//.test(inferMediaTypeFromPath(normalized))) {
             type Part = { dataB64?: string; text?: string; offset: number; size: number; version: string; mediaType?: string };
             let remote = remoteFilePath(normalized.startsWith("/workspace/") ? normalized.slice(11) : normalized, normalized.startsWith("/"));
-            const read = (offset: number, length: number, version?: string) => client.call<Part>("fs.read", { path: remote, offset, length, mediaRange: true, ...(version ? { version } : {}) });
+            const read = async (offset: number, length: number, version?: string) => {
+              if (controller.signal.aborted) throw new Error("Download cancelled.");
+              const part = await client.call<Part>("fs.read", { path: remote, offset, length, mediaRange: true, ...(version ? { version } : {}) });
+              if (controller.signal.aborted) throw new Error("Download cancelled.");
+              return part;
+            };
             let first: Part;
             try { first = await read(0, MEDIA_BLOCK_BYTES); }
             catch (error) {
-              if (!normalized.startsWith("/workspace/")) throw error;
+              if (controller.signal.aborted || !normalized.startsWith("/workspace/")) throw error;
               remote = remoteFilePath(normalized, true);
               first = await read(0, MEDIA_BLOCK_BYTES);
             }
@@ -1695,23 +1669,25 @@ export function useCloudMediaPreviewLoader(
             await stream.done;
             const completed = { ...entry, uri: stream.fileUri, downloading: false, loadedBytes: first.size };
             if (requests === inFlightRef.current && !controller.signal.aborted) setEntry(path, completed);
-            else releaseCachedMediaUri(completed);
+            else { releaseCachedMediaUri(completed); return { status: "idle" }; }
             return completed;
           }
+          if (controller.signal.aborted) return { status: "idle" };
           let file;
           if (normalized.startsWith("/")) {
             if (normalized.startsWith("/workspace/")) {
               const rel = normalized.slice("/workspace/".length);
               try {
-                file = await readRemoteFile(client, rel);
-              } catch {
-                file = await readRemoteFile(client, normalized, { absolute: true });
+                file = await readRemoteFile(client, rel, { signal: controller.signal });
+              } catch (error) {
+                if (controller.signal.aborted) throw error;
+                file = await readRemoteFile(client, normalized, { absolute: true, signal: controller.signal });
               }
             } else {
-              file = await readRemoteFile(client, normalized, { absolute: true });
+              file = await readRemoteFile(client, normalized, { absolute: true, signal: controller.signal });
             }
           } else {
-            file = await readRemoteFile(client, normalized);
+            file = await readRemoteFile(client, normalized, { signal: controller.signal });
           }
 
           if (controller.signal.aborted) return { status: "idle" };
@@ -1731,7 +1707,7 @@ export function useCloudMediaPreviewLoader(
             uri,
           };
           if (requests === inFlightRef.current && !controller.signal.aborted) setEntry(path, loaded);
-          else releaseCachedMediaUri(loaded);
+          else { releaseCachedMediaUri(loaded); return { status: "idle" }; }
           return loaded;
         } catch (cause) {
           if (controller.signal.aborted) return { status: "idle" };
@@ -1780,5 +1756,5 @@ export function useCloudMediaPreviewLoader(
     if (entry?.status === "loading" || (entry?.status === "loaded" && entry.downloading)) setEntry(path, { status: "idle" });
   }, [setEntry]);
 
-  return { supported, get, load, clear, cancel };
+  return { supported, get, load, clear, cancel, retain };
 }

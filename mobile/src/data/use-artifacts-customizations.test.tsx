@@ -671,3 +671,12 @@ describe("PRO-641 hooks: useArtifacts, useCustomizations & useHostAdmin", () => 
     expect(items.every((item) => !item.previewPath.startsWith("https:"))).toBe(true);
   });
 });
+
+it.each([
+  ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["aac", "audio/aac"], ["wav", "audio/wav"],
+  ["ogg", "audio/ogg"], ["flac", "audio/flac"], ["aiff", "audio/aiff"], ["caf", "audio/x-caf"],
+])("assigns playable audio metadata to extension-only chat %s files", (ext, contentType) => {
+  const events = [{ id: "audio", sessionId: "s1", tabId: "t1", seq: 1, harness: "codex", ts: "",
+    payload: { type: "assistant_text", text: `[Listen](out/song.${ext.toUpperCase()})` } }] as AgentEvent[];
+  expect(extractChatArtifactsFromEvents(events, "t1")).toMatchObject([{ kind: "document", contentType }]);
+});

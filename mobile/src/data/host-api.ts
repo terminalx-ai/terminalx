@@ -1,3 +1,4 @@
+import { mediaExtensionForMime } from "./media-types";
 import { MEDIA_BLOCK_BYTES, startMediaStream, type MediaStream } from "./media-stream";
 import { Buffer } from "buffer";
 import * as Crypto from "expo-crypto";
@@ -2101,7 +2102,7 @@ export class HostApi {
     }
     if (value.hasMore !== true) {
       options?.onProgress?.(value.sizeBytes, value.sizeBytes);
-      if (value.mediaType.startsWith("video/") || value.mediaType.startsWith("audio/") || options?.allowDocuments) {
+      if (/^(video|audio)\//i.test(value.mediaType.trim()) || options?.allowDocuments) {
         const cachedUri = await writeSingleChunkCacheMedia(value.mediaType, value.data);
         if (cachedUri) {
           return {
@@ -2123,7 +2124,7 @@ export class HostApi {
         uri: `data:${value.mediaType};base64,${value.data}`,
       };
     }
-    if (native && options?.onStream && /^(video|audio)\//.test(value.mediaType)) {
+    if (native && options?.onStream && /^(video|audio)\//i.test(value.mediaType.trim())) {
       try {
         const first = { data: value.data, offset: value.offset ?? 0, sizeBytes: value.sizeBytes, mediaType: value.mediaType, mediaVersion: value.mediaVersion };
         const stream = await startMediaStream(native, first, async (offset, length) => {
@@ -3562,6 +3563,7 @@ export class HostApi {
     }
     const baseContent = stripArtifactChunkFields(first);
     const contentType = typeof first.contentType === "string" ? first.contentType : "";
+    const playbackType = /^(video|audio)\//i.test(contentType.trim());
     const isVideo = first.kind === "video" || contentType.startsWith("video/");
     if (first.hasMore !== true) {
       if (typeof first.dataBase64 === "string" && first.dataBase64.length > 0 && !first.localUri) {
@@ -3573,7 +3575,7 @@ export class HostApi {
       return baseContent;
     }
 
-    if (native && options?.onStream && (isVideo || contentType.startsWith("audio/")) && typeof first.dataBase64 === "string") {
+    if (native && options?.onStream && (isVideo || playbackType) && typeof first.dataBase64 === "string") {
       const stream = await startMediaStream(native, {
         data: first.dataBase64, offset: Number(first.offset ?? 0), sizeBytes: first.sizeBytes, mediaType: contentType, mediaVersion: String(first.version),
       }, async (offset, length) => {
@@ -3582,7 +3584,7 @@ export class HostApi {
         });
         if (!next.ok) throw new HostRefusal(next.refusal.message, next.refusal.code);
         const part = next.value;
-        if (typeof part?.dataBase64 !== "string" || typeof part.offset !== "number") throw new Error("Invalid artifact range.");
+        if (typeof part?.dataBase64 !== "string" || typeof part.offset !== "number") throw new Error("Invalid artifact range. Retry to reload it.");
         return { data: part.dataBase64, offset: part.offset, sizeBytes: part.sizeBytes, mediaType: part.contentType, mediaVersion: String(part.version) };
       }, options);
       const content = { ...baseContent, dataBase64: null, truncated: false, stream };
@@ -4262,45 +4264,6 @@ function stripArtifactChunkFields(
 ): ArtifactContent {
   const { offset: _offset, nextOffset: _nextOffset, hasMore: _hasMore, ...rest } = payload;
   return rest;
-}
-
-function mediaExtensionForMime(mediaType: string): string {
-  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  switch (mime) {
-    case "video/mp4": return "mp4";
-    case "video/quicktime": return "mov";
-    case "video/webm": return "webm";
-    case "image/png": return "png";
-    case "image/jpeg": return "jpg";
-    case "image/gif": return "gif";
-    case "image/webp": return "webp";
-    case "image/avif": return "avif";
-    case "image/heic": return "heic";
-    case "image/heif": return "heif";
-    case "image/bmp": return "bmp";
-    case "image/tiff": return "tiff";
-    case "image/svg+xml": return "svg";
-    case "audio/mpeg": return "mp3";
-    case "audio/mp4": return "m4a";
-    case "audio/wav": return "wav";
-    case "audio/aac": return "aac";
-    case "audio/ogg": return "ogg";
-    case "audio/flac": return "flac";
-    case "audio/aiff": return "aiff";
-    case "audio/x-caf": return "caf";
-    case "model/vnd.usdz+zip": return "usdz";
-    case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "docx";
-    case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "pptx";
-    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "xlsx";
-    case "application/pdf": return "pdf";
-    case "text/markdown": return "md";
-    case "text/html": return "html";
-    case "text/plain": return "txt";
-    case "application/json": return "json";
-    case "text/csv": return "csv";
-    case "application/rtf": return "rtf";
-    default: return "bin";
-  }
 }
 
 async function writeSingleChunkCacheMedia(mediaType: string, dataBase64: string): Promise<string | null> {

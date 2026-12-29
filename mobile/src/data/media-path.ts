@@ -98,7 +98,7 @@ export function isSessionMediaPath(path: string): boolean {
 }
 
 const ALL_ATTACHMENT_EXT_PATTERN =
-  "png|apng|jpe?g|jfif|gif|webp|avif|bmp|ico|tiff?|heic|heif|jxl|psd|mp4|m4v|mov|webm|pdf|markdown|md|html?|txt|csv|json|svg|docx|pptx|xlsx|rtf";
+  "png|apng|jpe?g|jfif|gif|webp|avif|bmp|ico|tiff?|heic|heif|jxl|psd|mp4|m4v|mov|webm|pdf|markdown|md|html?|txt|csv|json|svg|docx|pptx|xlsx|rtf|mp3|m4a|aac|wav|ogg|flac|aiff|caf|usdz";
 
 const FENCED_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
 const MARKDOWN_LINK_RE = /!?\[[^\]]*\]\(([^)\r\n]+)\)/g;

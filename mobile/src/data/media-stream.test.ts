@@ -1,4 +1,4 @@
-import { Buffer } from "buffer";
+import { Buffer } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
 import { MEDIA_BLOCK_BYTES as B, startMediaStream, type MediaPart } from "./media-stream";
 import type { NativeMedia } from "../../modules/tx-media";
@@ -14,7 +14,11 @@ function bridge() {
   };
   return { native, writes, seek: (offset: number) => range({ id: "fixture", offset }) };
 }
-const source = Buffer.alloc(B * 5 + 19, 37);
+const source = Buffer.alloc(B * 5 + 19);
+// Distinct block contents make misplaced or repeated blocks fail the byte comparison.
+for (let offset = 0; offset < source.length; offset += B) {
+  source.fill(37 + offset / B, offset, Math.min(offset + B, source.length));
+}
 function part(offset: number, length: number): MediaPart {
   return { data: source.subarray(offset, offset + length).toString("base64"), offset, sizeBytes: source.length, mediaType: "video/mp4", mediaVersion: "v1" };
 }
@@ -37,10 +41,16 @@ describe("the native range cache pump", () => {
     seek(B * 4 + 123);
     release();
     await stream.done;
-    expect(calls.indexOf(B * 4)).toBeLessThan(calls.indexOf(B));
+    const seekIndex = calls.indexOf(B * 4);
+    const sequentialIndex = calls.indexOf(B);
+    expect(seekIndex).toBeGreaterThanOrEqual(0);
+    expect(sequentialIndex).toBeGreaterThanOrEqual(0);
+    expect(seekIndex).toBeLessThan(sequentialIndex);
     expect(writes.size).toBe(6);
     expect(native.write).toHaveBeenCalledTimes(6);
-    expect(Buffer.concat([...writes].sort(([a], [b]) => a - b).map(([, bytes]) => bytes))).toEqual(source);
+    const written = Buffer.concat([...writes].sort(([a], [b]) => a - b).map(([, bytes]) => bytes));
+    // Compare every byte natively without deep equality enumerating over a million properties.
+    expect(written.equals(source)).toBe(true);
     expect(progress).toHaveBeenLastCalledWith(source.length, source.length);
     expect(native.complete).toHaveBeenCalledOnce();
     expect(stream.fileUri).toMatch(/^file:/);
@@ -89,4 +99,43 @@ describe("the native range cache pump", () => {
     await expect(stream.done).rejects.toThrow("Disk full");
     expect(native.close).toHaveBeenCalledWith("fixture", true);
   });
+});
+
+it.each([
+  ["Audio/MPEG; codecs=mp3", "audio/mpeg", "mp3"],
+  ["audio/mp4", "audio/mp4", "m4a"],
+  ["audio/aac", "audio/aac", "aac"],
+  ["audio/wav", "audio/wav", "wav"],
+  ["audio/ogg", "audio/ogg", "ogg"],
+  ["audio/flac", "audio/flac", "flac"],
+  ["audio/aiff", "audio/aiff", "aiff"],
+  ["audio/x-caf", "audio/x-caf", "caf"],
+  [" Video/QuickTime ; codecs=h264", "video/quicktime", "mov"],
+  ["video/mp4; codecs=h264", "video/mp4", "mp4"],
+])("passes a bare MIME type and the matching extension to the native cache for %s", async (mediaType, expected, extension) => {
+  const { native } = bridge();
+  const first = { ...part(0, 3), sizeBytes: 3, mediaType };
+  const stream = await startMediaStream(native, first, vi.fn());
+  await stream.done;
+  expect(native.create).toHaveBeenCalledWith(3, expected, extension);
+  await stream.close();
+});
+
+it("offers a retry when the computer sends invalid media metadata", async () => {
+  const { native } = bridge();
+  await expect(startMediaStream(native, { ...part(0, 3), sizeBytes: 0 }, vi.fn())).rejects.toThrow("Retry");
+  expect(native.create).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("preserves raw host MIME metadata while checking subsequent ranges (changed: %s)", async (changed) => {
+  const { native } = bridge();
+  const mediaType = " Audio/MPEG; codecs=mp3";
+  const first = { ...part(0, 3), sizeBytes: 6, mediaType };
+  const stream = await startMediaStream(native, first, async () => ({ ...part(3, 3), sizeBytes: 6,
+    mediaType: changed ? "audio/mpeg; codecs=aac" : mediaType }));
+  if (changed) await expect(stream.done).rejects.toThrow("changed");
+  else await stream.done;
+  expect(native.create).toHaveBeenCalledWith(6, "audio/mpeg", "mp3");
+  expect(first.mediaType).toBe(mediaType);
+  await stream.close(true);
 });

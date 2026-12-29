@@ -6,6 +6,14 @@ The downloader requests up to 262,143 bytes per block, stores each block once an
 
 Closing an incomplete viewer, changing host/session, eviction, unmount, abort, changed media metadata, invalid ranges and write failures close the server and remove partial storage. Late RPC responses are ignored. Retry creates a fresh download. Finished caches are bounded by the owning view and checked for OS eviction before reuse; a failed existence check is a cache miss. Published artifact selections refresh the manifest for latest, reuse an unchanged immutable version, and pin that version for transfer; they are not a permanent offline library. A process killed without cleanup can leave cache files for the OS to evict; these files are never rediscovered as completed downloads.
 
+## Preview retention and cancellation
+
+Paired and cloud preview loaders keep the selected transcript or artifact preview alive by path, including when a stream completes and its URI changes. Pending transfers and retained selections do not count toward the inactive cache limit (12 entries by default). Completed inactive entries still evict in insertion/update order; releasing a selection applies that limit again. Closing or switching a viewer cancels its unfinished load. Session cleanup releases all cached streams and files, including retained selections.
+
+Canceling a cloud document stops subsequent range reads and prevents a `/workspace/` absolute-path fallback or version-conflict retry. An already-sent request may finish, but its result cannot restore the canceled preview; late cache files are removed. Ordinary uncanceled workspace fallback remains supported.
+
+Bare, relative and Windows attachment references recognize MP3, M4A, AAC, WAV, OGG, FLAC, AIFF, CAF and USDZ, subject to the existing path and link restrictions. Extension-only chat audio carries audio MIME metadata, so artifact selection waits for a tap before downloading it. Inline and streamed playback share case-insensitive MIME-to-suffix handling, and cached RTF documents retain `.rtf`.
+
 ## Preview behavior and limits
 
 - **A new native app build is required on both platforms.** Expo Go or an old installed development client cannot acquire these capabilities via a JS update. No new package dependency was added; the module uses platform libraries and ExpoModulesCore already in the app.
@@ -34,7 +42,7 @@ From the repository root:
 ```sh
 pnpm --dir mobile exec tsc --noEmit
 pnpm exec tsc --noEmit
-pnpm --dir mobile test src/data/host-api.streaming.test.ts src/data/media-stream.test.ts src/data/host-api.test.ts src/data/use-transcript-tools.test.tsx src/data/use-artifacts-customizations.test.tsx src/ui/transcript-tools/NativeDocumentActions.test.tsx src/ui/transcript-tools/MediaPreviewRow.test.tsx src/ui/transcript-tools/VideoPreview.test.tsx src/data/media-path.test.ts src/pro631-transcript-tools-ui.test.tsx src/pro641-artifacts-settings-ui.test.tsx src/data/phase4-host-api.test.ts src/transport/connection.test.ts
+pnpm --dir mobile test src/data/media-preview-lifecycle.test.tsx src/data/host-api.streaming.test.ts src/data/media-stream.test.ts src/data/host-api.test.ts src/data/use-transcript-tools.test.tsx src/data/use-artifacts-customizations.test.tsx src/ui/transcript-tools/NativeDocumentActions.test.tsx src/ui/transcript-tools/MediaPreviewRow.test.tsx src/ui/transcript-tools/VideoPreview.test.tsx src/data/media-path.test.ts src/pro631-transcript-tools-ui.test.tsx src/pro641-artifacts-settings-ui.test.tsx src/data/phase4-host-api.test.ts src/transport/connection.test.ts
 cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib media_
 node mobile/scripts/media-stream/check-player.mjs
 ```
@@ -108,3 +116,11 @@ The player now receives the stable stream object from transcript and artifact pr
 The unchanged cleartext guard and player/preview integration checks passed: 39 tests across four files, plus mobile TypeScript. A regression first demonstrated stale-source retention for an unrelated source carrying old cache metadata, then passed with explicit stream identity. Additional regressions cover different streams sharing a cache path and a source that does not belong to the supplied stream.
 
 The full mobile suite passed 2,881 tests and skipped two. The one failing subtitle assertion in `conversation-screen.test.tsx` also failed on the unchanged base commit. It expects the project and machine names together, while the UI places the branch name between them.
+
+## Preview lifetime follow-up
+
+Regression checks cover a two-block paired/cloud video completing while 12 image loads are pending, continued playback as those images finish, inactive eviction after viewer release, multiple retainers and session/unmount cleanup. Cloud document cancellation covers relative, `/workspace/` and absolute paths, interrupted fallback, conflict retry, and late cache-file deletion. Metadata checks cover all eight audio extensions, USDZ path detection, case/parameter handling, RTF cache suffixes, explicit audio selection and actionable range/metadata errors.
+
+The follow-up passed 208 focused mobile tests, 13 shared file-reader tests and both TypeScript checks. The full mobile suite passed 2,942 tests with two existing skips and the known subtitle assertion failure. No native code changed; this follow-up did not repeat native builds or device playback measurements. The [light and dark attachment controls](evidence/attachment-cards-light-dark.png) show the production audio/USDZ cards and retry messages in a React Native Web fixture with sample paths and error responses. Audio cards say “Tap to play” and the narrow error cards show the retry direction once.
+
+The native integration follow-up passes a normalized bare MIME type to `native.create` while retaining the original host MIME metadata for transfer consistency checks. In local tests, the Swift and Kotlin caches each accepted and wrote all 14 audio and video cases. Three inputs included codec parameters. The tests used the production cache classes and synthetic bytes. They did not exercise playback on physical phones or a live relay.

@@ -254,3 +254,18 @@ describe("workspace files", () => {
     client.close();
   });
 });
+
+it("does not restart a cancelled file read when its pending response reports a conflict", async () => {
+  const controller = new AbortController();
+  const { runtime, client } = connect({ "fs.read": () => { controller.abort(); throw refusal("conflict"); } });
+  await expect(readRemoteFile(client, "report.pdf", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+  expect(runtime.calls("fs.read")).toHaveLength(1);
+});
+
+it("does not send the first read when the file request is already cancelled", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const { runtime, client } = connect({ "fs.read": () => ({ size: 0, eof: true }) });
+  await expect(readRemoteFile(client, "report.pdf", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+  expect(runtime.calls("fs.read")).toHaveLength(0);
+});

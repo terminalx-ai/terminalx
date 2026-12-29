@@ -1,3 +1,4 @@
+import { audioMediaTypeForExtension } from "./media-types";
 import { mediaCacheExists, removeMediaCache } from "./media-stream";
 /**
  * PRO-641: Non-UI data hooks and pure helpers for:
@@ -203,6 +204,9 @@ function classifyChatArtifactFile(
 ): { kind: ChatArtifactKind; contentType: string } {
   const ext = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "";
   const mime = explicitMime?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
+  const audioType = mime.startsWith("audio/") ? mime : audioMediaTypeForExtension(ext);
+  if (audioType) return { kind: "document", contentType: audioType };
 
   if (mime.startsWith("video/") || ext === "mp4" || ext === "m4v" || ext === "mov" || ext === "webm" || hintKind === "video") {
     const contentType =

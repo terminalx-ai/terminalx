@@ -414,7 +414,7 @@ export function ArtifactPreviewCard({
       );
     }
 
-    if (artifact.kind === "video" || artifact.contentType.startsWith("audio/")) {
+    if (artifact.kind === "video" || /^audio\//i.test(artifact.contentType.trim())) {
       if (!mediaUri) {
         if (onRequestLoad && !artifact.truncated) {
           return (

@@ -1,3 +1,4 @@
+import { baseMediaType, mediaExtensionForMime } from "./media-types";
 import { Buffer } from "buffer";
 import type { NativeMedia } from "../../modules/tx-media";
 
@@ -26,11 +27,10 @@ export async function startMediaStream(
   options: { signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void } = {},
 ): Promise<MediaStream> {
   if (!Number.isSafeInteger(first.sizeBytes) || first.sizeBytes <= 0 || first.offset !== 0) {
-    throw new Error("The computer sent invalid media metadata.");
+    throw new Error("The computer sent invalid media metadata. Retry to reload it.");
   }
-  const extensions: Record<string, string> = { "video/quicktime": "mov", "video/webm": "webm", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/wav": "wav", "audio/aac": "aac", "audio/ogg": "ogg", "audio/flac": "flac", "audio/aiff": "aiff", "audio/x-caf": "caf" };
-  const extension = extensions[first.mediaType] ?? "mp4";
-  const cache = await native.create(first.sizeBytes, first.mediaType, extension);
+  const extension = mediaExtensionForMime(first.mediaType, "mp4");
+  const cache = await native.create(first.sizeBytes, baseMediaType(first.mediaType), extension);
   const blocks = new Set<number>();
   const urgent = new Set<number>();
   let stopped = false;
