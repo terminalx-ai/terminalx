@@ -34,7 +34,6 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -71,7 +70,8 @@ import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
 import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 import type { ModelSwitchRequest } from "@/lib/favourites";
-import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { ComposerModelMenuContent } from "@/components/models/ComposerModelMenuContent";
 import { AttachButton, DropHint, useAttachments, type AttachmentDraft } from "./useImageAttachments";
 import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
@@ -2448,10 +2448,7 @@ export function Composer({
                 <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className={AGENT_MODEL_MENU_CONTENT_CLASS}
-            >
+            <ComposerModelMenuContent>
               <AgentModelMenu
                 context="running"
                 current={{
@@ -2528,7 +2525,7 @@ export function Composer({
                   </DropdownMenuItem>
                 </>
               )}
-            </DropdownMenuContent>
+            </ComposerModelMenuContent>
           </DropdownMenu>
 
           {(sidekickSettings.enabled || sidekickLoadoutOpen) && (

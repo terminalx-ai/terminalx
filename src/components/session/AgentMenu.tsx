@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import { ChevronDown, ShieldCheck, TriangleAlert } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
-import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
+import { ComposerModelMenuContent } from "@/components/models/ComposerModelMenuContent";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -119,7 +120,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
           <ChevronDown className={cn("shrink-0 text-faint", split ? "size-3" : "size-3.5")} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={AGENT_MODEL_MENU_CONTENT_CLASS}>
+      <ComposerModelMenuContent>
         <AgentModelMenu
           context="new"
           current={{
@@ -170,7 +171,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
             </DropdownMenuSub>
           </>
         )}
-      </DropdownMenuContent>
+      </ComposerModelMenuContent>
     </DropdownMenu>
     {split && (
       <DropdownMenu {...modeMenu.root}>
