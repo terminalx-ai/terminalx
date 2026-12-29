@@ -32,7 +32,7 @@ the workers would only wait.
 - Wide work, such as the same change across many modules: more, in slices that do not share files.
 - Three to five workers at once is the usual ceiling. Past it, your reading of the reports
   becomes the bottleneck. The person's piece limit is a hard cap, set in Settings →
-  Orchestrator; merge pieces rather than splitting into two runs.
+  Runs; merge pieces rather than splitting into two runs.
 
 Stages count: pieces that `dependsOn` another do not run together, so a plan of eight pieces in
 three stages holds at most three workers at a time.

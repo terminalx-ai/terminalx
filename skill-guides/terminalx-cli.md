@@ -225,7 +225,7 @@ Repository and managed files accept `branchPrefix` and `environment` (and
 `$schema`); a key they may not set is ignored and named, with its line, in
 Settings files. Shared environment and branch prefixes require the person's native trust approval;
 the CLI cannot grant it. An untrusted launch directs the person to Settings →
-General → Layered configuration. Setup and archive scripts and files to copy are
+Projects → Scripts. Setup and archive scripts and files to copy are
 not read from repository files yet. See `docs/layered-configuration.md` for every
 file location, the schemas and scope.
 
@@ -1009,7 +1009,7 @@ stays `running` and waits on the person, who sees four choices in the Run view. 
 
 - **Take over in lead.** `terminalx runs take-over <piece> --json`, run from your own
   conversation (no other session's), hands the piece to you, also in a run a person approved,
-  unless they turned off "Let the lead take over blocked pieces" in Settings → Orchestration
+  unless they turned off "Let the main agent take over blocked pieces" in Settings → Runs
   (then it is refused with `person_only`, and taking it over is theirs):
   you are sent its goal, what each try came to and where its work is, its worker's last
   report and the files it names outside the piece's own. The piece is `lead`. Finish it in
@@ -1511,8 +1511,8 @@ terminalx issues list --project <project> [--provider github|linear|jira] \
 ```
 
 GitHub uses the reader's authenticated `gh` CLI. Linear uses the key configured in TerminalX →
-Settings → Integrations. The default provider is GitHub. Jira, when Settings → Experimental →
-Jira is on and a site is connected in Settings → Integrations, is read only: `--team` names the
+Settings → Connections. The default provider is GitHub. Jira, when Settings → Experimental →
+Jira is on and a site is connected in Settings → Connections, is read only: `--team` names the
 Jira project's key (`--team ENG`), and only `issues list`, `issues view` and
 `sessions create --issue` work with it.
 
@@ -1845,7 +1845,7 @@ from `RACCOON_SESSION_ID`, and refuses when it cannot. The app reads the file it
   or adds a version, between the check and the publish: nothing was published, so run
   `artifact show <slug>` and decide again.
 
-It needs "Let agents publish team artifacts" turned on in Settings > General (otherwise
+It needs "Let agents publish team artifacts" turned on in Settings → Limits and safety (otherwise
 `artifacts_publish_disabled`) and team artifacts enabled for the organization
 (`team_artifacts_unavailable`). A tab that asks before acting shows the person an approval card
 naming the file and the organization first; `declined`, `expired`, `busy` and `backoff` mean
@@ -1953,7 +1953,7 @@ data privacy mode is on.
 
 ### Bots
 
-Experimental, and off until the person turns on Settings → Experimental → Bots. While it is
+Experimental, and off until the person turns on Settings → Bots. While it is
 off every command below answers `bots_off`; tell the person, and do not edit `settings.json`
 for them.
 
@@ -2467,7 +2467,7 @@ Common recoveries:
 - `browser_no_workspace`: run from a TerminalX session, or pass `--worktree <selector>` or
   `--page <id>`.
 - `browser_unavailable`: the agent-browser runtime or a Chrome/Chromium is missing; ask the
-  reader to check TerminalX → Settings → General → Built-in browser.
+  reader to check TerminalX → Settings → Browser and links.
 - `browser_timeout`: retry once, then `tab list` to confirm the page is still open.
 
 ## iOS & Android Simulator
@@ -2528,7 +2528,7 @@ JSON failures have this shape:
 - `parent_not_found`: `sessions create --parent` named a session the app does not have.
   Nothing was created; use an id from `sessions list`, or `--no-parent` to record none.
 - `invalid_arguments`: correct the named flag or missing value; do not invent a substitute.
-- `bots_off`: Settings → Experimental → Bots is off. Ask the person to turn it on.
+- `bots_off`: Settings → Bots is off. Ask the person to turn it on.
 - `shared_file`, `dependency_cycle`, `unknown_dependency`, `no_done_check`, `too_many_pieces`,
   `mode_not_allowed`, `no_command_check`, `review_only_without_reason`, `empty_check`,
   `owns_outside_repository`, `unknown_key`, `duplicate_piece`, `agent_unavailable`, `invalid_mode`, `plan_invalid`:
