@@ -107,7 +107,7 @@ let hostCounter = 0;
 const event = (tabId: string, text: string, seq = 1) => ({ id: `${tabId}-${seq}`, sessionId: "worktree", tabId, harness: tabId, seq, ts: "2026-09-15T00:00:00Z", payload: { type: "user_message", text, queued: false } });
 const render = async (list = false) => { await act(async () => { root.render(list ? <SessionsScreen /> : <SessionScreen />); }); };
 const button = (label: string) => {
-  const found = [...container.querySelectorAll("button")].find((item) => item.textContent === label || item.getAttribute("aria-label") === label);
+  const found = [...container.querySelectorAll("button")].find((item) => item.textContent === label || item.getAttribute("aria-label") === label || item.getAttribute("aria-label")?.startsWith(`${label}, `));
   if (!found) throw new Error(`Button not found: ${label}`);
   return found;
 };
