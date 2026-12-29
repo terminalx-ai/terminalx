@@ -1,4 +1,4 @@
-import { Buffer } from "buffer";
+import { Buffer } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
 import { MEDIA_BLOCK_BYTES as B, startMediaStream, type MediaPart } from "./media-stream";
 import type { NativeMedia } from "../../modules/tx-media";
@@ -14,7 +14,11 @@ function bridge() {
   };
   return { native, writes, seek: (offset: number) => range({ id: "fixture", offset }) };
 }
-const source = Buffer.alloc(B * 5 + 19, 37);
+const source = Buffer.alloc(B * 5 + 19);
+// Distinct block contents make misplaced or repeated blocks fail the byte comparison.
+for (let offset = 0; offset < source.length; offset += B) {
+  source.fill(37 + offset / B, offset, Math.min(offset + B, source.length));
+}
 function part(offset: number, length: number): MediaPart {
   return { data: source.subarray(offset, offset + length).toString("base64"), offset, sizeBytes: source.length, mediaType: "video/mp4", mediaVersion: "v1" };
 }
@@ -37,10 +41,16 @@ describe("the native range cache pump", () => {
     seek(B * 4 + 123);
     release();
     await stream.done;
-    expect(calls.indexOf(B * 4)).toBeLessThan(calls.indexOf(B));
+    const seekIndex = calls.indexOf(B * 4);
+    const sequentialIndex = calls.indexOf(B);
+    expect(seekIndex).toBeGreaterThanOrEqual(0);
+    expect(sequentialIndex).toBeGreaterThanOrEqual(0);
+    expect(seekIndex).toBeLessThan(sequentialIndex);
     expect(writes.size).toBe(6);
     expect(native.write).toHaveBeenCalledTimes(6);
-    expect(Buffer.concat([...writes].sort(([a], [b]) => a - b).map(([, bytes]) => bytes))).toEqual(source);
+    const written = Buffer.concat([...writes].sort(([a], [b]) => a - b).map(([, bytes]) => bytes));
+    // Compare every byte natively without deep equality enumerating over a million properties.
+    expect(written.equals(source)).toBe(true);
     expect(progress).toHaveBeenLastCalledWith(source.length, source.length);
     expect(native.complete).toHaveBeenCalledOnce();
     expect(stream.fileUri).toMatch(/^file:/);
