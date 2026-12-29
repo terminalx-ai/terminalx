@@ -188,7 +188,7 @@ const ACCOUNT_CHECK_UNSET: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKE
 /// often keeps its size. A new file has a new number and change time.
 type Stamp = (Option<std::time::SystemTime>, u64, (u64, i64, i64));
 
-static VERSIONS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (Stamp, Option<String>)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static VERSIONS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (Stamp, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn stamp_of(path: &std::path::Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
@@ -203,13 +203,15 @@ fn stamp_of(path: &std::path::Path) -> Option<Stamp> {
 }
 
 /// Cached `--version` probe, so repeated readiness checks never re-spawn
-/// `<cli> --version` unless the program changed on disk ([`Stamp`]).
+/// `<cli> --version` unless the program changed on disk ([`Stamp`]). Only an
+/// answer is kept: a program too slow for the deadline once, on a busy
+/// computer, is asked again.
 pub(crate) fn installed_version(path: &std::path::Path) -> Option<String> {
     let stamp = stamp_of(path);
     if let Some(stamp) = stamp {
         if let Some((kept, version)) = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
             if *kept == stamp {
-                return version.clone();
+                return Some(version.clone());
             }
         }
     }
@@ -220,12 +222,12 @@ pub(crate) fn installed_version(path: &std::path::Path) -> Option<String> {
         .ok()
         .and_then(|text| super::executables::version_token(&text));
 
-    if let Some(stamp) = stamp {
+    if let (Some(stamp), Some(version)) = (stamp, &parsed) {
         let mut kept = VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
         if kept.len() >= 64 {
             kept.clear();
         }
-        kept.insert(path.to_path_buf(), (stamp, parsed.clone()));
+        kept.insert(path.to_path_buf(), (stamp, version.clone()));
     }
     parsed
 }
@@ -385,10 +387,12 @@ mod tests {
             std::fs::File::options().write(true).open(&next).unwrap().set_modified(fixed).unwrap();
             std::fs::rename(&next, &program).unwrap();
         };
+        // On a busy computer the program can miss its deadline: that is no answer, and is asked again.
+        let read = || (0..10).find_map(|_| installed_version(&program));
         install("0.176.0");
-        assert_eq!(super::installed_version(&program).as_deref(), Some("0.176.0"));
+        assert_eq!(read().as_deref(), Some("0.176.0"));
         install("0.180.0");
-        assert_eq!(super::installed_version(&program).as_deref(), Some("0.180.0"));
+        assert_eq!(read().as_deref(), Some("0.180.0"));
     }
 
     #[test]

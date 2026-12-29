@@ -812,6 +812,8 @@ esac
 
         #[test]
         fn install_then_sign_in_then_ready_in_one_terminal() {
+            // A key another test saves for Claude would make it ready before anyone signs in.
+            let _home = crate::store::temp_home();
             let world = World::new();
             let claude = world.home().join(".local/bin/claude");
             assert_eq!(readiness::check_binary("claude", None).state, State::Missing);
