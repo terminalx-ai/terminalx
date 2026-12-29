@@ -2713,6 +2713,12 @@ impl SwarmManager {
         Ok(snapshot)
     }
 
+    /// A member joins the board before its chat exists, and an open window knows only what it was sent. It gets the
+    /// member again once the two are tied: what it says of the chat, such as that it waits for an answer, needs the tie.
+    fn tell_member_bound(&self, tx: &broadcast::Sender<SwarmBoardEvent>, swarm_id: &str, member: &SwarmMember) {
+        self.emit_event(Some(tx), SwarmBoardEvent::MemberAdded { swarm_id: swarm_id.to_string(), member: Box::new(member.clone()) });
+    }
+
     /// Bind a `(session_id, tab_id)` to a swarm member on the roster.
     pub fn bind_member_tab(
         &self,
@@ -2744,6 +2750,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -2783,6 +2792,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -2826,6 +2838,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -2874,6 +2889,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -6822,6 +6840,33 @@ mod tests {
         assert_eq!(wake.member, "worker-1");
         assert_eq!(wake.through, 2);
         assert_eq!(wake.lease, 1);
+    }
+
+    #[test]
+    fn an_open_board_is_sent_a_worker_again_once_its_chat_is_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Coupons", "Ship coupons", "").unwrap();
+        let mut board = mgr.subscribe_all();
+        let mut chats = move || {
+            let mut seen = Vec::new();
+            while let Ok(event) = board.try_recv() {
+                if let SwarmBoardEvent::MemberAdded { member, .. } = event {
+                    seen.push((member.name.clone(), member.tab_id.clone(), member.machine_target.kind.is_local()));
+                }
+            }
+            seen
+        };
+        let near = mgr.add_worker(&swarm.swarm_id, "near", "Worker", "m1", SwarmWorkspaceMode::Inherit, "Do it", None).unwrap();
+        let far = mgr.add_worker(&swarm.swarm_id, "far", "Worker", "m1", SwarmWorkspaceMode::Inherit, "Do it", None).unwrap();
+        assert_eq!(chats(), [("near".to_string(), None, true), ("far".to_string(), None, true)]);
+        mgr.bind_member_tab_if_member_id(&swarm.swarm_id, "near", &near.id, "s1", "t1").unwrap();
+        let studio = SwarmMachineTarget { kind: SwarmMachineKind::Machine, host_id: "machine:studio".into(), label: None };
+        mgr.bind_remote_worker_if_member_id(&swarm.swarm_id, "far", &far.id, "s2", "t2", studio, None).unwrap();
+        assert_eq!(chats(), [("near".to_string(), Some("t1".to_string()), true), ("far".to_string(), Some("t2".to_string()), false)]);
+        // One that was taken off meanwhile is not brought back.
+        assert!(mgr.bind_member_tab_if_member_id(&swarm.swarm_id, "near", "another", "s3", "t3").is_err());
+        assert!(chats().is_empty());
     }
 
     #[test]

@@ -490,6 +490,7 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
     assert_eq!(sonnet_tab.effort.as_deref(), Some("high"));
     assert_eq!(sonnet_tab.workspace_mode, SwarmWorkspaceMode::Branch);
     assert!(sonnet_tab.prompts[0].contains("[Remote Swarm Context]"));
+    assert!(sonnet_tab.prompts[0].contains("led from another computer") && sonnet_tab.prompts[0].contains("do not use the swarm tools"));
     assert!(sonnet_tab.prompts[0].contains("coordinator=@coordinator"));
     assert!(sonnet_tab.prompts[0].contains("Board Head Seq: 3"));
     assert!(sonnet_tab.prompts[0].contains("[done]"));

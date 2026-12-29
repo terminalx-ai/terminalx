@@ -780,6 +780,10 @@ impl FleetSwarmRelay {
             }
         }
         lines.push(
+            "Your swarm is led from another computer. Its messages reach you in this chat, and what you answer here goes back to it: do not use the swarm tools for that."
+                .to_string(),
+        );
+        lines.push(
             "Report completion with `[done]` and mention `@coordinator`; if stuck, include `[blocked]` and mention `@coordinator`."
                 .to_string(),
         );
