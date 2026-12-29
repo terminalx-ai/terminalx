@@ -640,6 +640,8 @@ and returns `sessionId`, `tabId` and one of two shapes:
     `limit`, `chars` (the full size), `seq`, and `cut` (the fields that lost text; `evidence`
     gives way first). The whole block is in the transcript: `terminalx read <tab> --since <seq - 1>`
     returns the event that holds it first.
+- `laterReply: {"seq": N}` is added when the worker said something more after its report, in the
+  same turn. The report stands; read the event at `seq` if it matters.
 - Either shape may carry `laterTurn: {"seq": N}`: after the turn this was read from, the
   agent started a turn of its own (a background task reporting in, a scheduled check) that
   ended without a report. The report stands; read what it said from `seq` if it matters. A
@@ -647,7 +649,7 @@ and returns `sessionId`, `tabId` and one of two shapes:
 - `"status": "missing"`: there is no readable report. `reason` says why, `detail` says it in
   a sentence, `tail` is the last 2,000 characters of the reply, and `reminded` is true once
   the worker has been asked again and still sent none. A status is never guessed from prose.
-  - `noBlock`: the reply has no report block. `malformed`: the block is not JSON, has no
+  - `noBlock`: no reply of the turn has a report block. `malformed`: the block is not JSON, has no
     valid `status` or `result`, or has a field of the wrong shape.
   - `reminderPending: true` is added for a `--report` worker whose turn has just ended and
     whose reminder has not reached it yet. Do not `send` it anything: `wait` again, then ask
