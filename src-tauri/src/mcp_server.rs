@@ -1526,6 +1526,8 @@ pub struct ControlExecutor {
     tab_id: Option<String>,
     cwd: Option<String>,
     full_mode: bool,
+    /// The longest a wait may take, where the connection would not outlast a longer one.
+    longest_wait: Option<u64>,
 }
 
 impl ControlExecutor {
@@ -1535,6 +1537,11 @@ impl ControlExecutor {
 
     pub fn full_from_env() -> Self {
         Self::from_env_with_mode(true)
+    }
+
+    /// For apps that connect over HTTP.
+    pub fn full_over_http() -> Self {
+        Self { longest_wait: Some(crate::mcp_full::MAX_HTTP_WAIT_SECONDS), ..Self::from_env_with_mode(true) }
     }
 
     fn from_env_with_mode(full_mode: bool) -> Self {
@@ -1552,8 +1559,17 @@ impl ControlExecutor {
             tab_id: env_non_empty("RACCOON_TAB_ID"),
             cwd,
             full_mode,
+            longest_wait: None,
         }
     }
+}
+
+/// `arguments` of a wait that ends in time: `longest` at most.
+fn shorter_wait(mut arguments: Value, longest: Option<u64>) -> Value {
+    if let (Some(longest), Some(asked)) = (longest, arguments.get("timeoutSeconds").and_then(Value::as_u64)) {
+        arguments["timeoutSeconds"] = json!(asked.min(longest));
+    }
+    arguments
 }
 
 fn call_control_chunked_wait(
@@ -1622,6 +1638,7 @@ impl ToolExecutor for ControlExecutor {
             "cwd": self.cwd,
         });
         let (command, params, timeout) = if self.full_mode {
+            let arguments = if name == "wait_session" { shorter_wait(arguments, self.longest_wait) } else { arguments };
             crate::mcp_full::full_control_request(name, arguments, caller)?
         } else {
             let timeout = match name {
@@ -1734,17 +1751,19 @@ pub fn handle_json_value_with_mode(
                     "listChanged": false
                 });
             }
-            jsonrpc_result(
-                id,
-                json!({
-                    "protocolVersion": protocol_version,
-                    "capabilities": capabilities,
-                    "serverInfo": {
-                        "name": SERVER_NAME,
-                        "version": env!("CARGO_PKG_VERSION"),
-                    }
-                }),
-            )
+            let mut result = json!({
+                "protocolVersion": protocol_version,
+                "capabilities": capabilities,
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            });
+            if let McpExposureMode::Full(policy) = mode {
+                result["serverInfo"]["title"] = json!("TerminalX");
+                result["instructions"] = json!(crate::mcp_full::instructions(policy));
+            }
+            jsonrpc_result(id, result)
         }
         "ping" => jsonrpc_result(id, json!({})),
         "tools/list" => {
@@ -1887,6 +1906,59 @@ pub fn serve_stdio_with_mode<R: BufRead, W: Write>(
         }
     }
     Ok(())
+}
+
+/// How many tool calls of one app run at the same time.
+const CALLS_AT_ONCE: usize = 16;
+
+/// As [`serve_stdio_with_mode`], but tool calls run side by side: an app that waits for one session can start or steer
+/// another meanwhile. Each answer names its request, so their order does not matter.
+pub fn serve_stdio_side_by_side<R: BufRead, W: Write + Send>(mut reader: R, writer: W, executor: &dyn ToolExecutor, mode: McpExposureMode) -> io::Result<()> {
+    use std::sync::{Condvar, Mutex, PoisonError};
+    let writer = Mutex::new(writer);
+    let running = (Mutex::new(0usize), Condvar::new());
+    let failed: Mutex<Option<io::Error>> = Mutex::new(None);
+    let answer = |line: &str| -> io::Result<()> {
+        let Some(response) = handle_message_with_mode(executor, line, mode) else { return Ok(()) };
+        let encoded = serde_json::to_string(&response).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writeln!(writer, "{encoded}")?;
+        writer.flush()
+    };
+    std::thread::scope(|scope| -> io::Result<()> {
+        let mut line = String::new();
+        loop {
+            if let Some(err) = failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                return Err(err);
+            }
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let calls_tool = serde_json::from_str::<Value>(&line).is_ok_and(|message| message["method"] == "tools/call");
+            if !calls_tool {
+                answer(&line)?;
+                continue;
+            }
+            let mut count = running.0.lock().unwrap_or_else(PoisonError::into_inner);
+            while *count >= CALLS_AT_ONCE {
+                count = running.1.wait(count).unwrap_or_else(PoisonError::into_inner);
+            }
+            *count += 1;
+            drop(count);
+            let (line, answer, running, failed) = (line.clone(), &answer, &running, &failed);
+            scope.spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&line)));
+                *running.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+                running.1.notify_one();
+                if let Ok(Err(err)) = result {
+                    failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(err);
+                }
+            });
+        }
+    })?;
+    let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
+    failed.map_or(Ok(()), Err)
 }
 
 const MCP_HELP: &str = r#"terminalx mcp — expose TerminalX over the Model Context Protocol (MCP)
@@ -2171,12 +2243,7 @@ pub fn run_mcp_cli() -> Option<i32> {
             let executor = ControlExecutor::full_from_env();
             let stdin = io::stdin();
             let stdout = io::stdout();
-            match serve_stdio_with_mode(
-                stdin.lock(),
-                stdout.lock(),
-                &executor,
-                McpExposureMode::Full(policy),
-            ) {
+            match serve_stdio_side_by_side(stdin.lock(), stdout, &executor, McpExposureMode::Full(policy)) {
                 Ok(()) => Some(0),
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
                 Err(err) => {
@@ -2216,7 +2283,7 @@ pub fn run_mcp_cli() -> Option<i32> {
                 token,
                 token_file,
             };
-            let executor = std::sync::Arc::new(ControlExecutor::full_from_env());
+            let executor = std::sync::Arc::new(ControlExecutor::full_over_http());
             match crate::mcp_http::serve_http_blocking(executor, config) {
                 Ok(()) => Some(0),
                 Err(err) => {
@@ -2276,6 +2343,40 @@ mod tests {
                 "ok": true
             }))
         }
+    }
+
+    #[test]
+    fn an_outside_app_can_start_a_session_while_it_waits_for_another() {
+        /// `wait_session` ends only when `sessions_create` was called: with one call at a time it never would.
+        struct Waits(std::sync::Mutex<std::sync::mpsc::Receiver<()>>, std::sync::mpsc::Sender<()>);
+        impl ToolExecutor for Waits {
+            fn call_tool(&self, name: &str, _arguments: Value) -> Result<Value, ToolError> {
+                if name == "wait_session" {
+                    self.0.lock().unwrap().recv_timeout(Duration::from_secs(10)).map_err(|_| ToolError::new("stuck", "nothing else ran"))?;
+                } else {
+                    self.1.send(()).unwrap();
+                }
+                Ok(json!({ "tool": name }))
+            }
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        let call = |id: u64, name: &str, arguments: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string();
+        let input = [call(1, "wait_session", json!({"target": "s1"})), call(2, "sessions_create", json!({"project": "api", "prompt": "hi"}))].join("\n");
+        let mut out = Vec::new();
+        let policy = crate::mcp_policy::ExternalMcpPolicy::cli_full(false, false, false);
+        serve_stdio_side_by_side(Cursor::new(input.as_bytes()), &mut out, &Waits(std::sync::Mutex::new(receive), send), McpExposureMode::Full(policy)).unwrap();
+        let mut answers: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        answers.sort_by_key(|answer| answer["id"].as_u64());
+        assert_eq!(answers.len(), 2);
+        assert!(answers.iter().all(|answer| answer["result"]["isError"] != true), "{answers:?}");
+    }
+
+    #[test]
+    fn a_wait_over_http_ends_before_the_connection_does() {
+        assert_eq!(shorter_wait(json!({"timeoutSeconds": 600}), Some(50))["timeoutSeconds"], 50);
+        assert_eq!(shorter_wait(json!({"timeoutSeconds": 20}), Some(50))["timeoutSeconds"], 20);
+        assert_eq!(shorter_wait(json!({"timeoutSeconds": 600}), None)["timeoutSeconds"], 600);
+        assert_eq!(shorter_wait(json!({"target": "s"}), Some(50)), json!({"target": "s"}));
     }
 
     #[test]
@@ -2381,7 +2482,7 @@ mod tests {
 
     #[test]
     fn update_steps_validates_snapshots_without_contacting_the_control_socket() {
-        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false };
+        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false, longest_wait: None };
         for input in [json!({}), json!({"steps":[]}), json!({"steps":[{"title":" ", "status":"done"}]}),
             json!({"steps":[{"title":"Test","status":"unknown"}]})] {
             assert!(exec.call_tool("update_steps", input).is_err());

@@ -23,6 +23,99 @@ use crate::mcp_policy::{
 };
 use crate::mcp_server::{ToolError, ToolExecutor};
 
+/// How long `wait_session` waits when the caller names no time. Many apps give a tool one minute, so an answer that says
+/// "still working" has to come before that; the app then simply asks again.
+pub const DEFAULT_WAIT_SECONDS: u64 = 50;
+/// The most it waits over HTTP, whatever is asked: a tunnel or the app at the other end drops a silent answer.
+pub const MAX_HTTP_WAIT_SECONDS: u64 = 50;
+
+/// What an app is told about TerminalX when it connects. Some apps read only the first 512 characters, so those must be
+/// enough to give an agent work and get its answer.
+pub fn instructions(policy: ExternalMcpPolicy) -> String {
+    let mut text = String::from(if policy.read_only {
+        "TerminalX runs coding agents (Claude Code, Codex and others) in sessions on the user's computer. You may look, not change anything. projects_list and sessions_list show what there is, sessions_show one session, read_transcript with `tail` what its agent said, workspace_diff what it changed. wait_session answers within 50 seconds: with the agent's reply when its turn ends, or with reason \"timeout\", which means it is still working, so call it again."
+    } else {
+        "TerminalX runs coding agents (Claude Code, Codex and others) in sessions on the user's computer. To give one work: projects_list, then sessions_create with `project` and `prompt`. Then wait_session with the session id: it answers within 50 seconds, with the agent's `reply` when its turn ends, or with reason \"timeout\", which means still working: call it again. send_prompt continues a session. Split big work into several sessions and wait for all of them with `targets`."
+    });
+    if policy.read_only {
+        text.push_str("\n\nThe user can allow more in TerminalX, under Settings → MCP servers. Say so when they ask for something you may not do.");
+    } else {
+        text.push_str(
+            "\n\nEach session gets its own copy of the project (a git worktree) unless `useWorktree` is false, so several can work side by side without touching each other's files. \
+             Name `agent` only if the user did; without it TerminalX takes the one they use. An agent does not see this conversation: put everything it needs into the prompt, and what counts as done. \
+             workspace_diff shows what a session changed.\n\n\
+             When wait_session says reason \"permission\", the agent asks to do something: read it with permissions_list, tell the user, and use permissions_decide only with their answer. \
+             Ask the user before you stop, archive or delete anything you did not start.",
+        );
+    }
+    if policy.allow_paired_machines {
+        text.push_str("\n\nThe user's other computers are open to you too: machines_manage lists them, and `machine` on the other tools names one.");
+    }
+    if policy.allow_cloud {
+        text.push_str("\n\nCloud VMs are open to you too: projects_list with `cloud: true`. They cost money, so confirm with the user before you start one.");
+    }
+    text
+}
+
+/// What a person reads in the app that asks whether a tool may run.
+fn tool_title(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "terminalx_status" => "See how TerminalX is doing",
+        "config_show" => "Read the settings",
+        "projects_list" => "List projects",
+        "projects_add" => "Add a project",
+        "projects_remove" => "Remove a project from the list",
+        "sessions_list" => "List sessions",
+        "sessions_show" => "Look at a session",
+        "sessions_create" => "Start an agent on a task",
+        "sessions_rename" => "Rename a session",
+        "sessions_pin" => "Pin a session",
+        "sessions_status" => "Set a session's status",
+        "sessions_archive" => "Archive a session",
+        "sessions_stop" => "Stop a session's agent",
+        "sessions_report" => "Read an agent's report",
+        "sessions_usage" => "See what a session used",
+        "sessions_children" => "List the sessions a session started",
+        "tabs_list" => "List a session's tabs",
+        "send_prompt" => "Send a message to an agent",
+        "read_transcript" => "Read a conversation",
+        "wait_session" => "Wait for an agent",
+        "permissions_list" => "See what agents ask to do",
+        "permissions_decide" => "Answer an agent's permission request",
+        "worktrees_list" => "List worktrees",
+        "worktrees_rename" => "Rename a worktree",
+        "worktrees_delete" => "Delete a worktree",
+        "workspace_diff" => "See what changed",
+        "terminal_output" => "Read a terminal",
+        "diff_comments" => "Read review comments",
+        "issues_list" => "List issues",
+        "issues_view" => "Read an issue",
+        "issues_create" => "Create an issue",
+        "issues_manage" => "Change an issue",
+        "pipelines_manage" => "Look at or change Autopilot",
+        "runs_manage" => "Look at or change a run",
+        "bots_manage" => "Look at or change a bot",
+        "bots_items_manage" => "Look at or change a bot's items",
+        "automations_list" => "List automations",
+        "automations_create" => "Create an automation",
+        "automations_manage" => "Change an automation",
+        "machines_manage" => "Use your other computers",
+        "cloud_manage" => "Use your cloud VMs",
+        "share_manage" => "Share a session",
+        "floating_window" => "Show the floating window",
+        "vm_manage" => "Use the local VM",
+        "artifacts_manage" => "Look at or change artifacts",
+        _ => return None,
+    })
+}
+
+/// Tools that only add something, or whose effect the next call takes back. An app may ask less often about these than
+/// about one that can lose work; what is not listed keeps the protocol's own cautious default.
+const ADDS_ONLY: &[&str] = &[
+    "projects_add", "sessions_create", "sessions_rename", "sessions_pin", "sessions_status", "sessions_archive", "send_prompt",
+    "worktrees_rename", "issues_create", "automations_create", "floating_window",
+];
+
 /// Purely read-only MCP tools in full mode (always allowed in `--read-only`).
 pub const FULL_READ_ONLY_TOOLS: &[&str] = &[
     "terminalx_status",
@@ -73,6 +166,15 @@ fn read_only_actions_for(tool: &str) -> Option<&'static [&'static str]> {
 /// Every tool offered in full TerminalX MCP parity mode under `policy`.
 pub fn full_tool_definitions_for_policy(policy: ExternalMcpPolicy) -> Vec<Value> {
     let mut tools = full_tool_definitions_raw();
+    for tool in &mut tools {
+        let Some(name) = tool["name"].as_str().map(str::to_string) else { continue };
+        if let Some(title) = tool_title(&name) {
+            tool["title"] = json!(title);
+        }
+        if ADDS_ONLY.contains(&name.as_str()) {
+            tool["annotations"] = json!({ "readOnlyHint": false, "destructiveHint": false });
+        }
+    }
     if !policy.allow_paired_machines {
         tools.retain(|t| t["name"].as_str() != Some("machines_manage"));
     }
@@ -206,7 +308,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                 "properties": {
                     "project": { "type": "string", "description": "Project id, name, folder, `cloud:...`, or `machine:...` key. Omit when `quick` is true." },
                     "quick": { "type": "boolean", "description": "When true, start a quick chat with no project." },
-                    "agent": { "type": "string", "description": "Agent harness to run (e.g. `claude`, `codex`, `opencode`, `gemini`). Required for local sessions." },
+                    "agent": { "type": "string", "description": "Agent to run (e.g. `claude`, `codex`, `opencode`, `gemini`). Leave it out unless the user named one: TerminalX then takes the agent they use." },
                     "prompt": { "type": "string", "description": "Initial prompt for the agent. Required unless `issue` is provided." },
                     "title": { "type": "string", "description": "Optional session title." },
                     "name": { "type": "string", "description": "Optional worktree/branch name when using a new worktree." },
@@ -388,7 +490,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
         }),
         json!({
             "name": "wait_session",
-            "description": "Wait until one or more TerminalX sessions/tabs finish their current turn or need input/permission.",
+            "description": "Wait until one or more TerminalX sessions finish their turn or need an answer. Answers within 50 seconds by default: with the agent's last message as `reply` once its turn has ended, or with reason `timeout` (`timedOut` for several) while it still works. Then call it again; nothing is lost in between.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
@@ -397,7 +499,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                     "targets": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Multiple local session/tab ids to wait on." },
                     "childrenOf": { "type": "string", "description": "Wait on all child sessions of this parent session." },
                     "mode": { "type": "string", "enum": ["any", "all"], "description": "Wait mode when waiting on multiple targets or childrenOf (default `any`)." },
-                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Maximum seconds to wait (default 600)." },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Maximum seconds to wait (default 50). An app connected over the internet gets an answer after 50 at the latest." },
                     "tab": { "type": "string", "description": "Optional tab id for cloud/machine targets." },
                     "machine": { "type": "string", "description": "Optional paired machine name or id." }
                 },
@@ -1380,14 +1482,14 @@ pub fn full_control_request(
             ))
         }
         "wait_session" => {
-            let raw_seconds = given.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(600);
+            let raw_seconds = given.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(DEFAULT_WAIT_SECONDS);
             let seconds = raw_seconds.clamp(1, 3600);
             let mode = opt_str(&given, "mode").unwrap_or("any");
             let wait_timeout = Duration::from_secs(seconds.saturating_add(15).max(30));
             if let Some(lead) = opt_str(&given, "childrenOf") {
                 return Ok((
                     "wait".into(),
-                    json!({ "childrenOf": lead, "mode": mode, "timeoutSeconds": seconds }),
+                    json!({ "childrenOf": lead, "mode": mode, "timeoutSeconds": seconds, "withReply": true }),
                     wait_timeout,
                 ));
             }
@@ -1397,7 +1499,7 @@ pub fn full_control_request(
                 }
                 return Ok((
                     "wait".into(),
-                    json!({ "targets": targets, "mode": mode, "timeoutSeconds": seconds }),
+                    json!({ "targets": targets, "mode": mode, "timeoutSeconds": seconds, "withReply": true }),
                     wait_timeout,
                 ));
             }
@@ -1419,7 +1521,7 @@ pub fn full_control_request(
             }
             Ok((
                 "wait".into(),
-                json!({ "target": target, "timeoutSeconds": seconds }),
+                json!({ "target": target, "timeoutSeconds": seconds, "withReply": true }),
                 wait_timeout,
             ))
         }
@@ -2286,6 +2388,38 @@ mod tests {
         assert_eq!(stdio_cfg["mcpServers"]["terminalx"]["args"], json!(["mcp", "--full", "--read-only"]));
         let http_cfg = client_config_json("terminalx", true, "127.0.0.1", 7742, false);
         assert_eq!(http_cfg["mcpServers"]["terminalx"]["url"], "http://127.0.0.1:7742/mcp");
+    }
+
+    #[test]
+    fn an_app_that_reads_only_the_start_of_the_instructions_can_still_give_an_agent_work() {
+        let work = instructions(ExternalMcpPolicy::cli_full(false, false, false));
+        let start: String = work.chars().take(512).collect();
+        for needed in ["projects_list", "sessions_create", "wait_session", "timeout", "call it again", "send_prompt", "`targets`"] {
+            assert!(start.contains(needed), "{needed} is not in the first 512 characters");
+        }
+        assert!(!work.contains("machines_manage") && !work.contains("Cloud VMs"));
+        let look = instructions(ExternalMcpPolicy::safe_default());
+        assert!(!look.contains("sessions_create") && !look.contains("send_prompt"), "it is not told of tools it does not have");
+        let all = instructions(ExternalMcpPolicy::cli_full(false, true, true));
+        assert!(all.contains("machines_manage") && all.contains("Cloud VMs"));
+    }
+
+    #[test]
+    fn every_tool_of_ours_has_a_title_and_only_ones_that_add_say_they_lose_nothing() {
+        let tools = full_tool_definitions(false);
+        for tool in full_tool_definitions_raw() {
+            let name = tool["name"].as_str().unwrap();
+            let own = !name.starts_with("browser_") && !name.starts_with("memory_") && !name.starts_with("simulator_") && name != "open_browser_tab" && name != "update_steps";
+            assert!(!own || tool_title(name).is_some(), "{name} has no title");
+        }
+        for name in ADDS_ONLY {
+            let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap_or_else(|| panic!("{name} is not a tool"));
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+        }
+        for name in ["worktrees_delete", "projects_remove", "sessions_stop", "permissions_decide"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_ne!(tool["annotations"]["destructiveHint"], false, "{name}");
+        }
     }
 
     #[test]

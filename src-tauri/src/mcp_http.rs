@@ -1,5 +1,5 @@
 //! Streamable HTTP + OAuth 2.1 MCP server (`terminalx mcp http` and Desktop
-//! Settings → MCP servers → Let other apps use TerminalX).
+//! Settings → MCP servers → Address, codes and log).
 //!
 //! Supports:
 //! - Streamable HTTP MCP (`POST /mcp` JSON-RPC 2.0 single & batch, `GET /mcp`
@@ -34,7 +34,10 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::mcp_oauth::{consent_csp_for_redirect, render_consent_html, McpOAuthState, OAuthError};
+use crate::mcp_oauth::{
+    consent_csp_for_redirect, render_back_to_app_html, render_consent_html, render_gone_html, render_waiting_html, with_issuer, McpOAuthState,
+    OAuthError, PendingAuthorization, SignInProgress,
+};
 use crate::mcp_policy::{ExternalMcpPolicy, McpAuditLog, McpScopes};
 use crate::mcp_server::{handle_json_value_with_mode, McpExposureMode, ToolExecutor};
 
@@ -44,6 +47,10 @@ pub const HTTP_TOKEN_ENV: &str = "TERMINALX_MCP_HTTP_TOKEN";
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_BATCH_SIZE: usize = 32;
 const MAX_CONCURRENT_REQUESTS: usize = 16;
+/// How long a waiting sign-in page is held before it is answered with itself: well under the time after which a
+/// tunnel gives up on a silent answer.
+const SIGN_IN_HOLD: Duration = Duration::from_secs(25);
+const MAX_HELD_SIGN_INS: usize = 8;
 const MAX_TRACKED_SESSIONS: usize = 1024;
 const SESSION_ID_HEADER: &str = "mcp-session-id";
 
@@ -170,6 +177,7 @@ pub struct ExternalMcpServerState {
     pub oauth: Arc<McpOAuthState>,
     pub audit: Arc<McpAuditLog>,
     concurrency: Arc<Semaphore>,
+    held_sign_ins: Arc<Semaphore>,
     sessions: Mutex<HashSet<String>>,
     shutdown: CancellationToken,
 }
@@ -198,6 +206,7 @@ impl ExternalMcpServerState {
             oauth,
             audit,
             concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
+            held_sign_ins: Arc::new(Semaphore::new(MAX_HELD_SIGN_INS)),
             sessions: Mutex::new(HashSet::new()),
             shutdown,
         }
@@ -576,6 +585,67 @@ fn html_consent_response(status: StatusCode, redirect_uri: &str, html: String) -
     resp
 }
 
+/// The page a sign-in begins with: the number to press in TerminalX, or the form for the one-time code.
+fn sign_in_page(pending: &PendingAuthorization, policy: ExternalMcpPolicy, again: u32) -> Response {
+    let html = match &pending.prompt {
+        Some(prompt) => render_waiting_html(pending, prompt.number(), again),
+        None => render_consent_html(pending, policy, None),
+    };
+    html_consent_response(StatusCode::OK, &pending.redirect_uri, html)
+}
+
+/// Send the browser back to the app with the answer.
+fn redirect_back(redirect: &str, issuer: &str, client_name: &str) -> Response {
+    let target = with_issuer(redirect, issuer);
+    if !(target.starts_with("https://") || target.starts_with("http://")) {
+        return html_consent_response(StatusCode::OK, &target, render_back_to_app_html(client_name, &target));
+    }
+    let mut resp = StatusCode::FOUND.into_response();
+    if let Ok(val) = HeaderValue::from_str(&target) {
+        resp.headers_mut().insert(header::LOCATION, val);
+    }
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// The waiting page asks here by itself. The answer is held until the person has answered in TerminalX, so the page
+/// they look at stays still and goes on the moment they press the number.
+async fn handle_oauth_wait(State(state): State<Arc<ExternalMcpServerState>>, uri: Uri) -> Response {
+    let q = parse_query_map(uri.query().unwrap_or_default());
+    let nonce = q.get("request").map(String::as_str).unwrap_or_default();
+    let gone = || html_consent_response(StatusCode::GONE, "", render_gone_html());
+    let Some(pending) = state.oauth.pending_authorization(nonce) else { return gone() };
+    let Ok(_held) = state.held_sign_ins.clone().try_acquire_owned() else { return sign_in_page(&pending, state.policy(), 5) };
+    let until = tokio::time::Instant::now() + SIGN_IN_HOLD;
+    loop {
+        match state.oauth.sign_in_progress(nonce, state.policy()) {
+            Ok(SignInProgress::Answered(redirect)) => return redirect_back(&redirect, &state.effective_base_url(), &pending.client_name),
+            Ok(SignInProgress::Waiting) => {}
+            Ok(SignInProgress::Gone) => {
+                // The person asked for the one-time code in another tab, so this one shows that form too.
+                return match state.oauth.pending_authorization(nonce) {
+                    Some(pending) => sign_in_page(&pending, state.policy(), 1),
+                    None => gone(),
+                };
+            }
+            Err(err) => return oauth_err_response(StatusCode::SERVICE_UNAVAILABLE, err),
+        }
+        if tokio::time::Instant::now() >= until || state.shutdown.is_cancelled() {
+            return sign_in_page(&pending, state.policy(), 1);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// “Use a one-time code instead”, for a person who cannot get to the TerminalX window now.
+async fn handle_oauth_use_code(State(state): State<Arc<ExternalMcpServerState>>, uri: Uri) -> Response {
+    let q = parse_query_map(uri.query().unwrap_or_default());
+    match state.oauth.use_code_instead(q.get("request").map(String::as_str).unwrap_or_default()) {
+        Some(pending) => sign_in_page(&pending, state.policy(), 1),
+        None => html_consent_response(StatusCode::GONE, "", render_gone_html()),
+    }
+}
+
 async fn handle_oauth_authorize_get(
     State(state): State<Arc<ExternalMcpServerState>>,
     connect: MaybeConnectInfo,
@@ -612,11 +682,7 @@ async fn handle_oauth_authorize_get(
         oauth_state,
         policy,
     ) {
-        Ok(pending) => html_consent_response(
-            StatusCode::OK,
-            &pending.redirect_uri,
-            render_consent_html(&pending, policy, None),
-        ),
+        Ok(pending) => sign_in_page(&pending, policy, 1),
         Err(err) => {
             state.oauth.record_failure(ip);
             oauth_err_response(StatusCode::BAD_REQUEST, err)
@@ -651,17 +717,12 @@ async fn handle_oauth_authorize_post(
         cloud: form.get("scope_cloud").map(String::as_str) == Some("1"),
     };
     let policy = state.policy();
+    let client_name = state.oauth.pending_authorization(csrf_nonce).map(|pending| pending.client_name).unwrap_or_default();
     match state
         .oauth
         .complete_authorize(csrf_nonce, pin, approved, chosen_scopes, policy)
     {
-        Ok(redirect_url) => {
-            let mut resp = StatusCode::FOUND.into_response();
-            if let Ok(val) = HeaderValue::from_str(&redirect_url) {
-                resp.headers_mut().insert(header::LOCATION, val);
-            }
-            resp
-        }
+        Ok(redirect_url) => redirect_back(&redirect_url, &state.effective_base_url(), &client_name),
         Err(err) => {
             state.oauth.record_failure(ip);
             if err.code == "invalid_pin" {
@@ -721,7 +782,7 @@ async fn handle_oauth_token(
             let code_verifier = form.get("code_verifier").map(String::as_str).unwrap_or_default();
             state
                 .oauth
-                .exchange_code(code, client_id, redirect_uri, code_verifier, policy)
+                .exchange_code(code, client_id, redirect_uri, code_verifier, policy, &state.effective_base_url())
         }
         "refresh_token" => {
             let refresh = form.get("refresh_token").map(String::as_str).unwrap_or_default();
@@ -1055,6 +1116,8 @@ pub fn router_with_state(state: Arc<ExternalMcpServerState>) -> Router {
             "/oauth/authorize",
             get(handle_oauth_authorize_get).post(handle_oauth_authorize_post),
         )
+        .route("/oauth/authorize/wait", get(handle_oauth_wait))
+        .route("/oauth/authorize/code", get(handle_oauth_use_code))
         .route("/oauth/token", post(handle_oauth_token))
         .route("/oauth/revoke", post(handle_oauth_revoke))
         .route(
@@ -1275,6 +1338,97 @@ mod tests {
         assert!(validate_public_url("https://mcp.example.com/").is_ok());
     }
 
+    /// A sign-in as an app starts it, up to the page a person sees: the page, and the path it asks at.
+    async fn begin_sign_in(addr: SocketAddr, redirect: &str) -> (String, String) {
+        let reg = json!({ "client_name": "ChatGPT", "redirect_uris": [redirect] }).to_string();
+        let (_, _, body) = raw_http(addr, &post_req("/oauth/register", None, &[], &reg)).await;
+        let client = serde_json::from_str::<Value>(&body).unwrap()["client_id"].as_str().unwrap().to_string();
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.extend_pairs([("client_id", client.as_str()), ("redirect_uri", redirect), ("response_type", "code"), ("code_challenge", &"c".repeat(43)), ("code_challenge_method", "S256"), ("state", "xyz")]);
+        let (status, _, html) = raw_http(addr, &get_req(&format!("/oauth/authorize?{}", query.finish()))).await;
+        assert_eq!(status, 200);
+        let at = html.find("/oauth/authorize/wait?request=").expect("the page asks by itself");
+        let wait = html[at..].split('"').next().unwrap().to_string();
+        (html, wait)
+    }
+
+    fn get_req(path: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    }
+
+    async fn asking_server() -> (ExternalMcpRuntimeHandle, Arc<McpOAuthState>) {
+        let oauth = Arc::new(McpOAuthState::in_memory());
+        oauth.ask_in_app(Arc::new(|| {}));
+        let cfg = HttpMcpConfig {
+            host: "127.0.0.1".parse().unwrap(),
+            port: 0,
+            allow_remote: false,
+            policy: ExternalMcpPolicy::cli_full(false, false, false),
+            public_url: None,
+            token: Zeroizing::new("txmcp_test_token_with_enough_entropy_0123456789".to_string()),
+            token_file: None,
+        };
+        let handle = spawn_http_server(Arc::new(StubExecutor::new()), cfg, oauth.clone(), Arc::new(McpAuditLog::new())).await.unwrap();
+        (handle, oauth)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sign_in_page_shows_a_number_and_goes_on_when_the_person_answers_in_terminalx() {
+        use crate::mcp_policy::McpScopes;
+        let (handle, oauth) = asking_server().await;
+        let addr = handle.bound_addr;
+        let base = format!("http://{addr}");
+
+        let (html, wait) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        let request = oauth.sign_in_requests().remove(0);
+        let shown = html.split("data-number=\"").nth(1).unwrap().split('"').next().unwrap().parse::<u8>().unwrap();
+        assert!(request.numbers.contains(&shown));
+        assert!(!html.contains(&request.id), "the page is not told how the window names this sign-in");
+
+        // The page is held until there is an answer, and then goes on at once.
+        let path = wait.clone();
+        let waiting = tokio::spawn(async move { raw_http(addr, &get_req(&path)).await });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!waiting.is_finished());
+        oauth.check_sign_in_number(&request.id, shown).unwrap();
+        oauth.answer_sign_in(&request.id, Some(McpScopes::read_only())).unwrap();
+        let (status, head, _) = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
+        assert_eq!(status, 302);
+        let location = head.lines().find_map(|line| line.strip_prefix("location: ")).unwrap().to_string();
+        let location = url::Url::parse(&location).unwrap();
+        let has = |key: &str| location.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.to_string());
+        assert!(has("code").is_some() && has("state").as_deref() == Some("xyz"));
+        assert_eq!(has("iss"), Some(base), "the answer says which server gave it");
+        // The same page again gets nothing more.
+        assert_eq!(raw_http(addr, &get_req(&wait)).await.0, 410);
+
+        // Refused: the app is told so, with no code.
+        let (_, wait) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        oauth.answer_sign_in(&oauth.sign_in_requests()[0].id, None).unwrap();
+        let (status, head, _) = raw_http(addr, &get_req(&wait)).await;
+        assert!(status == 302 && head.contains("error=access_denied") && !head.contains("code="), "{head}");
+
+        // An app with a link scheme of its own gets a page with a button: a browser may not follow such a link by itself.
+        let (_, wait) = begin_sign_in(addr, "cursor://anysphere.cursor-mcp/oauth/callback").await;
+        oauth.answer_sign_in(&oauth.sign_in_requests()[0].id, Some(McpScopes::read_only())).unwrap();
+        let (status, _, html) = raw_http(addr, &get_req(&wait)).await;
+        assert!(status == 200 && html.contains("href=\"cursor://anysphere.cursor-mcp/oauth/callback?code="), "{html}");
+        handle.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_code_is_still_there_for_a_person_who_cannot_reach_the_window() {
+        let (handle, oauth) = asking_server().await;
+        let addr = handle.bound_addr;
+        let (html, wait) = begin_sign_in(addr, "https://chatgpt.com/cb").await;
+        assert!(html.contains("/oauth/authorize/code?request="));
+        let (status, _, form) = raw_http(addr, &get_req(&wait.replace("/wait?", "/code?"))).await;
+        assert!(status == 200 && form.contains("name=\"pin\"") && !form.contains("http-equiv=\"refresh\""));
+        assert!(oauth.sign_in_requests().is_empty(), "the window no longer asks");
+        assert_eq!(raw_http(addr, &get_req("/oauth/authorize/wait?request=unknown")).await.0, 410);
+        handle.stop();
+    }
+
     #[tokio::test]
     async fn streamable_http_enforces_auth_origin_batch_limit_sessions_and_serves_full_mcp() {
         let token = Zeroizing::new("test-bearer-token-0123456789abcdef".to_string());
@@ -1382,7 +1536,7 @@ mod tests {
         let lower_head = head.to_ascii_lowercase();
         assert!(lower_head.contains("content-security-policy:"));
         assert!(lower_head.contains("form-action 'self' https://chatgpt.com"));
-        assert!(html.contains("Authorize ChatGPT"));
+        assert!(html.contains("Let ChatGPT use TerminalX?"));
         assert!(html.contains("formnovalidate"));
         // Extract csrf_nonce from hidden input
         let marker = "name=\"csrf_nonce\" value=\"";

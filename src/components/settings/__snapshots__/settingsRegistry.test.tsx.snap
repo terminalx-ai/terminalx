@@ -98,6 +98,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "securitySandbox.profile",
   "securitySandbox.enforcement",
   "securitySandbox.policy",
+  "mcp.connectApps",
   "mcp.externalServer",
   "mcp.externalReadOnly",
   "mcp.externalAllowMachines",

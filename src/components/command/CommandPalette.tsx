@@ -117,6 +117,7 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { SETTINGS_SECTIONS as SETTINGS_PAGES, settingsSectionOffered } from "@/lib/settingsSections";
 import { searchSettings } from "@/lib/settingsSearch";
 import { openQuickSetup } from "@/lib/quickSetup";
+import { openConnectDialog } from "@/lib/outsideApps";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import type { SettingsSection } from "@/components/settings/settingsRegistry";
@@ -1016,6 +1017,16 @@ export function CommandPalette({
         icon: BookOpen,
         run: () => onOpenSettings("about.changelog"),
       }, ["changelog", "what's new", "release notes", "releases"]),
+      indexPaletteItem({
+        id: "command:connect-app",
+        group: "commands" as const,
+        // It starts with the word people type, so it is the first result for it.
+        primary: "MCP: use TerminalX in another app",
+        secondary: "ChatGPT, Claude, Grok Bot, Cursor and others",
+        recentAt: 13,
+        icon: Plug,
+        run: () => openConnectDialog(),
+      }, ["mcp", "mcp server", "external mcp", "connector", "chatgpt", "codex", "claude", "claude desktop", "grok", "bot", "dots", "cursor", "connect an app", "remote control", "outside agent"]),
       indexPaletteItem({
         id: "command:view-archived",
         group: "commands" as const,

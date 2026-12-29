@@ -173,12 +173,12 @@ describe("ExternalMcpSettings", () => {
     fireEvent.click((await screen.findAllByRole("switch"))[0]);
     await screen.findByText("On at 127.0.0.1:7742");
     expect(said()).toContain(local);
-    expect(said()).toContain("a one-time code from this window the first time, or the token.");
+    expect(said()).toContain("waits until you let it in here, or needs a one-time code or the token.");
 
     fireEvent.click(screen.getByRole("button", { name: "Get a public address" }));
     await waitFor(() => expect(said()).toContain(open));
     expect(said()).not.toContain(local);
-    expect(said()).toContain("a one-time code from this window the first time, or the token.");
+    expect(said()).toContain("waits until you let it in here, or needs a one-time code or the token.");
     cleanup();
 
     // An address of the person's own, without the tunnel.
@@ -189,7 +189,7 @@ describe("ExternalMcpSettings", () => {
     expect(said()).not.toContain(local);
   });
 
-  it("displays authorized clients and revokes them on click", async () => {
+  it("shows what connected apps did, and leaves the apps themselves to the list above", async () => {
     currentStatus = makeStatus({
       running: true,
       bindUrl: "http://127.0.0.1:7742/mcp",
@@ -228,21 +228,13 @@ describe("ExternalMcpSettings", () => {
     render(<ExternalMcpSettings />);
     openFolds();
     await screen.findAllByRole("switch");
-    await screen.findByText("ChatGPT");
-    expect(screen.getByText("mcp:read")).toBeTruthy();
+    expect(screen.queryByText("mcp:read")).toBeNull();
 
     // Open audit log and verify denied cross-machine attempt renders client name and valid time.
     fireEvent.click(screen.getByRole("button", { name: /^What they did/ }));
     expect(screen.getByText("machines_manage")).toBeTruthy();
     expect(screen.getByText("Denied")).toBeTruthy();
     expect(screen.queryByText("Invalid Date")).toBeNull();
-
-    // Revoke client.
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    await waitFor(() =>
-      expect(screen.getByText("None yet.")).toBeTruthy(),
-    );
-    expect(calls).toContainEqual(["external_mcp_revoke_client", { clientId: "client-chatgpt" }]);
   });
 
   it("only requests the static Bearer token on explicit Copy Bearer Token click and copies via native copy_text", async () => {

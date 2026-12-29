@@ -9,6 +9,14 @@
 //! 6-digit PIN displayed ONLY inside the local TerminalX app prevents drive-by
 //! authorization from any other machine on the network or internet.
 //!
+//! In the desktop app the person does not type that code. The sign-in page
+//! shows a number and waits; TerminalX asks who may connect and shows three
+//! numbers, and pressing the one on the page is the approval
+//! ([`McpOAuthState::ask_in_app`]). A sign-in someone else started has another
+//! number, so approving it by habit does not let it in. The code remains for
+//! `terminalx mcp http`, which has no window to ask in, and for when too many
+//! sign-ins ask at once.
+//!
 //! Persistence:
 //! Only SHA-256 digests of access and refresh tokens are persisted (atomically
 //! with `0o600` permissions via `store::write_atomic`). Raw OAuth tokens are
@@ -17,7 +25,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -33,7 +41,13 @@ const PIN_MAX_ATTEMPTS: u32 = 5;
 const AUTH_CODE_TTL_SECS: i64 = 60;
 const PENDING_AUTH_TTL_SECS: i64 = 300;
 const ACCESS_TOKEN_TTL_SECS: i64 = 3600; // 1 hour
-const REFRESH_TOKEN_TTL_SECS: i64 = 7 * 24 * 3600; // 7 days
+/// Counted from the last use, so an app that is used now and then stays connected.
+const REFRESH_TOKEN_TTL_SECS: i64 = 30 * 24 * 3600; // 30 days
+/// Sign-ins TerminalX asks about at the same time, and in [`PROMPT_WINDOW`]. Past either, the page asks for the
+/// one-time code instead, so nobody who finds the address can fill the window with questions.
+const MAX_WAITING_PROMPTS: usize = 3;
+const MAX_PROMPTS_PER_WINDOW: usize = 8;
+const PROMPT_WINDOW: Duration = Duration::from_secs(600);
 const MAX_CLIENTS: usize = 64;
 const MAX_PENDING_AUTHS: usize = 32;
 const MAX_AUTH_CODES: usize = 32;
@@ -60,6 +74,21 @@ fn pkce_s256_challenge(verifier: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(verifier.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize())
+}
+
+/// Three different two-digit numbers, of which the first is the one the sign-in page shows.
+fn mint_match_numbers() -> [u8; 3] {
+    let mut numbers = Vec::with_capacity(3);
+    while numbers.len() < 3 {
+        for byte in uuid::Uuid::new_v4().as_bytes() {
+            // 180 is the largest multiple of 90 a byte can hold, so every number is as likely as the next.
+            let number = 10 + byte % 90;
+            if *byte < 180 && numbers.len() < 3 && !numbers.contains(&number) {
+                numbers.push(number);
+            }
+        }
+    }
+    [numbers[0], numbers[1], numbers[2]]
 }
 
 fn mint_six_digit_pin() -> String {
@@ -126,6 +155,35 @@ pub fn validate_redirect_uri(raw: &str) -> Result<String, String> {
     }
 }
 
+/// Where a sign-in sends the person, and so where the access goes: a website, an app on this computer that listens
+/// on loopback, or an app opened through a link scheme of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "name")]
+pub enum GoesTo {
+    Website(String),
+    ThisComputer,
+    App(String),
+}
+
+impl GoesTo {
+    pub fn of(redirect_uri: &str) -> Self {
+        let Ok(parsed) = url::Url::parse(redirect_uri) else { return GoesTo::App(String::new()) };
+        match (parsed.scheme(), parsed.host()) {
+            ("http" | "https", Some(host)) if crate::mcp_policy::is_loopback_host(&host) => GoesTo::ThisComputer,
+            ("http" | "https", Some(host)) => GoesTo::Website(host.to_string().to_ascii_lowercase()),
+            (scheme, _) => GoesTo::App(scheme.to_string()),
+        }
+    }
+
+    fn sentence(&self) -> String {
+        match self {
+            GoesTo::Website(host) => format!("The access goes to {host}."),
+            GoesTo::ThisComputer => "The access goes to an app on this computer.".into(),
+            GoesTo::App(scheme) => format!("The access goes to the app that opens {scheme}: links."),
+        }
+    }
+}
+
 /// Build the per-response Content-Security-Policy header for the OAuth consent page
 /// so browsers allow the `302 Found` redirect after form POST to `redirect_uri`'s
 /// origin (or native app scheme) while blocking every other form destination.
@@ -179,6 +237,12 @@ struct StoredGrant {
     rotated_refresh_hashes: Vec<String>,
     created_at: i64,
     last_used_at: Option<i64>,
+    /// The address this app signed in at. A temporary address changes when it is turned on again, and the app then
+    /// has to be given the new one. Absent on a grant written before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goes_to: Option<GoesTo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -198,6 +262,61 @@ pub struct AuthorizedClientView {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub access_expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_to: Option<GoesTo>,
+}
+
+/// A sign-in that waits for a person's answer in TerminalX. Which of the numbers is right stays here: the window
+/// sends back the one that was pressed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInRequestView {
+    pub id: String,
+    /// The name the app gave itself, which proves nothing.
+    pub client_name: String,
+    pub goes_to: GoesTo,
+    pub numbers: Vec<u8>,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SignInAnswer {
+    Allowed(McpScopes),
+    Refused,
+}
+
+/// The question TerminalX puts to the person for one sign-in.
+#[derive(Debug, Clone)]
+pub struct SignInPrompt {
+    id: String,
+    /// The first is the right one; [`SignInPrompt::shown`] is the order they are offered in.
+    numbers: [u8; 3],
+    answer: Option<SignInAnswer>,
+}
+
+impl SignInPrompt {
+    /// The number the sign-in page shows.
+    pub fn number(&self) -> u8 {
+        self.numbers[0]
+    }
+
+    fn shown(&self) -> Vec<u8> {
+        let mut shown = self.numbers.to_vec();
+        shown.sort_unstable();
+        shown
+    }
+}
+
+/// How a sign-in that asked in TerminalX stands, for the page that waits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInProgress {
+    Waiting,
+    /// Answered: where the browser goes now, with a code or a refusal.
+    Answered(String),
+    /// It ran out, or nobody knows it.
+    Gone,
 }
 
 /// Active one-time 6-digit consent PIN shown only inside the local TerminalX app.
@@ -225,6 +344,8 @@ pub struct PendingAuthorization {
     pub code_challenge: String,
     pub requested_scopes: McpScopes,
     pub expires_at: i64,
+    /// Set while TerminalX asks about this sign-in; absent when the page asks for the one-time code.
+    pub prompt: Option<SignInPrompt>,
 }
 
 #[derive(Debug, Clone)]
@@ -274,12 +395,17 @@ struct OAuthInner {
     pending_auths: HashMap<String, PendingAuthorization>,
     auth_codes: HashMap<String, AuthCode>,
     failures_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+    prompted_at: VecDeque<Instant>,
 }
+
+type ChangeListener = Arc<dyn Fn() + Send + Sync>;
 
 /// Thread-safe OAuth 2.1 state machine shared between the HTTP server and Desktop UI.
 pub struct McpOAuthState {
     persist_path: Option<PathBuf>,
     inner: Mutex<OAuthInner>,
+    /// Told when a sign-in asks, is answered or completes. Set by a program with a window to ask in.
+    listener: OnceLock<ChangeListener>,
 }
 
 impl McpOAuthState {
@@ -305,7 +431,9 @@ impl McpOAuthState {
                 pending_auths: HashMap::new(),
                 auth_codes: HashMap::new(),
                 failures_by_ip: HashMap::new(),
+                prompted_at: VecDeque::new(),
             }),
+            listener: OnceLock::new(),
         })
     }
 
@@ -319,7 +447,22 @@ impl McpOAuthState {
                 pending_auths: HashMap::new(),
                 auth_codes: HashMap::new(),
                 failures_by_ip: HashMap::new(),
+                prompted_at: VecDeque::new(),
             }),
+            listener: OnceLock::new(),
+        }
+    }
+
+    /// From now on a sign-in asks the person in TerminalX, and `changed` is called whenever there is something new to
+    /// show. Without this, the sign-in page asks for the one-time code.
+    pub fn ask_in_app(&self, changed: ChangeListener) {
+        let _ = self.listener.set(changed);
+    }
+
+    /// There is something new for the window to show.
+    pub fn changed(&self) {
+        if let Some(listener) = self.listener.get() {
+            listener();
         }
     }
 
@@ -410,6 +553,8 @@ impl McpOAuthState {
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": policy.supported_scopes(),
+            // RFC 9207: the answer names this server, so an app signed in to several cannot mix them up.
+            "authorization_response_iss_parameter_supported": true,
         })
     }
 
@@ -505,6 +650,15 @@ impl McpOAuthState {
         }
         let now = now_epoch_secs();
         guard.pending_auths.retain(|_, p| p.expires_at > now);
+        // The same page loaded again is the same sign-in: one question, and the same number.
+        if let Some(same) = guard.pending_auths.values().find(|p| {
+            p.client_id == client_id && p.redirect_uri == redirect_uri && p.code_challenge == code_challenge && p.state == state
+                && p.prompt.as_ref().is_some_and(|prompt| prompt.answer.is_none())
+        }) {
+            return Ok(same.clone());
+        }
+        // An app that starts over has given up its earlier sign-in, so that question goes.
+        guard.pending_auths.retain(|_, p| p.client_id != client_id || p.prompt.is_none());
         // Evict the oldest pending authorization when full so an attacker cannot
         // exhaust MAX_PENDING_AUTHS and lock out legitimate consent prompts.
         while guard.pending_auths.len() >= MAX_PENDING_AUTHS {
@@ -521,6 +675,12 @@ impl McpOAuthState {
         let requested_scopes = McpScopes::parse_space_separated(scope.unwrap_or("mcp:read"))
             .clamp_to_policy(policy);
         let csrf_nonce = crate::hooks::mint_token();
+        let prompt = (self.listener.get().is_some() && may_prompt(&mut guard)).then(|| SignInPrompt {
+            id: uuid::Uuid::new_v4().to_string(),
+            numbers: mint_match_numbers(),
+            answer: None,
+        });
+        let asks = prompt.is_some();
         let pending = PendingAuthorization {
             csrf_nonce: csrf_nonce.clone(),
             client_id: client.client_id,
@@ -530,9 +690,95 @@ impl McpOAuthState {
             code_challenge: code_challenge.to_string(),
             requested_scopes,
             expires_at: now + PENDING_AUTH_TTL_SECS,
+            prompt,
         };
         guard.pending_auths.insert(csrf_nonce, pending.clone());
+        drop(guard);
+        if asks {
+            self.changed();
+        }
         Ok(pending)
+    }
+
+    /// The sign-ins that wait for an answer in TerminalX, the longest waiting first.
+    pub fn sign_in_requests(&self) -> Vec<SignInRequestView> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_epoch_secs();
+        guard.pending_auths.retain(|_, p| p.expires_at > now);
+        let mut waiting: Vec<SignInRequestView> = guard
+            .pending_auths
+            .values()
+            .filter_map(|p| {
+                let prompt = p.prompt.as_ref().filter(|prompt| prompt.answer.is_none())?;
+                Some(SignInRequestView {
+                    id: prompt.id.clone(),
+                    client_name: p.client_name.clone(),
+                    goes_to: GoesTo::of(&p.redirect_uri),
+                    numbers: prompt.shown(),
+                    expires_at: p.expires_at,
+                })
+            })
+            .collect();
+        waiting.sort_by(|a, b| (a.expires_at, &a.id).cmp(&(b.expires_at, &b.id)));
+        waiting
+    }
+
+    /// Whether `number` is the one on the page of sign-in `id`. A wrong one refuses the sign-in for good: the person
+    /// looked at another page than the one that asked, which is exactly what the number is there to catch.
+    pub fn check_sign_in_number(&self, id: &str, number: u8) -> Result<(), OAuthError> {
+        let right = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            waiting_prompt(&guard, id)?.number() == number
+        };
+        if right {
+            return Ok(());
+        }
+        self.answer_sign_in(id, None)?;
+        Err(OAuthError::new("wrong_number", "That is not the number on the sign-in page, so the app was not let in. Start the sign-in again from the app."))
+    }
+
+    /// Answer sign-in `id`: with the access it gets, or `None` to refuse it. The page that waits for it goes on.
+    pub fn answer_sign_in(&self, id: &str, access: Option<McpScopes>) -> Result<(), OAuthError> {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            waiting_prompt(&guard, id)?;
+            let prompt = guard.pending_auths.values_mut().filter_map(|p| p.prompt.as_mut()).find(|prompt| prompt.id == id);
+            if let Some(prompt) = prompt {
+                prompt.answer = Some(access.map_or(SignInAnswer::Refused, SignInAnswer::Allowed));
+            }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// How the sign-in behind a waiting page stands. An answer is handed out once.
+    pub fn sign_in_progress(&self, csrf_nonce: &str, policy: ExternalMcpPolicy) -> Result<SignInProgress, OAuthError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_epoch_secs();
+        guard.pending_auths.retain(|_, p| p.expires_at > now);
+        let Some(answer) = guard.pending_auths.get(csrf_nonce).and_then(|p| p.prompt.as_ref()).map(|prompt| prompt.answer.clone()) else {
+            return Ok(SignInProgress::Gone);
+        };
+        let Some(answer) = answer else { return Ok(SignInProgress::Waiting) };
+        let Some(pending) = guard.pending_auths.remove(csrf_nonce) else { return Ok(SignInProgress::Gone) };
+        Ok(SignInProgress::Answered(match answer {
+            SignInAnswer::Refused => refused_redirect(&pending),
+            SignInAnswer::Allowed(scopes) => issue_code(&mut guard, pending, scopes, policy, now)?,
+        }))
+    }
+
+    /// The person would rather type the one-time code: TerminalX stops asking about this sign-in.
+    pub fn use_code_instead(&self, csrf_nonce: &str) -> Option<PendingAuthorization> {
+        let pending = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let now = now_epoch_secs();
+            guard.pending_auths.retain(|_, p| p.expires_at > now);
+            let pending = guard.pending_auths.get_mut(csrf_nonce)?;
+            pending.prompt = None;
+            pending.clone()
+        };
+        self.changed();
+        Some(pending)
     }
 
     /// Look up an active pending authorization by CSRF nonce (used to re-render
@@ -567,11 +813,7 @@ impl McpOAuthState {
 
         if !approved {
             guard.pending_auths.remove(csrf_nonce);
-            return Ok(build_redirect(
-                &pending.redirect_uri,
-                &[("error", "access_denied"), ("error_description", "User denied access")],
-                pending.state.as_deref(),
-            ));
+            return Ok(refused_redirect(&pending));
         }
 
         // Verify local 6-digit Consent PIN (strip formatting spaces like "482 910",
@@ -597,7 +839,7 @@ impl McpOAuthState {
         if !pin_ok {
             return Err(OAuthError::new(
                 "invalid_pin",
-                "That one-time code is wrong or has expired. Make a new one in TerminalX Settings → MCP servers → Let other apps use TerminalX.",
+                "That one-time code is wrong or has expired. Make a new one in TerminalX Settings → MCP servers → Address, codes and log.",
             ));
         }
 
@@ -605,31 +847,7 @@ impl McpOAuthState {
         guard.pin = None;
         guard.pending_auths.remove(csrf_nonce);
 
-        guard.auth_codes.retain(|_, c| c.expires_at > now);
-        if guard.auth_codes.len() >= MAX_AUTH_CODES {
-            return Err(OAuthError::new("temporarily_unavailable", "Too many pending authorization codes."));
-        }
-
-        let granted_scopes = chosen_scopes.clamp_to_policy(policy);
-        let raw_code = format!("txmcp_code_{}", crate::hooks::mint_token());
-        let code_hash = sha256_hex(&raw_code);
-        guard.auth_codes.insert(
-            code_hash,
-            AuthCode {
-                client_id: pending.client_id,
-                client_name: pending.client_name,
-                redirect_uri: pending.redirect_uri.clone(),
-                code_challenge: pending.code_challenge,
-                scopes: granted_scopes,
-                expires_at: now + AUTH_CODE_TTL_SECS,
-            },
-        );
-
-        Ok(build_redirect(
-            &pending.redirect_uri,
-            &[("code", &raw_code)],
-            pending.state.as_deref(),
-        ))
+        issue_code(&mut guard, pending, chosen_scopes, policy, now)
     }
 
     /// Exchange a single-use PKCE authorization code for access + refresh tokens.
@@ -640,6 +858,7 @@ impl McpOAuthState {
         redirect_uri: &str,
         code_verifier: &str,
         policy: ExternalMcpPolicy,
+        address: &str,
     ) -> Result<IssuedTokenResponse, OAuthError> {
         if !validate_pkce_verifier(code_verifier) {
             return Err(OAuthError::new("invalid_grant", "Invalid PKCE code_verifier."));
@@ -676,9 +895,17 @@ impl McpOAuthState {
             rotated_refresh_hashes: Vec::new(),
             created_at: now,
             last_used_at: None,
+            address: Some(address.to_string()),
+            goes_to: Some(GoesTo::of(&entry.redirect_uri)),
         };
+        // The same app connected again at a new address: its old connection leads nowhere, so it is not kept beside it.
+        guard.store.grants.retain(|_, old| {
+            old.client_name != grant.client_name || old.goes_to != grant.goes_to || old.address.is_none() || old.address == grant.address
+        });
         guard.store.grants.insert(entry.client_id, grant);
         self.persist_locked(&guard.store);
+        drop(guard);
+        self.changed();
 
         Ok(IssuedTokenResponse {
             access_token,
@@ -843,11 +1070,73 @@ impl McpOAuthState {
                 created_at: g.created_at,
                 last_used_at: g.last_used_at,
                 access_expires_at: g.access_expires_at,
+                address: g.address.clone(),
+                goes_to: g.goes_to.clone(),
             })
             .collect();
         list.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         list
     }
+}
+
+/// Whether TerminalX may put one more sign-in to the person now, counting it if so.
+fn may_prompt(inner: &mut OAuthInner) -> bool {
+    let now = Instant::now();
+    while inner.prompted_at.front().is_some_and(|at| now.duration_since(*at) > PROMPT_WINDOW) {
+        inner.prompted_at.pop_front();
+    }
+    let waiting = inner.pending_auths.values().filter(|p| p.prompt.as_ref().is_some_and(|prompt| prompt.answer.is_none())).count();
+    if waiting >= MAX_WAITING_PROMPTS || inner.prompted_at.len() >= MAX_PROMPTS_PER_WINDOW {
+        return false;
+    }
+    inner.prompted_at.push_back(now);
+    true
+}
+
+fn waiting_prompt<'a>(inner: &'a OAuthInner, id: &str) -> Result<&'a SignInPrompt, OAuthError> {
+    let now = now_epoch_secs();
+    inner
+        .pending_auths
+        .values()
+        .filter(|p| p.expires_at > now)
+        .filter_map(|p| p.prompt.as_ref())
+        .find(|prompt| prompt.id == id && prompt.answer.is_none())
+        .ok_or_else(|| OAuthError::new("sign_in_gone", "This sign-in has run out or was already answered. Start it again from the app."))
+}
+
+/// A single-use code for an approved sign-in, as the address the browser goes to with it.
+fn issue_code(inner: &mut OAuthInner, pending: PendingAuthorization, scopes: McpScopes, policy: ExternalMcpPolicy, now: i64) -> Result<String, OAuthError> {
+    inner.auth_codes.retain(|_, c| c.expires_at > now);
+    if inner.auth_codes.len() >= MAX_AUTH_CODES {
+        return Err(OAuthError::new("temporarily_unavailable", "Too many pending authorization codes."));
+    }
+    let raw_code = format!("txmcp_code_{}", crate::hooks::mint_token());
+    let redirect = build_redirect(&pending.redirect_uri, &[("code", &raw_code)], pending.state.as_deref());
+    inner.auth_codes.insert(
+        sha256_hex(&raw_code),
+        AuthCode {
+            client_id: pending.client_id,
+            client_name: pending.client_name,
+            redirect_uri: pending.redirect_uri,
+            code_challenge: pending.code_challenge,
+            scopes: scopes.clamp_to_policy(policy),
+            expires_at: now + AUTH_CODE_TTL_SECS,
+        },
+    );
+    Ok(redirect)
+}
+
+fn refused_redirect(pending: &PendingAuthorization) -> String {
+    build_redirect(
+        &pending.redirect_uri,
+        &[("error", "access_denied"), ("error_description", "User denied access")],
+        pending.state.as_deref(),
+    )
+}
+
+/// The address with `iss` (RFC 9207), which says which server answered.
+pub fn with_issuer(redirect: &str, issuer: &str) -> String {
+    build_redirect(redirect, &[("iss", issuer.trim_end_matches('/'))], None)
 }
 
 fn build_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {
@@ -882,102 +1171,287 @@ pub fn html_escape(raw: &str) -> String {
     out
 }
 
-/// Render the self-contained HTML OAuth consent page requiring the local 6-digit PIN.
-pub fn render_consent_html(
-    pending: &PendingAuthorization,
-    policy: ExternalMcpPolicy,
-    error_banner: Option<&str>,
-) -> String {
-    let client_name = html_escape(&pending.client_name);
-    let redirect = html_escape(&pending.redirect_uri);
-    let nonce = html_escape(&pending.csrf_nonce);
-    let error_html = error_banner
-        .map(|e| format!(r#"<div class="err">{}</div>"#, html_escape(e)))
-        .unwrap_or_default();
+const PAGE_STYLE: &str = r#"
+  :root { color-scheme: light dark; --ground: #f6f6f7; --card: #ffffff; --line: #e3e3e6; --text: #1b1b1f; --quiet: #66666e; --field: #ffffff; --solid: #1b1b1f; --on-solid: #ffffff; --bad: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --ground: #101012; --card: #19191c; --line: #2c2c31; --text: #f2f2f4; --quiet: #a0a0a9; --field: #101012; --solid: #f2f2f4; --on-solid: #19191c; --bad: #ff8a7a; } }
+  body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--ground); color: var(--text); margin: 0; min-height: 100vh; box-sizing: border-box; padding: 32px 16px; display: flex; align-items: center; justify-content: center; }
+  main { max-width: 420px; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 28px; box-sizing: border-box; }
+  h1 { font-size: 20px; line-height: 1.3; margin: 0 0 8px; overflow-wrap: anywhere; }
+  p { margin: 0 0 12px; color: var(--quiet); overflow-wrap: anywhere; }
+  p strong, label { color: var(--text); }
+  .number { font-size: 72px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; text-align: center; margin: 28px 0; color: var(--text); }
+  .small { font-size: 13px; }
+  fieldset { border: 0; margin: 20px 0; padding: 0; display: grid; gap: 10px; }
+  fieldset label { display: flex; gap: 10px; align-items: baseline; }
+  .code { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type="text"] { width: 100%; box-sizing: border-box; font: 24px/1.4 ui-monospace, SFMono-Regular, monospace; letter-spacing: 0.25em; text-align: center; padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--field); color: var(--text); }
+  .err { color: var(--bad); }
+  .actions { display: flex; gap: 10px; margin-top: 20px; }
+  button, .button { flex: 1; font: inherit; font-weight: 600; padding: 10px 14px; border-radius: 10px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--text); text-align: center; text-decoration: none; }
+  .solid { background: var(--solid); border-color: var(--solid); color: var(--on-solid); }
+  a { color: inherit; }
+"#;
 
-    let write_box = if !policy.read_only {
-        let checked = if pending.requested_scopes.write { "checked" } else { "" };
-        format!(
-            r#"<label class="scope"><input type="checkbox" name="scope_write" value="1" {checked}/> <strong>mcp:write</strong> — Create &amp; prompt local sessions, manage local worktrees &amp; issues</label>"#
-        )
-    } else {
-        r#"<div class="scope muted"><strong>mcp:write</strong> — Disabled (server is in Read-Only mode)</div>"#.into()
-    };
-
-    let machines_box = if policy.allow_paired_machines {
-        let checked = if pending.requested_scopes.machines { "checked" } else { "" };
-        format!(
-            r#"<label class="scope warn"><input type="checkbox" name="scope_machines" value="1" {checked}/> <strong>mcp:machines</strong> — Access other paired machines (cross-machine)</label>"#
-        )
-    } else {
-        r#"<div class="scope muted"><strong>mcp:machines</strong> — Blocked (paired machines are off in Settings)</div>"#.into()
-    };
-
-    let cloud_box = if policy.allow_cloud {
-        let checked = if pending.requested_scopes.cloud { "checked" } else { "" };
-        format!(
-            r#"<label class="scope"><input type="checkbox" name="scope_cloud" value="1" {checked}/> <strong>mcp:cloud</strong> — Access TerminalX Cloud workspaces</label>"#
-        )
-    } else {
-        r#"<div class="scope muted"><strong>mcp:cloud</strong> — Blocked (Cloud workspaces are off in Settings)</div>"#.into()
-    };
-
+/// A whole page of the sign-in, with no script in it. `refresh`: seconds, then the address the browser goes to by itself.
+fn page(title: &str, refresh: Option<(u32, &str)>, body: &str) -> String {
+    let refresh = refresh.map(|(seconds, to)| format!(r#"<meta http-equiv="refresh" content="{seconds};url={}" />"#, html_escape(to))).unwrap_or_default();
     format!(
         r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Authorize {client_name} — TerminalX MCP</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f1115; color: #f3f4f6; margin: 0; padding: 32px 16px; display: flex; justify-content: center; }}
-  .card {{ max-width: 460px; width: 100%; background: #181b22; border: 1px solid #2b303b; border-radius: 14px; padding: 24px; box-sizing: border-box; }}
-  h1 {{ font-size: 18px; margin: 0 0 8px; }}
-  p {{ font-size: 13px; color: #a1a8b8; line-height: 1.5; margin: 0 0 14px; }}
-  .meta {{ font-size: 12px; color: #8c95a6; background: #111319; border: 1px solid #262b35; border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; word-break: break-all; }}
-  .scopes {{ display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }}
-  .scope {{ font-size: 13px; display: block; background: #12151c; border: 1px solid #262b35; border-radius: 8px; padding: 10px 12px; }}
-  .scope.muted {{ color: #6b7280; }}
-  .scope.warn {{ border-color: #7c4a1d; background: #1f170f; }}
-  .pin-label {{ display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }}
-  input[type="text"] {{ width: 100%; box-sizing: border-box; font-size: 22px; letter-spacing: 0.35em; text-align: center; padding: 10px; border-radius: 8px; border: 1px solid #3b4252; background: #0f1115; color: #fff; font-family: ui-monospace, SFMono-Regular, monospace; }}
-  .err {{ background: #3b171b; border: 1px solid #8a2b36; color: #fecdd3; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }}
-  .actions {{ display: flex; gap: 10px; margin-top: 18px; }}
-  button {{ flex: 1; padding: 10px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }}
-  button.primary {{ background: #e7806d; color: #111; }}
-  button.secondary {{ background: transparent; border-color: #3b4252; color: #d1d5db; }}
-</style>
+<meta name="referrer" content="no-referrer" />
+{refresh}
+<title>{}</title>
+<style>{PAGE_STYLE}</style>
 </head>
-<body>
-  <div class="card">
-    <h1>Authorize {client_name}</h1>
-    <p>An external agent is requesting MCP access to TerminalX on this computer. Enter the 6-digit one-time code from <strong>TerminalX → Settings → MCP servers → Let other apps use TerminalX</strong> to approve.</p>
-    <div class="meta"><strong>Redirect URI:</strong> {redirect}</div>
-    {error_html}
-    <form method="POST" action="/oauth/authorize">
-      <input type="hidden" name="csrf_nonce" value="{nonce}" />
-      <div class="scopes">
-        <div class="scope"><strong>mcp:read</strong> — Inspect local projects, sessions, transcripts &amp; status (always included)</div>
-        {write_box}
-        {machines_box}
-        {cloud_box}
-      </div>
-      <label class="pin-label" for="pin">One-time code from TerminalX</label>
-      <input id="pin" name="pin" type="text" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="000 000" />
-      <div class="actions">
-        <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
-        <button class="primary" type="submit" name="decision" value="approve">Approve</button>
-      </div>
-    </form>
-  </div>
-</body>
-</html>"#
+<body><main>{body}</main></body>
+</html>"#,
+        html_escape(title)
+    )
+}
+
+/// The page a sign-in shows while TerminalX asks about it: the number to press there. It asks this server how things
+/// stand by itself, and stays as it is until there is an answer. `again` is the pause before it asks.
+pub fn render_waiting_html(pending: &PendingAuthorization, number: u8, again: u32) -> String {
+    let name = html_escape(&pending.client_name);
+    let nonce = html_escape(&pending.csrf_nonce);
+    let goes_to = html_escape(&GoesTo::of(&pending.redirect_uri).sentence());
+    page(
+        &format!("Let {} use TerminalX?", pending.client_name),
+        Some((again, &format!("/oauth/authorize/wait?request={}", pending.csrf_nonce))),
+        &format!(
+            r#"<h1>Let {name} use TerminalX?</h1>
+<p>Open TerminalX on your computer. It asks about this sign-in: press this number there.</p>
+<div class="number" data-number="{number}">{number}</div>
+<p class="small">{goes_to} “{name}” is the name the app gave itself. If you did not start this, close the page.</p>
+<p class="small"><a href="/oauth/authorize/code?request={nonce}">Use a one-time code instead</a></p>"#
+        ),
+    )
+}
+
+/// The page after an approval that goes back to an app through its own link scheme. A browser may hold such a link
+/// back until it is pressed, so there is something to press.
+pub fn render_back_to_app_html(client_name: &str, redirect: &str) -> String {
+    let name = html_escape(client_name);
+    page(
+        &format!("Back to {client_name}"),
+        Some((0, redirect)),
+        &format!(r#"<h1>Back to {name}</h1><p>Your answer is in. If {name} does not open by itself, press the button.</p><div class="actions"><a class="button solid" href="{}">Open {name}</a></div>"#, html_escape(redirect)),
+    )
+}
+
+/// The page of a sign-in that ran out, or that nobody knows.
+pub fn render_gone_html() -> String {
+    page("This sign-in has run out", None, "<h1>This sign-in has run out</h1><p>Go back to the app and connect it to TerminalX again.</p>")
+}
+
+/// The page that asks for the one-time code, where TerminalX does not ask by itself.
+pub fn render_consent_html(
+    pending: &PendingAuthorization,
+    policy: ExternalMcpPolicy,
+    error_banner: Option<&str>,
+) -> String {
+    let name = html_escape(&pending.client_name);
+    let nonce = html_escape(&pending.csrf_nonce);
+    let goes_to = html_escape(&GoesTo::of(&pending.redirect_uri).sentence());
+    let error_html = error_banner
+        .map(|e| format!(r#"<p class="err" role="alert">{}</p>"#, html_escape(e)))
+        .unwrap_or_default();
+    // Only what this server allows at all is offered; the rest would be a choice that does nothing.
+    let choice = |offered: bool, asked: bool, field: &str, words: &str| {
+        if !offered {
+            return String::new();
+        }
+        let checked = if asked { " checked" } else { "" };
+        format!(r#"<label><input type="checkbox" name="{field}" value="1"{checked}/> <span>{words}</span></label>"#)
+    };
+    let choices = [
+        choice(!policy.read_only, pending.requested_scopes.write, "scope_write", "Start sessions, send messages and change things"),
+        choice(policy.allow_paired_machines, pending.requested_scopes.machines, "scope_machines", "Your other computers too"),
+        choice(policy.allow_cloud, pending.requested_scopes.cloud, "scope_cloud", "Your cloud VMs too"),
+    ]
+    .concat();
+    let choices = if choices.is_empty() { String::new() } else { format!("<fieldset><legend class=\"small\">Also let it</legend>{choices}</fieldset>") };
+    page(
+        &format!("Let {} use TerminalX?", pending.client_name),
+        None,
+        &format!(
+            r#"<h1>Let {name} use TerminalX?</h1>
+<p>It can see your projects, sessions, changes and terminals on this computer.</p>
+<p class="small">{goes_to} “{name}” is the name the app gave itself.</p>
+{error_html}
+<form method="POST" action="/oauth/authorize">
+<input type="hidden" name="csrf_nonce" value="{nonce}" />
+{choices}
+<label class="code" for="pin">One-time code</label>
+<input id="pin" name="pin" type="text" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="000 000" />
+<p class="small" style="margin-top:8px">In TerminalX: Settings → MCP servers → Address, codes and log → Make a code.</p>
+<div class="actions">
+<button type="submit" name="decision" value="deny" formnovalidate>Refuse</button>
+<button class="solid" type="submit" name="decision" value="approve">Allow</button>
+</div>
+</form>"#
+        ),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const ADDRESS: &str = "https://quiet-river.trycloudflare.com";
+    const VERIFIER: &str = "a-very-long-pkce-code-verifier-with-43-plus-characters-12345";
+
+    /// A server whose sign-ins ask in TerminalX, and how often it said there is something new to show.
+    fn asking() -> (McpOAuthState, Arc<AtomicUsize>) {
+        let oauth = McpOAuthState::in_memory();
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = told.clone();
+        oauth.ask_in_app(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        (oauth, told)
+    }
+
+    fn sign_in(oauth: &McpOAuthState, name: &str, redirect: &str, policy: ExternalMcpPolicy) -> PendingAuthorization {
+        let client = oauth.register_client(Some(name), vec![redirect.into()]).unwrap();
+        let challenge = pkce_s256_challenge(VERIFIER);
+        oauth.begin_authorize(&client.client_id, redirect, "code", &challenge, "S256", Some("mcp:read mcp:write"), Some("st".into()), policy).unwrap()
+    }
+
+    fn query(address: &str, key: &str) -> Option<String> {
+        url::Url::parse(address).unwrap().query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn pressing_the_number_on_the_page_lets_the_app_in() {
+        let (oauth, told) = asking();
+        let policy = ExternalMcpPolicy::cli_full(false, false, false);
+        let redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+        let pending = sign_in(&oauth, "ChatGPT", redirect, policy);
+        let number = pending.prompt.as_ref().unwrap().number();
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+
+        let asked = oauth.sign_in_requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].client_name, "ChatGPT");
+        assert_eq!(asked[0].goes_to, GoesTo::Website("chatgpt.com".into()));
+        assert_eq!(asked[0].numbers.len(), 3);
+        assert!(asked[0].numbers.contains(&number));
+        assert_ne!(asked[0].id, pending.csrf_nonce, "the window must not learn the page's own secret");
+        assert_eq!(oauth.sign_in_progress(&pending.csrf_nonce, policy).unwrap(), SignInProgress::Waiting);
+
+        oauth.check_sign_in_number(&asked[0].id, number).unwrap();
+        oauth.answer_sign_in(&asked[0].id, Some(McpScopes { read: true, write: true, machines: true, cloud: true })).unwrap();
+        assert!(oauth.sign_in_requests().is_empty());
+
+        let SignInProgress::Answered(back) = oauth.sign_in_progress(&pending.csrf_nonce, policy).unwrap() else { panic!("not answered") };
+        assert_eq!(query(&back, "state").as_deref(), Some("st"));
+        let code = query(&back, "code").unwrap();
+        assert_eq!(oauth.sign_in_progress(&pending.csrf_nonce, policy).unwrap(), SignInProgress::Gone, "an answer is handed out once");
+
+        oauth.exchange_code(&code, &pending.client_id, redirect, VERIFIER, policy, ADDRESS).unwrap();
+        let clients = oauth.list_authorized_clients();
+        assert_eq!(clients[0].address.as_deref(), Some(ADDRESS));
+        assert_eq!(clients[0].goes_to, Some(GoesTo::Website("chatgpt.com".into())));
+        assert_eq!(clients[0].scopes, ["mcp:read", "mcp:write"], "an answer never gives more than the server allows");
+    }
+
+    #[test]
+    fn a_wrong_number_refuses_the_sign_in_for_good() {
+        let (oauth, _) = asking();
+        let policy = ExternalMcpPolicy::cli_full(false, false, false);
+        let pending = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", policy);
+        let right = pending.prompt.as_ref().unwrap().number();
+        let asked = oauth.sign_in_requests().remove(0);
+        let wrong = *asked.numbers.iter().find(|n| **n != right).unwrap();
+        assert_eq!(oauth.check_sign_in_number(&asked.id, wrong).unwrap_err().code, "wrong_number");
+        assert_eq!(oauth.check_sign_in_number(&asked.id, right).unwrap_err().code, "sign_in_gone", "no second guess");
+        let SignInProgress::Answered(back) = oauth.sign_in_progress(&pending.csrf_nonce, policy).unwrap() else { panic!("not answered") };
+        assert_eq!(query(&back, "error").as_deref(), Some("access_denied"));
+        assert!(query(&back, "code").is_none());
+    }
+
+    #[test]
+    fn a_reloaded_page_keeps_its_number_and_a_flood_of_sign_ins_falls_back_to_the_code() {
+        let (oauth, _) = asking();
+        let policy = ExternalMcpPolicy::safe_default();
+        let first = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", policy);
+        let challenge = pkce_s256_challenge(VERIFIER);
+        let again = oauth.begin_authorize(&first.client_id, "https://chatgpt.com/cb", "code", &challenge, "S256", None, Some("st".into()), policy).unwrap();
+        assert_eq!(again.csrf_nonce, first.csrf_nonce);
+        assert_eq!(oauth.sign_in_requests().len(), 1);
+
+        let asked = (0..10).filter(|i| sign_in(&oauth, &format!("App {i}"), "https://example.com/cb", policy).prompt.is_some()).count();
+        assert_eq!(asked, MAX_WAITING_PROMPTS - 1);
+        assert_eq!(oauth.sign_in_requests().len(), MAX_WAITING_PROMPTS);
+        for request in oauth.sign_in_requests() {
+            oauth.answer_sign_in(&request.id, None).unwrap();
+        }
+        let later = (0..20)
+            .filter(|i| {
+                let asks = sign_in(&oauth, &format!("Late {i}"), "https://example.com/cb", policy).prompt.is_some();
+                oauth.sign_in_requests().iter().for_each(|r| oauth.answer_sign_in(&r.id, None).unwrap());
+                asks
+            })
+            .count();
+        assert_eq!(later, MAX_PROMPTS_PER_WINDOW - MAX_WAITING_PROMPTS, "answering quickly does not buy more questions");
+    }
+
+    #[test]
+    fn a_person_can_use_the_code_after_all_and_a_server_without_a_window_always_does() {
+        let policy = ExternalMcpPolicy::safe_default();
+        assert!(sign_in(&McpOAuthState::in_memory(), "ChatGPT", "https://chatgpt.com/cb", policy).prompt.is_none());
+
+        let (oauth, _) = asking();
+        let pending = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", policy);
+        assert!(oauth.use_code_instead(&pending.csrf_nonce).unwrap().prompt.is_none());
+        assert!(oauth.sign_in_requests().is_empty());
+        let pin = oauth.generate_consent_pin().pin;
+        assert!(oauth.complete_authorize(&pending.csrf_nonce, &pin, true, McpScopes::read_only(), policy).unwrap().contains("code="));
+    }
+
+    #[test]
+    fn connecting_again_at_a_new_address_replaces_the_dead_connection_only() {
+        let (oauth, _) = asking();
+        let policy = ExternalMcpPolicy::safe_default();
+        let connect = |name: &str, redirect: &str, address: &str| {
+            let pending = sign_in(&oauth, name, redirect, policy);
+            let asked = oauth.sign_in_requests().remove(0);
+            oauth.answer_sign_in(&asked.id, Some(McpScopes::read_only())).unwrap();
+            let SignInProgress::Answered(back) = oauth.sign_in_progress(&pending.csrf_nonce, policy).unwrap() else { panic!("not answered") };
+            oauth.exchange_code(&query(&back, "code").unwrap(), &pending.client_id, redirect, VERIFIER, policy, address).unwrap();
+        };
+        connect("ChatGPT", "https://chatgpt.com/cb", "https://old.example.com");
+        connect("Claude", "https://claude.ai/cb", "https://old.example.com");
+        connect("ChatGPT", "https://chatgpt.com/cb", "https://new.example.com");
+        let mut left: Vec<_> = oauth.list_authorized_clients().into_iter().map(|c| (c.client_name, c.address.unwrap())).collect();
+        left.sort();
+        assert_eq!(left, [("ChatGPT".to_string(), "https://new.example.com".to_string()), ("Claude".into(), "https://old.example.com".into())]);
+    }
+
+    #[test]
+    fn the_numbers_differ_and_have_two_digits() {
+        for _ in 0..500 {
+            let [a, b, c] = mint_match_numbers();
+            assert!(a != b && b != c && a != c);
+            assert!([a, b, c].iter().all(|n| (10..100).contains(n)));
+        }
+    }
+
+    #[test]
+    fn a_name_an_app_gives_itself_cannot_write_into_the_page() {
+        let (oauth, _) = asking();
+        let policy = ExternalMcpPolicy::safe_default();
+        let pending = sign_in(&oauth, "<b>\"x\"</b>", "https://chatgpt.com/cb", policy);
+        let waiting = render_waiting_html(&pending, 42, 1);
+        assert!(!waiting.contains("<b>") && waiting.contains("&lt;b&gt;"));
+        assert!(!render_back_to_app_html("<b>x</b>", "cursor://cb?code=1&state=\"><script>").contains("<script>"));
+        assert!(!render_consent_html(&pending, policy, None).contains("<b>"));
+    }
 
     #[test]
     fn oauth_pkce_flow_with_consent_pin_and_refresh_reuse_revocation() {
@@ -1046,14 +1520,14 @@ mod tests {
 
         // Exchange code with valid PKCE verifier.
         let issued = oauth
-            .exchange_code(&code, &client.client_id, &client.redirect_uris[0], verifier, policy)
+            .exchange_code(&code, &client.client_id, &client.redirect_uris[0], verifier, policy, ADDRESS)
             .unwrap();
         assert!(issued.access_token.starts_with("txmcp_at_"));
         assert!(issued.refresh_token.starts_with("txmcp_rt_"));
 
         // Replaying the same authorization code fails.
         assert!(oauth
-            .exchange_code(&code, &client.client_id, &client.redirect_uris[0], verifier, policy)
+            .exchange_code(&code, &client.client_id, &client.redirect_uris[0], verifier, policy, ADDRESS)
             .is_err());
 
         // Access token verifies with granted scopes.

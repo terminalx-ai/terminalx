@@ -2751,6 +2751,8 @@ impl ControlService {
             /// A folder for a quick chat to run in instead of its scratch directory.
             #[serde(default)]
             cwd: Option<String>,
+            /// Absent: the agent this person last chose, or else the first that is installed.
+            #[serde(default)]
             agent: String,
             #[serde(default)]
             experimental_codex_stdio: bool,
@@ -2803,6 +2805,10 @@ impl ControlService {
         }
         let mut p: Params = serde_json::from_value(params)
             .map_err(|e| ControlError::invalid(format!("Invalid session request: {e}")))?;
+        if p.agent.trim().is_empty() {
+            p.agent = usual_agent(&crate::store::settings::load_arc().preferences, &crate::harness::offered())
+                .ok_or_else(|| ControlError::new("agent_unavailable", "No agent is installed on this computer.", Some("Set one up in TerminalX first, then start the session again.".into())))?;
+        }
         if p.report && (p.issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
             return Err(ControlError::invalid("--report is for a worker that answers the session that started it; a session with a pipeline (--issue, --auto-merge, --resolve-conflicts) reports to its pipeline instead."));
         }
@@ -3150,6 +3156,22 @@ impl ControlService {
         Ok(json!({"sessionId": target.session.id, "tabId": target.tab.id, "events": events}))
     }
 
+    /// For a wait that asked for it (`withReply`): what the agent said when its turn ended, so that the one who waited
+    /// need not ask again. `share` tabs answer the same call.
+    fn add_reply(&self, answer: &mut Value, end: WaitEnd, params: &Value, target: &Target, share: usize) {
+        const LIMIT: usize = 12_000;
+        if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped) {
+            return;
+        }
+        let Ok(events) = self.manager.load_events(&target.session.id, &target.tab.id) else { return };
+        if let Some((reply, more)) = crate::worker_report::last_reply(&events, LIMIT / share.max(1)) {
+            answer["reply"] = json!(reply);
+            if more {
+                answer["replyShortened"] = json!(true);
+            }
+        }
+    }
+
     fn wait(&self, params: Value) -> Result<Value, ControlError> {
         if params.get("childrenOf").is_some() {
             return self.wait_children(params);
@@ -3178,6 +3200,7 @@ impl ControlService {
                 if let WaitEnd::Recovery(kind) = end {
                     result["recovery"] = json!(kind);
                 }
+                self.add_reply(&mut result, end, &params, &target, 1);
                 return Ok(result);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3317,6 +3340,7 @@ impl ControlService {
                             if let WaitEnd::Recovery(kind) = end {
                                 entry["recovery"] = json!(kind);
                             }
+                            self.add_reply(&mut entry, end, &params, &targets[i], targets.len());
                         }
                         entry
                     })
@@ -6188,6 +6212,18 @@ fn target_from_session(session: SessionEntry) -> Result<Target, ControlError> {
         .cloned()
         .ok_or_else(|| ControlError::not_found("The session's active tab no longer exists."))?;
     Ok(Target { session, tab })
+}
+
+/// The agent for a session nobody named one for: the one this person last chose in TerminalX if it can run, or else
+/// the first that can.
+fn usual_agent(preferences: &std::collections::BTreeMap<String, Value>, offered: &[crate::harness::HarnessInfo]) -> Option<String> {
+    let runs = |id: &str| offered.iter().any(|harness| harness.available && harness.id == id);
+    preferences
+        .get("lastAgent")
+        .and_then(Value::as_str)
+        .filter(|id| preferences.get("lastAgentChosen").and_then(Value::as_bool) == Some(true) && runs(id))
+        .or_else(|| offered.iter().find(|harness| harness.available).map(|harness| harness.id.as_str()))
+        .map(str::to_owned)
 }
 
 /// Why `wait` returns before its timeout (#668).
@@ -10136,6 +10172,20 @@ mod tests {
         assert_eq!(resolve_pipeline("0199dddd-4", None).unwrap().id, "0199dddd-4");
         assert_eq!(resolve_pipeline("0199dddd-4", Some(&project("/repo"))).unwrap_err().code, "not_found");
         assert_eq!(resolve_pipeline("eng-42", None).unwrap().id, "0199bbbb-2");
+    }
+
+    #[test]
+    fn a_session_nobody_named_an_agent_for_gets_the_last_chosen_one_that_can_run() {
+        let agent = |id: &str, available: bool| -> crate::harness::HarnessInfo {
+            serde_json::from_value(json!({"id": id, "name": id, "binary": id, "available": available, "installHint": "", "installUrl": "",
+                "caps": serde_json::to_value(crate::harness::Capabilities::default()).unwrap()})).unwrap()
+        };
+        let offered = [agent("gemini", false), agent("claude", true), agent("codex", true)];
+        let prefs = |last: &str, chosen: bool| std::collections::BTreeMap::from([("lastAgent".to_string(), json!(last)), ("lastAgentChosen".to_string(), json!(chosen))]);
+        for (last, chosen, expected) in [("codex", true, "codex"), ("codex", false, "claude"), ("gemini", true, "claude"), ("", true, "claude")] {
+            assert_eq!(usual_agent(&prefs(last, chosen), &offered).as_deref(), Some(expected), "{last} {chosen}");
+        }
+        assert_eq!(usual_agent(&prefs("codex", true), &offered[..1]), None);
     }
 
     #[test]
