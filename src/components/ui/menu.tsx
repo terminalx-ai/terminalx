@@ -59,13 +59,36 @@ function scrollFocusedMenuItemIntoView(event: React.FocusEvent<HTMLElement>) {
   }
 }
 
+/** Where the pointer last went down, anywhere in the window. */
+let lastPress: { x: number; y: number } | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", (event) => { lastPress = { x: event.clientX, y: event.clientY }; }, { capture: true, passive: true });
+}
+
+/** How far a pointer may slip between press and release and still be a click where it stands. */
+const CLICK_SLOP = 5;
+
+/**
+ * A menu opens on the press, and its items take a release that began elsewhere: press, drag to an item, let go. When
+ * the page still scrolls, or the menu has to cover its button, an item can come to lie under a pointer that never
+ * moved, and one click would open the menu and choose from it. Such a release chooses nothing. A click that begins on
+ * an item is not affected: it is chosen by its click, not by the release.
+ */
+function ignoreReleaseOfOpeningPress(event: React.PointerEvent<HTMLElement>) {
+  if (lastPress && Math.hypot(event.clientX - lastPress.x, event.clientY - lastPress.y) <= CLICK_SLOP) event.preventDefault();
+}
+
 export const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof Prim.Content>,
   React.ComponentPropsWithoutRef<typeof Prim.Content>
->(({ className, sideOffset = 4, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, onCloseAutoFocus = returnFocusAfterKeyboardOnly, ...props }, ref) => (
+>(({ className, sideOffset = 4, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, onPointerUpCapture, onCloseAutoFocus = returnFocusAfterKeyboardOnly, ...props }, ref) => (
   <Prim.Portal>
     <Prim.Content
       ref={ref}
+      onPointerUpCapture={(event) => {
+        onPointerUpCapture?.(event);
+        ignoreReleaseOfOpeningPress(event);
+      }}
       sideOffset={sideOffset}
       collisionPadding={collisionPadding}
       sticky={sticky}
@@ -262,10 +285,14 @@ ContextMenuTrigger.displayName = "ContextMenuTrigger";
 export const ContextMenuContent = React.forwardRef<
   React.ComponentRef<typeof Ctx.Content>,
   React.ComponentPropsWithoutRef<typeof Ctx.Content>
->(({ className, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, ...props }, ref) => (
+>(({ className, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, onPointerUpCapture, ...props }, ref) => (
   <Ctx.Portal>
     <Ctx.Content
       ref={ref}
+      onPointerUpCapture={(event) => {
+        onPointerUpCapture?.(event);
+        ignoreReleaseOfOpeningPress(event);
+      }}
       collisionPadding={collisionPadding}
       sticky={sticky}
       avoidCollisions={avoidCollisions}
