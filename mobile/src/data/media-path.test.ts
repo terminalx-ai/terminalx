@@ -44,6 +44,10 @@ describe("media-path Windows, document, and chat-media token parsing", () => {
       "vbscript:foo.mp4",
       "https://example.com/demo.mp4",
       "http://localhost:3000/shot.png",
+      "screenshots/recheck-*.png",
+      "/Users/dev/screenshots/*.png",
+      ".mp4",
+      "out/.png",
     ]) {
       expect(mediaLinkPath(bad), `mediaLinkPath(${bad})`).toBeNull();
       expect(attachmentLinkPath(bad), `attachmentLinkPath(${bad})`).toBeNull();

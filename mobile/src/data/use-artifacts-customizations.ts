@@ -483,6 +483,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
 
   const [localArtifacts, setLocalArtifacts] = useState<ArtifactSummary[]>([]);
   const [hostChatItems, setHostChatItems] = useState<ChatArtifactItem[]>([]);
+  const [hostProvidedChatItems, setHostProvidedChatItems] = useState(false);
   const [teamAvailable, setTeamAvailable] = useState(false);
   const [teamReason, setTeamReason] = useState<string | null>(null);
   const [teamArtifacts, setTeamArtifacts] = useState<TeamArtifactSummary[]>([]);
@@ -505,6 +506,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
       setSupported(false);
       setLocalArtifacts([]);
       setHostChatItems([]);
+      setHostProvidedChatItems(false);
       setTeamArtifacts([]);
       return;
     }
@@ -517,6 +519,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
       if (!has) {
         setLocalArtifacts([]);
         setHostChatItems([]);
+        setHostProvidedChatItems(false);
         setTeamArtifacts([]);
         setLoading(false);
         return;
@@ -533,7 +536,9 @@ export function useArtifacts(options: UseArtifactsOptions) {
       ]);
       if (gen !== listGen.current) return;
       setLocalArtifacts(localRes.artifacts);
-      setHostChatItems(Array.isArray(localRes.chatItems) ? localRes.chatItems : []);
+      const hasChatItemsField = Array.isArray(localRes.chatItems);
+      setHostProvidedChatItems(hasChatItemsField);
+      setHostChatItems(hasChatItemsField ? localRes.chatItems! : []);
       setTeamAvailable(teamRes.available);
       setTeamReason(teamRes.reason);
       setTeamArtifacts(teamRes.artifacts);
@@ -636,7 +641,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
     error,
     localArtifacts,
     chatItems,
-    hasHostChatItems: hostChatItems.length > 0,
+    hasHostChatItems: hostProvidedChatItems,
     teamAvailable,
     teamReason,
     teamArtifacts,

@@ -49,6 +49,10 @@ function normalizeSessionPath(href: string): string | null {
 
   path = path.replace(/\\/g, "/");
   path = path.replace(/^(?:\.\/)+/, "");
+  // Reject glob wildcards (`*.png`, `shot-*.png`) and bare extensions (`.mp4`).
+  if (path.includes("*")) return null;
+  const base = path.split("/").pop() ?? "";
+  if (!base || (base.startsWith(".") && base.indexOf(".", 1) === -1)) return null;
   if (!isSessionMediaPath(path)) return null;
   return path;
 }

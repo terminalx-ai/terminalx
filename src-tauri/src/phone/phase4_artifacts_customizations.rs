@@ -30,9 +30,12 @@ use crate::skills::{self, DiscoveredSkill, SkillSource};
 use crate::store::{self, index, projects};
 
 use super::rpc::{
-    allowed_agent_media_roots, canonical_session_root, is_forbidden_external_media_path,
-    is_strictly_relative_path, is_windows_drive_path, normalize_media_path_input, parse_params,
-    strip_prefix_cross_platform, MobileConnection, MobileRuntime, PhoneRpcError,
+    allowed_agent_media_roots, canonical_session_root, collect_log_path_hints_from_json,
+    is_forbidden_external_document_path, is_forbidden_external_media_path,
+    is_raster_or_video_path, is_strictly_relative_path, is_windows_drive_path,
+    normalize_media_path_input, parse_params, resolve_session_relative_media_path,
+    session_tab_roots, strip_prefix_cross_platform, MobileConnection, MobileRuntime,
+    PhoneRpcError, RelativeMediaResolution,
 };
 
 /// Maximum inline payload size (UTF-8 text or base64 binary) returned over Relay.
@@ -237,7 +240,6 @@ struct RawChatMediaRef {
     title: String,
     kind: &'static str,
     content_type: String,
-    explicit_size: Option<u64>,
     sender: &'static str,
     snippet_source: Option<String>,
 }
@@ -329,6 +331,8 @@ fn has_traversal_segment(raw: &str) -> bool {
 fn is_forbidden_chat_candidate_path(session: &index::SessionEntry, normalized: &str) -> bool {
     if normalized.is_empty()
         || normalized.contains('\0')
+        || normalized.contains('*')
+        || normalized.contains('?')
         || has_traversal_segment(normalized)
         || normalized.starts_with("\\\\")
         || normalized.starts_with("//")
@@ -637,7 +641,11 @@ fn extract_mentioned_paths_from_text(text: &str) -> Vec<(String, Option<String>)
             .trim()
             .trim_matches(['`', '\'', '"', '<', '>'])
             .trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        if cleaned.is_empty() || is_web_or_non_local_href(cleaned) {
+        if cleaned.is_empty()
+            || cleaned.contains('*')
+            || cleaned.contains('?')
+            || is_web_or_non_local_href(cleaned)
+        {
             return false;
         }
         let Some(norm) = normalize_media_path_input(cleaned) else {
@@ -752,7 +760,6 @@ fn extract_event_chat_media(
     let mut push_ref = |raw_path: &str,
                         explicit_title: Option<&str>,
                         explicit_mime: Option<&str>,
-                        explicit_size: Option<u64>,
                         sender: &'static str,
                         snippet_source: Option<&str>,
                         allow_unknown_attachment: bool| {
@@ -814,7 +821,6 @@ fn extract_event_chat_media(
             title,
             kind: item_kind,
             content_type,
-            explicit_size,
             sender,
             snippet_source: snippet_source
                 .map(str::trim)
@@ -831,7 +837,7 @@ fn extract_event_chat_media(
                     if let Some(url) = img.get("url").and_then(Value::as_str) {
                         let name = img.get("name").and_then(Value::as_str);
                         let mime = img.get("mediaType").and_then(Value::as_str);
-                        push_ref(url, name, mime, None, "user", msg_text, true);
+                        push_ref(url, name, mime, "user", msg_text, true);
                     }
                 }
             }
@@ -840,21 +846,20 @@ fn extract_event_chat_media(
                     if let Some(path) = f.get("path").and_then(Value::as_str) {
                         let name = f.get("name").and_then(Value::as_str);
                         let mime = f.get("mediaType").and_then(Value::as_str);
-                        let size = f.get("size").and_then(Value::as_u64);
-                        push_ref(path, name, mime, size, "user", msg_text, true);
+                        push_ref(path, name, mime, "user", msg_text, true);
                     }
                 }
             }
             if let Some(text) = msg_text {
                 for (path, label) in extract_mentioned_paths_from_text(text) {
-                    push_ref(&path, label.as_deref(), None, None, "user", Some(text), false);
+                    push_ref(&path, label.as_deref(), None, "user", Some(text), false);
                 }
             }
         }
         "assistant_text" | "text" => {
             if let Some(text) = payload.get("text").and_then(Value::as_str) {
                 for (path, label) in extract_mentioned_paths_from_text(text) {
-                    push_ref(&path, label.as_deref(), None, None, "agent", Some(text), false);
+                    push_ref(&path, label.as_deref(), None, "agent", Some(text), false);
                 }
             }
         }
@@ -865,7 +870,7 @@ fn extract_event_chat_media(
                 .and_then(Value::as_str);
             if let Some(text) = final_text {
                 for (path, label) in extract_mentioned_paths_from_text(text) {
-                    push_ref(&path, label.as_deref(), None, None, "agent", Some(text), false);
+                    push_ref(&path, label.as_deref(), None, "agent", Some(text), false);
                 }
             }
         }
@@ -880,7 +885,7 @@ fn extract_event_chat_media(
                     if let Some(url) = img.get("url").and_then(Value::as_str) {
                         let name = img.get("name").and_then(Value::as_str);
                         let mime = img.get("mediaType").and_then(Value::as_str);
-                        push_ref(url, name, mime, None, "agent", result_text, true);
+                        push_ref(url, name, mime, "agent", result_text, true);
                     }
                 }
             }
@@ -891,15 +896,31 @@ fn extract_event_chat_media(
     out
 }
 
-/// Precomputed roots and per-path cache for resolving chat media sizes & canonical
-/// deduplication keys during a single `artifacts.list` scan.
+#[derive(Clone)]
+struct ResolvedChatFile {
+    canonical: PathBuf,
+    size_bytes: u64,
+    cache_value: String,
+}
+
+struct SessionLogScan {
+    publish_sources: HashMap<String, PublishSourceMeta>,
+    chat_items: Vec<PhoneChatArtifactItem>,
+    resolved_tokens: Vec<(String, String)>,
+}
+
+/// Precomputed roots, indexed log path hints, and per-path cache for resolving
+/// chat media sizes, canonical deduplication keys, and cached preview targets during
+/// a single `artifacts.list` scan.
 struct ChatFileResolver {
     attachments_raw: Option<PathBuf>,
     attachments_canon: Option<PathBuf>,
     ws_root: Option<PathBuf>,
     session_cwd: String,
+    tab_roots: Vec<(String, String, PathBuf)>,
     agent_roots: Vec<(PathBuf, PathBuf)>,
-    cache: HashMap<String, Option<(PathBuf, u64)>>,
+    log_hints: HashMap<String, Vec<(String, String)>>,
+    cache: HashMap<(String, String), Option<ResolvedChatFile>>,
 }
 
 impl ChatFileResolver {
@@ -910,6 +931,7 @@ impl ChatFileResolver {
             .and_then(|a| crate::paths::canonicalize(a).ok())
             .map(|c| c.to_path_buf());
         let ws_root = canonical_session_root(session).ok();
+        let tab_roots = session_tab_roots(session);
         let agent_roots = allowed_agent_media_roots()
             .into_iter()
             .filter_map(|r| {
@@ -922,22 +944,65 @@ impl ChatFileResolver {
             attachments_canon,
             ws_root,
             session_cwd: session.cwd.clone(),
+            tab_roots,
             agent_roots,
+            log_hints: HashMap::new(),
             cache: HashMap::new(),
         }
     }
 
-    fn resolve(&mut self, normalized: &str) -> Option<(PathBuf, u64)> {
-        if let Some(cached) = self.cache.get(normalized) {
+    fn record_log_hints(&mut self, tab_id: &str, event: &Value) {
+        let mut hints = Vec::new();
+        collect_log_path_hints_from_json(event, &mut hints);
+        for hint in hints {
+            if let Some(norm) = normalize_media_path_input(&hint) {
+                if let Some(basename) = path_basename(&norm) {
+                    self.log_hints
+                        .entry(basename.to_ascii_lowercase())
+                        .or_default()
+                        .push((tab_id.to_string(), hint));
+                }
+            }
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        session: &index::SessionEntry,
+        raw_path: &str,
+        normalized: &str,
+        tab_id: Option<&str>,
+    ) -> Option<ResolvedChatFile> {
+        let key = (
+            raw_path.to_string(),
+            tab_id.unwrap_or("").to_string(),
+        );
+        if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
-        let resolved = self.resolve_uncached(normalized);
-        self.cache.insert(normalized.to_string(), resolved.clone());
+        let resolved = self.resolve_uncached(session, raw_path, normalized, tab_id);
+        self.cache.insert(key, resolved.clone());
         resolved
     }
 
-    fn resolve_uncached(&self, normalized: &str) -> Option<(PathBuf, u64)> {
+    fn resolve_uncached(
+        &self,
+        session: &index::SessionEntry,
+        raw_path: &str,
+        normalized: &str,
+        tab_id: Option<&str>,
+    ) -> Option<ResolvedChatFile> {
+        if normalized.contains('*') || normalized.contains('?') {
+            return None;
+        }
         let path = Path::new(normalized);
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(artifacts::is_secret_filename)
+        {
+            return None;
+        }
 
         let att_pair: Option<(PathBuf, PathBuf)> = if let Some(att_root) = &self.attachments_canon {
             let att_raw_s = self.attachments_raw.as_ref().map(|a| a.to_string_lossy().into_owned());
@@ -949,52 +1014,145 @@ impl ChatFileResolver {
             None
         };
 
-        let (root, relative) = if let Some(pair) = att_pair {
-            pair
-        } else if path.is_absolute() || is_windows_drive_path(normalized) {
-            if let Some(ws) = &self.ws_root {
-                let ws_s = ws.to_string_lossy();
-                if let Some(rel) = strip_prefix_cross_platform(normalized, &ws_s)
-                    .or_else(|| strip_prefix_cross_platform(normalized, &self.session_cwd))
-                {
-                    (ws.clone(), PathBuf::from(rel))
-                } else if let Some((agent_root, rel)) = self.agent_roots.iter().find_map(|(raw_r, canon_r)| {
-                    let rs = raw_r.to_string_lossy();
-                    let rel = strip_prefix_cross_platform(normalized, &rs)?;
-                    Some((canon_r.clone(), PathBuf::from(rel)))
-                }) {
-                    (agent_root, rel)
-                } else {
-                    let canon = crate::paths::canonicalize(path).ok()?;
-                    if is_forbidden_external_media_path(&canon) {
-                        return None;
-                    }
-                    let parent = crate::paths::canonicalize(canon.parent()?).ok()?.to_path_buf();
-                    let name = PathBuf::from(canon.file_name()?);
-                    (parent, name)
-                }
-            } else {
+        if let Some((root, relative)) = att_pair {
+            if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
                 return None;
             }
-        } else {
-            let ws = self.ws_root.as_ref()?;
-            let rel = normalized.replace('\\', "/");
-            if !is_strictly_relative_path(&rel) {
+            let canonical = crate::paths::canonicalize(root.join(&relative)).ok()?;
+            if !canonical.starts_with(&root) {
                 return None;
             }
-            (ws.clone(), PathBuf::from(rel))
-        };
+            let meta = std::fs::metadata(&canonical).ok()?;
+            let canon_buf = canonical.to_path_buf();
+            let cache_value = canon_buf.to_string_lossy().into_owned();
+            return meta.is_file().then_some(ResolvedChatFile {
+                canonical: canon_buf,
+                size_bytes: meta.len(),
+                cache_value,
+            });
+        }
 
-        if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
+        if path.is_absolute() || is_windows_drive_path(normalized) {
+            let ws = self.ws_root.as_ref()?;
+            let ws_s = ws.to_string_lossy();
+            let mut require_canonical_media = false;
+            let (root, relative, preserve_raw_cache) = if let Some(rel) =
+                strip_prefix_cross_platform(normalized, &ws_s)
+                    .or_else(|| strip_prefix_cross_platform(normalized, &self.session_cwd))
+            {
+                (ws.clone(), PathBuf::from(rel), false)
+            } else if let Some((tab_root, rel)) = self.tab_roots.iter().find_map(|(_, raw_cwd, canon_root)| {
+                let canon_s = canon_root.to_string_lossy();
+                let rel = strip_prefix_cross_platform(normalized, &canon_s)
+                    .or_else(|| strip_prefix_cross_platform(normalized, raw_cwd))?;
+                Some((canon_root.clone(), PathBuf::from(rel)))
+            }) {
+                (tab_root, rel, false)
+            } else if is_raster_or_video_path(path)
+                && self.agent_roots.iter().any(|(raw_r, canon_r)| {
+                    let rs = raw_r.to_string_lossy();
+                    let cs = canon_r.to_string_lossy();
+                    strip_prefix_cross_platform(normalized, &cs).is_some()
+                        || strip_prefix_cross_platform(normalized, &rs).is_some()
+                })
+            {
+                let (agent_root, rel) = self.agent_roots.iter().find_map(|(raw_r, canon_r)| {
+                    let rs = raw_r.to_string_lossy();
+                    let cs = canon_r.to_string_lossy();
+                    let rel = strip_prefix_cross_platform(normalized, &cs)
+                        .or_else(|| strip_prefix_cross_platform(normalized, &rs))?;
+                    Some((canon_r.clone(), PathBuf::from(rel)))
+                })?;
+                require_canonical_media = true;
+                (agent_root, rel, false)
+            } else {
+                let canon = crate::paths::canonicalize(path).ok()?;
+                // Re-classify on the canonical target so a `.png` symlink pointing into
+                // `~/.claude` or `~/.codex` cannot bypass document path restrictions.
+                let canon_is_media = is_raster_or_video_path(&canon);
+                let forbidden_ext = if canon_is_media {
+                    is_forbidden_external_media_path(&canon)
+                } else {
+                    is_forbidden_external_document_path(&canon)
+                };
+                if forbidden_ext
+                    || canon
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(artifacts::is_secret_filename)
+                {
+                    return None;
+                }
+                let parent = crate::paths::canonicalize(canon.parent()?).ok()?.to_path_buf();
+                let name = PathBuf::from(canon.file_name()?);
+                (parent, name, true)
+            };
+
+            if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
+                return None;
+            }
+            let canonical = crate::paths::canonicalize(root.join(&relative)).ok()?;
+            if !canonical.starts_with(&root)
+                || (require_canonical_media && !is_raster_or_video_path(&canonical))
+                || canonical
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(artifacts::is_secret_filename)
+            {
+                return None;
+            }
+            let meta = std::fs::metadata(&canonical).ok()?;
+            let canon_buf = canonical.to_path_buf();
+            let cache_value = if preserve_raw_cache {
+                // Preserve raw percent-encoded `file:///` spelling so warm previews match transcript logs.
+                raw_path.trim().to_string()
+            } else {
+                canon_buf.to_string_lossy().into_owned()
+            };
+            return meta.is_file().then_some(ResolvedChatFile {
+                canonical: canon_buf,
+                size_bytes: meta.len(),
+                cache_value,
+            });
+        }
+
+        let ws = self.ws_root.as_ref()?;
+        let rel_norm = normalized.replace('\\', "/");
+        let rel = rel_norm.trim_start_matches("./");
+        if !is_strictly_relative_path(rel) {
             return None;
         }
-        let canonical = crate::paths::canonicalize(root.join(&relative)).ok()?;
-        if !canonical.starts_with(&root) {
-            return None;
+        match resolve_session_relative_media_path(
+            session,
+            ws,
+            &self.tab_roots,
+            self.attachments_raw.as_deref(),
+            self.attachments_canon.as_deref(),
+            &self.agent_roots,
+            tab_id,
+            rel,
+            Some(&self.log_hints),
+        ) {
+            RelativeMediaResolution::Found { canonical, cache_value, .. } => {
+                let meta = std::fs::metadata(&canonical).ok()?;
+                meta.is_file().then_some(ResolvedChatFile {
+                    canonical,
+                    size_bytes: meta.len(),
+                    cache_value,
+                })
+            }
+            RelativeMediaResolution::Forbidden | RelativeMediaResolution::NotFound => None,
         }
-        let meta = std::fs::metadata(&canonical).ok()?;
-        meta.is_file().then_some((canonical.to_path_buf(), meta.len()))
     }
+}
+
+struct PendingChatItem {
+    tab_id: String,
+    tab_title: Option<String>,
+    seq: u64,
+    created_at: String,
+    token: String,
+    item: RawChatMediaRef,
 }
 
 fn parse_artifact_publish_call_id(call_id: &str) -> Option<(String, u32)> {
@@ -1019,11 +1177,9 @@ fn tab_display_title(tab: &index::TabEntry, session: &index::SessionEntry) -> Op
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-fn scan_session_logs(
-    session: &index::SessionEntry,
-) -> (HashMap<String, PublishSourceMeta>, Vec<PhoneChatArtifactItem>) {
+fn scan_session_logs(session: &index::SessionEntry) -> SessionLogScan {
     let mut publish_sources: HashMap<String, PublishSourceMeta> = HashMap::new();
-    let mut raw_chat_items: Vec<(String, PhoneChatArtifactItem)> = Vec::new();
+    let mut pending_items: Vec<PendingChatItem> = Vec::new();
     let mut file_resolver = ChatFileResolver::new(session);
 
     for tab in &session.tabs {
@@ -1047,6 +1203,7 @@ fn scan_session_logs(
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            file_resolver.record_log_hints(&tab.id, &event);
             let seq = event.get("seq").and_then(Value::as_u64).unwrap_or(0);
             let created_at = event
                 .get("messageTs")
@@ -1160,44 +1317,66 @@ fn scan_session_logs(
                     continue;
                 }
                 let token = format!("{CHAT_MEDIA_TOKEN_PREFIX}{}:{seq}:{idx}", tab.id);
-                let resolved_meta = file_resolver.resolve(&item.normalized_path);
-                let canonical_dedup_key = resolved_meta
-                    .as_ref()
-                    .map(|(canon, _)| canon.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
-                    .unwrap_or_else(|| dedup_key.to_ascii_lowercase());
-                let size_bytes = resolved_meta
-                    .map(|(_, size)| size)
-                    .or(item.explicit_size);
-                let snippet = item
-                    .snippet_source
-                    .as_deref()
-                    .and_then(|s| build_chat_snippet(s, session));
-                raw_chat_items.push((
-                    canonical_dedup_key,
-                    PhoneChatArtifactItem {
-                        id: token.clone(),
-                        filename: item.filename,
-                        title: item.title,
-                        kind: item.kind.to_string(),
-                        content_type: item.content_type,
-                        size_bytes,
-                        sender: item.sender.to_string(),
-                        tab_id: tab.id.clone(),
-                        tab_title: tab_title.clone(),
-                        seq,
-                        created_at: created_at.clone(),
-                        snippet,
-                        preview_path: token,
-                    },
-                ));
+                pending_items.push(PendingChatItem {
+                    tab_id: tab.id.clone(),
+                    tab_title: tab_title.clone(),
+                    seq,
+                    created_at: created_at.clone(),
+                    token,
+                    item,
+                });
             }
         }
     }
 
+    // Resolve all extracted chat references against the complete session log index,
+    // tab cwds, and bounded workspace search, dropping nonexistent/unresolvable files
+    // so the Artifacts tab never lists dead entries that fail with "Media file not found.".
+    let mut raw_chat_items: Vec<(String, String, PhoneChatArtifactItem)> = Vec::new();
+    for pending in pending_items {
+        let Some(resolved) = file_resolver.resolve(
+            session,
+            &pending.item.raw_path,
+            &pending.item.normalized_path,
+            Some(&pending.tab_id),
+        ) else {
+            continue;
+        };
+        let canonical_dedup_key = resolved
+            .canonical
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let snippet = pending
+            .item
+            .snippet_source
+            .as_deref()
+            .and_then(|s| build_chat_snippet(s, session));
+        raw_chat_items.push((
+            canonical_dedup_key,
+            resolved.cache_value,
+            PhoneChatArtifactItem {
+                id: pending.token.clone(),
+                filename: pending.item.filename,
+                title: pending.item.title,
+                kind: pending.item.kind.to_string(),
+                content_type: pending.item.content_type,
+                size_bytes: Some(resolved.size_bytes),
+                sender: pending.item.sender.to_string(),
+                tab_id: pending.tab_id,
+                tab_title: pending.tab_title,
+                seq: pending.seq,
+                created_at: pending.created_at,
+                snippet,
+                preview_path: pending.token,
+            },
+        ));
+    }
+
     // Keep newest items first, then deduplicate across the entire session by resolved
-    // canonical path (so a file mentioned across multiple messages or swarm worker tabs
-    // appears once instead of dozens of times) and cap for Relay frame safety.
-    raw_chat_items.sort_by(|(_, a), (_, b)| {
+    // canonical path (so bare filenames and full `file:///` links to the same file
+    // collapse into one working entry) and cap for Relay frame safety.
+    raw_chat_items.sort_by(|(_, _, a), (_, _, b)| {
         b.created_at
             .cmp(&a.created_at)
             .then_with(|| b.seq.cmp(&a.seq))
@@ -1206,8 +1385,10 @@ fn scan_session_logs(
     });
     let mut seen_session_paths: HashSet<String> = HashSet::new();
     let mut chat_items: Vec<PhoneChatArtifactItem> = Vec::new();
-    for (dedup_key, item) in raw_chat_items {
+    let mut resolved_tokens: Vec<(String, String)> = Vec::new();
+    for (dedup_key, cache_value, item) in raw_chat_items {
         if seen_session_paths.insert(dedup_key) {
+            resolved_tokens.push((item.preview_path.clone(), cache_value));
             chat_items.push(item);
             if chat_items.len() >= CHAT_ARTIFACT_ITEMS_LIMIT {
                 break;
@@ -1215,15 +1396,20 @@ fn scan_session_logs(
         }
     }
 
-    (publish_sources, chat_items)
+    SessionLogScan {
+        publish_sources,
+        chat_items,
+        resolved_tokens,
+    }
 }
 
 /// Resolve an opaque `chat-media:<tab_id>:<seq>:<index>` token back to the original
-/// path recorded in the session's tab log. Callers still enforce full path confinement.
-pub(crate) fn resolve_chat_media_token(
+/// `(raw_path, tab_id)` recorded in the session's tab log. Callers still enforce full
+/// path confinement and relative-path resolution using `tab_id`.
+pub(crate) fn resolve_chat_media_token_with_tab(
     session: &index::SessionEntry,
     token: &str,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let rest = token.trim().strip_prefix(CHAT_MEDIA_TOKEN_PREFIX)?;
     let (rest, index_str) = rest.rsplit_once(':')?;
     let (tab_id, seq_str) = rest.rsplit_once(':')?;
@@ -1250,7 +1436,9 @@ pub(crate) fn resolve_chat_media_token(
         };
         if event.get("seq").and_then(Value::as_u64) == Some(seq) {
             let items = extract_event_chat_media(session, &event);
-            return items.get(index).map(|item| item.raw_path.clone());
+            return items
+                .get(index)
+                .map(|item| (item.raw_path.clone(), tab_id.to_string()));
         }
     }
     None
@@ -1309,7 +1497,14 @@ pub(crate) fn artifacts_list(connection: &MobileConnection, params: Value) -> Re
     connection.remember_active_session(session_id);
     let records = artifacts::list(session_id)
         .map_err(|err| rpc_err(RpcError::internal(sanitize_error_text(&err.to_string()))))?;
-    let (publish_sources, chat_items) = scan_session_logs(&session);
+    let SessionLogScan {
+        publish_sources,
+        chat_items,
+        resolved_tokens,
+    } = scan_session_logs(&session);
+    for (token, resolved_path) in resolved_tokens {
+        connection.cache_chat_media_token(session_id, &token, resolved_path);
+    }
     let sanitized: Vec<PhoneArtifactRecord> = records
         .into_iter()
         .map(|rec| {

@@ -305,6 +305,20 @@ describe("PRO-641 hooks: useArtifacts, useCustomizations & useHostAdmin", () => 
     expect(state.supported).toBe(true);
     expect(state.localArtifacts).toHaveLength(1);
     expect(state.chatItems).toEqual([]);
+    expect(state.hasHostChatItems).toBe(false);
+
+    // When a newer host explicitly returns `chatItems: []` (e.g. after filtering out missing files),
+    // `hasHostChatItems` must stay true so the screen does not fall back to cached transcript extraction.
+    (api.artifactsList as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      sessionId: "s1",
+      artifacts: [],
+      chatItems: [],
+    });
+    await act(async () => {
+      await state.refresh();
+    });
+    expect(state.hasHostChatItems).toBe(true);
+    expect(state.chatItems).toEqual([]);
 
     await act(async () => {
       await state.selectLocalArtifact("report", 1);

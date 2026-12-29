@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
+import { MediaLinkContext } from "../mediaLink";
 import { ArtifactPublishedCard, TranscriptRow, TranscriptToolsContext } from "../transcript";
 import { MediaPreviewProvider, MediaPreviewRow } from "./MediaPreviewRow";
 
@@ -220,5 +221,93 @@ describe("MediaPreviewRow, Document lightbox, and ArtifactPublishedCard", () => 
     });
     expect(container.querySelector('[data-testid="artifact-card-title"]')?.textContent).toBe("Migration plan");
     expect(container.querySelector('[data-testid="artifact-card-open"]')).toBeNull();
+  });
+
+  it("hides confirmed not_found media cards while keeping transient retry cards and retrying stale errors on tap", async () => {
+    const entries: Record<string, MediaPreviewEntry> = {
+      "missing.png": { status: "error", message: "Media file not found.", code: "not_found" },
+      "missing-video.mp4": { status: "idle" },
+      "transient.png": { status: "error", message: "Connection timed out.", code: "timeout" },
+      "ok.png": {
+        status: "loaded",
+        path: "ok.png",
+        mediaType: "image/png",
+        sizeBytes: 512,
+        uri: "data:image/png;base64,iVBORw0KGgo=",
+      },
+    };
+    const thumbs: Record<string, MediaPreviewEntry> = {
+      "missing-video.mp4": { status: "error", message: "Media file not found.", code: "not_found" },
+    };
+    const load = vi.fn(async (path: string) => entries[path] ?? { status: "idle" as const });
+    const loadThumbnail = vi.fn(async (path: string) => thumbs[path] ?? { status: "idle" as const });
+    const loader: MediaPreviewLoader = {
+      supported: true,
+      load,
+      get: (path: string) => entries[path] ?? { status: "idle" as const },
+      loadThumbnail,
+      getThumbnail: (path: string) => thumbs[path] ?? { status: "idle" as const },
+      clear: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <MediaPreviewProvider loader={loader}>
+          <MediaPreviewRow paths={["missing.png", "missing-video.mp4", "transient.png", "ok.png"]} loader={loader} />
+        </MediaPreviewProvider>,
+      );
+    });
+
+    // Confirmed not_found image and video cards are suppressed cleanly.
+    expect(container.textContent).not.toContain("missing.png");
+    expect(container.textContent).not.toContain("missing-video.mp4");
+    expect(container.textContent).not.toContain("Media file not found.");
+    // Valid card and transient-error retry card remain visible.
+    expect(container.querySelector('[data-testid="media-image-card-ok.png"]')).not.toBeNull();
+    expect(container.textContent).toContain("transient.png");
+    expect(container.textContent).toContain("Tap to retry");
+
+    // Tapping a link to a stale-errored path via MediaLinkContext calls loader.load ONCE
+    // with `{ priority: true, force: true }`.
+    load.mockClear();
+    let openViaLink: ((path: string) => void) | null = null;
+    function LinkConsumer() {
+      const open = useContext(MediaLinkContext);
+      openViaLink = open;
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <MediaPreviewProvider loader={loader}>
+          <LinkConsumer />
+        </MediaPreviewProvider>,
+      );
+    });
+    await act(async () => {
+      openViaLink?.("transient.png");
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith("transient.png", { priority: true, force: true });
+
+    // Opening a non-errored path calls loader.load ONCE without forcing.
+    load.mockClear();
+    await act(async () => {
+      (document.querySelector('[aria-label="Close media preview"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      openViaLink?.("ok.png");
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith("ok.png");
+
+    // When all paths are confirmed not_found, MediaPreviewRow renders nothing at all.
+    await act(async () => {
+      root.render(
+        <MediaPreviewProvider loader={loader}>
+          <MediaPreviewRow paths={["missing.png", "missing-video.mp4"]} loader={loader} />
+        </MediaPreviewProvider>,
+      );
+    });
+    expect(container.querySelector('[data-testid="media-preview-row"]')).toBeNull();
   });
 });
