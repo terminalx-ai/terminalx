@@ -130,7 +130,8 @@ DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
 /** A text field participates in the menu's arrow navigation, while typing stays in the field. */
 export function DropdownMenuSearch({ onKeyDownCapture, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
-    <Prim.Item asChild onSelect={(event) => event.preventDefault()}>
+    // The menu takes the focus back from an item the mouse leaves. Here that would end the typing.
+    <Prim.Item asChild onSelect={(event) => event.preventDefault()} onPointerLeave={(event) => event.preventDefault()}>
       <input {...props} role="searchbox" data-menu-search="" onKeyDownCapture={(event) => {
         onKeyDownCapture?.(event);
         if (event.defaultPrevented || event.key === "Escape") return;

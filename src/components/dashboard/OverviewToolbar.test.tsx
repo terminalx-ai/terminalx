@@ -5,6 +5,21 @@ import { DropdownMenuItem } from "@/components/ui/menu";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+it("keeps the typing in people search when the mouse leaves it", async () => {
+  render(<FilterMenu count={0} onClear={() => undefined}>
+    <OwnerItems title="Whose session" filter={{
+      people: Array.from({ length: 7 }, (_, index) => ({ id: String(index), name: `Person ${index}`, active: false })),
+      selected: [], choose: () => undefined, saved: false,
+    }} />
+  </FilterMenu>);
+  fireEvent.keyDown(screen.getByRole("button", { name: "Filter" }), { key: "ArrowDown" });
+  const search = await screen.findByLabelText("Filter people");
+  act(() => search.focus());
+  fireEvent.pointerMove(search, { pointerType: "mouse" });
+  fireEvent.pointerLeave(search, { pointerType: "mouse" });
+  expect(document.activeElement).toBe(search);
+});
+
 it.each([1024, 480])("reaches people search and its results with the keyboard at width %s", async (width) => {
   vi.stubGlobal("innerWidth", width);
   const choose = vi.fn();
