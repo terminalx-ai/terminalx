@@ -42,6 +42,8 @@ export interface AutoResumeEntry {
   workerName?: string | null;
   cancelReason?: string | null;
   lastError?: string | null;
+  /** Set for a turn that was cut off (`session_recovery/cut_off.rs`), and not for one that met a limit. */
+  cutOff?: { cause: "disconnected" | "restarted"; unfinished?: string[] } | null;
 }
 
 export interface AutoResumeEvent {

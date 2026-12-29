@@ -9,7 +9,7 @@ import { extractTurnFocus, extractTurnSteps, type RunningStepItem } from "./turn
  * once the Mac has it, a small tick; `queued` while it waits for the agent.
  * None when that is not known (delivery unconfirmed) or it was never sent.
  */
-export type MessageDelivery = "delivered" | "queued";
+export type MessageDelivery = "delivered" | "queued" | "afterTurn" | "afterAnswer";
 
 export type TurnRow = { key: string; startsTurn: boolean; ts?: string } & (
   /** `note`: under the last of a message's rows, what became of it on its way to the agent (#722). */

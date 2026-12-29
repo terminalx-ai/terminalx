@@ -692,7 +692,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ask_user_question",
-            "description": "Ask the user a structured question in TerminalX chat and wait for their answer. The result's `status` is `answered`, `skipped`, `timed_out` or `cancelled`; `answered` is true only for `answered`.",
+            "description": "Ask the user a structured question in TerminalX chat and wait for their answer. The result's `status` is `answered`, `skipped`, `timed_out` or `cancelled`; `answered` is true only for `answered`. After `timed_out` the user can still answer: the answer then comes as a message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["question"],

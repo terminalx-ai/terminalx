@@ -1,14 +1,35 @@
+import { useEffect, useState } from "react";
 import { Play } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { formatAutoResumeCountdown, isAutoResumePending, type AutoResumeControls } from "@/lib/sessionAutoResume";
 
-/** Above the composer of a cloud chat whose answer a workspace restart cut off: one press carries on from there. */
-export function CutOffTurnNotice({ busy, onContinue }: { busy: boolean; onContinue: () => void }) {
+/**
+ * Above the composer of a chat whose answer a restart cut off. One press carries on from there. On this computer the
+ * session carries on by itself (`automatic`): then the notice says when, and how to stop it, or that it gave up.
+ */
+export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy: boolean; onContinue: () => void; automatic?: AutoResumeControls | null }) {
+  const pending = isAutoResumePending(automatic?.entry);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!pending) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [pending, automatic?.entry.resumeAtMs]);
+  const left = pending && automatic ? formatAutoResumeCountdown(automatic.entry.resumeAtMs, now) : null;
+  const then = left ? (left === "now" ? " It goes on by itself now." : ` It goes on by itself in ${left}.`)
+    : automatic?.entry.status === "exhausted" ? ` It went on by itself ${automatic.entry.attemptsUsed} times and was cut off again, so it waits for you.` : "";
   return (
     <section aria-label="Answer cut off" data-testid="turn-cut-off"
       className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-waiting-border px-4 py-2.5 text-xs">
-      <p role="status" className="min-w-0 flex-1 basis-48 text-foreground">A restart cut this answer off.</p>
+      <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">A restart cut this answer off.</span>{then}</p>
+      {pending && automatic?.onCancel && (
+        <Button type="button" size="sm" variant="ghost" disabled={busy || automatic.busy} onClick={() => void automatic.onCancel?.()}>
+          Don’t continue
+        </Button>
+      )}
       <Button type="button" size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={onContinue}>
-        <Play aria-hidden /> Continue
+        <Play aria-hidden /> {pending ? "Continue now" : "Continue"}
       </Button>
     </section>
   );
