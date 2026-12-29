@@ -36,6 +36,9 @@ vi.mock("@/icons", () =>
   ),
 );
 
+const remote = vi.hoisted(() => ({ machine: [] as unknown[], cloud: [] as unknown[] }));
+vi.mock("@/lib/machineCatalog", async (original) => ({ ...(await original<typeof import("@/lib/machineCatalog")>()), useAllMachineSessions: () => remote.machine }));
+vi.mock("@/lib/cloudDashboard", async (original) => ({ ...(await original<typeof import("@/lib/cloudDashboard")>()), useCloudDashboard: () => remote.cloud }));
 import { buildSwarmRunChain, LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import type { SwarmBoardEvent, SwarmSnapshot, SwarmSummary } from "@/lib/swarmClient";
 import { resetSwarmSessionCache } from "@/lib/swarmCommand";
@@ -422,6 +425,25 @@ describe("LiveSwarmBoard", () => {
       await waitFor(() => expect(said()).toContain("Waiting for your go"));
     } finally {
       removeSessions(["sess-ask"]);
+    }
+  });
+
+  it.each([
+    ["machine", { source: "live" }, true],
+    ["machine", { source: "cache" }, false],
+    ["cloud", { connected: true }, true],
+    ["cloud", { connected: false }, false],
+  ] as const)("says that a worker on a %s (%o) waits for an answer: %s", async (where, known, said) => {
+    const snapshot = { ...initialSnapshot, workers: [initialSnapshot.workers[0], { ...initialSnapshot.workers[0], id: "m-far", name: "far", state: "working", machineTarget: { kind: "machine", hostId: "m1" }, sessionId: "r-s", tabId: "r-t" }] };
+    mocks.invoke.mockImplementation(async (cmd: string) => (cmd === "swarm_get_snapshot" ? snapshot : null));
+    remote[where] = [{ sessionId: "r-s", tabs: [{ tabId: "r-t", status: "waiting" }], ...known }];
+    try {
+      render(<LiveSwarmBoard swarmId="swarm-live-42" initialTab="members" />);
+      const row = await screen.findByTestId("swarm-member-row-far");
+      expect(within(row).queryByText("Needs you") !== null).toBe(said);
+      expect(within(screen.getByTestId("swarm-member-row-coordinator")).queryByText("Needs you")).toBeNull();
+    } finally {
+      remote[where] = [];
     }
   });
 

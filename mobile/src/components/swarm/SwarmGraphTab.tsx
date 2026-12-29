@@ -21,6 +21,7 @@ import type {
 } from "@mobile/data/host-api";
 import { EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
+import { openable, useMemberPlace, worksElsewhere } from "./member-place";
 import {
   buildMentionEdges,
   buildSwarmDagStages,
@@ -82,6 +83,7 @@ export function SwarmGraphTab({
     [mentionEdges],
   );
 
+  const placeOf = useMemberPlace(members);
   const memberByName = useMemo(() => {
     const map = new Map<string, SanitizedSwarmMember>();
     for (const m of members) map.set(m.name, m);
@@ -419,6 +421,11 @@ export function SwarmGraphTab({
               <Text style={[styles.inspectorSlice, { color: palette.muted }]} numberOfLines={1}>
                 Owns: {selectedMember.ownedSlice || selectedMember.workspaceMode}
               </Text>
+              {placeOf(selectedMember) ? (
+                <Text style={[styles.inspectorSlice, { color: palette.muted }]} numberOfLines={2}>
+                  {placeOf(selectedMember)}
+                </Text>
+              ) : null}
             </View>
             <Text style={[styles.inspectorModel, { color: palette.muted }]}>
               {shortModelName(selectedMember.model)}
@@ -448,8 +455,8 @@ export function SwarmGraphTab({
             <Pressable hitSlop={1}
               testID="swarm-graph-open-session"
               accessibilityRole="button"
-              accessibilityLabel={`Open session for ${selectedMember.name}`}
-              onPress={() => onInspectMember(selectedMember)}
+              accessibilityLabel={worksElsewhere(selectedMember) ? `See messages of ${selectedMember.name}` : `Open session for ${selectedMember.name}`}
+              onPress={() => onInspectMember(openable(selectedMember))}
               style={({ pressed }) => [
                 styles.inspectorBtn,
                 {
@@ -458,9 +465,9 @@ export function SwarmGraphTab({
                 },
               ]}
             >
-              <ExternalLink size={15} color={palette.accentInk} strokeWidth={2.2} />
+              {worksElsewhere(selectedMember) ? null : <ExternalLink size={15} color={palette.accentInk} strokeWidth={2.2} />}
               <Text style={[styles.inspectorBtnText, { color: palette.accentInk }]}>
-                Open session
+                {worksElsewhere(selectedMember) ? "See messages" : "Open session"}
               </Text>
             </Pressable>
           </View>

@@ -23,6 +23,7 @@ use anyhow::{anyhow, bail, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::fleet::placement::{
     choose_best_fleet_host, local_candidate_from_resources, FleetHostCandidate, FleetHostKind,
@@ -33,6 +34,7 @@ use crate::swarm_board::{
     SwarmMachineKind, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmTurnOutcome, SwarmWorkspaceMode,
 };
+use crate::swarm_host::{failed_turn_report, plain_for_board, RemoteTabState};
 
 static BLOCKED_MARKER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|\s)\[blocked\](?:\s|$)").expect("valid blocked regex"));
@@ -256,8 +258,11 @@ impl RemoteHostRpcTransport for ProductionHostRpcTransport {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(provider) = provider {
-            let remotes = provider()?;
-            out.extend(remotes);
+            // Without the window no other device can be asked. This computer can still take a worker.
+            match provider() {
+                Ok(remotes) => out.extend(remotes),
+                Err(err) => log::warn!("list the other devices: {err:#}"),
+            }
         }
         Ok(out)
     }
@@ -902,9 +907,19 @@ impl FleetSwarmRelay {
             bail!("worker_name cannot be empty");
         }
 
-        let trimmed = output_text.trim();
-        let detected_done = parse_done_marker(trimmed);
-        let detected_blocked = !detected_done && BLOCKED_MARKER_RE.is_match(trimmed);
+        // A failed turn ends the worker. Its error alone is in no message, so the coordinator
+        // would wait for a report that never comes. What it had said is kept, but is no report.
+        let failed_text = match &outcome {
+            SwarmTurnOutcome::Failed(why) => {
+                let said = plain_for_board(output_text.trim());
+                let gap = if said.is_empty() { "" } else { "\n\n" };
+                Some(format!("{said}{gap}{}", failed_turn_report(why)))
+            }
+            _ => None,
+        };
+        let trimmed = failed_text.as_deref().unwrap_or(output_text).trim();
+        let detected_done = failed_text.is_none() && parse_done_marker(trimmed);
+        let detected_blocked = failed_text.is_none() && !detected_done && BLOCKED_MARKER_RE.is_match(trimmed);
         let mentions = extract_mentions(trimmed);
         let mentioned_coordinator = mentions.iter().any(|m| m == "coordinator" || m == "all");
 
@@ -960,17 +975,23 @@ impl FleetSwarmRelay {
         session_id: &str,
         tab_id: &str,
         prompt: String,
+        delivery: Option<&str>,
     ) -> Result<()> {
         let (target_token, rpc_kind) = Self::classify_remote_target(target)?;
-        let _ = self.transport.rpc_call(
-            &target_token,
-            rpc_kind.send_method(),
-            json!({
-                "sessionId": session_id,
-                "tabId": tab_id,
-                "prompt": prompt,
-            }),
-        )?;
+        let mut params = json!({
+            "sessionId": session_id,
+            "tabId": tab_id,
+            "prompt": prompt,
+        });
+        if let Some(delivery) = delivery {
+            // The chat and the words are in it too: a device refuses an id that comes back with
+            // another message.
+            let named = serde_json::to_vec(&json!([target_token, session_id, tab_id, delivery, prompt]))?;
+            let digest = format!("{:x}", Sha256::digest(named));
+            params["requestId"] = json!(format!("fleet-{}", &digest[..48]));
+        }
+        // An error is passed on; the answer itself says nothing more.
+        self.transport.rpc_call(&target_token, rpc_kind.send_method(), params)?;
         Ok(())
     }
 
@@ -982,7 +1003,7 @@ impl FleetSwarmRelay {
         tab_id: &str,
     ) -> Result<()> {
         let (target_token, rpc_kind) = Self::classify_remote_target(target)?;
-        let _ = self.transport.rpc_call(
+        self.transport.rpc_call(
             &target_token,
             rpc_kind.stop_method(),
             json!({
@@ -1003,8 +1024,18 @@ impl FleetSwarmRelay {
         session_id: &str,
         tab_id: &str,
     ) -> bool {
+        matches!(self.remote_tab_state(target, session_id, tab_id), RemoteTabState::Busy | RemoteTabState::Away)
+    }
+
+    /// [`Self::is_remote_busy`], telling why a worker cannot be sent to.
+    pub fn remote_tab_state(
+        &self,
+        target: &SwarmMachineTarget,
+        session_id: &str,
+        tab_id: &str,
+    ) -> RemoteTabState {
         let Ok((target_token, rpc_kind)) = Self::classify_remote_target(target) else {
-            return true;
+            return RemoteTabState::Away;
         };
         match self.transport.rpc_call(
             &target_token,
@@ -1014,8 +1045,10 @@ impl FleetSwarmRelay {
                 "tabId": tab_id,
             }),
         ) {
-            Ok(resp) => resp["busy"].as_bool().unwrap_or(true),
-            Err(_) => true,
+            Ok(resp) if resp["gone"] == true => RemoteTabState::Gone,
+            Ok(resp) if resp["busy"] == false => RemoteTabState::Free,
+            Ok(_) => RemoteTabState::Busy,
+            Err(_) => RemoteTabState::Away,
         }
     }
 
@@ -1091,7 +1124,22 @@ impl crate::swarm_host::SwarmRemoteDispatcher for FleetSwarmRelay {
         tab_id: &str,
         prompt: String,
     ) -> Result<()> {
-        FleetSwarmRelay::send_remote_prompt(self, target, session_id, tab_id, prompt)
+        FleetSwarmRelay::send_remote_prompt(self, target, session_id, tab_id, prompt, None)
+    }
+
+    fn send_remote_wake(
+        &self,
+        target: &SwarmMachineTarget,
+        session_id: &str,
+        tab_id: &str,
+        prompt: String,
+        delivery: &str,
+    ) -> Result<()> {
+        FleetSwarmRelay::send_remote_prompt(self, target, session_id, tab_id, prompt, Some(delivery))
+    }
+
+    fn remote_tab_state(&self, target: &SwarmMachineTarget, session_id: &str, tab_id: &str) -> RemoteTabState {
+        FleetSwarmRelay::remote_tab_state(self, target, session_id, tab_id)
     }
 
     fn cancel_remote_turn(
@@ -1116,7 +1164,7 @@ impl crate::swarm_host::SwarmRemoteDispatcher for FleetSwarmRelay {
         effort: Option<&str>,
     ) -> Result<()> {
         let (target_token, _) = Self::classify_remote_target(target)?;
-        let _ = self.transport.rpc_call(
+        self.transport.rpc_call(
             &target_token,
             "session.configure",
             json!({

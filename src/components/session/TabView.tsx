@@ -107,7 +107,7 @@ import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { ContinueOnDeviceDialog } from "./ContinueOnDeviceDialog";
-import { useFencedTab, type HandoffSource } from "@/lib/crossDeviceHandoff";
+import { useSourceLockState, type HandoffSource } from "@/lib/crossDeviceHandoff";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
 import { connectedCloudClient, retainCloudConnection, waitCloudConnected } from "@/lib/cloudConnections";
 import { getMachineConnections } from "@/lib/machineConnections";
@@ -432,7 +432,8 @@ export function TabView({
   const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; model?: string; effort?: string | null; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
   const handOffTo = remoteCounterpart && handoff ? (purpose: RemoteHandoffPurpose) => setRemoteHandoff({ agent: remoteCounterpart.id, purpose, actions: handoff }) : undefined;
   const [deviceHandoffOpen, setDeviceHandoffOpen] = useState(false);
-  const fencedForHandoff = useFencedTab(tab.id);
+  const handoffLock = useSourceLockState(tab.id);
+  const fencedForHandoff = handoffLock !== null;
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
@@ -2487,7 +2488,9 @@ export function TabView({
     clearTabViewError(tab.id);
   }, [sendScope, tab.id]);
   const composerDisabledReason = fencedForHandoff
-    ? "This session is being handed off to another device."
+    ? handoffLock === "moving"
+      ? "This session is being handed off to another device."
+      : `${handoffLock === "moved" ? "This chat was continued on another device. Go on there" : "This chat may already run on another device. Look there first"}, or unlock it here with Continue on another device in the + menu.`
     : (gate?.blocked ?? notice ?? readOnlyNotice);
   const onDismissComposerNotice = !fencedForHandoff && !gate?.blocked && notice ? dismissComposerNotice : undefined;
   // It says to stop the agent first. Its turn can be over while helpers or commands it started still run, and nothing
@@ -2985,7 +2988,7 @@ export function TabView({
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: canAppSlashCommands ? handleAppSlashCommand : undefined,
             availableAppCommands,
-            onContinueOnDevice: deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && !fencedForHandoff ? () => setDeviceHandoffOpen(true) : undefined,
+            onContinueOnDevice: deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && handoffLock !== "moving" ? () => setDeviceHandoffOpen(true) : undefined,
             allowSwarm: local,
             mentionExtras,
           }}

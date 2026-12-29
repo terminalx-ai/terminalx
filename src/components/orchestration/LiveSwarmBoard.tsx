@@ -17,6 +17,9 @@ import {
 import { cn } from "@/lib/cn";
 import type { WorkspaceTarget } from "@/lib/api";
 import type { SwarmWorker } from "@/lib/swarmBoard";
+import { normalizeHandle } from "@/lib/swarmBoard";
+import { useCloudDashboard } from "@/lib/cloudDashboard";
+import { useAllMachineSessions } from "@/lib/machineCatalog";
 import { useSessionSelector } from "@/lib/sessions";
 import {
   listSwarms,
@@ -75,6 +78,16 @@ export function swarmAwaitsPerson(
     return !!session?.tabs.some((tab) => tab.status === "waiting" && (!tabId || tab.id === tabId));
   };
   return waiting(leadSessionId) || workers.some((worker) => waiting(worker.sessionId, worker.tabId));
+}
+
+/** The sessions other devices are known to have now. What was only saved of one says nothing about a wait. */
+function useRemoteSessions(): Parameters<typeof swarmAwaitsPerson>[0] {
+  const machines = useAllMachineSessions();
+  const cloud = useCloudDashboard();
+  return useMemo(() => [
+    ...machines.filter((row) => row.source === "live").map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status })) })),
+    ...cloud.filter((row) => row.connected).map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status })) })),
+  ], [machines, cloud]);
 }
 
 /**
@@ -350,9 +363,19 @@ export function LiveSwarmBoard({
   const session = useSessionSelector((store) =>
     sessionId ? store.sessions.find((item) => item.id === sessionId) : undefined,
   );
-  const questionPending = useSessionSelector((store) =>
+  const remoteSessions = useRemoteSessions();
+  // One string, so that the store's other changes draw nothing again.
+  const waitingHere = useSessionSelector((store) =>
+    (workers ?? []).filter((worker) => worker.tabId && swarmAwaitsPerson(store.sessions, [worker])).map((worker) => normalizeHandle(worker.name)).join(" "),
+  );
+  const waitingHandles = useMemo(() => new Set([
+    ...waitingHere.split(" ").filter(Boolean),
+    ...(workers ?? []).filter((worker) => worker.tabId && worker.state !== "killed" && swarmAwaitsPerson(remoteSessions, [worker])).map((worker) => normalizeHandle(worker.name)),
+  ]), [waitingHere, workers, remoteSessions]);
+  const questionHere = useSessionSelector((store) =>
     swarmAwaitsPerson(store.sessions, workers ?? [], sessionId),
   );
+  const questionPending = questionHere || waitingHandles.size > 0;
   const orchestratorSettings = useCachedOrchestratorSettings(!!state && !remoteOptions);
   const stickyScopeKey =
     parsedCloudSession?.sessionId ?? parsedMachineSession?.sessionId ?? sessionId;
@@ -473,6 +496,7 @@ export function LiveSwarmBoard({
       hideExpandToggle={hideExpandToggle}
       inlineWorkerInspector={inlineWorkerInspector}
       questionPending={questionPending}
+      waitingHandles={waitingHandles}
       defaultWorkspaceMode={effectiveSwarm.workspaceMode}
       defaultWorkerAgent={effectiveSwarm.workerAgent}
       defaultWorkerModel={effectiveSwarm.workerModel}

@@ -54,7 +54,8 @@ function machine(history: Event[] = []) {
       listeners.push(entry);
       return () => void listeners.splice(listeners.indexOf(entry), 1);
     }),
-    mutate: vi.fn(async () => ({})),
+    mutate: vi.fn(async (_method: string, _params: Record<string, unknown>, _id?: string) => ({})),
+    listAgentTabs: vi.fn(async (): Promise<{ sessionId: string; tabId: string; status: string }[]> => []),
     closeAgentTab: vi.fn(async () => ({})),
   };
   const send = (payload: Record<string, unknown>) => {
@@ -377,6 +378,130 @@ describe("a swarm worker on a paired machine", () => {
     await settle();
 
     expect(called("swarm_resume_remote_workers")).toHaveLength(1);
+  });
+
+  it.each([["in_progress", true], ["waiting", true], ["idle", false], ["completed", false]])("takes a worker that is %s for busy: %s", async (status, busy) => {
+    // A message must not land in the question it waits on, as on this computer.
+    const { client } = machine();
+    mocks.connections.m1 = { client };
+    client.listAgentTabs.mockResolvedValue([{ sessionId: "s1", tabId: "t1", status }]);
+    expect(await (await load()).answerFleetControl("rpc", rpc("machine.tabs.status", { sessionId: "s1", tabId: "t1" }))).toMatchObject({ ok: true, result: { busy } });
+  });
+
+  it("says when the machine no longer has the worker's chat, so nobody waits for it", async () => {
+    const { client } = machine();
+    mocks.connections.m1 = { client };
+    expect(await (await load()).answerFleetControl("rpc", rpc("machine.tabs.status", { sessionId: "s1", tabId: "t1" }))).toMatchObject({ ok: true, result: { gone: true } });
+  });
+
+  it("asks for what waited once a worker's question is answered, also when that starts no turn", async () => {
+    const { client, status } = machine();
+    mocks.connections.m1 = { client };
+    await createWorker(await load());
+    status("waiting");
+    await settle();
+    expect(called("swarm_resume_remote_workers")).toHaveLength(0);
+    status("idle");
+    await settle();
+    expect(called("swarm_resume_remote_workers")).toHaveLength(1);
+  });
+
+  describe("a folder asked for on a machine too old to take one", () => {
+    const old = () => {
+      const made = machine();
+      made.client.hasCapability = () => false;
+      mocks.connections.m1 = { client: made.client };
+      return made;
+    };
+    const create = async (params: Record<string, unknown>) => (await load()).answerFleetControl("rpc", rpc("machine.sessions.create", { agent: "claude", prompt: "go", ...params })) as Promise<{ ok: boolean; error?: { message: string } }>;
+
+    it("is refused, with the machine, the folder and the way out", async () => {
+      const { client } = old();
+      const answer = await create({ cwd: "/work/alpha/packages/web" });
+      expect(answer.ok).toBe(false);
+      expect(answer.error!.message).toMatch(/dev-server.*\/work\/alpha\/packages\/web.*Update TerminalX on dev-server/);
+      expect(client.createAgentTab).not.toHaveBeenCalled();
+    });
+
+    it.each([["no folder", {}], ["the project's own folder", { cwd: "/work/alpha" }]])("starts the worker when it was asked for %s", async (_what, params) => {
+      const { client } = old();
+      expect((await create(params)).ok).toBe(true);
+      expect(client.createAgentTab).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("does not say a project is missing when the machine did not answer", async () => {
+    const { client } = machine();
+    mocks.connections.m1 = { client };
+    client.machineProjects.mockRejectedValue(new Error("Workspace connection dropped"));
+    const answer = await (await load()).answerFleetControl("rpc", rpc("machine.sessions.create", { agent: "claude", project: "alpha" }));
+    expect(JSON.stringify(answer)).toContain("connection dropped");
+  });
+
+  it("asks which project, by name, where a machine has several", async () => {
+    const { client } = machine();
+    mocks.connections.m1 = { client };
+    client.machineProjects.mockResolvedValue([{ projectId: "p1", name: "alpha", path: "/work/alpha" }, { projectId: "p2", name: "beta", path: "C:\\work\\beta" }]);
+    const fleet = await load();
+    expect(JSON.stringify(await fleet.answerFleetControl("rpc", rpc("machine.sessions.create", { agent: "claude" })))).toMatch(/dev-server has several projects.*alpha, beta/);
+    expect(client.createAgentTab).not.toHaveBeenCalled();
+    // A folder names its project, on Windows too.
+    await fleet.answerFleetControl("rpc", rpc("machine.sessions.create", { agent: "claude", cwd: "C:\\work\\beta\\web" }));
+    expect(client.createAgentTab).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p2" }));
+  });
+
+  describe("a message whose answer did not come", () => {
+    const send = (fleet: Awaited<ReturnType<typeof load>>, requestId = "fleet-wake-0001") => fleet.answerFleetControl("rpc", rpc("machine.send", { sessionId: "s1", tabId: "t1", prompt: "next", requestId }));
+    const ids = (client: ReturnType<typeof machine>["client"]) => client.mutate.mock.calls.map(([, , id]) => id);
+
+    it("is sent again under the id it had, after a reload too, so the machine knows it", async () => {
+      const { client } = machine();
+      mocks.connections.m1 = { client };
+      client.mutate.mockRejectedValueOnce(new Error("Workspace connection dropped"));
+      expect(await send(await load())).toMatchObject({ ok: false });
+      expect(await send(await load())).toMatchObject({ ok: true });
+      expect(ids(client)).toEqual(["fleet-wake-0001", "fleet-wake-0001"]);
+    });
+
+    it("is not sent beside a first try that still waits for its answer", async () => {
+      const { client } = machine();
+      mocks.connections.m1 = { client };
+      let answer!: (value: object) => void;
+      client.mutate.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const fleet = await load();
+      const both = [send(fleet), send(fleet)];
+      await settle();
+      expect(client.mutate).toHaveBeenCalledTimes(1);
+      answer({});
+      expect(await Promise.all(both)).toMatchObject([{ ok: true }, { ok: true }]);
+    });
+
+    it.each(["outcome_unknown", "internal", "conflict"])("goes out under a new id when the machine only repeats an old failure (%s)", async (code) => {
+      // The machine keeps a failure for a day: under the same id the message would never arrive.
+      const { client } = machine();
+      mocks.connections.m1 = { client };
+      client.mutate.mockRejectedValueOnce(Object.assign(new Error("kept"), { code, data: { reason: "id-reused" } }));
+      expect(await send(await load())).toMatchObject({ ok: true });
+      expect(client.mutate).toHaveBeenCalledTimes(2);
+      expect(ids(client)[1]).not.toBe(ids(client)[0]);
+    });
+
+    it("is not pushed on a machine that refused it", async () => {
+      const { client } = machine();
+      mocks.connections.m1 = { client };
+      client.mutate.mockRejectedValue(Object.assign(new Error("not yours"), { code: "forbidden" }));
+      expect(await send(await load())).toMatchObject({ ok: false });
+      expect(client.mutate).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps two messages apart, whatever they say", async () => {
+      const { client } = machine();
+      mocks.connections.m1 = { client };
+      const fleet = await load();
+      await send(fleet, "fleet-wake-0001");
+      await send(fleet, "fleet-wake-0002");
+      expect(ids(client)).toEqual(["fleet-wake-0001", "fleet-wake-0002"]);
+    });
   });
 
   it("follows its worker and asks for what waited when the machine connects again", async () => {

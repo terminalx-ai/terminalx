@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   fetchFleetPlacementPreview: vi.fn(),
   continueSessionOnDevice: vi.fn(),
   cancelCrossDeviceHandoffConflict: vi.fn(),
+  unlockSourceChat: vi.fn(),
   useModels: vi.fn(),
   useSessionStore: vi.fn(),
 }));
@@ -23,6 +24,7 @@ vi.mock("@/lib/crossDeviceHandoff", async (importOriginal) => {
     ...actual,
     continueSessionOnDevice: mocks.continueSessionOnDevice,
     cancelCrossDeviceHandoffConflict: mocks.cancelCrossDeviceHandoffConflict,
+    unlockSourceChat: mocks.unlockSourceChat,
   };
 });
 
@@ -119,6 +121,7 @@ beforeEach(() => {
   mocks.fetchFleetPlacementPreview.mockReset();
   mocks.continueSessionOnDevice.mockReset();
   mocks.cancelCrossDeviceHandoffConflict.mockReset();
+  mocks.unlockSourceChat.mockReset();
   mocks.fetchFleetPlacementPreview.mockResolvedValue(PREVIEW);
   mocks.useModels.mockReturnValue([
     { id: "gpt-6", harness: "codex", label: "GPT-6", efforts: ["low", "high"], defaultEffort: "high", isDefault: true },
@@ -320,5 +323,30 @@ describe("ContinueOnDeviceDialog", () => {
     fireEvent.click(screen.getByTestId("handoff-conflict-cancel"));
     expect(mocks.cancelCrossDeviceHandoffConflict).toHaveBeenCalledWith("tab-1", "session-1");
     expect(screen.queryByTestId("handoff-conflict-panel")).toBeNull();
+  });
+
+  it("lets the person unlock a chat an earlier move left locked, and says when that did not work", async () => {
+    mocks.continueSessionOnDevice.mockRejectedValueOnce(Object.assign(new Error("This chat was already moved to another device."), { lockedBy: "fence-7" }));
+    mocks.unlockSourceChat.mockRejectedValueOnce(new Error("This chat could not be unlocked, because its computer did not answer. Try again.")).mockResolvedValueOnce(undefined);
+    const onClose = vi.fn();
+    render(<ContinueOnDeviceDialog open source={SOURCE} onClose={onClose} />);
+    await screen.findByText(/Selected Studio Mac/);
+    fireEvent.click(screen.getByTestId("handoff-submit"));
+    expect((await screen.findByRole("alert")).textContent).toContain("already moved");
+
+    fireEvent.click(screen.getByRole("button", { name: "Unlock this chat" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("could not be unlocked"));
+    fireEvent.click(screen.getByRole("button", { name: "Unlock this chat" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(mocks.unlockSourceChat).toHaveBeenLastCalledWith(SOURCE, "fence-7");
+  });
+
+  it("offers no unlocking after another failure", async () => {
+    mocks.continueSessionOnDevice.mockRejectedValueOnce(new Error("codex is not signed in."));
+    render(<ContinueOnDeviceDialog open source={SOURCE} onClose={vi.fn()} />);
+    await screen.findByText(/Selected Studio Mac/);
+    fireEvent.click(screen.getByTestId("handoff-submit"));
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Unlock this chat" })).toBeNull();
   });
 });

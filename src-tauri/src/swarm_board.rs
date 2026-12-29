@@ -4216,6 +4216,7 @@ impl SwarmManager {
         inst.pending
             .keys()
             .filter_map(|name| inst.plan.members.iter().find(|m| &m.name == name))
+            .filter(|m| m.is_live())
             .filter_map(|m| {
                 Some((
                     m.name.clone(),

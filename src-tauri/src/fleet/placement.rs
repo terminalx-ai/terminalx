@@ -319,28 +319,26 @@ fn evaluate_candidate(
     };
 
     if !candidate.online {
-        return reject("Host is offline".to_string());
+        return reject("It is offline".to_string());
     }
 
     let Some(observed_at) = candidate.observed_at_ms else {
-        return reject("Missing host telemetry timestamp".to_string());
+        return reject("It did not say how busy it is".to_string());
     };
 
     let age_ms = now_ms.saturating_sub(observed_at);
     if age_ms > TELEMETRY_STALE_AFTER_MS {
-        return reject(format!(
-            "Telemetry is stale ({age_ms}ms old; max {TELEMETRY_STALE_AFTER_MS}ms)"
-        ));
+        return reject(format!("It was last heard from {} seconds ago", age_ms / 1000));
     }
 
     if let Some(req) = required_agent.map(str::trim).filter(|s| !s.is_empty()) {
         if !host_supports_agent(candidate, req) {
-            return reject(format!("Required agent '{req}' is not available on host"));
+            return reject(format!("{req} is not available there"));
         }
     }
 
     if candidate.cores == 0 {
-        return reject("Host reports zero CPU cores".to_string());
+        return reject("It did not say how busy it is".to_string());
     }
 
     if !candidate.cpu_usage.is_finite()
@@ -348,22 +346,20 @@ fn evaluate_candidate(
         || candidate.cpu_usage >= MAX_CPU_USAGE
     {
         return reject(format!(
-            "Host CPU is overloaded ({:.0}% >= {:.0}%)",
-            (candidate.cpu_usage * 100.0).clamp(0.0, 100.0),
-            MAX_CPU_USAGE * 100.0
+            "Its processor is full ({:.0}%)",
+            (candidate.cpu_usage * 100.0).clamp(0.0, 100.0)
         ));
     }
 
     if candidate.mem_total_bytes == 0 {
-        return reject("Host reports zero total memory".to_string());
+        return reject("It did not say how much memory it has".to_string());
     }
 
     let free_mem_ratio = (candidate.mem_available_bytes as f64) / (candidate.mem_total_bytes as f64);
     if !free_mem_ratio.is_finite() || free_mem_ratio <= MIN_FREE_MEM_RATIO {
         return reject(format!(
-            "Host memory is exhausted ({:.1}% free <= {:.0}%)",
-            (free_mem_ratio * 100.0).clamp(0.0, 100.0),
-            MIN_FREE_MEM_RATIO * 100.0
+            "Its memory is full ({:.0}% free)",
+            (free_mem_ratio * 100.0).clamp(0.0, 100.0)
         ));
     }
 
@@ -462,18 +458,15 @@ pub fn choose_best_fleet_host(
         }
     } else {
         let explanation = if evaluated.is_empty() {
-            "No fleet host candidates available".to_string()
+            "No device is known.".to_string()
         } else {
-            match required_agent.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(agent) => format!(
-                    "No eligible fleet host available for agent '{agent}' ({} candidate(s) rejected)",
-                    evaluated.len()
-                ),
-                None => format!(
-                    "No eligible fleet host available ({} candidate(s) rejected)",
-                    evaluated.len()
-                ),
-            }
+            let agent = required_agent.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("an agent");
+            // Why, for each: that is what tells the person which one to open or free.
+            let why: Vec<String> = evaluated
+                .iter()
+                .map(|host| format!("{}: {}", host.candidate.label, host.explanation))
+                .collect();
+            format!("No device can run {agent} now. {}.", why.join(". "))
         };
         FleetPlacementPreview {
             recommended_target: None,

@@ -512,7 +512,9 @@ async function probeClientTelemetry(
 
   const [resources, agents] = await Promise.all([resourcesPromise, agentsPromise]);
   return {
-    resources,
+    // Stamped with this computer's clock: the machine's own can be minutes off, and a reading just
+    // taken would then count as old.
+    resources: resources && { ...resources, observedAt: Date.now() },
     // Do not fabricate remote harness availability from the local computer's installed agents.
     agents: agents ?? [],
   };

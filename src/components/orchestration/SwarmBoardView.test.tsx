@@ -20,6 +20,8 @@ vi.mock("@/icons", () =>
 );
 import { answerConfirm, pendingConfirm } from "@/lib/confirm";
 import type { SwarmBoardState } from "@/lib/swarmBoard";
+const machineStore = vi.hoisted(() => ({ machines: [] as { machineId: string; name: string }[], states: {} as Record<string, { state: string }> }));
+vi.mock("@/lib/machineConnections", async (original) => ({ ...(await original<typeof import("@/lib/machineConnections")>()), useMachineConnections: () => ({ ready: true, connections: {}, attachErrors: {}, error: null, ...machineStore }) }));
 import { SwarmBoardView, type SwarmRunHistoryItem } from "./SwarmBoardView";
 
 const mockBoardState: SwarmBoardState = {
@@ -1070,6 +1072,29 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
 
     expect(screen.getByTestId("swarm-worker-target-paired-worker").textContent).toContain("Machine");
     expect(screen.getByTestId("swarm-worker-target-cloud-worker").textContent).toContain("Cloud VM");
+  });
+
+  it("names a worker's machine as the person does, and says when it is not connected", () => {
+    machineStore.machines = [{ machineId: "3f9c", name: "Build box" }, { machineId: "77aa", name: "Laptop" }];
+    machineStore.states = { "3f9c": { state: "direct" }, "77aa": { state: "offline" } };
+    const on = (name: string, hostId: string, state: SwarmBoardState["workers"][number]["state"]) => ({ ...mockBoardState.workers[1]!, id: name, name, state, machineTarget: { kind: "machine" as const, hostId } });
+    try {
+      render(<SwarmBoardView state={{ ...mockBoardState, workers: [on("near", "3f9c", "working"), on("far", "77aa", "working"), on("unknown", "9999", "working")] }} initialTab="members" />);
+      const place = (name: string) => screen.getByTestId(`swarm-worker-target-${name}`).textContent;
+      expect(place("near")).toBe("Machine · Build box");
+      expect(place("far")).toBe("Machine · Laptop · Not connected");
+      expect(place("unknown")).toBe("Machine · machine:9999");
+
+      // The same in the graph, and nothing for a worker on this computer.
+      cleanup();
+      const here = { ...mockBoardState.workers[1]!, id: "here", name: "here", machineTarget: { kind: "local" as const, hostId: "local" } };
+      render(<SwarmBoardView state={{ ...mockBoardState, workers: [mockBoardState.workers[0]!, on("near", "3f9c", "working"), on("far", "77aa", "working"), here] }} initialTab="graph" />);
+      expect(screen.getByTestId("swarm-honeycomb-cell-far").querySelector("title")!.textContent).toContain("Machine · Laptop · Not connected");
+      expect(screen.getByTestId("swarm-honeycomb-cell-here").querySelector("title")!.textContent).not.toMatch(/Machine|Local/);
+    } finally {
+      machineStore.machines = [];
+      machineStore.states = {};
+    }
   });
 
   it("renders a compact run-history selector for 2+ runs, enforces read-only on superseded runs, and offers Jump to latest", () => {

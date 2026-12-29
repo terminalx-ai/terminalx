@@ -35,6 +35,7 @@ import type {
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
+import { openable, useMemberPlace } from "./member-place";
 import { initialsOf, memberStateMeta, shortModelName, toneColors } from "./swarm-format";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -97,6 +98,7 @@ export function SwarmMembersTab({
   const [killTarget, setKillTarget] = useState<SanitizedSwarmMember | null>(null);
   const [killError, setKillError] = useState<string | null>(null);
 
+  const placeOf = useMemberPlace(members);
   const { coordinators, workers } = useMemo(() => {
     const coords: SanitizedSwarmMember[] = [];
     const rest: SanitizedSwarmMember[] = [];
@@ -207,6 +209,14 @@ export function SwarmMembersTab({
     );
   };
 
+  // On a line of its own, so that a long model or slice never cuts it off.
+  const renderPlace = (member: SanitizedSwarmMember) => {
+    const place = placeOf(member);
+    return place ? (
+      <Text testID={`swarm-place-${member.name}`} style={[styles.memberMeta, { color: palette.muted }]} numberOfLines={2}>{place}</Text>
+    ) : null;
+  };
+
   return (
     <View style={styles.container} testID="swarm-members-tab">
       <ScrollView
@@ -245,14 +255,14 @@ export function SwarmMembersTab({
                   </View>
                   <Text style={[styles.memberMeta, { color: palette.muted }]} numberOfLines={1}>
                     {shortModelName(coord.model)} · {coord.workspaceMode}
-                    {coord.machineTarget?.label ? ` · ${coord.machineTarget.label}` : ""}
                   </Text>
+                  {renderPlace(coord)}
                 </View>
                 <Pressable hitSlop={5}
                   testID={`swarm-inspect-${coord.name}`}
                   accessibilityRole="button"
                   accessibilityLabel={`Inspect ${coord.name}`}
-                  onPress={() => onInspectMember(coord)}
+                  onPress={() => onInspectMember(openable(coord))}
                   style={({ pressed }) => [
                     styles.inspectChip,
                     {
@@ -326,7 +336,7 @@ export function SwarmMembersTab({
                   >
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`${worker.name}, ${meta.label}`}
+                      accessibilityLabel={[worker.name, meta.label, isKilled ? null : placeOf(worker)].filter(Boolean).join(", ")}
                       accessibilityState={{ expanded: isExpanded }}
                       disabled={isKilled}
                       onPress={() => setExpandedName((curr) => (curr === worker.name ? null : worker.name))}
@@ -369,6 +379,7 @@ export function SwarmMembersTab({
                               ? `${shortModelName(worker.model)} · Mention to revive`
                               : subline}
                         </Text>
+                        {isKilled ? null : renderPlace(worker)}
                       </View>
 
                       {!isKilled ? (
@@ -407,7 +418,7 @@ export function SwarmMembersTab({
                           testID={`swarm-inspect-${worker.name}`}
                           accessibilityRole="button"
                           accessibilityLabel={`Inspect ${worker.name}`}
-                          onPress={() => onInspectMember(worker)}
+                          onPress={() => onInspectMember(openable(worker))}
                           style={({ pressed }) => [
                             styles.actionBtn,
                             {

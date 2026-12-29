@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{ensure, Context, Result};
@@ -84,11 +85,21 @@ pub struct SessionFence {
 
 /// Error returned when a write or duplicate handoff targets an already-fenced source tab.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("Source tab is already fenced by handoff '{handoff_id}' targeting '{target_token}'")]
+#[error("{} [{handoff_id}]", fence_words(.state))]
 pub struct SessionAlreadyFenced {
     pub handoff_id: String,
     pub target_token: String,
     pub state: FenceState,
+}
+
+/// Why a chat that was moved takes no message. The way out needs the handoff's id, which follows
+/// these words in brackets.
+fn fence_words(state: &FenceState) -> &'static str {
+    match state {
+        FenceState::HandedOff => "This chat was continued on another device. Go on there, or unlock it here with Continue on another device.",
+        FenceState::InProgress => "This chat is being moved to another device, or its move stopped half way. Unlock it here with Continue on another device.",
+        FenceState::Indeterminate => "This chat may already run on another device, which did not say so. Look there first, or unlock it here with Continue on another device.",
+    }
 }
 
 /// Thread-safe registry fencing source `(session_id, tab_id)` pairs during and after handoff,
@@ -97,6 +108,8 @@ pub struct SessionAlreadyFenced {
 pub struct SessionFenceRegistry {
     fences: Mutex<HashMap<(String, String), SessionFence>>,
     storage_path: Option<PathBuf>,
+    /// The file is behind `fences`, because it could not be written. Tried again with the next message.
+    unsaved: AtomicBool,
     load_error: Option<String>,
 }
 
@@ -115,6 +128,7 @@ impl SessionFenceRegistry {
             Err(err) => Self {
                 fences: Mutex::new(HashMap::new()),
                 storage_path: None,
+                unsaved: AtomicBool::new(false),
                 load_error: Some(format!("failed to resolve handoff fence store root: {err:#}")),
             },
         }
@@ -127,6 +141,7 @@ impl SessionFenceRegistry {
             return Self {
                 fences: Mutex::new(HashMap::new()),
                 storage_path: Some(path),
+                unsaved: AtomicBool::new(false),
                 load_error: None,
             };
         }
@@ -139,12 +154,14 @@ impl SessionFenceRegistry {
                 Self {
                     fences: Mutex::new(map),
                     storage_path: Some(path),
+                    unsaved: AtomicBool::new(false),
                     load_error: None,
                 }
             }
             Ok(None) => Self {
                 fences: Mutex::new(HashMap::new()),
                 storage_path: Some(path),
+                unsaved: AtomicBool::new(false),
                 load_error: Some(
                     "handoff fence registry file is empty or truncated (failing closed to prevent duplicate edits)"
                         .to_string(),
@@ -153,6 +170,7 @@ impl SessionFenceRegistry {
             Err(err) => Self {
                 fences: Mutex::new(HashMap::new()),
                 storage_path: Some(path),
+                unsaved: AtomicBool::new(false),
                 load_error: Some(format!(
                     "handoff fence registry could not be restored (failing closed to prevent duplicate edits): {err:#}"
                 )),
@@ -177,7 +195,17 @@ impl SessionFenceRegistry {
                 .cmp(&b.session_id)
                 .then_with(|| a.tab_id.cmp(&b.tab_id))
         });
-        crate::store::write_json(path, &list)
+        let saved = crate::store::write_json(path, &list);
+        self.unsaved.store(saved.is_err(), Ordering::SeqCst);
+        saved
+    }
+
+    /// The lock changed, but not on disk: after a restart the chat would be locked as before. The
+    /// change holds here, and is written again with the next message to any chat.
+    fn persist_or_retry_later(&self, guard: &HashMap<(String, String), SessionFence>) {
+        if let Err(err) = self.persist_locked(guard) {
+            log::warn!("save the locks of moved chats: {err:#}");
+        }
     }
 
     /// Atomically fence `(session_id, tab_id)` for `handoff_id`, failing closed if already fenced.
@@ -256,7 +284,7 @@ impl SessionFenceRegistry {
             false
         };
         if changed {
-            let _ = self.persist_locked(&guard);
+            self.persist_or_retry_later(&guard);
         }
     }
 
@@ -269,7 +297,7 @@ impl SessionFenceRegistry {
             .is_some_and(|existing| existing.handoff_id == handoff_id)
         {
             guard.remove(&key);
-            let _ = self.persist_locked(&guard);
+            self.persist_or_retry_later(&guard);
             return true;
         }
         false
@@ -289,6 +317,9 @@ impl SessionFenceRegistry {
         self.check_healthy()?;
         let key = (session_id.to_string(), tab_id.to_string());
         let guard = self.fences.lock().unwrap_or_else(|e| e.into_inner());
+        if self.unsaved.load(Ordering::SeqCst) {
+            self.persist_or_retry_later(&guard);
+        }
         if let Some(existing) = guard.get(&key) {
             return Err(SessionAlreadyFenced {
                 handoff_id: existing.handoff_id.clone(),

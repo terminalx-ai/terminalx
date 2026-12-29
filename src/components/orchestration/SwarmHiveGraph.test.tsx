@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { SwarmWorker } from "@/lib/swarmBoard";
-import { SwarmHoneycombGraph } from "./SwarmHiveGraph";
+import { SwarmHiveGraph, SwarmHoneycombGraph } from "./SwarmHiveGraph";
 
 afterEach(cleanup);
 
@@ -493,4 +493,21 @@ it("gives labels back what fitting the drawing into a narrow panel takes from th
   expect(labelUnits(0.8) * 0.8).toBeCloseTo(12);
   expect(labelUnits(0.4)).toBe(15);
   expect(labelUnits(0)).toBe(12);
+});
+
+it("writes the machine under a worker that is not on this computer, in both drawings", () => {
+  const workers = [worker("coordinator"), worker("ui"), worker("far")];
+  const placeOf = (each: SwarmWorker) => (each.name === "far" ? "Machine · Build box in the back room" : null);
+  const { unmount } = render(<SwarmHiveGraph workers={workers} messages={[]} placeOf={placeOf} />);
+  // Cut to fit, whole on pointing at it.
+  expect(screen.getByTestId("swarm-hive-place-far").textContent).toMatch(/^Build box/);
+  expect(screen.getByTestId("swarm-hive-node-far").querySelector("title")!.textContent).toContain("Build box in the back room");
+  expect(screen.queryByTestId("swarm-hive-place-ui")).toBeNull();
+  unmount();
+
+  render(<SwarmHoneycombGraph workers={workers} placeOf={placeOf} threads={[{ id: "th", title: "Stream", status: "active", ownerWorkers: ["far"], messageSeqs: [] } as never]} />);
+  const cell = screen.getByTestId("swarm-honeycomb-cell-far");
+  expect(cell.querySelector("title")!.textContent).toContain("Build box in the back room");
+  fireEvent.click(cell.closest("[data-testid^=swarm-honeycomb-group-]")!);
+  expect(screen.getByTestId("swarm-honeycomb-detail").textContent).toContain("Machine · Build box in the back room");
 });

@@ -160,6 +160,7 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
   let missed: (() => void) | null = null;
   let text = "";
   let turnEnded = false;
+  let asked = false;
   let sending: Promise<unknown> = Promise.resolve();
 
   const turnCompleted = (seq: number, payload: TurnEnd) => {
@@ -235,10 +236,13 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
           if (known.owesReport && missed) missed();
           else keepReportedSeq(key, newest);
         },
-        // A message that came during the turn waits until the tab is free, which can be after the turn's end.
+        // A message that came during the turn, or while the worker waited for an answer, waits until
+        // the tab is free, which can be after the turn's end.
         onStatus: (change) => {
-          if (change.status === "in_progress" || !turnEnded) return;
+          if (change.status === "waiting") asked = true;
+          if (change.status === "in_progress" || change.status === "waiting" || !(turnEnded || asked)) return;
           turnEnded = false;
+          asked = false;
           void sending.then(resumeRemoteWorkers);
         },
       },
@@ -319,8 +323,64 @@ export async function followRemoteWorkers(): Promise<void> {
   if (remote) void resumeRemoteWorkers();
 }
 
+/** The name a person knows a device by. */
+function deviceName(targetToken: string): string {
+  const host = /^(?:machine|ssh):(.+)$/.exec(targetToken.trim())?.[1];
+  if (!host) return "The cloud VM";
+  return getMachineConnections().machines.find((machine) => machine.machineId === host)?.name ?? host;
+}
+
+/** Whether `path` is `folder` or in it, on a machine with either kind of path. */
+function isWithin(path: string, folder: string): boolean {
+  const root = folder.replace(/[\\/]+$/, "");
+  return path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`);
+}
+
+/** Older machines cannot start a worker in a folder: it would start elsewhere, and nobody would know. */
+async function refuseDroppedFolder(client: WorkspaceRpcClient, targetToken: string, cwd: string, projectId: string | undefined): Promise<void> {
+  if (client.hasCapability("session-cwd/1")) return;
+  const projects = typeof client.machineProjects === "function" ? await client.machineProjects().catch(() => []) : [];
+  const own = projects.find((project) => project.projectId === projectId)?.path;
+  // The project's own folder is where it starts anyway.
+  if (own && isWithin(cwd, own) && isWithin(own, cwd)) return;
+  const name = deviceName(targetToken);
+  throw new Error(`${name} cannot start a worker in ${cwd}: its TerminalX is too old for that. Update TerminalX on ${name}, or leave the folder out.`);
+}
+
+/** What only repeats an earlier failure of the same request: the machine keeps those for a day. */
+function repeatsOldFailure(error: unknown): boolean {
+  const { code, data } = (error ?? {}) as { code?: unknown; data?: { reason?: unknown } };
+  return code === "outcome_unknown" || code === "internal" || (code === "conflict" && data?.reason === "id-reused");
+}
+
+/** Messages to workers that still wait for the machine's answer, by request id. */
+const sendingMessages = new Map<string, Promise<unknown>>();
+const newMessageId = () => `fleet-${crypto.randomUUID().replace(/-/g, "")}`;
+
+/**
+ * Send a swarm's message to its worker. The runtime names it by its place on the board, so that
+ * one it sends again, because no answer came, is known to the machine and not typed twice. A
+ * machine too old to know it takes it as new, as before. Losing one is worse than sending one
+ * twice: when the machine answers with a failure it kept, the message goes out as a new one.
+ */
+function sendToWorker(client: WorkspaceRpcClient, params: { sessionId: string; tabId: string; text: string }, requestId: string): Promise<unknown> {
+  const pending = sendingMessages.get(requestId);
+  if (pending) return pending;
+  // A swarm's message to its member there, never a person's own.
+  const send = (id: string) => client.mutate("session.send", { ...params, fromAgent: true }, id);
+  const sent = send(requestId)
+    .catch((error: unknown) => {
+      if (repeatsOldFailure(error)) return send(newMessageId());
+      throw error;
+    })
+    .finally(() => sendingMessages.delete(requestId));
+  sendingMessages.set(requestId, sent);
+  return sent;
+}
+
 async function resolveMachineProjectId(
   client: WorkspaceRpcClient,
+  targetToken: string,
   rpcParams: Params,
 ): Promise<string | undefined> {
   const explicitId =
@@ -339,7 +399,7 @@ async function resolveMachineProjectId(
       : undefined;
 
   if (typeof client.machineProjects === "function") {
-    const projects = await client.machineProjects().catch(() => []);
+    const projects = await client.machineProjects();
     if (projectHint) {
       const matched = projects.find(
         (p) =>
@@ -351,11 +411,14 @@ async function resolveMachineProjectId(
       throw new Error(`Requested project '${projectHint}' was not found on this machine.`);
     }
     if (cwdHint) {
-      const matched = projects.find((p) => cwdHint === p.path || cwdHint.startsWith(`${p.path}/`));
+      const matched = projects.find((p) => isWithin(cwdHint, p.path));
       if (matched) return matched.projectId;
     }
     if (projects.length === 1) {
       return projects[0]!.projectId;
+    }
+    if (projects.length > 1) {
+      throw new Error(`${deviceName(targetToken)} has several projects. Say which one the worker is for: ${projects.map((p) => p.name).join(", ")}.`);
     }
   }
   return undefined;
@@ -384,7 +447,9 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     method === "cloud.sessions.create" ||
     method === "session.create"
   ) {
-    const projectId = kind === "machine" ? await resolveMachineProjectId(client, rpcParams) : undefined;
+    const projectId = kind === "machine" ? await resolveMachineProjectId(client, targetToken, rpcParams) : undefined;
+    const cwd = typeof rpcParams.cwd === "string" ? rpcParams.cwd.trim() : "";
+    if (cwd) await refuseDroppedFolder(client, targetToken, cwd, projectId);
     const workspaceMode = typeof rpcParams.workspaceMode === "string" ? rpcParams.workspaceMode : "";
     const useWorktree =
       typeof rpcParams.useWorktree === "boolean"
@@ -408,9 +473,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
       useWorktree,
       ...(projectId ? { projectId } : {}),
       ...(typeof rpcParams.baseRef === "string" && rpcParams.baseRef ? { baseRef: rpcParams.baseRef } : {}),
-      ...(typeof rpcParams.cwd === "string" && rpcParams.cwd && client.hasCapability("session-cwd/1")
-        ? { cwd: rpcParams.cwd }
-        : {}),
+      ...(cwd && client.hasCapability("session-cwd/1") ? { cwd } : {}),
     });
     // The runtime takes this worker for failed: the session made for it would run, or stay, with no swarm.
     const late = Date.now() - asked >= CREATE_WAIT_MS;
@@ -432,10 +495,8 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const sessionId = String(rpcParams.sessionId ?? "");
     const tabId = String(rpcParams.tabId ?? "");
     const text = String(rpcParams.prompt ?? rpcParams.text ?? "");
-    const requestId = `fleet-${crypto.randomUUID().replace(/-/g, "")}`;
     followRemoteWorker(client, targetToken, sessionId, tabId);
-    // A swarm's message to its member there, never a person's own.
-    return client.mutate("session.send", { sessionId, tabId, text, fromAgent: true }, requestId);
+    return sendToWorker(client, { sessionId, tabId, text }, typeof rpcParams.requestId === "string" && rpcParams.requestId ? rpcParams.requestId : newMessageId());
   }
 
   if (method === "machine.stop" || method === "cloud.stop" || method === "session.close") {
@@ -465,11 +526,14 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const tabId = String(rpcParams.tabId ?? "");
     const tabs = await client.listAgentTabs();
     const matched = tabs.find((t) => t.sessionId === sessionId && t.tabId === tabId);
-    const busy = matched ? matched.status === "in_progress" : false;
+    // Waiting for an answer is busy too, as on this computer: a message would land in the question.
+    const busy = matched ? matched.status === "in_progress" || matched.status === "waiting" : false;
     return {
       sessionId,
       tabId,
       busy,
+      // Closed there, or in a project it no longer shares: no message can reach it.
+      gone: !matched,
       status: matched?.status ?? "idle",
     };
   }
